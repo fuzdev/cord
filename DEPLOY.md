@@ -15,7 +15,7 @@ them from any working directory.
 
 ## What you need
 
-- `zap` on your `PATH`, and `fgro`, Gro's runtime, which zap evaluates
+- `zap` on your `PATH`, and `gro`, which zap evaluates
   `zap.ts` with; both are built from source (see
   [zap's install guide](https://zap.fuz.dev/docs/install)), and the `zap`
   binary must be the same 0.x minor as the `@fuzdev/zap` package

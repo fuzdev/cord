@@ -244,7 +244,7 @@ npm run test:cross
 host: nginx serving the frontend, PostgreSQL, and `cordd` as a hardened
 systemd service, provisioned and deployed with
 [zap](https://zap.fuz.dev/). [DEPLOY.md](DEPLOY.md) is the runbook.
-Deploying needs the `zap` binary and `fgro`, both built from source
+Deploying needs the `zap` binary and `gro`, both built from source
 ([install](https://zap.fuz.dev/docs/install)); `package.json` installs zap's
 recipes from npm. The `cordd` build also needs fuz's server crates and pglet
 beside this repo.
