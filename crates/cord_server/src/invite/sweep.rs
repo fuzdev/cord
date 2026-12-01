@@ -37,7 +37,6 @@
 //! moves on, and a pass that can't reach the database is logged and retried
 //! on the next tick.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -100,7 +99,7 @@ pub fn spawn_cord_invite_sweep(
                 );
             }
             // a pass logs its own failures and never fails the loop
-            Ok::<(), Infallible>(())
+            Ok::<(), !>(())
         }
     })
 }
