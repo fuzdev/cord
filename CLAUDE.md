@@ -452,8 +452,9 @@ too, migrations run before serving, and `cordd` refuses to serve unless
 Postgres's `default_transaction_isolation` is `read committed`. The
 README's table lists every variable; spine-wide names stay unprefixed and
 cord-only ones take `CORD_`. `CORD_TRUSTED_PROXIES`
-names the reverse proxy whose `X-Forwarded-For` is believed; unset, it is the
-loopback hop (`127.0.0.1`, `::1`, a local nginx), and `,` trusts none. A proxy
+names the reverse proxy whose `X-Forwarded-For` is believed, and is always
+required (unset refuses the boot); `127.0.0.1,::1` is a local nginx, and `,` trusts
+none. A proxy
 it doesn't name makes every caller share the proxy's IP, so one client
 exhausts the per-IP budgets, invite redemption's included, for everyone.
 Exit codes: `0` success, `2` the caller must fix something, `1` everything

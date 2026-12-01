@@ -96,5 +96,7 @@ export const rust_backend_config = (database_url: string): BackendConfig =>
 		// `RUST_LOG` targets are crate names
 		rust_log: 'info,cord_server=info,testing_cord_server=info',
 		// the keeper credential `_testing_reset` authenticates with
-		daemon_token_dir_env: 'CORD_DAEMON_TOKEN_DIR'
+		daemon_token_dir_env: 'CORD_DAEMON_TOKEN_DIR',
+		// required; the loopback hop, as production names it
+		extra_env: { CORD_TRUSTED_PROXIES: '127.0.0.1,::1' }
 	});

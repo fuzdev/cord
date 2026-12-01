@@ -50,8 +50,7 @@ pub const DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4061);
 
 /// The env cord reads: the spine's base vars, its trusted proxies under
-/// `CORD_TRUSTED_PROXIES` — the loopback reverse-proxy hop (`127.0.0.1`,
-/// `::1`) when unset, `,` to trust none.
+/// `CORD_TRUSTED_PROXIES` — required, `,` to trust none.
 pub const ENV_OPTIONS: ServerEnvOptions = ServerEnvOptions {
     trusted_proxies_var: "CORD_TRUSTED_PROXIES",
 };
@@ -183,13 +182,24 @@ mod tests {
     }
 
     const ORIGINS: (&str, &str) = ("FUZ_ALLOWED_ORIGINS", "http://localhost");
+    const PROXIES: (&str, &str) = ("CORD_TRUSTED_PROXIES", "127.0.0.1");
 
-    /// Unset, cord trusts the loopback reverse-proxy hop (`127.0.0.1`, `::1`)
-    /// — the hop its deploy sets explicitly — so `X-Forwarded-For` from the
-    /// proxy names the client; `,` opts out.
+    /// The proxy list has no default, so an unset one refuses the boot; `,`
+    /// opts out.
     #[test]
-    fn trusted_proxies_default_to_loopback_under_cords_var() {
-        assert_eq!(read(&[ORIGINS]).expect("reads").trusted_proxies.len(), 2);
+    fn trusted_proxies_are_required_under_cords_var() {
+        let error = read(&[ORIGINS]).expect_err("unset");
+        assert!(
+            error.0.starts_with("CORD_TRUSTED_PROXIES: required"),
+            "{error}"
+        );
+        assert_eq!(
+            read(&[ORIGINS, PROXIES])
+                .expect("reads")
+                .trusted_proxies
+                .len(),
+            1
+        );
         assert!(
             read(&[ORIGINS, ("CORD_TRUSTED_PROXIES", ",")])
                 .expect("reads")
@@ -228,7 +238,7 @@ mod tests {
     #[test]
     fn the_bind_defaults_to_loopback_4061() {
         assert_eq!(
-            read(&[ORIGINS])
+            read(&[ORIGINS, PROXIES])
                 .expect("reads")
                 .bind_addr(DEFAULT_ADDR)
                 .expect("binds"),

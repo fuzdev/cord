@@ -45,6 +45,7 @@ async fn the_boot_refuses_anything_but_read_committed_before_migrating() {
             "DATABASE_URL" => Some(url.clone()),
             "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
             "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+            "CORD_TRUSTED_PROXIES" => Some(",".to_owned()),
             _ => None,
         },
         cord_server::runtime::ENV_OPTIONS,

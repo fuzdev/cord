@@ -180,7 +180,7 @@ cargo run -p cord_server                       # cordd, on 127.0.0.1:4061
 | `FUZ_DB_CHECKOUT_TIMEOUT_MS`       | a request's pool checkout bound in ms (default 5000); failing it is 503 |
 | `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS` | an audit write's pool checkout bound in ms (default 30000)              |
 | `HOST`, `PORT`                     | bind address, default `127.0.0.1:4061`                                  |
-| `CORD_TRUSTED_PROXIES`             | proxy IPs/CIDRs trusted for `X-Forwarded-For`; default loopback         |
+| `CORD_TRUSTED_PROXIES`             | required: proxy IPs/CIDRs trusted for `X-Forwarded-For`; `,` for none   |
 | `NO_COLOR`                         | set, logs are plain text (production sets it for journald)              |
 
 It runs its migrations on start. With the server up, the frontend dev
