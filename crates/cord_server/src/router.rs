@@ -615,7 +615,7 @@ mod tests {
     fn extra_action_specs_factory_folds_into_the_registry() {
         let factory: ExtraActionSpecsFactory = Box::new(|_app, runtime| {
             assert_eq!(runtime.session_cookie_name, CORD_SESSION_COOKIE_NAME);
-            Ok(vec![fuz_actions::public_readonly_spec(
+            Ok(vec![fuz_actions::public_no_db_spec(
                 "_testing_seam_probe",
                 InputShape::Object,
                 |_params, _ctx| Box::pin(async { Ok(serde_json::json!({})) }),
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn final_action_specs_factory_sees_the_assembled_specs() {
         let extra: ExtraActionSpecsFactory = Box::new(|_app, _runtime| {
-            Ok(vec![fuz_actions::public_readonly_spec(
+            Ok(vec![fuz_actions::public_no_db_spec(
                 "_testing_seam_probe",
                 InputShape::Object,
                 |_params, _ctx| Box::pin(async { Ok(serde_json::json!({})) }),
@@ -646,7 +646,7 @@ mod tests {
         let seen_by_factory = Arc::clone(&seen);
         let last: FinalActionSpecsFactory = Box::new(move |mounted| {
             *seen_by_factory.lock().expect("lock") = mounted.iter().map(|s| s.method).collect();
-            vec![fuz_actions::public_readonly_spec(
+            vec![fuz_actions::public_no_db_spec(
                 "_testing_final_probe",
                 InputShape::Object,
                 |_params, _ctx| Box::pin(async { Ok(serde_json::json!({})) }),
