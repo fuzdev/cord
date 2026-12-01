@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/cord_server", "crates/testing_cord_server", "crates/xtask"]
 # A bare `cargo build` builds only the production server; `--workspace`
 # (tests, clippy) still covers every member.
