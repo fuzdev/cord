@@ -41,14 +41,17 @@ import { debian_ssh_service } from '@fuzdev/zap/recipe_debian_ssh.ts';
 import {
 	ssl_params,
 	SSL_PARAMS_PATH,
-	rate_limit_zone,
+	limit_zones,
+	limit_conn_directives,
+	NGINX_CONF_PATH,
 	RATE_LIMIT_ZONE,
 	NGINX_VALIDATE,
 	nginx_config_verify
 } from '@fuzdev/zap/recipe_nginx.ts';
 import {
 	debian_nginx_spa_site,
-	debian_nginx_catch_all
+	debian_nginx_catch_all,
+	debian_nginx_conf
 } from '@fuzdev/zap/recipe_debian_nginx.ts';
 import { debian_web_firewall } from '@fuzdev/zap/recipe_debian_firewall.ts';
 import { hardened_systemd_unit } from '@fuzdev/zap/recipe_debian_systemd.ts';
@@ -143,6 +146,9 @@ const CSP = spa_csp({ wasm_unsafe_eval: true });
 const EXTRA_LOCATIONS = `    # Admin audit log stream (server-sent events): unbuffered, long-lived.
     location = /api/admin/audit/stream {
         limit_req zone=${RATE_LIMIT_ZONE} burst=5 nodelay;
+${limit_conn_directives()
+	.map((directive) => `        ${directive}`)
+	.join('\n')}
 
         proxy_pass http://127.0.0.1:{{port}};
         proxy_http_version 1.1;
@@ -403,6 +409,9 @@ export default (zap: ZapBuilder): void => {
 				env_file: `${SHARED_DIR}/.env.production`,
 				after: ['network.target', 'postgresql.service'],
 				wants: ['postgresql.service'],
+				// above what nginx may hold open to the service (the site's 512-connection
+				// cap) plus the database pool; systemd's soft default is 1024
+				limit_nofile: 8192,
 				hardening_comment: `# Additional sandboxing for an Axum/tokio daemon over local PostgreSQL (its Unix
 # socket). AF_UNIX+AF_INET[6] cover the TCP listener and the Postgres socket.
 # The only write is deleting the claimed bootstrap token in the config dir.
@@ -499,9 +508,22 @@ export default (zap: ZapBuilder): void => {
 
 	zap.file({
 		id: 'nginx-rate-limit',
-		name: 'nginx rate limit zone',
-		path: '/etc/nginx/conf.d/rate_limit.conf',
-		content: { type: 'inline', content: rate_limit_zone() },
+		name: 'nginx limit zones',
+		path: '/etc/nginx/conf.d/limits.conf',
+		content: { type: 'inline', content: limit_zones() },
+		validate: NGINX_VALIDATE,
+		depends_on: ['nginx']
+	});
+
+	// nginx.conf over the package's: the worker limits the site's connection caps
+	// need (the stock 768 worker connections is below what 512 proxied
+	// connections hold, two each) and the client timeouts, which bound the header
+	// phase the caps don't count.
+	zap.file({
+		id: 'nginx-main-conf',
+		name: 'nginx main config',
+		path: NGINX_CONF_PATH,
+		content: { type: 'inline', content: debian_nginx_conf() },
 		validate: NGINX_VALIDATE,
 		depends_on: ['nginx']
 	});
@@ -523,7 +545,27 @@ export default (zap: ZapBuilder): void => {
 			extra_locations: EXTRA_LOCATIONS
 		}),
 		validate: NGINX_VALIDATE,
-		depends_on: ['nginx', 'ssl-certificate', 'nginx-ssl-params', 'nginx-rate-limit']
+		depends_on: [
+			'nginx',
+			'ssl-certificate',
+			'nginx-main-conf',
+			'nginx-ssl-params',
+			'nginx-rate-limit'
+		]
+	});
+
+	// The limits file's earlier name, whose `global` zone the new file's zones
+	// replace (nginx refuses a reload that re-keys a zone under its name), so the
+	// new file goes beside it and this one goes once the site has moved off it.
+	// TODO: drop once every host has converged off it
+	zap.script({
+		id: 'nginx-old-rate-limit-removed',
+		name: 'Remove the old rate_limit.conf',
+		check: "sudo test ! -e '/etc/nginx/conf.d/rate_limit.conf'",
+		run: `set -e
+sudo rm -f -- '/etc/nginx/conf.d/rate_limit.conf'
+${NGINX_VALIDATE}`,
+		depends_on: ['nginx-config']
 	});
 
 	zap.link({
@@ -557,13 +599,15 @@ export default (zap: ZapBuilder): void => {
 		enabled: true,
 		running: true,
 		reload_on: [
+			'nginx-main-conf',
 			'nginx-config',
 			'nginx-ssl-params',
 			'nginx-rate-limit',
+			'nginx-old-rate-limit-removed',
 			'nginx-enabled',
 			'nginx-catch-all'
 		],
-		depends_on: ['nginx-catch-all']
+		depends_on: ['nginx-catch-all', 'nginx-old-rate-limit-removed']
 	});
 
 	// Re-checks the on-disk config with `nginx -t` on every plan
