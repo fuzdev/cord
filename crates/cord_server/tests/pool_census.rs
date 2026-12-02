@@ -1,0 +1,101 @@
+//! The pool census over the action specs `cordd` mounts
+//! (`cord_server_action_specs`), built over a backend whose pool holds one
+//! client: each spec answers with the dispatcher holding that client and its
+//! caller silent, so none waits on a second client of the pool it captured
+//! before its first answer. The spine's specs take
+//! `fuz_testing::SPINE_POOL_CENSUS_INPUTS`, cord's the `inputs` below.
+
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+
+use cord_server::router::{CORD_BACKEND_SPEC, cord_server_action_specs};
+use fuz_testing::{PoolCensusOptions, TestAppBackendOptions, TestEngine, TestingDbOptions};
+
+/// Cord's own specs that wait on the pool's one client, `(method, reason)`.
+/// Empty: every one answers.
+const CORD_POOL_CENSUS_EXEMPTIONS: &[(&str, &str)] = &[];
+
+/// A well-formed v4 UUID no row holds.
+const ABSENT_ID: &str = "00000000-0000-4000-8000-000000000000";
+
+/// The params that carry each cord verb past its input checks. Ids name
+/// nothing, so a verb answers from its lookup or its membership gate.
+fn inputs() -> Vec<(&'static str, serde_json::Value)> {
+    use serde_json::json;
+    let id = ABSENT_ID;
+    let token = "pool_census_token";
+    vec![
+        ("cord_create", json!({"name": "pool census"})),
+        ("cord_get", json!({"cord_id": id})),
+        ("cord_update", json!({"cord_id": id, "name": "pool census"})),
+        ("cord_invite_create", json!({"cord_id": id})),
+        ("cord_invite_list", json!({"cord_id": id})),
+        (
+            "cord_invite_revoke",
+            json!({"cord_id": id, "invite_id": id}),
+        ),
+        ("cord_invite_preview", json!({"token": token})),
+        (
+            "cord_invite_redeem",
+            json!({"token": token, "username": "pool_census"}),
+        ),
+        ("cord_invite_accept", json!({"token": token})),
+        ("cord_member_list", json!({"cord_id": id})),
+        (
+            "cord_member_role_set",
+            json!({"cord_id": id, "actor_id": id, "role": "cord_member"}),
+        ),
+        ("cord_member_remove", json!({"cord_id": id, "actor_id": id})),
+        ("cord_leave", json!({"cord_id": id})),
+        ("cord_space_list", json!({"cord_id": id})),
+        (
+            "cord_space_create",
+            json!({"cord_id": id, "kind": "line", "name": "pool census"}),
+        ),
+        (
+            "cord_space_update",
+            json!({"cord_id": id, "space_id": id, "name": "pool census"}),
+        ),
+        ("cord_space_delete", json!({"cord_id": id, "space_id": id})),
+    ]
+}
+
+#[tokio::test]
+async fn cord_passes_the_pool_census() {
+    let db = TestingDbOptions {
+        suite: "cord_pool_census",
+        migrations: CORD_BACKEND_SPEC.migration_namespaces,
+        setup_sql: None,
+        engine: TestEngine::Any,
+    }
+    .open()
+    .await;
+    let backend = fuz_testing::test_app_backend(
+        &CORD_BACKEND_SPEC,
+        TestAppBackendOptions {
+            database_url: db.url(),
+            pool_max_size: NonZeroUsize::MIN,
+            ..TestAppBackendOptions::inert(
+                fuz_http::AllowedOrigins::parse("http://localhost")
+                    .expect("the test allowlist parses"),
+            )
+        },
+    );
+    let inputs = inputs();
+    fuz_testing::assert_pool_census(
+        &backend,
+        |backend| {
+            cord_server_action_specs(
+                Arc::clone(&backend.audit_emitter),
+                backend.connection_closer(),
+                None,
+            )
+        },
+        &PoolCensusOptions {
+            exemptions: CORD_POOL_CENSUS_EXEMPTIONS,
+            inputs: &inputs,
+            unexercised: &[],
+        },
+    )
+    .await;
+}

@@ -230,7 +230,8 @@ fn compose_full_router(
 /// (`AppBackend::audit_emitter`, `AppBackend::connection_closer`), and
 /// `invite_redeem_rate_limiter` is the app's (see
 /// [`crate::cord_actions::cord_action_specs`]); the rate census
-/// (`tests/rate_limit_census.rs`) builds the same set over inert ones.
+/// (`tests/rate_limit_census.rs`) builds the same set over inert ones, and the
+/// pool census (`tests/pool_census.rs`) over a pool of one client.
 #[must_use]
 pub fn cord_server_action_specs(
     audit: Arc<fuz_auth::AuditEmitter>,

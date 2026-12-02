@@ -603,7 +603,10 @@ the spine's `fuz_testing`); each module doc lists what it covers.
 query and path readers in place (the spine's shared census), and
 `rate_limit_census.rs` the spine's rate census over the specs `cordd` mounts
 (`router::cord_server_action_specs`): every spec with side effects or
-callable without an account carries a rate class or a reasoned exemption.
+callable without an account carries a rate class or a reasoned exemption;
+`pool_census.rs` the spine's pool census over the same specs, on a pool of one
+client with a silent caller: none waits on a second client before its first
+answer.
 `transaction_isolation.rs` boots `cordd`'s router on a database set to
 `repeatable read` and asserts the refusal comes before any migration.
 `cordd_args.rs` needs no database: the real binary's command line and its
