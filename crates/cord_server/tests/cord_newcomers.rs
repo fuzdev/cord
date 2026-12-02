@@ -1641,6 +1641,7 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
                 pool: pool.clone(),
                 audit: Arc::clone(&audit),
                 connection_closer,
+                audit_retention: fuz_auth::DEFAULT_AUDIT_RETENTION,
             },
             interval: fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
         }

@@ -16,7 +16,8 @@ use std::sync::Arc;
 
 use fuz_actions::server::{ServerInvocation, SpineRunOptions, StartCommand, server_invocation};
 use fuz_auth::{
-    Argon2idHasher, AuthCleanupSchedule, DEFAULT_AUTH_CLEANUP_INTERVAL, PasswordHasher,
+    Argon2idHasher, AuthCleanupSchedule, DEFAULT_AUDIT_RETENTION, DEFAULT_AUTH_CLEANUP_INTERVAL,
+    PasswordHasher,
 };
 
 use cord_server::router::cord_migration_namespaces;
@@ -42,7 +43,10 @@ async fn main() -> ExitCode {
     match run_app(RunAppOptions {
         spine: SpineRunOptions::production(
             password_hasher,
-            AuthCleanupSchedule::Every(DEFAULT_AUTH_CLEANUP_INTERVAL),
+            AuthCleanupSchedule::Every {
+                interval: DEFAULT_AUTH_CLEANUP_INTERVAL,
+                audit_retention: DEFAULT_AUDIT_RETENTION,
+            },
             DEFAULT_ADDR,
         ),
         extra_action_specs_factory: None,
