@@ -10,6 +10,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use fuz_actions::FinalActionSpecsFactory;
 use fuz_actions::server::{
     ServeOptions, SpineRunOptions, StartupError, UpkeepTask, serve_until_shutdown,
 };
@@ -27,18 +28,6 @@ use crate::router::{BuiltRouter, build_router};
 /// fold in the `_testing_*` action specs without `fuz_testing` entering the
 /// production `cordd` dep graph.
 pub type ExtraActionSpecsFactory = fuz_actions::ExtraActionSpecsFactory<crate::app::CordApp>;
-
-/// Builds action specs over the **assembled** spec list, run after
-/// [`ExtraActionSpecsFactory`], and mounts what it returns last.
-///
-/// The seam `_testing_action_manifest` needs: that spec reports the mounted
-/// method set, so it must be built from every spec mounted before it, which
-/// [`ExtraActionSpecsFactory`] can't see (it gets the app and the spine's
-/// runtime, not the list). Production passes `None`; `testing_cordd` passes
-/// `Some(_)`, closing over `fuz_testing` in its own process, so the `cordd`
-/// graph stays clean (`cargo xtask check-release`).
-pub type FinalActionSpecsFactory =
-    Box<dyn FnOnce(&[fuz_actions::ActionSpec]) -> Vec<fuz_actions::ActionSpec> + Send>;
 
 /// The name cord's sentinels (`cordd listening on …`) and `GET /` carry.
 pub const SERVER_NAME: &str = "cordd";

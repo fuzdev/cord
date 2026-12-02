@@ -557,10 +557,10 @@ seconds from now, for the spine's credential-deadline suite),
 origin readers the spine's conformance suites drive),
 `_testing_flood_notifications` (the outbound-overflow burst), and cord's
 `_testing_cord_invite_expire`. Its two action seams are
-`RunAppOptions` fields `cordd` passes as `None`:
-`extra_action_specs_factory` (the spine's, given the app and the spine's
-runtime) mounts the `_testing_*` actions after cord's own, and
-`final_action_specs_factory` (cord's, given the assembled spec list) mounts
+`RunAppOptions` fields `cordd` passes as `None`, both typed by the spine:
+`extra_action_specs_factory` (given the app and the spine's runtime) mounts
+the `_testing_*` actions after cord's own, and
+`final_action_specs_factory` (given the assembled spec list) mounts
 `_testing_action_manifest` last, so the manifest reports every method
 mounted above it. It binds `127.0.0.1:4161`. **Every
 cord table goes in the `_testing_reset` truncate**, or rows outlive a test. Never ship it: it is the only runtime

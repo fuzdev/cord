@@ -49,9 +49,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use cord_server::router::cord_migration_namespaces;
-use cord_server::runtime::{
-    ExtraActionSpecsFactory, FinalActionSpecsFactory, RunAppOptions, run_app, startup_hint,
-};
+use cord_server::runtime::{ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint};
+use fuz_actions::FinalActionSpecsFactory;
 use fuz_actions::server::{ServerInvocation, SpineRunOptions, StartCommand, server_invocation};
 use fuz_testing::{
     require_daemon_token_from_env, testing_backend_options, testing_reset_specs,
