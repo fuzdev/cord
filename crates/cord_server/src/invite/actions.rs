@@ -224,7 +224,15 @@ fn check_cord_invite_redeem_rate_limit(
     limiter: Option<&RateLimiter>,
     client_ip: Option<&str>,
 ) -> Result<(), JsonrpcError> {
-    fuz_actions::check_action_rate_limit(Some(RateLimitClass::Ip), None, client_ip, None, limiter)
+    fuz_actions::check_action_rate_limit(
+        Some(RateLimitClass::Ip),
+        None,
+        client_ip,
+        fuz_actions::ActionLimiters {
+            ip: limiter,
+            ..Default::default()
+        },
+    )
 }
 
 // -- Wire inputs --------------------------------------------------------------
