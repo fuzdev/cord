@@ -101,7 +101,10 @@ pub enum BuiltRouter {
     /// A database: the composed router, carrying its backend's serve
     /// duties (`AppBackend::stack_options`: the auth cleanup, the shutdown
     /// closes, the write drain), and the app it serves over.
-    Live { router: GatedRouter, app: CordApp },
+    Live {
+        router: GatedRouter,
+        app: Box<CordApp>,
+    },
 }
 
 /// Build the top-level router.
@@ -153,7 +156,10 @@ pub async fn build_router(
         extra_action_specs_factory,
         final_action_specs_factory,
     )?;
-    Ok(BuiltRouter::Live { router, app })
+    Ok(BuiltRouter::Live {
+        router,
+        app: Box::new(app),
+    })
 }
 
 /// Compose the full router with every subsystem wired.
