@@ -1,5 +1,8 @@
 # Checks and builds the project. For more info:
 # https://help.github.com/actions/language-and-framework-guides/using-nodejs-with-github-actions
+#
+# Not run here: the cross-backend vitest project, which spawns the Rust
+# backend (`npm run test:cross`); `cross-backend.yml` runs it nightly.
 
 name: check
 
