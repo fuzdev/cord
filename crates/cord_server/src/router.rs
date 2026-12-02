@@ -194,7 +194,7 @@ fn compose_full_router(
     // a member surface, and the only server-initiated pushes today are the
     // spine's recipient-filtered role-grant-offer notifications. Add roles
     // here the moment a privileged broadcast lands.
-    let dispatch = backend.action_dispatch(gate.clone(), registry, &limits);
+    let dispatch = backend.action_dispatch(gate.clone(), registry, &limits)?;
     let api = Router::new()
         .merge(create_rpc_router(dispatch.clone()))
         .merge(register_action_ws(
