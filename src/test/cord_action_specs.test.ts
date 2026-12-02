@@ -24,7 +24,6 @@ import {
 	CordInviteCreateInput,
 	CORD_INVITE_TOKEN_LENGTH_MAX,
 	CordInviteToken,
-	cord_invite_create_action_spec,
 	cord_invite_preview_action_spec,
 	cord_invite_redeem_action_spec,
 	CordInviteRedeemInput,
@@ -244,13 +243,25 @@ describe('cord action specs', () => {
 		}
 	});
 
-	test('rate-limit minting per account, and what anonymous callers reach per IP', () => {
+	test('rate-limit minting, role changes and cord creation per account, what anonymous callers reach per IP, and the other writes on the mutation budget', () => {
+		// the verbs that mint a credential or change who holds a role, as the
+		// spine's role-grant and offer operations are classed
+		const account_methods = new Set([
+			'cord_create',
+			'cord_invite_create',
+			'cord_invite_revoke',
+			'cord_invite_accept',
+			'cord_member_role_set',
+			'cord_member_remove',
+			'cord_leave'
+		]);
 		for (const spec of all_cord_domain_action_specs) {
-			const expected =
-				spec === cord_invite_create_action_spec
-					? 'account'
-					: spec === cord_invite_preview_action_spec || spec === cord_invite_redeem_action_spec
-						? 'ip'
+			const expected = account_methods.has(spec.method)
+				? 'account'
+				: spec === cord_invite_preview_action_spec || spec === cord_invite_redeem_action_spec
+					? 'ip'
+					: spec.side_effects
+						? 'mutation'
 						: undefined;
 			assert.strictEqual(spec.rate_limit, expected, spec.method);
 		}

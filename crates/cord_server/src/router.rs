@@ -221,6 +221,36 @@ fn compose_full_router(
     Ok(compose_stack([api_group], fallback_group(), &stack_options))
 }
 
+/// The action specs `cordd` mounts: the spine's protocol actions, its
+/// account, admin, and role-grant-offer actions over cord's role registry and
+/// cord's offer gate, then cord's own actions.
+///
+/// `audit` and `connection_closer` are the backend's
+/// (`AppBackend::audit_emitter`, `AppBackend::connection_closer`), and
+/// `invite_redeem_rate_limiter` is the app's (see
+/// [`crate::cord_actions::cord_action_specs`]); the rate census
+/// (`tests/rate_limit_census.rs`) builds the same set over inert ones.
+#[must_use]
+pub fn cord_server_action_specs(
+    audit: Arc<fuz_auth::AuditEmitter>,
+    connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
+    invite_redeem_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
+) -> Vec<fuz_actions::ActionSpec> {
+    let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
+    specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
+        audit,
+        connection_closer,
+        // a global admin offers; the spine refuses a scoped builtin role
+        // before this gate runs
+        Arc::new(fuz_auth::AdminOfferAuthorize),
+        Arc::new(crate::roles::cord_role_registry()),
+    ));
+    specs.extend(crate::cord_actions::cord_action_specs(
+        invite_redeem_rate_limiter,
+    ));
+    specs
+}
+
 /// Compile the action registry: the spine's protocol actions, its account,
 /// admin, and role-grant-offer actions over cord's role registry (the
 /// builtins plus the cord roles, which no spine grant path confers) and
@@ -231,16 +261,11 @@ fn build_action_registry(
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
     final_action_specs_factory: Option<FinalActionSpecsFactory>,
 ) -> Result<Arc<ActionRegistry>, StartupError> {
-    let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
-    specs.extend(app.backend.auth_spec_set(
-        // a global admin offers; the spine refuses a scoped builtin role
-        // before this gate runs
-        Arc::new(fuz_auth::AdminOfferAuthorize),
-        Arc::new(crate::roles::cord_role_registry()),
-    ));
-    specs.extend(crate::cord_actions::cord_action_specs(
+    let mut specs = cord_server_action_specs(
+        Arc::clone(&app.backend.audit_emitter),
+        app.backend.connection_closer(),
         app.cord_invite_redeem_rate_limiter.clone(),
-    ));
+    );
     // The `testing_cordd` seam for the `_testing_*` actions; production
     // passes no factory, so `fuz_testing` stays out of the `cordd` graph.
     if let Some(factory) = extra_action_specs_factory {

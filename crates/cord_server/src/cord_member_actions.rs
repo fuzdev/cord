@@ -22,7 +22,7 @@
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
-use fuz_auth::{AuditEventType, AuthSpec, CredentialGate, RequestActorContext};
+use fuz_auth::{AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext};
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source, invalid_params,
     not_found, parse_strict_params,
@@ -321,7 +321,8 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                     dispatch_db_ctx!(ctx, handle_cord_member_role_set(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Account),
         ActionSpec::with_side_effects(
             "cord_member_remove",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -333,7 +334,8 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                     dispatch_db_ctx!(ctx, handle_cord_member_remove(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Account),
         ActionSpec::with_side_effects(
             "cord_leave",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -345,7 +347,8 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                     dispatch_db_ctx!(ctx, handle_cord_leave(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Account),
     ]
 }
 

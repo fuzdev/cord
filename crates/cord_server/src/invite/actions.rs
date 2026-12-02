@@ -73,7 +73,9 @@
 //!
 //! Create is rate-limited per account (the spine's
 //! [`RateLimitClass::Account`], as on `role_grant_assign`), since each call
-//! mints a live credential. Preview and redeem, which anonymous callers
+//! mints a live credential; revoke and accept, which change who holds a
+//! role in the cord, take the same class, as the spine's role-grant and
+//! offer operations do. Preview and redeem, which anonymous callers
 //! reach, are rate-limited per IP ([`RateLimitClass::Ip`], the one class a
 //! public action can carry), in the budget the spine's IP class shares
 //! across every such action. Redeem answers whether a username is free, so
@@ -862,7 +864,8 @@ pub(crate) fn cord_invite_action_specs(
                     dispatch_db_ctx!(ctx, handle_cord_invite_revoke(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
             "cord_invite_preview",
             AuthSpec::optional_identity(CredentialGate::Any),
@@ -906,7 +909,8 @@ pub(crate) fn cord_invite_action_specs(
                     dispatch_db_ctx!(ctx, handle_cord_invite_accept(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Account),
     ]
 }
 
@@ -983,10 +987,12 @@ mod tests {
     }
 
     #[test]
-    fn minting_is_rate_limited_per_account_and_anonymous_reach_per_ip() {
+    fn role_changes_are_rate_limited_per_account_and_anonymous_reach_per_ip() {
         for spec in cord_invite_action_specs(None) {
             let expected = match spec.method {
-                "cord_invite_create" => Some(RateLimitClass::Account),
+                "cord_invite_create" | "cord_invite_revoke" | "cord_invite_accept" => {
+                    Some(RateLimitClass::Account)
+                }
                 "cord_invite_preview" | "cord_invite_redeem" => Some(RateLimitClass::Ip),
                 _ => None,
             };

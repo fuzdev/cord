@@ -60,6 +60,9 @@ describe_spine_cross_suites(handle, {
 		actor_search: 'testing_cordd mounts no actor_search resolver'
 	},
 	overrides,
+	// every cord-owned side-effecting or public spec carries a rate class
+	// (`crates/cord_server/tests/rate_limit_census.rs` holds the same table)
+	rate_limit_exemptions: {},
 	expected_skips: {
 		...declare_skips(NO_CELL_VERBS, [
 			'cell CRUD parity > owner lifecycle: create → get → update → delete → list',

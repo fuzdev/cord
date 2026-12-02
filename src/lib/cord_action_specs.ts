@@ -633,6 +633,7 @@ export const cord_create_action_spec = {
 	input: CordCreateInput,
 	output: CordCreateOutput,
 	async: true,
+	rate_limit: 'account',
 	description:
 		'Create a cord. Instance admins only (a global `admin` grant). The caller becomes its `cord_owner`.'
 } satisfies RequestResponseActionSpec;
@@ -671,6 +672,7 @@ export const cord_update_action_spec = {
 	input: CordUpdateInput,
 	output: CordUpdateOutput,
 	async: true,
+	rate_limit: 'mutation',
 	description: "Rename a cord. The cord's owner or admins only."
 } satisfies RequestResponseActionSpec;
 
@@ -722,6 +724,7 @@ export const cord_invite_revoke_action_spec = {
 	input: CordInviteRevokeInput,
 	output: CordInviteRevokeOutput,
 	async: true,
+	rate_limit: 'account',
 	description:
 		"Revoke an invite link. The cord's owner or admins only. Revoking a revoked link succeeds and changes nothing."
 } satisfies RequestResponseActionSpec;
@@ -762,6 +765,7 @@ export const cord_invite_accept_action_spec = {
 	input: CordInviteAcceptInput,
 	output: CordInviteAcceptOutput,
 	async: true,
+	rate_limit: 'account',
 	description: `Join a cord through an invite link, as a member. A cookie session only. Someone already in the cord keeps their role and spends no use of the link, and so does a newcomer who redeemed the link before signing up, whose use was spent then; they may accept until ${CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS / 60} minutes after the link expires.`
 } satisfies RequestResponseActionSpec;
 
@@ -786,6 +790,7 @@ export const cord_member_role_set_action_spec = {
 	input: CordMemberRoleSetInput,
 	output: CordMemberRoleSetOutput,
 	async: true,
+	rate_limit: 'account',
 	description:
 		"Set a member's role in a cord. The cord's owners only; a cord keeps at least one owner."
 } satisfies RequestResponseActionSpec;
@@ -799,6 +804,7 @@ export const cord_member_remove_action_spec = {
 	input: CordMemberRemoveInput,
 	output: CordMemberRemoveOutput,
 	async: true,
+	rate_limit: 'account',
 	description:
 		'Remove another member from a cord. An owner removes anyone but the last owner; an admin removes plain members. Nobody removes themself; they leave with `cord_leave`.'
 } satisfies RequestResponseActionSpec;
@@ -812,6 +818,7 @@ export const cord_leave_action_spec = {
 	input: CordLeaveInput,
 	output: CordLeaveOutput,
 	async: true,
+	rate_limit: 'account',
 	description: "Leave a cord. Anyone but the cord's last owner."
 } satisfies RequestResponseActionSpec;
 
@@ -836,6 +843,7 @@ export const cord_space_create_action_spec = {
 	input: CordSpaceCreateInput,
 	output: CordSpaceCreateOutput,
 	async: true,
+	rate_limit: 'mutation',
 	description: `Add a space to a cord. The cord's owner or admins only; a cord holds at most ${CORD_SPACE_COUNT_MAX} spaces.`
 } satisfies RequestResponseActionSpec;
 
@@ -848,6 +856,7 @@ export const cord_space_update_action_spec = {
 	input: CordSpaceUpdateInput,
 	output: CordSpaceUpdateOutput,
 	async: true,
+	rate_limit: 'mutation',
 	description: "Rename a space. The cord's owner or admins only."
 } satisfies RequestResponseActionSpec;
 
@@ -860,6 +869,7 @@ export const cord_space_delete_action_spec = {
 	input: CordSpaceDeleteInput,
 	output: CordSpaceDeleteOutput,
 	async: true,
+	rate_limit: 'mutation',
 	description: "Delete a space. The cord's owner or admins only."
 } satisfies RequestResponseActionSpec;
 

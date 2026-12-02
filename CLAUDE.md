@@ -600,7 +600,10 @@ fresh database, the actor and grant seeding, `in_tx!`, the lock-wait
 observers, the recording closer, and the `columns.rs` assertion come from
 the spine's `fuz_testing`); each module doc lists what it covers.
 `request_reads_census.rs` holds `clippy.toml`'s disallows of axum's lenient
-query and path readers in place (the spine's shared census).
+query and path readers in place (the spine's shared census), and
+`rate_limit_census.rs` the spine's rate census over the specs `cordd` mounts
+(`router::cord_server_action_specs`): every spec with side effects or
+callable without an account carries a rate class or a reasoned exemption.
 `transaction_isolation.rs` boots `cordd`'s router on a database set to
 `repeatable read` and asserts the refusal comes before any migration.
 `cordd_args.rs` needs no database: the real binary's command line and its
@@ -644,7 +647,8 @@ dropped after the run. It's gated behind `FUZ_TEST_CROSS_BACKEND`, so a
 bare `gro test` skips it. `spine_suites` runs fuz_app's shipped spine suites in one
 `describe_spine_cross_suites` call, gated on the mount flags
 `cord_backend_config.ts` states, with the suites cord can't run excluded with
-their reasons; `auth` covers what those leave out (the one-shot bootstrap, the
+their reasons, and the rate census over the live manifest, its
+`rate_limit_exemptions` the same table as `rate_limit_census.rs`'s; `auth` covers what those leave out (the one-shot bootstrap, the
 admin RPC and audit stream gates for a member and a bearer token), `cords` the
 cord verbs, `cord_members` invite links and members, `cord_newcomers`
 newcomer links, `cord_spaces` the space verbs, and `cord_socket` cord verbs

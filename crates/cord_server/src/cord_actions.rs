@@ -33,7 +33,7 @@ use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
 use fuz_auth::{
     AuditEventType, AuditLogInput, AuditRouting, AuthSpec, CredentialGate, ROLE_ADMIN,
-    RequestActorContext, ResolvedAuthContext,
+    RateLimitClass, RequestActorContext, ResolvedAuthContext,
 };
 use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error, internal_error_with_source,
@@ -497,7 +497,8 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
                     dispatch_db_ctx!(ctx, handle_cord_create(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
             "cord_list",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -533,7 +534,8 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
                     dispatch_db_ctx!(ctx, handle_cord_update(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
             "cord_admin_list",
             AuthSpec::authenticated_gated(CredentialGate::Any, INSTANCE_ADMIN_ROLES),
