@@ -29,7 +29,7 @@ import {
 } from '@fuzdev/fuz_app/testing/cross_backend/default_backend_configs.ts';
 
 /** Must match `CORD_SESSION_COOKIE_NAME` in `crates/cord_server/src/router.rs`. */
-export const CORD_SESSION_COOKIE_NAME = 'cord_session';
+export const CORD_SESSION_COOKIE_NAME = '__Host-cord_session';
 
 /**
  * The `testing_cordd` binary, the global setup's `cargo_binaries` entry,

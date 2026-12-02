@@ -62,7 +62,7 @@ use crate::runtime::{ExtraActionSpecsFactory, SERVER_NAME};
 ///
 /// A per-app name instead of the spine default, so an instance sharing a
 /// domain with another fuz app keeps its own session.
-pub const CORD_SESSION_COOKIE_NAME: &str = "cord_session";
+pub const CORD_SESSION_COOKIE_NAME: &str = "__Host-cord_session";
 
 /// The migration chain cord applies, in order.
 ///

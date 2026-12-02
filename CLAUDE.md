@@ -95,7 +95,7 @@ Skill(fuz-stack).
 - `router.rs` — the routes, the `fuz_http::compose_stack` groups (one
   `api` group and the fallback, both capped at 1 MiB and origin-checked, so
   every path refuses a foreign `Origin` and answers a declared over-cap body
-  with `413` first), migration chain, action registry, and the `cord_session`
+  with `413` first), migration chain, action registry, and the `__Host-cord_session`
   cookie
 - `roles.rs`, `cord_authz.rs` — the cord roles; the exact-scope predicates
   and member rules (pure)
