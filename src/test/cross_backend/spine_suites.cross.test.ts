@@ -11,6 +11,7 @@
  */
 
 import { ROLE_ADMIN, ROLE_KEEPER } from '@fuzdev/fuz_app/auth/role_schema.ts';
+import { declare_skips } from '@fuzdev/fuz_app/testing/cross_backend/declared_skips.ts';
 import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
 import {
 	describe_spine_cross_suites,
@@ -46,10 +47,6 @@ const NO_ROLE_GATED_WS =
 const CONFERRAL_IS_ADMIN =
 	"cord's own roles have no grant path, so the conferral role is admin: global-only (no scoped case) and the audit stream's own gate (no other role to revoke)";
 
-/** `paths`, each declared skipped for `reason`. */
-const declare_skips = (reason: string, paths: Array<string>): Record<string, string> =>
-	Object.fromEntries(paths.map((path) => [path, reason]));
-
 describe_spine_cross_suites(handle, {
 	surface_source: cord_surface_source,
 	session_cookie_name: CORD_SESSION_COOKIE_NAME,
@@ -59,7 +56,8 @@ describe_spine_cross_suites(handle, {
 	// grants (a suite that skips here, with no cell verbs), admin for the conferral
 	suite_roles: { cell_grant: ROLE_KEEPER, conferral: ROLE_ADMIN },
 	exclude: {
-		actor_lookup: 'testing_cordd mounts no actor_lookup resolver'
+		actor_lookup: 'testing_cordd mounts no actor_lookup resolver',
+		actor_search: 'testing_cordd mounts no actor_search resolver'
 	},
 	overrides,
 	expected_skips: {
