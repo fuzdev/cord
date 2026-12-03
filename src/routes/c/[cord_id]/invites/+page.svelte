@@ -25,7 +25,7 @@
 </svelte:head>
 
 {#if !cord_page.can_manage}
-	<p class="text_50">Only this cord's owners and admins manage its invite links.</p>
+	<p class="text_50">Only this cord's owners and stewards manage its invite links.</p>
 {:else if cord_id}
 	<CordInvites
 		{invites_state}

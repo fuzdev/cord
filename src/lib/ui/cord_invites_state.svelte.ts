@@ -146,8 +146,8 @@ export const to_cord_join_url = (join_page_url: string, token: string): string =
 /**
  * Who minted a link, judged against the cord's current members:
  *
- * - `manager` — still one of its owners or admins
- * - `former_manager` — still in the cord, but no longer an owner or admin
+ * - `manager` — still one of its owners or stewards
+ * - `former_manager` — still in the cord, but no longer an owner or steward
  * - `former_member` — no longer in the cord
  * - `gone` — no longer on the instance (the server forgot the minter)
  */

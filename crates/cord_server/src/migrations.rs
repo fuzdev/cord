@@ -59,8 +59,9 @@ CREATE INDEX IF NOT EXISTS cord_invite_cord_idx ON cord_invite (cord_id, created
 /// - `cord_invite_id` is the link; a redemption goes with its link.
 /// - `signup_invite_id` is the spine's username invite the redemption
 ///   created, which the newcomer's signup claims. It goes null once that
-///   invite is deleted unclaimed (by an admin, a release, the reservation's
-///   hold running out, or a soft-delete or purge of the minter voiding it):
+///   invite is deleted unclaimed (by an instance admin, a release, the
+///   reservation's hold running out, or a soft-delete or purge of the
+///   minter voiding it):
 ///   the redemption stays as a record, and nobody can accept through it.
 ///   Only a hold running out refunds its use.
 /// - `username` is the reserved username, lowercased as the spine stores it.
@@ -94,9 +95,9 @@ CREATE INDEX IF NOT EXISTS cord_invite_redemption_invite_idx
 ///   key, as a redemption's `accepted_by` keeps naming a purged actor.
 /// - `created_by` is the manager who banned, null once their actor is
 ///   purged.
-/// - `banned_as` is that manager's cord role when they banned
-///   (`cord_owner` or `cord_admin`); lifting the ban takes at least that
-///   role, so an admin can't lift an owner's ban.
+/// - `banned_as` is that manager's cord role when they banned (`cord_owner`
+///   or, since [`CORD_STEWARD_RENAME`], `cord_steward`); lifting the ban
+///   takes at least that role, so a steward can't lift an owner's ban.
 /// - `account_id` is indexed for the account-side reads (accept's check by
 ///   actor, a purge's cascade), and `created_by` for the cascade that nulls
 ///   it when the banning manager's actor is purged.
@@ -115,6 +116,26 @@ CREATE INDEX IF NOT EXISTS cord_ban_account_idx ON cord_ban (account_id);
 CREATE INDEX IF NOT EXISTS cord_ban_created_by_idx ON cord_ban (created_by);
 ";
 
+/// The rename of the cord's second tier from `cord_admin` to `cord_steward`.
+///
+/// It keeps the word free for the instance's own `admin`. The stored role
+/// strings move with it: the cord-scoped role grants, the role-shaped cell
+/// grants stamped on cords and spaces, and the bans' `banned_as`, whose
+/// CHECK is replaced to name the new value. Audit rows keep the old string
+/// as history.
+///
+/// A one-way fence: a binary older than this migration can't read its rows
+/// (it knows no `cord_steward` role), so a rollback past it isn't safe.
+pub const CORD_STEWARD_RENAME: &str = r"
+UPDATE role_grant SET role = 'cord_steward'
+    WHERE role = 'cord_admin' AND scope_kind = 'cord';
+UPDATE cell_grant SET role = 'cord_steward' WHERE role = 'cord_admin';
+ALTER TABLE cord_ban DROP CONSTRAINT IF EXISTS cord_ban_banned_as_manager;
+UPDATE cord_ban SET banned_as = 'cord_steward' WHERE banned_as = 'cord_admin';
+ALTER TABLE cord_ban ADD CONSTRAINT cord_ban_banned_as_manager
+    CHECK (banned_as IN ('cord_owner', 'cord_steward'));
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_invite_schema",
@@ -127,6 +148,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_ban_schema",
         sql: CORD_BAN_SCHEMA,
+    },
+    Migration {
+        name: "cord_steward_role_rename",
+        sql: CORD_STEWARD_RENAME,
     },
 ];
 

@@ -46,7 +46,7 @@ use uuid::Uuid;
 
 use crate::cord_authz::CordRole;
 use crate::cord_member_queries::{live_cord_grant_sql, query_cord_role_grant_create};
-use crate::roles::{CORD_ADMIN, CORD_MEMBER, CORD_OWNER, CORD_ROLES, CORD_SCOPE_KIND};
+use crate::roles::{CORD_MEMBER, CORD_OWNER, CORD_ROLES, CORD_SCOPE_KIND, CORD_STEWARD};
 
 /// The `cell.kind` of a cord.
 pub const CORD_CELL_KIND: &str = "cord";
@@ -56,13 +56,13 @@ pub const CORD_CELL_KIND: &str = "cord";
 pub const CORD_NAME_LENGTH_MAX: usize = 100;
 
 /// The role-shaped `cell_grant` rows stamped on every cord cell and space
-/// cell: members view, owners and admins edit.
+/// cell: members view, owners and stewards edit.
 ///
 /// One per cord role, never one per member, each scoped to the cord, on the
 /// cord and on each of its spaces ([`crate::cord_space_queries`]).
 pub const CORD_STAMPED_GRANTS: [(&str, CellGrantLevel); 3] = [
     (CORD_MEMBER, CellGrantLevel::Viewer),
-    (CORD_ADMIN, CellGrantLevel::Editor),
+    (CORD_STEWARD, CellGrantLevel::Editor),
     (CORD_OWNER, CellGrantLevel::Editor),
 ];
 

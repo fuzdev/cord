@@ -328,7 +328,7 @@ describe('to_cord_join_view', () => {
 		// signed in
 		[
 			'signed in, to someone already in the cord',
-			signed_in({ preview: preview({ cord: CORD, role: 'cord_admin' }) }),
+			signed_in({ preview: preview({ cord: CORD, role: 'cord_steward' }) }),
 			{ kind: 'member', cord: CORD }
 		],
 		[

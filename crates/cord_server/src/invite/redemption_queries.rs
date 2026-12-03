@@ -115,8 +115,9 @@ pub struct CordInviteRedemptionRow {
     pub id: Uuid,
     /// The link redeemed.
     pub cord_invite_id: Uuid,
-    /// The spine username invite the redemption created, or `None` once an
-    /// admin deleted it unclaimed.
+    /// The spine username invite the redemption created, or `None` once it
+    /// was deleted unclaimed (by an instance admin, a release, or the hold
+    /// running out).
     pub signup_invite_id: Option<Uuid>,
     /// The reserved username, lowercased.
     pub username: String,

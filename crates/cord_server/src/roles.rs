@@ -6,8 +6,8 @@
 //! holds at most one of these roles per cord; Cord's verbs enforce that.
 //!
 //! The roles are registered with no grant paths, so the spine's generic
-//! conferral surfaces (the admin "+role" UI, `role_grant_assign`, and the
-//! role-grant offer flow) refuse them. Only Cord's own verbs confer them,
+//! conferral surfaces (the instance admin's "+role" UI, `role_grant_assign`,
+//! and the role-grant offer flow) refuse them. Only Cord's own verbs confer them,
 //! through the spine's role-grant creation query.
 
 use fuz_auth::{RoleRegistry, RoleSpec};
@@ -15,14 +15,14 @@ use fuz_auth::{RoleRegistry, RoleSpec};
 /// The cord's owner: every power over the cord, including handing it on.
 pub const CORD_OWNER: &str = "cord_owner";
 
-/// A cord admin: manages the cord and its members, under the owner.
-pub const CORD_ADMIN: &str = "cord_admin";
+/// A cord steward: manages the cord and its members, under the owner.
+pub const CORD_STEWARD: &str = "cord_steward";
 
 /// A cord member: sees and takes part in the cord.
 pub const CORD_MEMBER: &str = "cord_member";
 
 /// Every cord-scoped role, highest authority first.
-pub const CORD_ROLES: [&str; 3] = [CORD_OWNER, CORD_ADMIN, CORD_MEMBER];
+pub const CORD_ROLES: [&str; 3] = [CORD_OWNER, CORD_STEWARD, CORD_MEMBER];
 
 /// The `role_grant.scope_kind` of every cord-scoped grant. The spine's
 /// `role_grant_scope_kind_paired` check requires a kind beside every

@@ -9,7 +9,7 @@
 SvelteKit static frontend over `cordd`, an API-only Rust server on the fuz
 spine, with accounts, cords, their members, and invite links (including ones
 that bring someone new onto the instance), and a cord's spaces (each a line,
-by kind), which its owners and admins add, rename, and delete, shown in the
+by kind), which its owners and stewards add, rename, and delete, shown in the
 rail and as tabs. Nothing happens inside a space yet: no live room. Don't
 describe planned features as working.
 
@@ -31,7 +31,7 @@ describe planned features as working.
   dashboard) and a phone single column, all over the same spaces.
 - **Accounts**: the instance's own (operator-gated signup, cookie
   sessions); each cord is invite-gated, with three fixed roles (owner,
-  admin, member); a space is visible to all members or a listed subset. A
+  steward, member); a space is visible to all members or a listed subset. A
   member may connect a Bluesky (or other atproto PDS) account or an
   ActivityPub account for personal feed columns and posting, linked to
   their account, never a way to log in.
@@ -123,7 +123,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   change only through Cord's verbs, and nothing may rely on the spine's
   cell edit paths for them. The generic `fuz_cell_actions` verbs aren't
   mounted. (`cord_queries.rs`)
-- **Membership** is spine role grants (`cord_owner`, `cord_admin`,
+- **Membership** is spine role grants (`cord_owner`, `cord_steward`,
   `cord_member`) scoped to the cord (`scope_kind: "cord"`). `roles.rs`
   registers them with no grant paths, so the spine's role UI,
   `role_grant_assign`, and offers refuse them; only Cord's verbs confer
@@ -132,13 +132,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   change revokes and grants within one transaction, and accept never adds a
   grant beside an existing role. (`cord_authz.rs`, `cord_member_queries.rs`)
 - **Exact-scope authz for cord roles.** A scope-blind role check would let
-  one cord's owner pass for every cord. Use the predicates
-  in `cord_authz.rs`. An instance admin is
-  `has_scoped_role(ROLE_ADMIN, None)`, a global grant, which the
-  dispatcher's role gate also requires.
-  Instance admins create cords and see the ops list but get no implicit
-  access. Every verb that names a cord answers `cord_not_found` to anyone
-  outside it, the same as a missing cord (the IDOR mask).
+  one cord's owner pass for every cord. Use the predicates in
+  `cord_authz.rs`. An instance admin is `has_scoped_role(ROLE_ADMIN, None)`,
+  a global grant, which the dispatcher's role gate also requires. Instance
+  admins create cords and see the ops list but get no implicit access. Every
+  verb that names a cord answers `cord_not_found` to anyone outside it, the
+  same as a missing cord (the IDOR mask).
 - **No scoped builtin roles.** `admin` and `keeper` are only granted
   globally; the spine refuses a scoped one on every grant path, ahead of
   the offer gate (the spine's `AdminOfferAuthorize`, which requires a
@@ -150,63 +149,61 @@ The load-bearing rules. Each module named holds the full reasoning.
   `updated_by` stays `NULL` through rename and delete, and the audit
   events are the record, so no purge reaches the row. The cord's three
   role-shaped grants are stamped on it, scoped to the cord; per-space
-  visibility will narrow the member one. Owners and admins create, rename,
+  visibility will narrow the member one. Owners and stewards create, rename,
   and delete; members list. A space is always named with its cord, and one
   that isn't a live space of that cord is `cord_space_not_found`, but only
   after the IDOR mask. Space names share the cord name rules and
   validator, with their own length. (`cord_space_queries.rs`)
-- **Serialization.** Every membership change (role set, remove, leave,
-  ban, lifting a ban, accept) takes the cord's scope lock shared (the spine's
+- **Serialization.** Every membership change (role set, remove, leave, ban,
+  lifting a ban, accept) takes the cord's scope lock shared (the spine's
   `query_scope_lock_shared`, keyed by the cord id), holding no row, then
-  locks the cord's cell row, then re-reads membership and applies
-  the rules to that read, never the request's snapshot; this relies on
-  READ COMMITTED, which `cordd` checks at boot, refusing to serve (exit
-  `2`) when `default_transaction_isolation` is anything else. The other
-  managing writes (rename, invite create and revoke) take no cord lock and
-  read the caller's role afresh inside the transaction; minting a newcomer
-  link also re-reads the caller's global `admin` grant, under a share
-  lock. The scope lock comes first because a cord teardown (not yet
-  built) would take it exclusive and revoke the cord's grants before
-  touching its row; cord create needs none, granting on a row its own
-  transaction inserted.
-  Accept locks the cord, then the link's minter's account, then the
-  link, then the redemption; redeem locks the minter's account, then the
-  link, then, releasing reservations past their hold, their spine invites,
-  and no cord. Revoke must not take the cord lock after the link's;
-  it share-locks the minter's account before the link, as redeem does.
-  The minter's account comes before the link because a purge holds it,
-  then deletes the minter's unclaimed invites and nulls the link's
-  `created_by`; the minter is found by an unlocked read of the link and
-  re-checked under the lock. Accept takes it `FOR KEY SHARE`, the weakest
-  lock that conflicts with the purge's `FOR UPDATE`, so a login, a revoke,
-  or a member verb of another cord doesn't wait behind an accept, and
-  after the cord (a purge holds every admin's account, so a member verb
-  can wait on it holding the cord). Holding the cord while waiting on an
-  account is safe because a purge never writes a cord's row: a cord cell
-  names no actor (`created_by` and `updated_by` stay `NULL`; the audit
-  events are the record of who created or renamed it). A newcomer's accept
-  claims their signup invite before its grant names their actor, so a
-  purge of the newcomer is waited out, not deadlocked, and the accept then
-  fails; the redemption's `accepted_by` is a record with no foreign key,
-  so a purge never writes it. Redeem takes the minter's account
-  `FOR SHARE`, and a new reservation then share-locks the minter's global
-  `admin` grant (account before grant, the last-admin guard's order).
-  Remove, leave, and a demotion to member end the member's links after
-  their grant revoke: the cord, then the member's account (the spine's
-  revoke takes it `FOR NO KEY UPDATE`), then the links in id order, the
-  order accept and redeem meet them in. A ban takes the target's account
-  `FOR KEY SHARE` once it has resolved it, before any revoke, so a purge
-  of the account is waited out rather than met mid-cascade, then revokes
-  and ends links as remove does. Every sweep pass (end, expiry,
-  hold) takes the minter's account `FOR SHARE` and then the link, both
-  with `SKIP LOCKED`, so it skips a purge, a soft-delete, or a member verb
-  holding that account, or a busy link, rather than waiting on or
-  interleaving with it; a soft-delete or purge voids the minter's unclaimed
-  spine invites, which a revoke or a pass releases. Space create takes the
-  cord lock alone, then reads the role and counts live spaces against
-  `CORD_SPACE_COUNT_MAX`, so the cap is exact; space rename and delete
-  take no cord lock, read the role afresh, and lock only the space's row.
-  The read-only verbs trust the snapshot. (`cord_member_queries.rs`,
+  locks the cord's cell row, then re-reads membership and applies the rules
+  to that read, never the request's snapshot; this relies on READ COMMITTED,
+  which `cordd` checks at boot, refusing to serve (exit `2`) when
+  `default_transaction_isolation` is anything else. The other managing
+  writes (rename, invite create and revoke) take no cord lock and read the
+  caller's role afresh inside the transaction; minting a newcomer link also
+  re-reads the caller's global `admin` grant, under a share lock. The scope
+  lock comes first because a cord teardown (not yet built) would take it
+  exclusive and revoke the cord's grants before touching its row; cord
+  create needs none, granting on a row its own transaction inserted. Accept
+  locks the cord, then the link's minter's account, then the link, then the
+  redemption; redeem locks the minter's account, then the link, then,
+  releasing reservations past their hold, their spine invites, and no cord.
+  Revoke must not take the cord lock after the link's; it share-locks the
+  minter's account before the link, as redeem does. The minter's account
+  comes before the link because a purge holds it, then deletes the minter's
+  unclaimed invites and nulls the link's `created_by`; the minter is found
+  by an unlocked read of the link and re-checked under the lock. Accept
+  takes it `FOR KEY SHARE`, the weakest lock that conflicts with the purge's
+  `FOR UPDATE`, so a login, a revoke, or a member verb of another cord
+  doesn't wait behind an accept, and after the cord (a purge holds every
+  instance admin's account, so a member verb can wait on it holding the
+  cord). Holding the cord while waiting on an account is safe because a
+  purge never writes a cord's row: a cord cell names no actor (`created_by`
+  and `updated_by` stay `NULL`; the audit events are the record of who
+  created or renamed it). A newcomer's accept claims their signup invite
+  before its grant names their actor, so a purge of the newcomer is waited
+  out, not deadlocked, and the accept then fails; the redemption's
+  `accepted_by` is a record with no foreign key, so a purge never writes it.
+  Redeem takes the minter's account `FOR SHARE`, and a new reservation then
+  share-locks the minter's global `admin` grant (account before grant, the
+  last-admin guard's order). Remove, leave, and a demotion to member end the
+  member's links after their grant revoke: the cord, then the member's
+  account (the spine's revoke takes it `FOR NO KEY UPDATE`), then the links
+  in id order, the order accept and redeem meet them in. A ban takes the
+  target's account `FOR KEY SHARE` once it has resolved it, before any
+  revoke, so a purge of the account is waited out rather than met
+  mid-cascade, then revokes and ends links as remove does. Every sweep pass
+  (end, expiry, hold) takes the minter's account `FOR SHARE` and then the
+  link, both with `SKIP LOCKED`, so it skips a purge, a soft-delete, or a
+  member verb holding that account, or a busy link, rather than waiting on
+  or interleaving with it; a soft-delete or purge voids the minter's
+  unclaimed spine invites, which a revoke or a pass releases. Space create
+  takes the cord lock alone, then reads the role and counts live spaces
+  against `CORD_SPACE_COUNT_MAX`, so the cap is exact; space rename and
+  delete take no cord lock, read the role afresh, and lock only the space's
+  row. The read-only verbs trust the snapshot. (`cord_member_queries.rs`,
   `invite/queries.rs`, `cord_space_queries.rs`)
 - **Live grants.** A member is a live grant on a live actor and account;
   soft-deleted ones keep their grants but aren't listed, targeted, or
@@ -214,11 +211,11 @@ The load-bearing rules. Each module named holds the full reasoning.
   place that tombstone filter lives; every role read goes through them.
 - **Bans** are keyed by account (an account's actors are one person) in
   `cord_ban`, naming the actor banned, who banned them, and their role
-  then (`banned_as`). Owners and admins ban a current or former member
+  then (`banned_as`). Owners and stewards ban a current or former member
   (anyone who has held a role on the cord, so leaving first doesn't dodge
   it; someone never seen is `cord_member_not_found`). Remove's tiers hold
   account-wide, against each live actor's role and each actor's newest
-  cord grant, so an admin bans only accounts whose every actor is or last
+  cord grant, so a steward bans only accounts whose every actor is or last
   was a plain member. The ban removes the account's live actors, revokes
   every unrevoked cord grant of its actors (a soft-deleted actor's or
   account's included, so an undelete brings nobody back), and ends their
@@ -226,7 +223,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   only, and nobody bans themself. Accept refuses a banned account first,
   under the cord's lock, as `forbidden` with `cord_banned`, unmasked.
   Lifting a ban takes a role at least its `banned_as` (an owner lifts
-  any, an admin only an admin's) and grants nothing; the person comes back
+  any, a steward only a steward's) and grants nothing; the person comes back
   only through a link. (`cord_member_queries.rs`, `cord_ban_queries.rs`)
 - **Tokens** are stored only as a blake3 digest, returned once at mint,
   never listed or audited. A real token's refusals name their reason; any
@@ -235,20 +232,20 @@ The load-bearing rules. Each module named holds the full reasoning.
   as the spec does. (`invite/actions.rs` holds what a token tells its
   holder.)
 - **A link lives while its minter could mint it**: the minter still
-  manages the cord (a live owner or admin grant on it), and for a
+  manages the cord (a live owner or steward grant on it), and for a
   newcomer link still holds a global `admin`
   (`query_cord_invite_minter_can_mint`). An ended link reads and refuses
   as `revoked`; no other status or reason marks it. Remove, leave, and a
   role set to plain member end the member's links on the cord in their
   own transaction, releasing reservations and auditing
   `cord_invite_revoke` with a `reason` (`minter_removed`, `minter_left`,
-  `minter_demoted`); an owner stepping down to admin keeps theirs. What
+  `minter_demoted`); an owner stepping down to steward keeps theirs. What
   Cord doesn't write (an account delete or purge, a lost global `admin`)
   ends a link at use: accept and redeem refuse it as revoked, a
   newcomer's pending redemption and a waiting username included, and
   preview shows it revoked. The sweep's end pass then stamps it, with
-  `reason: "minter_lost_authority"` and no actor, so the managers' list
-  catches up on later passes.
+  `reason: "minter_lost_authority"` and no actor, so the list owners and
+  stewards see catches up on later passes.
   (`invite/queries.rs`, `cord_member_queries.rs`, `invite/sweep.rs`)
 - **Newcomer links**: an instance admin who manages the cord mints one,
   bounded in uses and expiry. The newcomer redeems it signed out for a
@@ -376,40 +373,37 @@ the HTTP side and pushed notifications are `ui/rpc.ts`'s.
 Every page sits in fuz_ui's `AppShell`, with `CordNav` as its left rail:
 home, your cords (each selected on its page and any page under it, the one
 you're on with its spaces nested under it once they've loaded, the others
-collapsed), then
-account, admin for instance admins, a/v check, about, and log out; signed
-out, log in, sign up, a/v check, about, and the claim link while the
-instance has no accounts.
-Until the first session check settles, and while a login's account loads,
-the rail shows only the links both shapes share. Its log out goes through
-`auth_state.logout` and then home. A click on a nested space opens it, and a
-double click keeps its tab (below). The rail and the home page read the one
-`CordsState`, loaded on sign-in and refetched each time the home page
-mounts after that. A cord created, left, or joined here shows in the rail at
-once; a cord's layout puts its own view of the cord (its name, renamed there,
-and the viewer's role, from the member list once loaded) into the rail's
-entry, and drops the entry when the server doesn't find the cord for you.
-Other changes (another tab's, or another member's) show when you come home,
-sign in, or reload, and a cord already in the rail also catches up when you
-open it. A refresh keeps the loaded list up; a failed load keeps its error
-through a retry, so the rail's retry, shown while there's no list, stays
-mounted until the retry settles. Pages keep their in-text links (log in, claim it)
-but no link lists of their own.
+collapsed), then account, admin for instance admins, a/v check, about, and
+log out; signed out, log in, sign up, a/v check, about, and the claim link
+while the instance has no accounts. Until the first session check settles,
+and while a login's account loads, the rail shows only the links both shapes
+share. Its log out goes through `auth_state.logout` and then home. A click
+on a nested space opens it, and a double click keeps its tab (below). The
+rail and the home page read the one `CordsState`, loaded on sign-in and
+refetched each time the home page mounts after that. A cord created, left,
+or joined here shows in the rail at once; a cord's layout puts its own view
+of the cord (its name, renamed there, and the viewer's role, from the member
+list once loaded) into the rail's entry, and drops the entry when the server
+doesn't find the cord for you. Other changes (another tab's, or another
+member's) show when you come home, sign in, or reload, and a cord already in
+the rail also catches up when you open it. A refresh keeps the loaded list
+up; a failed load keeps its error through a retry, so the rail's retry,
+shown while there's no list, stays mounted until the retry settles. Pages
+keep their in-text links (log in, claim it) but no link lists of their own.
 `/admin` nests its own section list in a `ColumnLayout` beside the rail.
 
 The state classes hold fuz_app `AsyncSlot`s (`KeyedAsyncSlot` for per-row
-writes) over the `api`. The member, invite, space, and join states map errors
-through `ui/cord_errors.ts`, and so does every slot in
+writes) over the `api`. The member, invite, space, and join states map
+errors through `ui/cord_errors.ts`, and so does every slot in
 `cords_state.svelte.ts` (`map_error: to_cord_error_message`); the socket's
 reasons and words live there too, and its errors carry the words as their
-messages. Per-cord states drop
-responses for a cord they've moved off, and their `fetch` is safe to call
-from an `$effect`; so is a `reset`, which reads nothing trackably (a keyed
-slot's reset reads its entries, and the root layout's reset effect would
-otherwise rerun on every write). `CordSpacesState`
-(`ui/cord_spaces_state.svelte.ts`) answers by cord (`loaded_spaces`,
-`get_space`), so a list left from another cord answers for none; a delete
-of a space the server no longer has counts as done.
+messages. Per-cord states drop responses for a cord they've moved off, and
+their `fetch` is safe to call from an `$effect`; so is a `reset`, which
+reads nothing trackably (a keyed slot's reset reads its entries, and the
+root layout's reset effect would otherwise rerun on every write).
+`CordSpacesState` (`ui/cord_spaces_state.svelte.ts`) answers by cord
+(`loaded_spaces`, `get_space`), so a list left from another cord answers for
+none; a delete of a space the server no longer has counts as done.
 
 A cord's pages share a layout that owns one `CordPageState`
 (`ui/cord_page_state.svelte.ts`: the cord, its members, and the viewer's
@@ -423,28 +417,27 @@ with the viewer's role in it; no tab page mounts, or fetches, against a
 cord the route has left. The members page refreshes the list when it
 opens, so a role changed elsewhere catches up there. The invites page
 builds its own `CordInvitesState`. The invites and settings tabs show only
-to owners and admins, and their pages guard themselves too, fetching
+to owners and stewards, and their pages guard themselves too, fetching
 nothing for anyone else.
 
 The layout also loads the cord's spaces with the cord, and its
 `CordSpaceTabStrip` renders the space tabs and keys `CordSpaceTabs`
 (`ui/cord_space_tabs.svelte.ts`) to the viewer's account and the route's
-cord. The space tabs work as an editor's file tabs, with
-its words: one `preview` tab, which opening another space replaces, and
-`permanent` tabs that stay until closed; the `selected` tab, the one
-showing, is the route's. The strip is the management tabs (overview,
-members, then invites and settings for managers), the permanent tabs in
-the order kept, then the preview tab (italic); it never wraps, scrolling
-sideways with the selected tab scrolled into view, and an edge fades
-while tabs are hidden past it. Opening a space by URL
-(a link, a reload, a single click in the rail or the overview) puts it in
-the preview tab unless it's permanent; a double click on the preview tab,
-or on a space in the rail, keeps it, and the space page's
-"keep as a permanent tab" button is the keyboard path. Closing the selected
-tab goes to its neighbour (the next, else the previous), else the
-overview, and focus lands on the selected tab. Permanent tabs are
-remembered in `localStorage` per account and cord (every read and write
-guarded; a blocked store keeps them for the page's life), and tabs of
+cord. The space tabs work as an editor's file tabs, with its words: one
+`preview` tab, which opening another space replaces, and `permanent` tabs
+that stay until closed; the `selected` tab, the one showing, is the route's.
+The strip is the management tabs (overview, members, then invites and
+settings for owners and stewards), the permanent tabs in the order kept,
+then the preview tab (italic); it never wraps, scrolling sideways with the
+selected tab scrolled into view, and an edge fades while tabs are hidden
+past it. Opening a space by URL (a link, a reload, a single click in the
+rail or the overview) puts it in the preview tab unless it's permanent; a
+double click on the preview tab, or on a space in the rail, keeps it, and
+the space page's "keep as a permanent tab" button is the keyboard path.
+Closing the selected tab goes to its neighbour (the next, else the
+previous), else the overview, and focus lands on the selected tab. Permanent
+tabs are remembered in `localStorage` per account and cord (every read and
+write guarded; a blocked store keeps them for the page's life), and tabs of
 spaces the cord no longer has drop whenever its list loads or changes. The
 overview refreshes the space list when it opens.
 
@@ -458,18 +451,19 @@ goes in `action_specs.ts` and as a source row in
 
 Routes, prerendered anonymous and filled in client-side:
 
-- `/` — the intro; signed in, your cords, and a create form for admins
+- `/` — the intro; signed in, your cords, and a create form for instance
+  admins
 - `/about` — about the project, with the fuz ecosystem links
 - `/av` — the a/v check, for anyone: camera, mic level and spectrum, output
   and test tone, a recording, a WebRTC call to itself with its stats, and
   what the browser offers; all local, no server
 - `/c/[cord_id]` — a cord's pages, as tabs: the overview (your role, and
-  the cord's spaces, with an add-a-line form for owners and admins),
-  `members` (the members, and leaving; for owners and admins, banning and
-  the bans list), for owners and admins `invites` (invite links) and
+  the cord's spaces, with an add-a-line form for owners and stewards),
+  `members` (the members, and leaving; for owners and stewards, banning and
+  the bans list), for owners and stewards `invites` (invite links) and
   `settings` (rename), and the space tabs, each
   `/c/[cord_id]/s/[space_id]` (the space's name and kind, saying the room
-  isn't here yet, and renaming and deleting it for owners and admins; an id
+  isn't here yet, and renaming and deleting it for owners and stewards; an id
   the loaded list lacks shows the not-found view); the one section not
   prerendered, so the web server must fall back to the build's `spa.html`
   for all of it
@@ -585,7 +579,8 @@ What's cord-specific, beyond the stock fuz_app recipes:
 - **The deploy** builds locally (`cargo xtask check-release`, the release
   `cordd`, `gro build`, then the binary into `dist_artifacts/`, after
   `gro build` since it deletes `dist_*`) and gates on `/ready`. A rollback
-  doesn't undo migrations, so they stay additive.
+  doesn't undo migrations, so they stay additive, except
+  `cord_steward_role_rename`, which fences rollbacks.
 
 ## The static site
 
@@ -662,8 +657,8 @@ are `schema_ready.rs` (the fixture's drift guard), `columns.rs` (the column
 projections), `cords.rs`, `cord_members.rs`, `cord_invites.rs`,
 `cord_newcomers.rs`, `cord_spaces.rs`, and `cord_rpc.rs` (every cord verb
 through `build_router`'s assembled router: its auth spec, its params, and
-per family an admitted caller and the IDOR mask), sharing `tests/common/` (the
-fresh database, the actor and grant seeding, `in_tx!`, the lock-wait
+per family an admitted caller and the IDOR mask), sharing `tests/common/`
+(the fresh database, the actor and grant seeding, `in_tx!`, the lock-wait
 observers, the recording closer, and the `columns.rs` assertion come from
 the spine's `fuz_testing`); each module doc lists what it covers.
 `request_reads_census.rs` holds `clippy.toml`'s disallows of axum's lenient
@@ -671,13 +666,12 @@ query and path readers in place (the spine's shared census), and
 `rate_limit_census.rs` the spine's rate census over the specs `cordd` mounts
 (`router::cord_server_action_specs`): every spec with side effects or
 callable without an account carries a rate class or a reasoned exemption;
-`pool_census.rs` the spine's pool census over the same specs, on a pool of one
-client with a silent caller: none waits on a second client before its first
-answer.
-`transaction_isolation.rs` boots `cordd`'s router on a database set to
-`repeatable read` and asserts the refusal comes before any migration.
-`cordd_args.rs` needs no database: the real binary's command line and its
-start-failure exit codes.
+`pool_census.rs` the spine's pool census over the same specs, on a pool of
+one client with a silent caller: none waits on a second client before its
+first answer. `transaction_isolation.rs` boots `cordd`'s router on a
+database set to `repeatable read` and asserts the refusal comes before any
+migration. `cordd_args.rs` needs no database: the real binary's command line
+and its start-failure exit codes.
 
 A test of what only PostgreSQL has (a lock wait seen through
 `pg_stat_activity`, `ALTER DATABASE … SET`) opens its database with
@@ -708,27 +702,28 @@ behind; drop them by that prefix.
 The `cross_backend_rust` vitest project runs
 `src/test/cross_backend/*.cross.test.ts` over real HTTP against a spawned
 `testing_cordd` through fuz_app's cross-backend harness; each test fires
-`_testing_reset`. Its global setup builds the binary first
-(its `cargo_binaries` entry, with `-p` since `default-members` excludes it;
+`_testing_reset`. Its global setup builds the binary first (its
+`cargo_binaries` entry, with `-p` since `default-members` excludes it;
 `FUZ_TESTING_NO_REBUILD=1` skips the build) and opens its database: a
 `pglet_server` of its own, built in cord's Cargo workspace, or under
 `FUZ_TEST_POSTGRES_URL` a PostgreSQL database `fuz_testing_cord_rust`
-dropped after the run. It's gated behind `FUZ_TEST_CROSS_BACKEND`, so a
-bare `gro test` skips it. `spine_suites` runs fuz_app's shipped spine suites in one
-`describe_spine_cross_suites` call, gated on the mount flags
-`cord_backend_config.ts` states, with the suites cord can't run excluded with
-their reasons, and the rate census over the live manifest, its
-`rate_limit_exemptions` the same table as `rate_limit_census.rs`'s; `auth` covers what those leave out (the one-shot bootstrap, the
-admin RPC and audit stream gates for a member and a bearer token), `cords` the
-cord verbs, `cord_members` invite links and members, `cord_newcomers`
-newcomer links, `cord_spaces` the space verbs, and `cord_socket` cord verbs
-over `/api/ws`, end to end (the socket itself, its upgrade and every 4001
-close, revocation and expiry alike, is the spine suites'); `action_manifest`
-holds `all_cord_action_specs` to the registry `testing_cordd` mounts (each
+dropped after the run. It's gated behind `FUZ_TEST_CROSS_BACKEND`, so a bare
+`gro test` skips it. `spine_suites` runs fuz_app's shipped spine suites in
+one `describe_spine_cross_suites` call, gated on the mount flags
+`cord_backend_config.ts` states, with the suites cord can't run excluded
+with their reasons, and the rate census over the live manifest, its
+`rate_limit_exemptions` the same table as `rate_limit_census.rs`'s; `auth`
+covers what those leave out (the one-shot bootstrap, the instance-admin RPC
+and audit stream gates for a member and a bearer token), `cords` the cord
+verbs, `cord_members` invite links and members, `cord_newcomers` newcomer
+links, `cord_spaces` the space verbs, and `cord_socket` cord verbs over
+`/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
+revocation and expiry alike, is the spine suites'); `action_manifest` holds
+`all_cord_action_specs` to the registry `testing_cordd` mounts (each
 method's input shape, auth, side effects, and rate-limit class), the
-protocol and `_testing_*` actions aside. The config
-is `cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`,
-the shared steps `cord_cross_helpers.ts`.
+protocol and `_testing_*` actions aside. The config is
+`cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`, the
+shared steps `cord_cross_helpers.ts`.
 
 ```bash
 npm run test:cross   # FUZ_TEST_CROSS_BACKEND=1 vitest run --project cross_backend_rust

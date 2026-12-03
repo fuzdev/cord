@@ -13,7 +13,7 @@
 //! held exclusive (as a teardown would) they wait holding nothing. A ban
 //! removes a member or a former one and keeps them out of every link until
 //! it's lifted, never reaches someone the cord hasn't seen, holds remove's
-//! tiers, ends a banned admin's links, and orders against an accept on the
+//! tiers, ends a banned steward's links, and orders against an accept on the
 //! cord's lock, either way round.
 //!
 //! The scenarios run in order from one test function, over a database of
@@ -101,7 +101,7 @@ async fn revoke_reasons(pool: &Pool, cord_id: Uuid, actor_id: Uuid) -> Vec<Strin
 struct Porch {
     cord: CordRow,
     owner: Uuid,
-    admin: Uuid,
+    steward: Uuid,
     member: Uuid,
     other: Uuid,
     stranger: Uuid,
@@ -111,18 +111,18 @@ struct Porch {
 async fn membership_changes_keep_one_role_and_an_owner() {
     let pool = DB.open().await;
     let owner = seed_actor(&pool, "owner").await;
-    let admin = seed_actor(&pool, "admin").await;
+    let steward = seed_actor(&pool, "steward").await;
     let member = seed_actor(&pool, "member").await;
     let other = seed_actor(&pool, "other").await;
     let stranger = seed_actor(&pool, "stranger").await;
     let cord = create_cord(&pool, "the porch", owner).await;
-    add_member(&pool, cord.id, admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, steward, CordRole::Steward).await;
     add_member(&pool, cord.id, member, CordRole::Member).await;
     add_member(&pool, cord.id, other, CordRole::Member).await;
     let porch = Porch {
         cord,
         owner,
-        admin,
+        steward,
         member,
         other,
         stranger,
@@ -158,15 +158,15 @@ async fn bans_keep_their_account_out() {
     let pool = DB.open().await;
     let owner = seed_actor(&pool, "ban_owner").await;
     let co_owner = seed_actor(&pool, "ban_co_owner").await;
-    let admin = seed_actor(&pool, "ban_admin").await;
-    let other_admin = seed_actor(&pool, "ban_other_admin").await;
+    let steward = seed_actor(&pool, "ban_steward").await;
+    let other_steward = seed_actor(&pool, "ban_other_steward").await;
     let member = seed_actor(&pool, "ban_member").await;
     let leaver = seed_actor(&pool, "ban_leaver").await;
     let stranger = seed_actor(&pool, "ban_stranger").await;
     let cord = create_cord(&pool, "the yard", owner).await;
     add_member(&pool, cord.id, co_owner, CordRole::Owner).await;
-    add_member(&pool, cord.id, admin, CordRole::Admin).await;
-    add_member(&pool, cord.id, other_admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, steward, CordRole::Steward).await;
+    add_member(&pool, cord.id, other_steward, CordRole::Steward).await;
     add_member(&pool, cord.id, member, CordRole::Member).await;
     add_member(&pool, cord.id, leaver, CordRole::Member).await;
     let (link, _) = mint(&pool, cord.id, owner, None, None, false).await;
@@ -192,11 +192,11 @@ async fn bans_keep_their_account_out() {
     };
 
     // a member: removed, refused at every link, back through a link once lifted
-    let banned = ban(admin, member).await.expect("ban");
+    let banned = ban(steward, member).await.expect("ban");
     assert!(banned.created);
     assert_eq!(banned.removed.len(), 1);
     assert_eq!(banned.ban.actor_id, member);
-    assert_eq!(banned.ban.created_by, Some(admin));
+    assert_eq!(banned.ban.created_by, Some(steward));
     assert!(
         !roster(&pool, cord.id)
             .await
@@ -212,8 +212,11 @@ async fn bans_keep_their_account_out() {
     let again = ban(owner, member).await.expect("ban again");
     assert!(!again.created);
     assert!(again.removed.is_empty());
-    assert_eq!(again.ban.created_by, Some(admin));
-    let lifted = in_tx!(pool, |tx| query_cord_ban_lift(&tx, cord.id, admin, member)).expect("lift");
+    assert_eq!(again.ban.created_by, Some(steward));
+    let lifted = in_tx!(pool, |tx| query_cord_ban_lift(
+        &tx, cord.id, steward, member
+    ))
+    .expect("lift");
     assert!(lifted);
     assert!(
         !roster(&pool, cord.id)
@@ -232,26 +235,30 @@ async fn bans_keep_their_account_out() {
 
     // someone the cord has never seen
     assert_refused!(ban(owner, stranger).await, CordMemberError::MemberNotFound);
-    // remove's tiers: an admin bans no admin or owner, nobody bans themself
-    assert_refused!(ban(admin, other_admin).await, CordMemberError::Forbidden);
-    assert_refused!(ban(admin, owner).await, CordMemberError::Forbidden);
+    // remove's tiers: a steward bans no steward or owner, nobody bans themself
+    assert_refused!(
+        ban(steward, other_steward).await,
+        CordMemberError::Forbidden
+    );
+    assert_refused!(ban(steward, owner).await, CordMemberError::Forbidden);
     assert_refused!(ban(member, leaver).await, CordMemberError::Forbidden);
     assert_refused!(ban(owner, owner).await, CordMemberError::SelfBan);
     // an owner bans another owner while one remains
     let banned = ban(owner, co_owner).await.expect("ban an owner");
     assert!(banned.created);
 
-    // a banned admin's links end with the removal
-    let (admins_link, admins_link_id) = mint(&pool, cord.id, other_admin, None, None, false).await;
-    let banned = ban(owner, other_admin).await.expect("ban an admin");
+    // a banned steward's links end with the removal
+    let (stewards_link, stewards_link_id) =
+        mint(&pool, cord.id, other_steward, None, None, false).await;
+    let banned = ban(owner, other_steward).await.expect("ban a steward");
     let ended: Vec<Uuid> = banned.removed[0]
         .ended_links
         .iter()
         .map(|e| e.invite.invite.id)
         .collect();
-    assert_eq!(ended, [admins_link_id]);
+    assert_eq!(ended, [stewards_link_id]);
     assert_eq!(
-        common::status_of(&pool, &admins_link).await,
+        common::status_of(&pool, &stewards_link).await,
         cord_server::invite::queries::CordInviteStatus::Revoked
     );
 
@@ -266,12 +273,12 @@ async fn bans_keep_their_account_out() {
     assert_eq!(
         bans,
         [
-            (other_admin, Some(owner)),
+            (other_steward, Some(owner)),
             (co_owner, Some(owner)),
             (leaver, Some(owner)),
         ]
     );
-    // each ban records its banner's role; an admin lifts no owner's ban
+    // each ban records its banner's role; a steward lifts no owner's ban
     let roles: Vec<(Uuid, CordRole)> = query_cord_ban_list(&client, cord.id)
         .await
         .expect("list")
@@ -283,7 +290,9 @@ async fn bans_keep_their_account_out() {
         "{roles:?}"
     );
     assert_refused!(
-        in_tx!(pool, |tx| query_cord_ban_lift(&tx, cord.id, admin, leaver)),
+        in_tx!(pool, |tx| query_cord_ban_lift(
+            &tx, cord.id, steward, leaver
+        )),
         CordMemberError::Forbidden
     );
     // a plain member neither lifts nor sees
@@ -411,7 +420,7 @@ async fn scenario_the_roster(pool: &Pool, porch: &Porch) {
     let Porch {
         cord,
         owner,
-        admin,
+        steward,
         member,
         other,
         ..
@@ -420,7 +429,7 @@ async fn scenario_the_roster(pool: &Pool, porch: &Porch) {
         roster(pool, cord.id).await,
         vec![
             (owner, CordRole::Owner),
-            (admin, CordRole::Admin),
+            (steward, CordRole::Steward),
             (member, CordRole::Member),
             (other, CordRole::Member),
         ]
@@ -432,7 +441,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     let Porch {
         cord,
         owner,
-        admin,
+        steward,
         member,
         other,
         stranger,
@@ -441,9 +450,9 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
             cord.id,
-            admin,
+            steward,
             member,
-            CordRole::Admin
+            CordRole::Steward
         )),
         CordMemberError::Forbidden,
     );
@@ -463,7 +472,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
             cord.id,
             stranger,
             member,
-            CordRole::Admin
+            CordRole::Steward
         )),
         CordMemberError::CordNotFound,
     );
@@ -473,7 +482,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
             cord.id,
             owner,
             stranger,
-            CordRole::Admin
+            CordRole::Steward
         )),
         CordMemberError::MemberNotFound,
     );
@@ -483,7 +492,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
             Uuid::nil(),
             owner,
             member,
-            CordRole::Admin
+            CordRole::Steward
         )),
         CordMemberError::CordNotFound,
     );
@@ -495,20 +504,23 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
         cord.id,
         owner,
         member,
-        CordRole::Admin
+        CordRole::Steward
     ))
     .expect("promote");
     assert_eq!(change.member.role, CordRole::Member);
     assert_eq!(change.revoked.len(), 1);
     assert_eq!(change.revoked[0].role, CordRole::Member);
-    assert_eq!(change.granted.map(|(_, role)| role), Some(CordRole::Admin));
+    assert_eq!(
+        change.granted.map(|(_, role)| role),
+        Some(CordRole::Steward)
+    );
     assert!(
         active_grants(pool, cord.id)
             .await
             .iter()
             .filter(|(actor, _)| *actor == member)
             .map(|(_, role)| role.as_str())
-            .eq(["cord_admin"]),
+            .eq(["cord_steward"]),
         "one role per (actor, cord)"
     );
     assert_eq!(
@@ -522,14 +534,14 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
         cord.id,
         owner,
         member,
-        CordRole::Admin
+        CordRole::Steward
     ))
     .expect("no-op");
     assert!(!change.changed());
 
     // a stray second grant (which no verb writes) is folded away by the next
     // role change
-    add_member(pool, cord.id, other, CordRole::Admin).await;
+    add_member(pool, cord.id, other, CordRole::Steward).await;
     in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
         cord.id,
@@ -549,12 +561,12 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
 }
 
 /// The last owner can't step down or leave until another owner is made;
-/// after this, `admin` is the only owner and `member` an admin.
+/// after this, `steward` is the only owner and `member` a steward.
 async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
     let Porch {
         cord,
         owner,
-        admin,
+        steward,
         member,
         other,
         ..
@@ -565,7 +577,7 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
             cord.id,
             owner,
             owner,
-            CordRole::Admin
+            CordRole::Steward
         )),
         CordMemberError::LastOwner,
     );
@@ -586,7 +598,7 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
         &tx,
         cord.id,
         owner,
-        admin,
+        steward,
         CordRole::Owner
     ))
     .expect("second owner");
@@ -601,8 +613,8 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
     assert_eq!(
         roster(pool, cord.id).await,
         vec![
-            (admin, CordRole::Owner),
-            (member, CordRole::Admin),
+            (steward, CordRole::Owner),
+            (member, CordRole::Steward),
             // members of one role sort by username
             (other, CordRole::Member),
             (owner, CordRole::Member),
@@ -619,29 +631,32 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
         )),
         CordMemberError::Forbidden,
     );
-    // `admin` is now the only owner
+    // `steward` is now the only owner
 }
 
 async fn scenario_remove(pool: &Pool, porch: &Porch) {
     let Porch {
         cord,
         owner,
-        admin,
+        steward,
         member,
         other,
         stranger,
     } = porch.clone();
-    // the last-owner scenario made `admin` the only owner, `member` an admin
-    let (new_owner, new_admin) = (admin, member);
-    // an admin removes plain members only
+    // the last-owner scenario made `steward` the only owner, `member` a steward
+    let (new_owner, new_steward) = (steward, member);
+    // a steward removes plain members only
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_remove(
-            &tx, cord.id, new_admin, new_owner
+            &tx,
+            cord.id,
+            new_steward,
+            new_owner
         )),
         CordMemberError::Forbidden,
     );
     // nobody removes themself, whatever their role
-    for caller in [new_owner, new_admin, other] {
+    for caller in [new_owner, new_steward, other] {
         assert_refused!(
             in_tx!(pool, |tx| query_cord_member_remove(
                 &tx, cord.id, caller, caller
@@ -658,24 +673,33 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
     );
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_remove(
-            &tx, cord.id, new_admin, stranger
+            &tx,
+            cord.id,
+            new_steward,
+            stranger
         )),
         CordMemberError::MemberNotFound,
     );
     let change = in_tx!(pool, |tx| query_cord_member_remove(
-        &tx, cord.id, new_admin, other
+        &tx,
+        cord.id,
+        new_steward,
+        other
     ))
-    .expect("admin removes a member");
+    .expect("steward removes a member");
     assert_eq!(change.revoked.len(), 1);
     assert_eq!(
         revoke_reasons(pool, cord.id, other).await.last().unwrap(),
         CORD_REVOKE_REASON_REMOVE
     );
-    // the owner removes an admin
+    // the owner removes a steward
     in_tx!(pool, |tx| query_cord_member_remove(
-        &tx, cord.id, new_owner, new_admin
+        &tx,
+        cord.id,
+        new_owner,
+        new_steward
     ))
-    .expect("owner removes an admin");
+    .expect("owner removes a steward");
     assert_eq!(
         roster(pool, cord.id).await,
         vec![(new_owner, CordRole::Owner), (owner, CordRole::Member)]
@@ -689,9 +713,12 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
 
 async fn scenario_leave(pool: &Pool, porch: &Porch) {
     let Porch {
-        cord, owner, admin, ..
+        cord,
+        owner,
+        steward,
+        ..
     } = porch.clone();
-    let new_owner = admin;
+    let new_owner = steward;
     in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, owner)).expect("a member leaves");
     assert_eq!(
         revoke_reasons(pool, cord.id, owner).await.last().unwrap(),
@@ -706,11 +733,11 @@ async fn scenario_leave(pool: &Pool, porch: &Porch) {
 async fn scenario_soft_deleted_actors_arent_members(pool: &Pool, porch: &Porch) {
     let Porch {
         cord,
-        admin,
+        steward,
         stranger,
         ..
     } = porch.clone();
-    let new_owner = admin;
+    let new_owner = steward;
     add_member(pool, cord.id, stranger, CordRole::Owner).await;
     {
         let client = pool.get().await.expect("pool.get");
@@ -800,7 +827,7 @@ async fn scenario_the_unlocked_verbs_read_the_role_afresh(
     let host = seed_actor(pool, "host").await;
     let deputy = seed_actor(pool, "deputy").await;
     let shed = create_cord(pool, "the shed", host).await;
-    add_member(pool, shed.id, deputy, CordRole::Admin).await;
+    add_member(pool, shed.id, deputy, CordRole::Steward).await;
     let snapshot = || async {
         let client = pool.get().await.expect("pool.get");
         fuz_auth::actor_queries::query_role_grant_find_active_for_actor(&client, &deputy)
@@ -811,7 +838,7 @@ async fn scenario_the_unlocked_verbs_read_the_role_afresh(
         let client = pool.get().await.expect("pool.get");
         query_cord_manager_role(&client, shed.id, deputy).await
     };
-    assert!(matches!(manager_role().await, Ok(CordRole::Admin)));
+    assert!(matches!(manager_role().await, Ok(CordRole::Steward)));
     assert!(matches!(
         {
             let client = pool.get().await.expect("pool.get");
@@ -826,7 +853,7 @@ async fn scenario_the_unlocked_verbs_read_the_role_afresh(
         },
         Err(CordMemberError::CordNotFound)
     ));
-    // demoted: the stale snapshot still says admin, the fresh read refuses
+    // demoted: the stale snapshot still says steward, the fresh read refuses
     let stale = snapshot().await;
     in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
@@ -836,7 +863,7 @@ async fn scenario_the_unlocked_verbs_read_the_role_afresh(
         CordRole::Member
     ))
     .expect("demote");
-    assert_eq!(cord_role_in(&stale, shed.id), Some(CordRole::Admin));
+    assert_eq!(cord_role_in(&stale, shed.id), Some(CordRole::Steward));
     assert!(matches!(
         manager_role().await,
         Err(CordMemberError::Forbidden)
@@ -892,7 +919,7 @@ async fn scenario_accept_remove_and_role_set_race(pool: &Pool, shed: &CordRow, h
                         cord_id,
                         host,
                         target,
-                        CordRole::Admin,
+                        CordRole::Steward,
                     )
                     .await
                     {
@@ -946,7 +973,7 @@ async fn scenario_accept_remove_and_role_set_race(pool: &Pool, shed: &CordRow, h
         // the end state follows from the order the writers landed in: the
         // removal, if it found the actor, took them out; only an accept
         // landing after it can put them back (a role change after the
-        // removal finds no one), as a member, or as an admin when the role
+        // removal finds no one), as a member, or as a steward when the role
         // change landed after that accept
         match outcome {
             // out for good: a join lands after the removal, so it would leave
@@ -960,9 +987,9 @@ async fn scenario_accept_remove_and_role_set_race(pool: &Pool, shed: &CordRow, h
                     outcome[0], "joined",
                     "round {round}: back in with nothing to bring them back: {outcome:?}"
                 );
-                let admin_ok = outcome[2] == "promoted" && grants == ["cord_admin"];
+                let steward_ok = outcome[2] == "promoted" && grants == ["cord_steward"];
                 assert!(
-                    grants == ["cord_member"] || admin_ok,
+                    grants == ["cord_member"] || steward_ok,
                     "round {round}: {outcome:?} left {grants:?}"
                 );
             }
@@ -981,7 +1008,7 @@ async fn scenario_a_purge_of_a_renamer_mid_remove(pool: &Pool) {
     let host = seed_actor(pool, "renamed_host").await;
     let cord = create_cord(pool, "the renamed shed", host).await;
     let renamer = seed_actor(pool, "renamer").await;
-    add_member(pool, cord.id, renamer, CordRole::Admin).await;
+    add_member(pool, cord.id, renamer, CordRole::Steward).await;
     in_tx!(pool, |tx| query_cord_rename(
         &tx,
         cord.id,
@@ -1093,7 +1120,7 @@ async fn scenario_the_scope_lock_comes_first(pool: &Pool) {
                 cord_id,
                 host,
                 target,
-                CordRole::Admin
+                CordRole::Steward
             ))
         }
     });
@@ -1146,7 +1173,7 @@ async fn scenario_the_scope_lock_comes_first(pool: &Pool) {
     members.sort();
     let mut expected = vec![
         (host, CordRole::Owner),
-        (target, CordRole::Admin),
+        (target, CordRole::Steward),
         (joiner, CordRole::Member),
     ];
     expected.sort();
@@ -1161,24 +1188,26 @@ async fn scenario_the_scope_lock_comes_first(pool: &Pool) {
 async fn bans_reach_every_actor_and_keep_the_tiers() {
     let pool = DB.open().await;
     let owner = seed_actor(&pool, "tier_owner").await;
-    let (admin_account, admin) = fuz_testing::seed_account_actor(&pool, "tier_admin").await;
-    let admin_alt = fuz_testing::seed_extra_actor(&pool, admin_account, "tier admin alt").await;
+    let (steward_account, steward) = fuz_testing::seed_account_actor(&pool, "tier_steward").await;
+    let steward_alt =
+        fuz_testing::seed_extra_actor(&pool, steward_account, "tier steward alt").await;
     let (two_account, first) = fuz_testing::seed_account_actor(&pool, "tier_two").await;
     let second = fuz_testing::seed_extra_actor(&pool, two_account, "tier two second").await;
     let (mixed_account, plain) = fuz_testing::seed_account_actor(&pool, "tier_mixed").await;
-    let mixed_admin = fuz_testing::seed_extra_actor(&pool, mixed_account, "tier mixed admin").await;
-    let former_admin = seed_actor(&pool, "tier_former_admin").await;
+    let mixed_steward =
+        fuz_testing::seed_extra_actor(&pool, mixed_account, "tier mixed steward").await;
+    let former_steward = seed_actor(&pool, "tier_former_steward").await;
     let former_member = seed_actor(&pool, "tier_former_member").await;
     let cord = create_cord(&pool, "the field", owner).await;
-    add_member(&pool, cord.id, admin, CordRole::Admin).await;
-    add_member(&pool, cord.id, admin_alt, CordRole::Member).await;
+    add_member(&pool, cord.id, steward, CordRole::Steward).await;
+    add_member(&pool, cord.id, steward_alt, CordRole::Member).await;
     add_member(&pool, cord.id, first, CordRole::Member).await;
     add_member(&pool, cord.id, second, CordRole::Member).await;
     add_member(&pool, cord.id, plain, CordRole::Member).await;
-    add_member(&pool, cord.id, mixed_admin, CordRole::Admin).await;
-    add_member(&pool, cord.id, former_admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, mixed_steward, CordRole::Steward).await;
+    add_member(&pool, cord.id, former_steward, CordRole::Steward).await;
     add_member(&pool, cord.id, former_member, CordRole::Member).await;
-    for leaving in [former_admin, former_member] {
+    for leaving in [former_steward, former_member] {
         in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, leaving)).expect("leave");
     }
     let (link, _) = mint(&pool, cord.id, owner, None, None, false).await;
@@ -1193,13 +1222,13 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
     };
 
     // every actor of the account goes, and each is refused at accept
-    let banned = ban(admin, first).await.expect("ban");
+    let banned = ban(steward, first).await.expect("ban");
     let mut removed: Vec<Uuid> = banned.removed.iter().map(|c| c.member.actor_id).collect();
     removed.sort();
     let mut both = vec![first, second];
     both.sort();
     assert_eq!(removed, both);
-    assert_eq!(banned.ban.banned_as, CordRole::Admin);
+    assert_eq!(banned.ban.banned_as, CordRole::Steward);
     for actor in [first, second] {
         assert_refused!(
             in_tx!(pool, |tx| query_cord_invite_accept(
@@ -1210,28 +1239,31 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
             CordInviteError::Banned
         );
     }
-    // an admin bans no account with an admin among its actors
-    assert_refused!(ban(admin, plain).await, CordMemberError::Forbidden);
-    // nor a former admin, judged by the role they last held; a former
+    // a steward bans no account with a steward among its actors
+    assert_refused!(ban(steward, plain).await, CordMemberError::Forbidden);
+    // nor a former steward, judged by the role they last held; a former
     // plain member is theirs to ban
-    assert_refused!(ban(admin, former_admin).await, CordMemberError::Forbidden);
-    let banned = ban(admin, former_member)
+    assert_refused!(
+        ban(steward, former_steward).await,
+        CordMemberError::Forbidden
+    );
+    let banned = ban(steward, former_member)
         .await
         .expect("ban a former member");
     assert!(banned.created && banned.removed.is_empty());
     // nobody bans another actor of their own account
-    assert_refused!(ban(admin, admin_alt).await, CordMemberError::SelfBan);
-    // an owner bans the former admin, and lifts the admin's ban; the admin
-    // lifts only admin bans
-    ban(owner, former_admin)
+    assert_refused!(ban(steward, steward_alt).await, CordMemberError::SelfBan);
+    // an owner bans the former steward, and lifts the steward's ban; the steward
+    // lifts only steward bans
+    ban(owner, former_steward)
         .await
-        .expect("an owner bans a former admin");
+        .expect("an owner bans a former steward");
     assert_refused!(
         in_tx!(pool, |tx| query_cord_ban_lift(
             &tx,
             cord.id,
-            admin,
-            former_admin
+            steward,
+            former_steward
         )),
         CordMemberError::Forbidden
     );
@@ -1239,7 +1271,7 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
         in_tx!(pool, |tx| query_cord_ban_lift(
             &tx,
             cord.id,
-            admin,
+            steward,
             former_member
         ))
         .expect("lift")
@@ -1247,14 +1279,14 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
     // lifting by the second actor's id lifts the account's ban
     assert!(in_tx!(pool, |tx| query_cord_ban_lift(&tx, cord.id, owner, second)).expect("lift"));
 
-    // tiers account-wide: a plain actor whose sibling last held admin (and
-    // left) is no admin's to ban
+    // tiers account-wide: a plain actor whose sibling last held steward (and
+    // left) is no steward's to ban
     let (sib_account, sib_plain) = fuz_testing::seed_account_actor(&pool, "tier_sib").await;
-    let sib_admin = fuz_testing::seed_extra_actor(&pool, sib_account, "tier sib admin").await;
+    let sib_steward = fuz_testing::seed_extra_actor(&pool, sib_account, "tier sib steward").await;
     add_member(&pool, cord.id, sib_plain, CordRole::Member).await;
-    add_member(&pool, cord.id, sib_admin, CordRole::Admin).await;
-    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, sib_admin)).expect("leave");
-    assert_refused!(ban(admin, sib_plain).await, CordMemberError::Forbidden);
+    add_member(&pool, cord.id, sib_steward, CordRole::Steward).await;
+    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, sib_steward)).expect("leave");
+    assert_refused!(ban(steward, sib_plain).await, CordMemberError::Forbidden);
 
     // an owner stepped down to member who then left is judged by the
     // member role they last held
@@ -1269,10 +1301,10 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
     ))
     .expect("step down");
     in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, stepped)).expect("leave");
-    let banned = ban(admin, stepped)
+    let banned = ban(steward, stepped)
         .await
-        .expect("an admin bans a former member");
-    assert_eq!(banned.ban.banned_as, CordRole::Admin);
+        .expect("a steward bans a former member");
+    assert_eq!(banned.ban.banned_as, CordRole::Steward);
 }
 
 /// A soft-deleted account's live cord grants are revoked by a ban too, so
@@ -1283,7 +1315,7 @@ async fn a_ban_reaches_a_soft_deleted_account() {
     let owner = seed_actor(&pool, "dormant_owner").await;
     let (account, target) = fuz_testing::seed_account_actor(&pool, "dormant_target").await;
     let cord = create_cord(&pool, "the cellar", owner).await;
-    add_member(&pool, cord.id, target, CordRole::Admin).await;
+    add_member(&pool, cord.id, target, CordRole::Steward).await;
     let soft_delete = |deleted: bool| {
         let pool = pool.clone();
         async move {
@@ -1311,10 +1343,10 @@ async fn a_ban_reaches_a_soft_deleted_account() {
     let banned = in_tx!(pool, |tx| query_cord_member_ban(
         &tx, cord.id, owner, target
     ))
-    .expect("ban the soft-deleted admin");
+    .expect("ban the soft-deleted steward");
     assert!(banned.removed.is_empty(), "not a live member");
     assert_eq!(banned.dormant.len(), 1);
-    assert_eq!(banned.dormant[0].revoked.role, CordRole::Admin);
+    assert_eq!(banned.dormant[0].revoked.role, CordRole::Steward);
     soft_delete(false).await;
     assert!(
         !roster(&pool, cord.id)
@@ -1379,7 +1411,7 @@ async fn scenario_a_purge_waits_out_a_ban_of_its_target(pool: &Pool) {
     let owner = seed_actor(pool, "ban_then_purge_owner").await;
     let (account, target) = fuz_testing::seed_account_actor(pool, "ban_then_purge_target").await;
     let cord = create_cord(pool, "ban then purge", owner).await;
-    add_member(pool, cord.id, target, CordRole::Admin).await;
+    add_member(pool, cord.id, target, CordRole::Steward).await;
     let (_, link_id) = mint(pool, cord.id, target, None, None, false).await;
 
     let mut stall_client = pool.get().await.expect("pool.get");

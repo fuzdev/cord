@@ -7,8 +7,8 @@
  *
  * Each role is a spine role grant scoped to one cord (`scope_kind: 'cord'`,
  * `scope_id` the cord's id), and an actor holds at most one per cord. Only
- * Cord's own actions confer them; the admin role UI and role-grant offers
- * can't.
+ * Cord's own actions confer them; the instance admin's role UI and
+ * role-grant offers can't.
  *
  * @module
  */
@@ -18,20 +18,20 @@ import { one_of, type Infer } from '@fuzdev/fuz_schema/schema.ts';
 /** The cord's owner. */
 export const CORD_OWNER = 'cord_owner';
 
-/** A cord admin, managing the cord under its owner. */
-export const CORD_ADMIN = 'cord_admin';
+/** A cord steward, managing the cord under its owner. */
+export const CORD_STEWARD = 'cord_steward';
 
 /** A cord member. */
 export const CORD_MEMBER = 'cord_member';
 
 /** A role in one cord, highest authority first. */
-export const CordRole = one_of([CORD_OWNER, CORD_ADMIN, CORD_MEMBER]);
+export const CordRole = one_of([CORD_OWNER, CORD_STEWARD, CORD_MEMBER]);
 export type CordRole = Infer<typeof CordRole>;
 
 /** Human labels for the cord roles. */
 export const CORD_ROLE_LABELS: Record<CordRole, string> = {
 	cord_owner: 'owner',
-	cord_admin: 'admin',
+	cord_steward: 'steward',
 	cord_member: 'member'
 };
 
@@ -40,17 +40,17 @@ export const CORD_ROLE_LABELS: Record<CordRole, string> = {
  * and its spaces, remove plain members).
  */
 export const cord_role_can_manage = (role: CordRole): boolean =>
-	role === CORD_OWNER || role === CORD_ADMIN;
+	role === CORD_OWNER || role === CORD_STEWARD;
 
 /**
- * Whether a role may set members' roles (to owner, admin, or member): owners
+ * Whether a role may set members' roles (to owner, steward, or member): owners
  * only. The twin of the server's `CordRole::can_set_member_roles`.
  */
 export const cord_role_can_set_member_roles = (role: CordRole): boolean => role === CORD_OWNER;
 
 /**
  * Whether `role` may remove a member holding `target`: an owner removes
- * anyone, an admin removes plain members only, and a member removes no one.
+ * anyone, a steward removes plain members only, and a member removes no one.
  * The last-owner rule (`cord_leaves_no_owner`) applies on top, and nobody
  * removes themself; they leave instead. The twin of the server's
  * `CordRole::can_remove`.
@@ -59,7 +59,7 @@ export const cord_role_can_remove = (role: CordRole, target: CordRole): boolean 
 	switch (role) {
 		case CORD_OWNER:
 			return true;
-		case CORD_ADMIN:
+		case CORD_STEWARD:
 			return target === CORD_MEMBER;
 		case CORD_MEMBER:
 			return false;

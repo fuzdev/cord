@@ -7,8 +7,9 @@
 //! - `/ready` — readiness, a schema-drift probe over `expected_schema.json`
 //! - `/api/account/*` — the spine's account surface (status, login, logout,
 //!   password, token-gated bootstrap, invite-gated signup)
-//! - `/api/rpc` — JSON-RPC over the action registry: the account, admin,
-//!   role-grant offer, and cord actions; POST takes any of them, GET only
+//! - `/api/rpc` — JSON-RPC over the action registry: the account,
+//!   instance-admin, role-grant offer, and cord actions; POST takes any of
+//!   them, GET only
 //!   side-effect-free reads. The registry also holds the protocol actions,
 //!   which work only over `/api/ws`.
 //! - `/api/ws` — the realtime WebSocket over the same registry

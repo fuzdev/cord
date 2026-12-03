@@ -141,7 +141,7 @@ describe('to_cord_invite_minter', () => {
 			'manager'
 		);
 		assert.strictEqual(
-			to_cord_invite_minter(invite(), [member(ALICE, 'cord_admin')]).kind,
+			to_cord_invite_minter(invite(), [member(ALICE, 'cord_steward')]).kind,
 			'manager'
 		);
 		assert.strictEqual(

@@ -3,19 +3,19 @@
 //! - `cord_member_list`: any member. Every member's actor id, username,
 //!   display name, and role, owners first.
 //! - `cord_member_role_set`: owners only. Sets a member (the caller
-//!   included) to owner, admin, or member, revoking the old grant and
+//!   included) to owner, steward, or member, revoking the old grant and
 //!   creating the new one in one transaction. A cord may have several
 //!   owners, but never none.
-//! - `cord_member_remove`: an owner removes anyone else, an admin removes
+//! - `cord_member_remove`: an owner removes anyone else, a steward removes
 //!   plain members; the last owner can't be removed. Nobody removes
 //!   themself (`cord_member_remove_self`); they leave instead, so the audit
 //!   records a leave as a leave.
 //! - `cord_leave`: any member, except the last owner.
-//! - `cord_member_ban`: owners and admins. Bans the account of a current or
+//! - `cord_member_ban`: owners and stewards. Bans the account of a current or
 //!   former member (anyone who has held a role on the cord), removing each
 //!   of its actors still in the cord, in one transaction. Remove's tiers
 //!   hold against every actor removed and against a former member's
-//!   last-held role, so an admin bans only plain members, current or former;
+//!   last-held role, so a steward bans only plain members, current or former;
 //!   someone the cord has never seen is `cord_member_not_found`. Nobody
 //!   bans themself (`cord_member_ban_self`). The ban records the caller's
 //!   role (`banned_as`). Banning an account already banned keeps the first
@@ -23,11 +23,11 @@
 //!   and their ended links (reason `minter_banned`), then `cord_member_ban`
 //!   (with `banned_as` and `created`) when it writes the ban or removes
 //!   anyone.
-//! - `cord_ban_list`: owners and admins. Each ban's actor id, username,
+//! - `cord_ban_list`: owners and stewards. Each ban's actor id, username,
 //!   display name, time, banning actor, and `banned_as`, newest first;
 //!   never an account id.
-//! - `cord_ban_delete`: owners and admins, at the ban's `banned_as` or
-//!   above: an owner lifts any ban, an admin only an admin's. Lifts the ban
+//! - `cord_ban_delete`: owners and stewards, at the ban's `banned_as` or
+//!   above: an owner lifts any ban, a steward only a steward's. Lifts the ban
 //!   that names the actor or covers their account, granting nothing: the
 //!   person comes back only through a link. Answers whether a ban was
 //!   lifted; audited as `cord_ban_delete` when one was.
@@ -187,7 +187,7 @@ struct CordBanListInput {
 
 // -- Wire outputs -------------------------------------------------------------
 
-/// A ban as the cord's owners and admins see it: `CordBanJson` in
+/// A ban as the cord's owners and stewards see it: `CordBanJson` in
 /// `cord_action_specs.ts`. No account id.
 fn to_cord_ban_json(ban: &CordBan) -> Value {
     json!({
@@ -688,12 +688,12 @@ mod tests {
             grants: Vec::new(),
         };
         assert_eq!(
-            to_cord_member_json(&member, CordRole::Admin),
+            to_cord_member_json(&member, CordRole::Steward),
             json!({
                 "actor_id": Uuid::from_u128(1),
                 "username": "amy",
                 "display_name": null,
-                "role": "cord_admin",
+                "role": "cord_steward",
             })
         );
     }

@@ -324,7 +324,7 @@ describe('CordSpacesState', () => {
 		assert.strictEqual(state.spaces.length, 1);
 		assert.strictEqual(
 			state.delete.error(HEARTH),
-			"Only the cord's owners and admins can manage its spaces."
+			"Only the cord's owners and stewards can manage its spaces."
 		);
 	});
 

@@ -15,7 +15,7 @@
 	const { members_state } = cord_page;
 	const cords_state = cords_state_context.get();
 	const { api } = cord_rpc_context.get();
-	// the bans list, for the cord's owners and admins
+	// the bans list, for the cord's owners and stewards
 	const bans_state = new CordBansState({ api });
 
 	// opening the tab refreshes the list, so a role changed elsewhere (and the

@@ -3,10 +3,10 @@
 //! What only the database can show: a space is a private child cell of its
 //! cord with no `created_by` and the cord's role-shaped grants stamped on it,
 //! which the spine's own visibility query agrees with; the list is the cord's
-//! live spaces, oldest first; owners and admins manage spaces and plain
+//! live spaces, oldest first; owners and stewards manage spaces and plain
 //! members don't, by the role as the database has it, not a stale snapshot,
 //! and a create queued behind a demotion on the cord lock honors it;
-//! anyone outside the cord (an instance admin included) gets
+//! anyone outside the cord (an instance steward included) gets
 //! `CordNotFound` before any space is looked up, and a space under another
 //! cord reads as missing; a deleted space is gone from the list and from
 //! every verb; and the cap on live spaces holds, under concurrent creates
@@ -122,7 +122,7 @@ async fn cell_list_shows(pool: &Pool, actor_id: Uuid, cell_id: Uuid) -> bool {
 struct Den {
     cord: CordRow,
     owner: Uuid,
-    admin: Uuid,
+    steward: Uuid,
     member: Uuid,
     stranger: Uuid,
     instance_admin: Uuid,
@@ -156,22 +156,22 @@ async fn space_writes_queue_on_their_locks() {
     }
 }
 
-/// The den every scenario starts from: a cord with an owner, an admin, and a
-/// member, plus a stranger and an instance admin outside it.
+/// The den every scenario starts from: a cord with an owner, a steward, and a
+/// member, plus a stranger and an instance steward outside it.
 async fn seed_den(pool: &Pool) -> Den {
     let owner = seed_actor(pool, "owner").await;
-    let admin = seed_actor(pool, "admin").await;
+    let steward = seed_actor(pool, "steward").await;
     let member = seed_actor(pool, "member").await;
     let stranger = seed_actor(pool, "stranger").await;
     let instance_admin = seed_actor(pool, "operator").await;
     grant_role(pool, instance_admin, ROLE_ADMIN).await;
     let cord = create_cord(pool, "the den", owner).await;
-    add_member(pool, cord.id, admin, CordRole::Admin).await;
+    add_member(pool, cord.id, steward, CordRole::Steward).await;
     add_member(pool, cord.id, member, CordRole::Member).await;
     Den {
         cord,
         owner,
-        admin,
+        steward,
         member,
         stranger,
         instance_admin,
@@ -225,7 +225,7 @@ async fn scenario_a_space_is_a_child_cell(pool: &Pool, den: &Den) {
 
     for (actor, sees) in [
         (den.owner, true),
-        (den.admin, true),
+        (den.steward, true),
         (den.member, true),
         (den.stranger, false),
     ] {
@@ -248,7 +248,7 @@ async fn scenario_list_order(pool: &Pool, den: &Den) {
     let mut made = Vec::new();
     for name in ["c", "a", "b"] {
         made.push(
-            create(pool, den.cord.id, den.admin, name)
+            create(pool, den.cord.id, den.steward, name)
                 .await
                 .expect("create"),
         );
@@ -285,24 +285,24 @@ async fn scenario_list_order(pool: &Pool, den: &Den) {
     assert!(list(pool, den.cord.id).await.is_empty());
 }
 
-/// Owners and admins manage spaces; plain members only see them.
+/// Owners and stewards manage spaces; plain members only see them.
 async fn scenario_roles(pool: &Pool, den: &Den) {
-    let by_admin = create(pool, den.cord.id, den.admin, "admin's")
+    let by_steward = create(pool, den.cord.id, den.steward, "steward's")
         .await
-        .expect("an admin creates");
-    rename(pool, den.cord.id, by_admin.id, den.owner, "owner renamed")
+        .expect("a steward creates");
+    rename(pool, den.cord.id, by_steward.id, den.owner, "owner renamed")
         .await
-        .expect("an owner renames an admin's space");
+        .expect("an owner renames a steward's space");
     assert_refused!(
         create(pool, den.cord.id, den.member, "mine").await,
         CordSpaceError::Forbidden,
     );
     assert_refused!(
-        rename(pool, den.cord.id, by_admin.id, den.member, "mine").await,
+        rename(pool, den.cord.id, by_steward.id, den.member, "mine").await,
         CordSpaceError::Forbidden,
     );
     assert_refused!(
-        delete(pool, den.cord.id, by_admin.id, den.member).await,
+        delete(pool, den.cord.id, by_steward.id, den.member).await,
         CordSpaceError::Forbidden,
     );
     // a member asking about a space that isn't there still learns only that
@@ -312,9 +312,9 @@ async fn scenario_roles(pool: &Pool, den: &Den) {
         CordSpaceError::Forbidden,
     );
     assert_eq!(names(pool, den.cord.id).await, ["owner renamed"]);
-    delete(pool, den.cord.id, by_admin.id, den.admin)
+    delete(pool, den.cord.id, by_steward.id, den.steward)
         .await
-        .expect("an admin deletes");
+        .expect("a steward deletes");
 }
 
 /// Outside the cord, every verb answers `CordNotFound` first, whatever the
@@ -389,7 +389,7 @@ async fn scenario_rename_keeps_the_rest(pool: &Pool, den: &Den) {
         )
         .await
         .expect("seed an extra data field");
-    let renamed = rename(pool, den.cord.id, space.id, den.admin, "the stove")
+    let renamed = rename(pool, den.cord.id, space.id, den.steward, "the stove")
         .await
         .expect("rename");
     assert_eq!(
@@ -423,7 +423,7 @@ async fn scenario_delete(pool: &Pool, den: &Den) {
     let gone = create(pool, den.cord.id, den.owner, "gone")
         .await
         .expect("create");
-    let deleted = delete(pool, den.cord.id, gone.id, den.admin)
+    let deleted = delete(pool, den.cord.id, gone.id, den.steward)
         .await
         .expect("delete");
     assert_eq!(deleted, gone);
@@ -459,10 +459,10 @@ async fn scenario_delete(pool: &Pool, den: &Den) {
 /// whatever the request's snapshot said.
 async fn scenario_the_role_is_read_afresh(pool: &Pool, den: &Den) {
     let deputy = seed_actor(pool, "deputy").await;
-    add_member(pool, den.cord.id, deputy, CordRole::Admin).await;
+    add_member(pool, den.cord.id, deputy, CordRole::Steward).await;
     let space = create(pool, den.cord.id, deputy, "deputy's")
         .await
-        .expect("an admin creates");
+        .expect("a steward creates");
     in_tx!(pool, |tx| {
         cord_server::cord_member_queries::query_cord_member_role_set(
             &tx,
@@ -537,9 +537,9 @@ async fn scenario_the_cap(pool: &Pool) {
 /// Creates racing for the last place: the cord lock lets exactly one in.
 async fn scenario_concurrent_creates_at_the_cap(pool: &Pool) {
     let owner = seed_actor(pool, "race_owner").await;
-    let admin = seed_actor(pool, "race_admin").await;
+    let steward = seed_actor(pool, "race_steward").await;
     let cord = create_cord(pool, "the last seat", owner).await;
-    add_member(pool, cord.id, admin, CordRole::Admin).await;
+    add_member(pool, cord.id, steward, CordRole::Steward).await;
     for i in 0..CORD_SPACE_COUNT_MAX - 1 {
         create(pool, cord.id, owner, &format!("room {i}"))
             .await
@@ -549,7 +549,11 @@ async fn scenario_concurrent_creates_at_the_cap(pool: &Pool) {
         let racers = 4_usize;
         let run = |slot: usize| {
             let pool = pool.clone();
-            let caller = if slot.is_multiple_of(2) { owner } else { admin };
+            let caller = if slot.is_multiple_of(2) {
+                owner
+            } else {
+                steward
+            };
             let cord_id = cord.id;
             tokio::spawn(async move {
                 let mut client = pool.get().await.expect("pool.get");
@@ -602,7 +606,7 @@ async fn scenario_a_demotion_holding_the_lock(pool: &Pool) {
     let owner = seed_actor(pool, "queue_owner").await;
     let deputy = seed_actor(pool, "queue_deputy").await;
     let cord = create_cord(pool, "the queue", owner).await;
-    add_member(pool, cord.id, deputy, CordRole::Admin).await;
+    add_member(pool, cord.id, deputy, CordRole::Steward).await;
     let mut client = pool.get().await.expect("pool.get");
     let demotion = client.transaction().await.expect("begin");
     let demotion_pid = backend_pid(&demotion).await;
@@ -643,15 +647,15 @@ enum SpaceWrite {
     Delete,
 }
 
-/// A rename or delete racing a purge of the admin making it, on real row
-/// locks. A third connection holds the admin's grant, so the purge stops
+/// A rename or delete racing a purge of the steward making it, on real row
+/// locks. A third connection holds the steward's grant, so the purge stops
 /// mid-cascade with their actor row already deleted; the write then runs. A
 /// space names no actor, so the write never checks a key against that row
 /// and commits while the purge waits; the purge commits once the hold lifts.
 async fn scenario_a_purge_of_the_writer_mid_write(pool: &Pool, den: &Den, write: SpaceWrite) {
     let suffix = format!("{write:?}").to_lowercase();
     let writer = seed_actor(pool, &format!("purged_{suffix}r")).await;
-    add_member(pool, den.cord.id, writer, CordRole::Admin).await;
+    add_member(pool, den.cord.id, writer, CordRole::Steward).await;
     let space = create(pool, den.cord.id, den.owner, &format!("to {suffix}"))
         .await
         .expect("create");

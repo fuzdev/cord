@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
-	 * A cord's bans, for its owners and admins: each banned person's name,
+	 * A cord's bans, for its owners and stewards: each banned person's name,
 	 * and lifting the ban, with a confirm step, where the viewer's role is
-	 * at least the one the ban was made at (an admin lifts no owner's ban).
+	 * at least the one the ban was made at (a steward lifts no owner's ban).
 	 * Lifting gives back no role; they come back only through an invite link.
 	 * After a lift, focus moves to the next ban's button, or to the heading
 	 * when none follows.
@@ -32,7 +32,7 @@
 
 	const name_of = (ban: CordBanJson): string => ban.display_name ?? ban.username;
 
-	/** Whether the viewer may lift `ban`: an owner any, an admin an admin's. */
+	/** Whether the viewer may lift `ban`: an owner any, a steward a steward's. */
 	const can_lift = (ban: CordBanJson): boolean =>
 		role === CORD_OWNER || ban.banned_as !== CORD_OWNER;
 

@@ -47,7 +47,7 @@ with the active space beside it, or a dashboard of spaces in columns side
 by side; on a phone, a single column.
 
 Accounts belong to your instance, the operator decides who can sign up,
-and each cord is joined by invite. Each cord has owners, admins, and
+and each cord is joined by invite. Each cord has owners, stewards, and
 members, and a space can be open to the whole cord or to a chosen few.
 
 Any member can connect a Bluesky account (or any atproto PDS account) or
@@ -69,15 +69,15 @@ database.
   account and its sessions, and an admin area for minting signup invites
   and managing accounts and sessions
 - cords: the instance's admins create cords and become their owners; the
-  home page lists your cords (or, for an admin with none, offers to create
-  the first), each cord has a page with its name, your role, and its
-  members, its owners and admins can rename it, and the admin area lists
+  home page lists your cords (or, for an instance admin with none, offers
+  to create the first), each cord has a page with its name, your role, and its
+  members, its owners and stewards can rename it, and the admin area lists
   every cord with its member count
-- invites and members: owners and admins share invite links, including
+- invites and members: owners and stewards share invite links, including
   ones that welcome someone new to the instance, and the cord's members
   can be given roles, removed, or leave, as long as the cord keeps an
   owner
-- spaces: a cord's owners and admins add lines to it, rename them, and
+- spaces: a cord's owners and stewards add lines to it, rename them, and
   delete them; its members see them in the rail and open them as tabs on
   the cord's page, a preview tab and the ones they keep (remembered in the
   browser). The live room inside a line comes next
@@ -191,9 +191,10 @@ write a token to the file at `FUZ_BOOTSTRAP_TOKEN_PATH` before starting
 `cordd`; it must be owner-only (mode `0600`), which
 `(umask 077; openssl rand -hex 32 > <path>)` gives you. Then open `/admin`
 in the frontend and submit the token to create the first account, which is
-the admin. After that, the admin mints invites at `/admin/invites`, and new
+the instance admin. After that, the instance admin mints invites at
+`/admin/invites`, and new
 accounts sign up at `/signup` with a username or email that matches an
-invite (or freely, if the admin turns on open signup there).
+invite (or freely, if an instance admin turns on open signup there).
 
 The server's routes:
 
@@ -203,13 +204,13 @@ The server's routes:
 - `/api/account/{status,login,logout,password}`: sessions and the account
 - `POST /api/account/bootstrap`: first-account creation, token-gated
 - `POST /api/account/signup`: invite-gated signup
-- `/api/rpc` (GET and POST): JSON-RPC 2.0 with the account, admin,
+- `/api/rpc` (GET and POST): JSON-RPC 2.0 with the account, instance-admin,
   role-grant offer, and cord actions
 - `/api/ws`: the same actions over a WebSocket, and the notifications the
   server pushes; the frontend holds it open while signed in and sends every
   signed-in request over it, using `/api/rpc` only while signed out
 - `GET /api/admin/audit/stream`: the audit log as a live server-sent event
-  stream, for admins signed in with a session
+  stream, for instance admins signed in with a session
 
 `cordd db-status` prints a read-only report of the database's tables and
 migrations.

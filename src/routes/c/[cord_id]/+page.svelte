@@ -73,7 +73,7 @@
 			room itself isn't here yet.
 		</p>
 	{:else}
-		<p>No spaces yet. The cord's owners and admins add them.</p>
+		<p>No spaces yet. The cord's owners and stewards add them.</p>
 	{/if}
 </section>
 {#if cord_page.can_manage && spaces}

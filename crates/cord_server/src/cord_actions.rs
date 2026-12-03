@@ -11,7 +11,7 @@
 //! - `cord_list`: the caller's cords with their role in each, derived from
 //!   the caller's cord-scoped role grants.
 //! - `cord_get`: one cord, for its members only.
-//! - `cord_update`: rename a cord; its owner or admins only, by their role
+//! - `cord_update`: rename a cord; its owner or stewards only, by their role
 //!   read afresh in the action's transaction, not the request's snapshot.
 //! - `cord_admin_list`: every cord with its member count, for instance
 //!   admins' operations. It's the one verb that shows an instance admin a
@@ -55,7 +55,7 @@ use crate::roles::CORD_SCOPE_KIND;
 pub const ERROR_CORD_NOT_FOUND: &str = "cord_not_found";
 /// Error reason: only instance admins create cords.
 pub const ERROR_CORD_CREATE_FORBIDDEN: &str = "cord_create_forbidden";
-/// Error reason: only the cord's owner or admins may change it.
+/// Error reason: only the cord's owner or stewards may change it.
 pub const ERROR_CORD_UPDATE_FORBIDDEN: &str = "cord_update_forbidden";
 /// Error reason: the cord name is missing, not a string, empty, too long, or
 /// has a forbidden or misplaced character — every refusal of `name` on
@@ -197,7 +197,7 @@ pub(crate) fn cord_not_found() -> JsonrpcError {
 
 fn update_forbidden() -> JsonrpcError {
     forbidden(
-        "only the cord's owner or admins may change it",
+        "only the cord's owner or stewards may change it",
         Some(ERROR_CORD_UPDATE_FORBIDDEN),
     )
 }
@@ -425,7 +425,7 @@ async fn handle_cord_update<C: GenericClient + ?Sized>(
     input: &CordUpdateInput,
 ) -> Result<Value, JsonrpcError> {
     // the role as the database has it now, not the dispatcher's snapshot,
-    // so an admin demoted or removed a moment ago can't rename
+    // so a steward demoted or removed a moment ago can't rename
     let role =
         require_cord_manager_fresh(client, "cord_update", auth, input.cord_id, update_forbidden)
             .await?;
@@ -475,7 +475,8 @@ pub fn cord_action_specs() -> Vec<ActionSpec> {
     specs
 }
 
-/// The cord verbs themselves: create, list, get, update, and the admin list.
+/// The cord verbs themselves: create, list, get, update, and the instance
+/// admins' ops list.
 fn cord_domain_action_specs() -> Vec<ActionSpec> {
     vec![
         ActionSpec::with_side_effects(
@@ -697,11 +698,11 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".to_owned(),
         };
         assert_eq!(
-            to_cord_json(&cord, CordRole::Admin),
+            to_cord_json(&cord, CordRole::Steward),
             json!({
                 "id": Uuid::nil(),
                 "name": "the porch",
-                "role": "cord_admin",
+                "role": "cord_steward",
                 "created_at": "2026-01-01T00:00:00Z",
             })
         );

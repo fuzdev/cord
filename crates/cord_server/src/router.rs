@@ -187,7 +187,7 @@ fn compose_full_router(
     // Account REST, bootstrap, and signup nest under `/api/account`. Signup
     // is invite-gated by default (`app_settings.open_signup = false`) and
     // rate-limited on both axes anyway, so the limiters already stand if an
-    // admin opens signup.
+    // instance admin opens signup.
     let api_account = backend.auth_rest_routes(gate.clone()).into_router();
 
     // RPC and WebSocket nest under `/api`. No role gate on the socket: it is
@@ -236,8 +236,8 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 }
 
 /// The action specs `cordd` mounts: the spine's protocol actions, its
-/// account, admin, and role-grant-offer actions over cord's role registry and
-/// cord's offer gate, then cord's own actions.
+/// account, instance-admin, and role-grant-offer actions over cord's role
+/// registry and cord's offer gate, then cord's own actions.
 ///
 /// `audit` and `connection_closer` are the backend's
 /// (`AppBackend::audit_emitter`, `AppBackend::connection_closer`); the rate census
@@ -262,7 +262,7 @@ pub fn cord_server_action_specs(
 }
 
 /// Compile the action registry: the spine's protocol actions, its account,
-/// admin, and role-grant-offer actions over cord's role registry (the
+/// instance-admin, and role-grant-offer actions over cord's role registry (the
 /// builtins plus the cord roles, which no spine grant path confers) and
 /// cord's offer gate, cord's own actions, then any extra specs from
 /// `testing_cordd`, and last any it builds over that assembled list.

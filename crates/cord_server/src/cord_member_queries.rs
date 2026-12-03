@@ -83,7 +83,8 @@ pub const CORD_REVOKE_REASON_BAN: &str = "cord_member_ban";
 /// live account.
 ///
 /// This is the one definition of a grant that counts: the membership reads
-/// here, the admin list's member counts ([`crate::cord_queries`]), and the
+/// here, the instance admins' ops list's member counts
+/// ([`crate::cord_queries`]), and the
 /// newcomer links' global-`admin` check
 /// ([`crate::invite::redemption_queries`]) all read through it, so a
 /// soft-deleted account's grants never make a member, an owner, or a minter.
@@ -548,7 +549,7 @@ pub async fn query_cord_member_role_set<C: GenericClient + ?Sized>(
 
 /// Remove a member from the cord, as the caller.
 ///
-/// An owner removes anyone else, an admin removes plain members, and a
+/// An owner removes anyone else, a steward removes plain members, and a
 /// member removes no one ([`CordRole::can_remove`]); the last owner can't be
 /// removed. Nobody removes themself, whatever their role: that's
 /// [`query_cord_leave`], so the revoke reason says what happened. Ends the
@@ -736,11 +737,11 @@ async fn query_cord_member_ever<C: GenericClient + ?Sized>(
 /// Ban the account of the actor `target_actor_id` from the cord, as the
 /// caller, removing every actor of that account still in it.
 ///
-/// Owners and admins ban. The target must be a current or former member
+/// Owners and stewards ban. The target must be a current or former member
 /// (any cord grant on this cord, live or revoked), else
 /// [`CordMemberError::MemberNotFound`], as for remove. Remove's tiers
 /// ([`CordRole::can_remove`]) hold against every actor of the account still
-/// in the cord, and against a former member's last-held role, so an admin
+/// in the cord, and against a former member's last-held role, so a steward
 /// bans only plain members, current or former. Each of the account's actors
 /// still in the cord is removed (and the cord keeps an owner), its grants
 /// revoked with the reason [`CORD_REVOKE_REASON_BAN`] and its links on the
@@ -750,7 +751,7 @@ async fn query_cord_member_ever<C: GenericClient + ?Sized>(
 /// It reads past live membership too: every cord grant any actor of the
 /// account holds or has held on the cord, a soft-deleted actor's or
 /// account's included. Remove's tiers hold against each actor's newest
-/// grant (so an admin bans no account that has, or last had, an admin or
+/// grant (so a steward bans no account that has, or last had, a steward or
 /// owner actor), and every one still unrevoked is revoked, so undeleting
 /// the account or an actor brings nobody back. The last-owner rule counts
 /// live members only. A former
@@ -902,15 +903,15 @@ pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
 /// Lift the ban that names the actor `actor_id`, or covers their account,
 /// from the cord, as the caller; returns whether a ban was lifted.
 ///
-/// Owners and admins unban, at the role the ban was made at or above: an
-/// owner lifts any ban, an admin only a ban an admin made. Unbanning grants
+/// Owners and stewards unban, at the role the ban was made at or above: an
+/// owner lifts any ban, a steward only a ban a steward made. Unbanning grants
 /// nothing: the person comes back only through a link. Under the cord's
 /// locks, as a ban.
 ///
 /// # Errors
 ///
 /// [`CordMemberError::CordNotFound`] outside the cord,
-/// [`CordMemberError::Forbidden`] for a plain member or an admin lifting an
+/// [`CordMemberError::Forbidden`] for a plain member or a steward lifting an
 /// owner's ban, or a driver failure.
 pub async fn query_cord_ban_lift<C: GenericClient + ?Sized>(
     client: &C,
@@ -953,7 +954,7 @@ mod tests {
             grant(1, 10, CordRole::Member, "zed", "Zed"),
             grant(2, 20, CordRole::Member, "amy", "  "),
             grant(3, 10, CordRole::Owner, "zed", "Zed"),
-            grant(4, 30, CordRole::Admin, "bea", "Bea"),
+            grant(4, 30, CordRole::Steward, "bea", "Bea"),
         ]);
         let summary: Vec<(&str, CordRole, Option<&str>, usize)> = members
             .iter()
@@ -970,7 +971,7 @@ mod tests {
             summary,
             vec![
                 ("zed", CordRole::Owner, Some("Zed"), 2),
-                ("bea", CordRole::Admin, Some("Bea"), 1),
+                ("bea", CordRole::Steward, Some("Bea"), 1),
                 ("amy", CordRole::Member, None, 1),
             ]
         );

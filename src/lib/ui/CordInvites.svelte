@@ -1,9 +1,9 @@
 <script lang="ts">
 	/**
-	 * A cord's invite links, for its owners and admins: the mint form, the
+	 * A cord's invite links, for its owners and stewards: the mint form, the
 	 * link just minted (shown in full once, with a copy button), and the list
 	 * of links with their status, uses, expiry, newcomer redemptions, and who
-	 * minted each, flagging links whose minter is no longer an owner or admin.
+	 * minted each, flagging links whose minter is no longer an owner or steward.
 	 *
 	 * @module
 	 */
@@ -67,7 +67,7 @@
 	<h2>invite links</h2>
 	<p>
 		A link lets someone who already has an account on this instance join this cord as a member,
-		while the link is active. Only you and the cord's other owners and admins see these.
+		while the link is active. Only you and the cord's other owners and stewards see these.
 	</p>
 	<p>
 		A link that welcomes someone new also lets a person without an account pick a username and
@@ -178,7 +178,7 @@
 					</p>
 					{#if minter && minter.kind !== 'manager'}
 						<p class="font_size_sm mt_0 mb_0">
-							Whoever made this link isn't an owner or admin here anymore.
+							Whoever made this link isn't an owner or steward here anymore.
 							{#if invite.status === 'active'}
 								It still works until it's
 								revoked{invite.expires_at === null && invite.max_uses === null

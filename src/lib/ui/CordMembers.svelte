@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * A cord's members, for anyone in it: each member's name and role, role
-	 * controls for owners, remove and ban for owners and admins where the
+	 * controls for owners, remove and ban for owners and stewards where the
 	 * member rules allow it, and leaving, each with a confirm step. A ban
 	 * removes the member and keeps them out of every invite link until it's
 	 * lifted. The rules come from the

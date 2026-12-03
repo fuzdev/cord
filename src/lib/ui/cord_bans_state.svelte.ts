@@ -1,5 +1,5 @@
 /**
- * Reactive state for one cord's bans, for its owners and admins: the list,
+ * Reactive state for one cord's bans, for its owners and stewards: the list,
  * and lifting a ban. Banning is `CordMembersState`'s, since it removes a
  * member.
  *

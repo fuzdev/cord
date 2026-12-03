@@ -99,10 +99,10 @@ async fn seed_admin(pool: &Pool, username: &str) -> Uuid {
 }
 
 /// Seed an actor who may mint newcomer links on the cord `cord_id`: a global
-/// `admin` and one of the cord's admins.
+/// `admin` and one of the cord's stewards.
 async fn seed_minter(pool: &Pool, cord_id: Uuid, username: &str) -> Uuid {
     let actor = seed_admin(pool, username).await;
-    add_member(pool, cord_id, actor, CordRole::Admin).await;
+    add_member(pool, cord_id, actor, CordRole::Steward).await;
     actor
 }
 
@@ -623,7 +623,7 @@ async fn scenario_a_redemption_reserves_a_username(
         let client = pool.get().await.expect("pool.get");
         query_create_invite(&client, None, Some("reserved"), &admin)
             .await
-            .expect("an admin's own invite");
+            .expect("an instance admin's own invite");
         query_create_invite(&client, Some("both@example.com"), Some("paired"), &admin)
             .await
             .expect("an invite naming an email and a username");
@@ -886,7 +886,7 @@ async fn scenario_revoke_releases_waiting_reservations(pool: &Pool, cord: &CordR
     ));
 }
 
-/// An admin deleting the signup invite leaves the record.
+/// An instance admin deleting the signup invite leaves the record.
 async fn scenario_a_deleted_signup_invite_leaves_the_record(
     pool: &Pool,
     cord: &CordRow,
@@ -1495,9 +1495,9 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
 }
 
 /// Three writers on real row locks, none waiting forever: a purge of a link's
-/// minter, which holds every admin's account row from its guard; a
-/// member leaving the cord who is an admin, which holds the cord's row and
-/// then waits on its own account row the purge holds; and an accept of the
+/// minter, which holds every instance admin's account row from its guard;
+/// a member leaving the cord who is an instance admin, which holds the
+/// cord's row and then waits on its own account row the purge holds; and an accept of the
 /// link, which waits on the cord's row. Accept takes the cord's row before
 /// its lock on the minter, so it holds nothing the purge waits on: the purge
 /// commits, then the leave, then the accept, which finds the link dead with

@@ -58,7 +58,7 @@ import { CordRole } from './cord_roles.ts';
 export const ERROR_CORD_NOT_FOUND = 'cord_not_found';
 /** Error reason: only instance admins create cords. */
 export const ERROR_CORD_CREATE_FORBIDDEN = 'cord_create_forbidden';
-/** Error reason: only the cord's owner or admins may change it. */
+/** Error reason: only the cord's owner or stewards may change it. */
 export const ERROR_CORD_UPDATE_FORBIDDEN = 'cord_update_forbidden';
 /**
  * Error reason: the cord name is missing, not a string, empty, too long, or
@@ -74,7 +74,7 @@ export const ERROR_CORD_INVITE_REVOKED = 'cord_invite_revoked';
 export const ERROR_CORD_INVITE_EXPIRED = 'cord_invite_expired';
 /** Error reason: the invite link has no uses left. */
 export const ERROR_CORD_INVITE_EXHAUSTED = 'cord_invite_exhausted';
-/** Error reason: only the cord's owner or admins manage its invite links. */
+/** Error reason: only the cord's owner or stewards manage its invite links. */
 export const ERROR_CORD_INVITE_FORBIDDEN = 'cord_invite_forbidden';
 /**
  * Error reason: a link that admits newcomers has an expiry past
@@ -106,7 +106,7 @@ export const ERROR_CORD_MEMBER_BAN_SELF = 'cord_member_ban_self';
 export const ERROR_CORD_BANNED = 'cord_banned';
 /** Error reason: no live space under the cord has that id. */
 export const ERROR_CORD_SPACE_NOT_FOUND = 'cord_space_not_found';
-/** Error reason: only the cord's owner or admins manage its spaces. */
+/** Error reason: only the cord's owner or stewards manage its spaces. */
 export const ERROR_CORD_SPACE_FORBIDDEN = 'cord_space_forbidden';
 /**
  * Error reason: the space name is missing, not a string, empty, too long, or
@@ -319,7 +319,7 @@ export const CordInviteStatus = one_of(['active', 'revoked', 'expired', 'exhaust
 export type CordInviteStatus = Infer<typeof CordInviteStatus>;
 
 /**
- * An invite link as its cord's owner and admins see it. Never carries the
+ * An invite link as its cord's owner and stewards see it. Never carries the
  * token, which is shown once, when the link is created.
  */
 export const CordInviteJson = object({
@@ -355,7 +355,7 @@ export const CordMemberJson = object({
 });
 export type CordMemberJson = Infer<typeof CordMemberJson>;
 
-/** A ban as the cord's owners and admins see it. Never an account id. */
+/** A ban as the cord's owners and stewards see it. Never an account id. */
 export const CordBanJson = object({
 	/** The actor the ban was made against. */
 	actor_id: Uuid,
@@ -363,7 +363,7 @@ export const CordBanJson = object({
 	/** The actor's name, or `null` when it's blank. */
 	display_name: nullable(string),
 	created_at: Timestamp,
-	/** The owner or admin who banned, `null` once their actor is gone. */
+	/** The owner or steward who banned, `null` once their actor is gone. */
 	created_by: nullable(Uuid),
 	/** The banner's role when they banned; lifting the ban takes at least it. */
 	banned_as: CordRole
@@ -730,7 +730,7 @@ export const cord_update_action_spec = {
 	output: CordUpdateOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: "Rename a cord. The cord's owner or admins only."
+	description: "Rename a cord. The cord's owner or stewards only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_admin_list_action_spec = {
@@ -756,7 +756,7 @@ export const cord_invite_create_action_spec = {
 	output: CordInviteCreateOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `Create an invite link to a cord, with an optional expiry and use limit. The cord's owner or admins only; a link that admits newcomers also needs an instance admin (a global \`admin\` grant) and both limits, with an expiry of at most ${CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX / (24 * 60 * 60)} days. Returns the link's token, which is never shown again. A cookie session only.`
+	description: `Create an invite link to a cord, with an optional expiry and use limit. The cord's owner or stewards only; a link that admits newcomers also needs an instance admin (a global \`admin\` grant) and both limits, with an expiry of at most ${CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX / (24 * 60 * 60)} days. Returns the link's token, which is never shown again. A cookie session only.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_invite_list_action_spec = {
@@ -769,7 +769,7 @@ export const cord_invite_list_action_spec = {
 	output: CordInviteListOutput,
 	async: true,
 	description:
-		"A cord's invite links with their status and redemption counts, newest first. The cord's owner or admins only."
+		"A cord's invite links with their status and redemption counts, newest first. The cord's owner or stewards only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_invite_revoke_action_spec = {
@@ -783,7 +783,7 @@ export const cord_invite_revoke_action_spec = {
 	async: true,
 	rate_limit: 'account',
 	description:
-		"Revoke an invite link. The cord's owner or admins only. Revoking a revoked link succeeds and changes nothing."
+		"Revoke an invite link. The cord's owner or stewards only. Revoking a revoked link succeeds and changes nothing."
 } satisfies RequestResponseActionSpec;
 
 export const cord_invite_preview_action_spec = {
@@ -863,7 +863,7 @@ export const cord_member_remove_action_spec = {
 	async: true,
 	rate_limit: 'account',
 	description:
-		'Remove another member from a cord. An owner removes anyone but the last owner; an admin removes plain members. Nobody removes themself; they leave with `cord_leave`. Ends the invite links the member made to the cord. A cookie session only.'
+		'Remove another member from a cord. An owner removes anyone but the last owner; a steward removes plain members. Nobody removes themself; they leave with `cord_leave`. Ends the invite links the member made to the cord. A cookie session only.'
 } satisfies RequestResponseActionSpec;
 
 export const cord_leave_action_spec = {
@@ -891,7 +891,7 @@ export const cord_member_ban_action_spec = {
 	async: true,
 	rate_limit: 'account',
 	description:
-		"Ban someone from a cord: a current member, whom it removes, or a former one, so leaving first doesn't avoid it. The ban covers their whole account, and no invite link brings them back until it's lifted. An owner bans anyone but the last owner; an admin bans plain members, current or former. Nobody bans themself. The ban records the banner's role. Banning someone already banned keeps the first ban. Ends the invite links the member made to the cord. A cookie session only."
+		"Ban someone from a cord: a current member, whom it removes, or a former one, so leaving first doesn't avoid it. The ban covers their whole account, and no invite link brings them back until it's lifted. An owner bans anyone but the last owner; a steward bans plain members, current or former. Nobody bans themself. The ban records the banner's role. Banning someone already banned keeps the first ban. Ends the invite links the member made to the cord. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_ban_list_action_spec = {
@@ -904,7 +904,7 @@ export const cord_ban_list_action_spec = {
 	output: CordBanListOutput,
 	async: true,
 	description:
-		"A cord's bans, newest first. The cord's owners and admins only. A cookie session only."
+		"A cord's bans, newest first. The cord's owners and stewards only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_ban_delete_action_spec = {
@@ -918,7 +918,7 @@ export const cord_ban_delete_action_spec = {
 	async: true,
 	rate_limit: 'account',
 	description:
-		'Lift a ban. An owner lifts any ban; an admin lifts only a ban an admin made. It gives back no role: the person comes back only through an invite link. Answers whether a ban was lifted. A cookie session only.'
+		'Lift a ban. An owner lifts any ban; a steward lifts only a ban a steward made. It gives back no role: the person comes back only through an invite link. Answers whether a ban was lifted. A cookie session only.'
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_list_action_spec = {
@@ -943,7 +943,7 @@ export const cord_space_create_action_spec = {
 	output: CordSpaceCreateOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: `Add a space to a cord. The cord's owner or admins only; a cord holds at most ${CORD_SPACE_COUNT_MAX} spaces.`
+	description: `Add a space to a cord. The cord's owner or stewards only; a cord holds at most ${CORD_SPACE_COUNT_MAX} spaces.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_update_action_spec = {
@@ -956,7 +956,7 @@ export const cord_space_update_action_spec = {
 	output: CordSpaceUpdateOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: "Rename a space. The cord's owner or admins only."
+	description: "Rename a space. The cord's owner or stewards only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_delete_action_spec = {
@@ -969,7 +969,7 @@ export const cord_space_delete_action_spec = {
 	output: CordSpaceDeleteOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: "Delete a space. The cord's owner or admins only."
+	description: "Delete a space. The cord's owner or stewards only."
 } satisfies RequestResponseActionSpec;
 
 /** The cord actions, in the order the server registers them. */

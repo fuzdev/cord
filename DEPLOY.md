@@ -94,7 +94,7 @@ token once it's used, and the claim can't be made again.
 
 ## 6. The first cord
 
-Signed in as the admin, the home page offers "create your first cord".
+Signed in as the instance admin, the home page offers "create your first cord".
 From the cord's invites tab you can make invite links, including ones
 that bring someone new onto the instance; `/admin/invites` mints plain
 signup invites.

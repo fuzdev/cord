@@ -90,7 +90,7 @@ async fn the_end_pass_skips_what_another_transaction_holds() {
     let mut links = Vec::new();
     for name in ["purging", "deleting", "busy_link"] {
         let minter = seed_actor(&pool, name).await;
-        add_member(&pool, cord.id, minter, CordRole::Admin).await;
+        add_member(&pool, cord.id, minter, CordRole::Steward).await;
         let (token, id) = mint(&pool, cord.id, minter, None, None, false).await;
         links.push((minter, token, id));
     }
@@ -194,7 +194,7 @@ async fn scenario_the_stored_row_and_its_guards(
 
     for (sql, what) in [
         (
-            "INSERT INTO cord_invite (cord_id, token_hash, role) VALUES ($1, 'h1', 'cord_admin')",
+            "INSERT INTO cord_invite (cord_id, token_hash, role) VALUES ($1, 'h1', 'cord_steward')",
             "a role other than cord_member",
         ),
         (
@@ -428,7 +428,7 @@ async fn scenario_a_purged_minters_link_is_dead(pool: &Pool) {
 
 /// Remove, demotion to member, and leave each end the member's links on the
 /// cord in the change's transaction, and only theirs, on that cord; an owner
-/// stepping down to admin, who can still manage, keeps theirs.
+/// stepping down to steward, who can still manage, keeps theirs.
 async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
     let owner = seed_actor(pool, "verb_owner").await;
     let co_owner = seed_actor(pool, "verb_co_owner").await;
@@ -439,8 +439,8 @@ async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
     let cord = create_cord(pool, "the den", owner).await;
     let elsewhere = create_cord(pool, "the attic", removed).await;
     add_member(pool, cord.id, co_owner, CordRole::Owner).await;
-    for admin in [removed, demoted, leaving] {
-        add_member(pool, cord.id, admin, CordRole::Admin).await;
+    for steward in [removed, demoted, leaving] {
+        add_member(pool, cord.id, steward, CordRole::Steward).await;
     }
     let (removed_link, removed_id) = mint(pool, cord.id, removed, None, None, false).await;
     let (removed_elsewhere, _) = mint(pool, elsewhere.id, removed, None, None, false).await;
@@ -492,13 +492,13 @@ async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
         .collect();
     assert_eq!(ended, [leaving_id]);
 
-    // an owner stepping down to admin still manages, so keeps their links
+    // an owner stepping down to steward still manages, so keeps their links
     let change = in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
         cord.id,
         owner,
         co_owner,
-        CordRole::Admin
+        CordRole::Steward
     ))
     .expect("step down");
     assert!(change.ended_links.is_empty());
@@ -528,7 +528,7 @@ async fn scenario_a_deleted_minter_ends_at_use_then_by_the_sweep(pool: &Pool) {
     let minter = seed_actor(pool, "deleted_minter").await;
     let guest = seed_actor(pool, "deleted_guest").await;
     let cord = create_cord(pool, "the shed", host).await;
-    add_member(pool, cord.id, minter, CordRole::Admin).await;
+    add_member(pool, cord.id, minter, CordRole::Steward).await;
     let (link, link_id) = mint(pool, cord.id, minter, None, None, false).await;
     let (host_link, _) = mint(pool, cord.id, host, None, None, false).await;
     {

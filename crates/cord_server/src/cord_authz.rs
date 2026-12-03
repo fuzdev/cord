@@ -8,7 +8,7 @@
 //!
 //! An actor holds at most one cord role per cord. The spine can't enforce
 //! that: its unique index is per (actor, role, scope), so `cord_member` and
-//! `cord_admin` on one cord can coexist. Cord's verbs keep the rule
+//! `cord_steward` on one cord can coexist. Cord's verbs keep the rule
 //! themselves: `cord_create` confers the owner role on a cord that didn't
 //! exist, a role change ([`crate::cord_member_queries`]) revokes the old
 //! grant and creates the new one within one transaction, and accepting an
@@ -31,7 +31,7 @@ use fuz_auth::RoleGrantRow;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::roles::{CORD_ADMIN, CORD_MEMBER, CORD_OWNER};
+use crate::roles::{CORD_MEMBER, CORD_OWNER, CORD_STEWARD};
 
 /// An actor's role in one cord, highest authority first.
 ///
@@ -41,8 +41,8 @@ use crate::roles::{CORD_ADMIN, CORD_MEMBER, CORD_OWNER};
 pub enum CordRole {
     #[serde(rename = "cord_owner")]
     Owner,
-    #[serde(rename = "cord_admin")]
-    Admin,
+    #[serde(rename = "cord_steward")]
+    Steward,
     #[serde(rename = "cord_member")]
     Member,
 }
@@ -53,7 +53,7 @@ impl CordRole {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Owner => CORD_OWNER,
-            Self::Admin => CORD_ADMIN,
+            Self::Steward => CORD_STEWARD,
             Self::Member => CORD_MEMBER,
         }
     }
@@ -64,41 +64,41 @@ impl CordRole {
     pub fn from_role(role: &str) -> Option<Self> {
         match role {
             CORD_OWNER => Some(Self::Owner),
-            CORD_ADMIN => Some(Self::Admin),
+            CORD_STEWARD => Some(Self::Steward),
             CORD_MEMBER => Some(Self::Member),
             _ => None,
         }
     }
 
     /// Whether the role may manage the cord (rename it, manage its invite
-    /// links and its spaces, remove plain members): the owner and admins.
+    /// links and its spaces, remove plain members): the owner and stewards.
     #[must_use]
     pub const fn can_manage(self) -> bool {
         match self {
-            Self::Owner | Self::Admin => true,
+            Self::Owner | Self::Steward => true,
             Self::Member => false,
         }
     }
 
-    /// Whether the role may set members' roles (to owner, admin, or member):
+    /// Whether the role may set members' roles (to owner, steward, or member):
     /// owners only.
     #[must_use]
     pub const fn can_set_member_roles(self) -> bool {
         match self {
             Self::Owner => true,
-            Self::Admin | Self::Member => false,
+            Self::Steward | Self::Member => false,
         }
     }
 
     /// Whether this role may remove a member holding `target`: an owner
-    /// removes anyone, an admin removes plain members only, and a member
+    /// removes anyone, a steward removes plain members only, and a member
     /// removes no one. The last-owner rule ([`leaves_no_owner`]) applies on
     /// top.
     #[must_use]
     pub const fn can_remove(self, target: Self) -> bool {
         match self {
             Self::Owner => true,
-            Self::Admin => matches!(target, Self::Member),
+            Self::Steward => matches!(target, Self::Member),
             Self::Member => false,
         }
     }
@@ -129,7 +129,7 @@ pub fn cord_role_in(grants: &[RoleGrantRow], cord_id: Uuid) -> Option<CordRole> 
         .min()
 }
 
-/// Whether the actor is in the cord `cord_id` at all (owner, admin, or
+/// Whether the actor is in the cord `cord_id` at all (owner, steward, or
 /// member).
 #[must_use]
 pub fn is_cord_member(grants: &[RoleGrantRow], cord_id: Uuid) -> bool {
@@ -173,7 +173,7 @@ mod tests {
 
     #[test]
     fn role_strings_round_trip() {
-        for role in [CordRole::Owner, CordRole::Admin, CordRole::Member] {
+        for role in [CordRole::Owner, CordRole::Steward, CordRole::Member] {
             assert_eq!(CordRole::from_role(role.as_str()), Some(role));
             assert_eq!(
                 serde_json::to_value(role).unwrap(),
@@ -216,9 +216,9 @@ mod tests {
     }
 
     #[test]
-    fn management_is_owner_or_admin() {
+    fn management_is_owner_or_steward() {
         assert!(CordRole::Owner.can_manage());
-        assert!(CordRole::Admin.can_manage());
+        assert!(CordRole::Steward.can_manage());
         assert!(!CordRole::Member.can_manage());
         assert!(is_cord_member(&[grant(CORD_MEMBER, Some(CORD_A))], CORD_A));
     }
@@ -235,8 +235,8 @@ mod tests {
 
     #[test]
     fn roles_deserialize_from_their_strings() {
-        let role: CordRole = serde_json::from_value(serde_json::json!("cord_admin")).unwrap();
-        assert_eq!(role, CordRole::Admin);
+        let role: CordRole = serde_json::from_value(serde_json::json!("cord_steward")).unwrap();
+        assert_eq!(role, CordRole::Steward);
         assert!(serde_json::from_value::<CordRole>(serde_json::json!("admin")).is_err());
         assert!(serde_json::from_value::<CordRole>(serde_json::json!("Owner")).is_err());
     }
@@ -244,28 +244,28 @@ mod tests {
     #[test]
     fn only_owners_set_member_roles() {
         assert!(CordRole::Owner.can_set_member_roles());
-        assert!(!CordRole::Admin.can_set_member_roles());
+        assert!(!CordRole::Steward.can_set_member_roles());
         assert!(!CordRole::Member.can_set_member_roles());
     }
 
     #[test]
     fn removal_follows_the_authority_order() {
-        use CordRole::{Admin, Member, Owner};
-        for target in [Owner, Admin, Member] {
+        use CordRole::{Member, Owner, Steward};
+        for target in [Owner, Steward, Member] {
             assert!(Owner.can_remove(target), "owner removes {target:?}");
             assert!(!Member.can_remove(target), "member removes no one");
         }
-        assert!(Admin.can_remove(Member));
-        assert!(!Admin.can_remove(Admin));
-        assert!(!Admin.can_remove(Owner));
+        assert!(Steward.can_remove(Member));
+        assert!(!Steward.can_remove(Steward));
+        assert!(!Steward.can_remove(Owner));
     }
 
     #[test]
     fn the_last_owner_stays() {
-        use CordRole::{Admin, Member, Owner};
+        use CordRole::{Member, Owner, Steward};
         // the only owner can't leave, be removed, or step down
         assert!(leaves_no_owner(1, Owner, None));
-        assert!(leaves_no_owner(1, Owner, Some(Admin)));
+        assert!(leaves_no_owner(1, Owner, Some(Steward)));
         assert!(leaves_no_owner(1, Owner, Some(Member)));
         // but keeping the role is fine
         assert!(!leaves_no_owner(1, Owner, Some(Owner)));
@@ -273,7 +273,7 @@ mod tests {
         assert!(!leaves_no_owner(2, Owner, None));
         assert!(!leaves_no_owner(2, Owner, Some(Member)));
         // non-owners never touch the owner count
-        for current in [Admin, Member] {
+        for current in [Steward, Member] {
             assert!(!leaves_no_owner(1, current, None));
             assert!(!leaves_no_owner(0, current, Some(Member)));
         }
@@ -288,11 +288,11 @@ mod tests {
             grant("admin", None),
             grant(CORD_MEMBER, Some(CORD_B)),
             grant(CORD_OWNER, Some(CORD_A)),
-            grant(CORD_ADMIN, Some(CORD_B)),
+            grant(CORD_STEWARD, Some(CORD_B)),
         ];
         assert_eq!(
             cord_memberships(&grants),
-            vec![(CORD_B, CordRole::Admin), (CORD_A, CordRole::Owner)]
+            vec![(CORD_B, CordRole::Steward), (CORD_A, CordRole::Owner)]
         );
     }
 }

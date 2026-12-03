@@ -521,7 +521,7 @@ describe('the output shapes', () => {
 		},
 		{
 			schema: CordMemberJson,
-			value: { actor_id: id, username: 'alice', display_name: 'Al', role: 'cord_admin' },
+			value: { actor_id: id, username: 'alice', display_name: 'Al', role: 'cord_steward' },
 			nullable: ['display_name']
 		},
 		{ schema: CordInviteCreateOutput, value: { invite, token: 't' }, nullable: none },

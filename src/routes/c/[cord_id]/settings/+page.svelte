@@ -13,7 +13,7 @@
 </svelte:head>
 
 {#if !cord_page.can_manage}
-	<p class="text_50">Only this cord's owners and admins change its name.</p>
+	<p class="text_50">Only this cord's owners and stewards change its name.</p>
 {:else if cord_page.cord}
 	<section>
 		<h2>rename</h2>

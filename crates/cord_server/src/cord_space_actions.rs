@@ -1,13 +1,13 @@
 //! Cord's space actions.
 //!
 //! - `cord_space_list`: any member. The cord's live spaces, oldest first.
-//! - `cord_space_create`: the cord's owner or admins. Creates a space of a
+//! - `cord_space_create`: the cord's owner or stewards. Creates a space of a
 //!   kind, under the cord's row lock and its cap on live spaces
 //!   ([`crate::cord_space_queries::CORD_SPACE_COUNT_MAX`]), then audits
 //!   `cord_space_create`.
-//! - `cord_space_update`: the cord's owner or admins. Renames a space, then
+//! - `cord_space_update`: the cord's owner or stewards. Renames a space, then
 //!   audits `cord_space_update`.
-//! - `cord_space_delete`: the cord's owner or admins. Deletes a space, then
+//! - `cord_space_delete`: the cord's owner or stewards. Deletes a space, then
 //!   audits `cord_space_delete`.
 //!
 //! Every verb names the cord, and a space by its cord and its id. Anyone
@@ -41,7 +41,7 @@ use crate::cord_space_queries::{
 
 /// Error reason: no live space under the cord has that id.
 pub const ERROR_CORD_SPACE_NOT_FOUND: &str = "cord_space_not_found";
-/// Error reason: only the cord's owner or admins manage its spaces.
+/// Error reason: only the cord's owner or stewards manage its spaces.
 pub const ERROR_CORD_SPACE_FORBIDDEN: &str = "cord_space_forbidden";
 /// Error reason: the space name is missing, not a string, empty, too long, or
 /// has a forbidden or misplaced character — every refusal of `name` on
@@ -124,7 +124,7 @@ fn space_error(method: &str, e: CordSpaceError) -> JsonrpcError {
     match e {
         CordSpaceError::CordNotFound => cord_not_found(),
         CordSpaceError::Forbidden => forbidden(
-            "only the cord's owner or admins manage its spaces",
+            "only the cord's owner or stewards manage its spaces",
             Some(ERROR_CORD_SPACE_FORBIDDEN),
         ),
         CordSpaceError::SpaceNotFound => not_found("cord space", Some(ERROR_CORD_SPACE_NOT_FOUND)),

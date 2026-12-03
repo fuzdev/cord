@@ -117,7 +117,7 @@ export const CORD_SPACE_NAME_RULE = `A space name is 1 to ${CORD_SPACE_NAME_LENG
 /** The words for the cord refusals a person can run into, by reason. */
 export const CORD_ERROR_MESSAGES: Partial<Record<string, string>> = {
 	[ERROR_CORD_NOT_FOUND]: "There's no cord here, or you're not in it.",
-	[ERROR_CORD_UPDATE_FORBIDDEN]: "Only the cord's owners and admins can change it.",
+	[ERROR_CORD_UPDATE_FORBIDDEN]: "Only the cord's owners and stewards can change it.",
 	[ERROR_CORD_NAME_INVALID]: CORD_NAME_RULE,
 	[ERROR_CORD_LAST_OWNER]: 'A cord always keeps an owner. Make someone else an owner first.',
 	[ERROR_CORD_MEMBER_FORBIDDEN]: "Your role here can't make that change.",
@@ -125,7 +125,7 @@ export const CORD_ERROR_MESSAGES: Partial<Record<string, string>> = {
 	[ERROR_CORD_MEMBER_REMOVE_SELF]: 'To take yourself out, leave the cord instead.',
 	[ERROR_CORD_MEMBER_BAN_SELF]: "You can't ban yourself.",
 	[ERROR_CORD_BANNED]: "You've been banned from this cord, so this link can't bring you in.",
-	[ERROR_CORD_INVITE_FORBIDDEN]: "Only the cord's owners and admins manage its links.",
+	[ERROR_CORD_INVITE_FORBIDDEN]: "Only the cord's owners and stewards manage its links.",
 	[ERROR_CORD_INVITE_INVALID]: 'That expiry is too long for a link that brings someone new.',
 	[ERROR_CORD_INVITE_NEWCOMER_FORBIDDEN]:
 		'Only instance admins make links that bring someone new onto the instance.',
@@ -139,7 +139,7 @@ export const CORD_ERROR_MESSAGES: Partial<Record<string, string>> = {
 	[ERROR_CORD_INVITE_USERNAME_INVALID]: CORD_USERNAME_RULE,
 	[ERROR_CORD_INVITE_USERNAME_UNAVAILABLE]: "That username's taken. Try another.",
 	[ERROR_CORD_SPACE_NOT_FOUND]: "That space isn't here anymore.",
-	[ERROR_CORD_SPACE_FORBIDDEN]: "Only the cord's owners and admins can manage its spaces.",
+	[ERROR_CORD_SPACE_FORBIDDEN]: "Only the cord's owners and stewards can manage its spaces.",
 	[ERROR_CORD_SPACE_NAME_INVALID]: CORD_SPACE_NAME_RULE,
 	[ERROR_CORD_SPACE_LIMIT_REACHED]: `A cord holds up to ${CORD_SPACE_COUNT_MAX} spaces. Delete one to make room for another.`,
 	[CORD_SOCKET_LOST_REASON]: CORD_SOCKET_LOST_MESSAGE,
@@ -161,7 +161,7 @@ export const to_cord_error_message = (e: unknown): string => {
 };
 
 /**
- * The words to show a cord's owner or admin for a failed revoke. A link the
+ * The words to show a cord's owner or steward for a failed revoke. A link the
  * server can't find is one that's already gone, which the join page's
  * "doesn't work anymore" would misdescribe to the person managing it.
  */

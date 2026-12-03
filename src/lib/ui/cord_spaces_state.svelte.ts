@@ -36,7 +36,7 @@ import {
 import { rpc_error_reason, to_cord_error_message } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
-/** One cord's spaces, and the changes its owners and admins make to them. */
+/** One cord's spaces, and the changes its owners and stewards make to them. */
 export class CordSpacesState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 

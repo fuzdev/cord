@@ -15,7 +15,7 @@
 //! (`can_edit_cell` treats a `created_by = NULL` cell as admin-only), so a
 //! space changes only through Cord's space verbs. Per-space visibility, a
 //! space open to a chosen few, will narrow the member grant; owners and
-//! admins keep seeing every space.
+//! stewards keep seeing every space.
 //!
 //! Every managing write reads the caller's role afresh in its transaction
 //! ([`query_cord_member_role`]), never the request's snapshot:
@@ -121,7 +121,7 @@ pub enum CordSpaceError {
     #[error("no such cord, or the caller isn't in it")]
     CordNotFound,
     /// The caller is a plain member, who may not manage spaces.
-    #[error("only the cord's owner or admins manage its spaces")]
+    #[error("only the cord's owner or stewards manage its spaces")]
     Forbidden,
     /// No live space under the cord has that id.
     #[error("no such space in the cord")]
@@ -255,7 +255,7 @@ async fn query_cord_space_lock<C: GenericClient + ?Sized>(
 /// Create a space in the cord `cord_id` as the caller: its cell, as a child
 /// of the cord's, and the stamped grants.
 ///
-/// The cord's owner or admins only, by the role read under the cord's lock.
+/// The cord's owner or stewards only, by the role read under the cord's lock.
 /// Refuses once the cord holds [`CORD_SPACE_COUNT_MAX`] live spaces. `name`
 /// must already be validated ([`validate_cord_space_name`]). The cell's
 /// `created_by` stays `NULL`; the caller records the creator in an audit
@@ -309,7 +309,7 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
 /// Rename the space `space_id` in the cord `cord_id` as the caller, keeping
 /// the rest of its `data`.
 ///
-/// The cord's owner or admins only, by the role read afresh. `name` must
+/// The cord's owner or stewards only, by the role read afresh. `name` must
 /// already be validated ([`validate_cord_space_name`]). The cell's
 /// `updated_by` stays `NULL`; the caller records the renamer in an audit
 /// event.
@@ -346,7 +346,7 @@ pub async fn query_cord_space_rename<C: GenericClient + ?Sized>(
 /// delete, so its cell and grants stay but nothing lists or finds it.
 /// Returns the space as it was.
 ///
-/// The cord's owner or admins only, by the role read afresh. The cell's
+/// The cord's owner or stewards only, by the role read afresh. The cell's
 /// `updated_by` stays `NULL`; the caller records who deleted it in an audit
 /// event.
 ///

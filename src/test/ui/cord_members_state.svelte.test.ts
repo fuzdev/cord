@@ -91,16 +91,16 @@ describe('CordMembersState', () => {
 					++lists === 1
 						? Promise.resolve({ members: [member(BOB, 'bob', 'cord_member')] })
 						: new Promise((resolve) => {
-								finish_list = () => resolve({ members: [member(BOB, 'bob', 'cord_admin')] });
+								finish_list = () => resolve({ members: [member(BOB, 'bob', 'cord_steward')] });
 							}),
 				cord_member_role_set: () => {
 					role_sets++;
-					return Promise.resolve({ member: member(BOB, 'bob', 'cord_admin') });
+					return Promise.resolve({ member: member(BOB, 'bob', 'cord_steward') });
 				}
 			})
 		});
 		await state.fetch(CORD_ID);
-		const changing = state.set_role(BOB, 'cord_admin');
+		const changing = state.set_role(BOB, 'cord_steward');
 		assert.isTrue(state.role_changing(BOB));
 		// the call is done, and the reload is waiting
 		await new Promise((resolve) => setTimeout(resolve, 0));
@@ -112,11 +112,11 @@ describe('CordMembersState', () => {
 			'cord_member',
 			'the row still shows the old role'
 		);
-		assert.isFalse(await state.set_role(BOB, 'cord_admin'), 'a second apply does nothing');
+		assert.isFalse(await state.set_role(BOB, 'cord_steward'), 'a second apply does nothing');
 		finish_list();
 		assert.isTrue(await changing);
 		assert.isFalse(state.role_changing(BOB));
-		assert.strictEqual(state.get_member(BOB)?.role, 'cord_admin');
+		assert.strictEqual(state.get_member(BOB)?.role, 'cord_steward');
 		assert.strictEqual(role_sets, 1);
 	});
 
@@ -258,7 +258,7 @@ describe('CordMembersState', () => {
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({})
 		});
-		assert.isFalse(await state.set_role(BOB, 'cord_admin'));
+		assert.isFalse(await state.set_role(BOB, 'cord_steward'));
 		assert.isFalse(await state.remove_member(BOB));
 		assert.isFalse(await state.leave_cord());
 	});
@@ -342,12 +342,12 @@ describe('CordMembersState', () => {
 				},
 				cord_member_role_set: async () => {
 					await new Promise<void>((r) => (release_role_set = r));
-					return { member: member(BOB, 'bob', 'cord_admin') };
+					return { member: member(BOB, 'bob', 'cord_steward') };
 				}
 			})
 		});
 		await state.fetch(CORD_ID);
-		const setting = state.set_role(BOB, 'cord_admin');
+		const setting = state.set_role(BOB, 'cord_steward');
 		await state.fetch(OTHER_CORD_ID);
 		release_role_set();
 		await setting;
@@ -362,19 +362,19 @@ describe('CordMembersState', () => {
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
 				cord_member_list: () => Promise.resolve({ members: [member(BOB, 'bob', 'cord_member')] }),
-				cord_member_role_set: () => held({ member: member(BOB, 'bob', 'cord_admin') }),
+				cord_member_role_set: () => held({ member: member(BOB, 'bob', 'cord_steward') }),
 				cord_member_remove: () => held({ ok: true })
 			})
 		});
 		await state.fetch(CORD_ID);
-		const first_role = state.set_role(BOB, 'cord_admin');
+		const first_role = state.set_role(BOB, 'cord_steward');
 		const first_remove = state.remove_member(BOB);
 		// A, then B, then back to A, while the first calls run
 		await state.fetch(OTHER_CORD_ID);
 		await state.fetch(CORD_ID);
 		assert.isFalse(state.role_changing(BOB), 'the moves cleared the first calls');
 		assert.isFalse(state.removing(BOB));
-		const second_role = state.set_role(BOB, 'cord_admin');
+		const second_role = state.set_role(BOB, 'cord_steward');
 		const second_remove = state.remove_member(BOB);
 		assert.isTrue(state.role_changing(BOB));
 		assert.isTrue(state.removing(BOB));

@@ -254,3 +254,96 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
         None
     );
 }
+
+/// The `cord_steward_role_rename` migration rewrites the stored role
+/// strings: the cord-scoped role grants, the role-shaped cell grants, and a
+/// ban's `banned_as`, whose CHECK then names `cord_steward` and refuses the
+/// old string. Replayed over rows set back to `cord_admin`, the way a
+/// database migrated before the rename held them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_steward_rename_rewrites_stored_roles() {
+    let pool = DB.open().await;
+    let owner = seed_actor(&pool, "rename_owner").await;
+    let steward = seed_actor(&pool, "rename_steward").await;
+    let cord = common::create_cord(&pool, "the renamed", owner).await;
+    common::add_member(
+        &pool,
+        cord.id,
+        steward,
+        cord_server::cord_authz::CordRole::Steward,
+    )
+    .await;
+    let (account,): (Uuid,) = {
+        let client = pool.get().await.expect("pool.get");
+        let row = client
+            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&steward])
+            .await
+            .expect("actor");
+        (row.get(0),)
+    };
+    let client = pool.get().await.expect("pool.get");
+    // the rows as a database migrated before the rename held them
+    client
+        .batch_execute(
+            "ALTER TABLE cord_ban DROP CONSTRAINT cord_ban_banned_as_manager;
+             UPDATE role_grant SET role = 'cord_admin' WHERE role = 'cord_steward';
+             UPDATE cell_grant SET role = 'cord_admin' WHERE role = 'cord_steward';",
+        )
+        .await
+        .expect("set back");
+    client
+        .execute(
+            "INSERT INTO cord_ban (cord_id, account_id, actor_id, created_by, banned_as)
+             VALUES ($1, $2, $3, $4, 'cord_admin')",
+            &[&cord.id, &account, &steward, &owner],
+        )
+        .await
+        .expect("an old ban");
+    // twice: a partly applied migration reruns, so it must converge
+    for _ in 0..2 {
+        client
+            .batch_execute(cord_server::migrations::CORD_STEWARD_RENAME)
+            .await
+            .expect("the rename");
+    }
+    let count = |sql: &'static str| {
+        let client = &client;
+        async move {
+            client
+                .query_one(sql, &[])
+                .await
+                .expect("count")
+                .get::<_, i64>(0)
+        }
+    };
+    for table in [
+        "SELECT COUNT(*) FROM role_grant WHERE role = 'cord_admin'",
+        "SELECT COUNT(*) FROM cell_grant WHERE role = 'cord_admin'",
+        "SELECT COUNT(*) FROM cord_ban WHERE banned_as = 'cord_admin'",
+    ] {
+        assert_eq!(count(table).await, 0, "{table}");
+    }
+    assert_eq!(
+        count("SELECT COUNT(*) FROM role_grant WHERE role = 'cord_steward' AND revoked_at IS NULL")
+            .await,
+        1
+    );
+    assert!(
+        count("SELECT COUNT(*) FROM cell_grant WHERE role = 'cord_steward'").await > 0,
+        "the cord's stamped cell grant"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM cord_ban WHERE banned_as = 'cord_steward'").await,
+        1
+    );
+    assert!(
+        client
+            .execute(
+                "UPDATE cord_ban SET banned_as = 'cord_admin' WHERE cord_id = $1",
+                &[&cord.id],
+            )
+            .await
+            .is_err(),
+        "the CHECK refuses the old string"
+    );
+}

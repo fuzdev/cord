@@ -1,6 +1,6 @@
 //! Cord's invite-link actions.
 //!
-//! - `cord_invite_create`: the cord's owner or admins, over a cookie session
+//! - `cord_invite_create`: the cord's owner or stewards, over a cookie session
 //!   only: a link is a membership credential, so a leaked API token must not
 //!   mint one. Mints a link with an optional expiry and use limit and returns
 //!   its raw token, the only time the token is ever shown. Audited as
@@ -8,9 +8,9 @@
 //!   also needs the caller to be an instance admin (a global `admin` grant)
 //!   and carries both a use limit and an expiry, of at most
 //!   [`CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX`].
-//! - `cord_invite_list`: the owner or admins. The cord's links with their
+//! - `cord_invite_list`: the owner or stewards. The cord's links with their
 //!   status and redemption counts, never their tokens.
-//! - `cord_invite_revoke`: the owner or admins, over any credential, since a
+//! - `cord_invite_revoke`: the owner or stewards, over any credential, since a
 //!   revoke confers nothing (a token can clean up a leaked link). Idempotent:
 //!   revoking a revoked link succeeds and changes nothing. The revoke that
 //!   revokes also deletes the reservations still waiting on their signup,
@@ -84,7 +84,7 @@
 //! Create and revoke read the caller's role afresh inside the action's
 //! transaction (`require_cord_manager_fresh`), not from the request's
 //! role-grant snapshot, which the dispatcher takes before the transaction
-//! opens: an admin removed in that gap can't mint a link to rejoin through.
+//! opens: a steward removed in that gap can't mint a link to rejoin through.
 //! Neither takes the cord's row lock. Accept locks the cord, then the
 //! link's minter's account, then the link, so a revoke, whose UPDATE locks
 //! the link, must not take the cord's lock after it. List is a read, so it
@@ -196,7 +196,7 @@ pub const ERROR_CORD_INVITE_REVOKED: &str = "cord_invite_revoked";
 pub const ERROR_CORD_INVITE_EXPIRED: &str = "cord_invite_expired";
 /// Error reason: the link has no uses left.
 pub const ERROR_CORD_INVITE_EXHAUSTED: &str = "cord_invite_exhausted";
-/// Error reason: only the cord's owner or admins manage its links.
+/// Error reason: only the cord's owner or stewards manage its links.
 pub const ERROR_CORD_INVITE_FORBIDDEN: &str = "cord_invite_forbidden";
 /// Error reason: a newcomer link's expiry is past its cap.
 ///
@@ -324,7 +324,7 @@ impl std::fmt::Debug for CordInviteRedeemInput {
 
 // -- Wire outputs -------------------------------------------------------------
 
-/// A link as its cord's owner and admins see it: `CordInviteJson` in
+/// A link as its cord's owner and stewards see it: `CordInviteJson` in
 /// `cord_action_specs.ts`. Never carries the token or its digest.
 fn to_cord_invite_json(invite: &CordInviteWithCounts) -> Value {
     let row = &invite.invite;
@@ -384,7 +384,7 @@ fn invite_error(method: &str, e: CordInviteError) -> JsonrpcError {
 
 fn invite_forbidden() -> JsonrpcError {
     forbidden(
-        "only the cord's owner or admins manage its invite links",
+        "only the cord's owner or stewards manage its invite links",
         Some(ERROR_CORD_INVITE_FORBIDDEN),
     )
 }

@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { assert, describe, test } from 'vitest';
 
 import {
-	CORD_ADMIN,
 	CORD_MEMBER,
 	CORD_OWNER,
+	CORD_STEWARD,
 	CordRole,
 	cord_leaves_no_owner,
 	cord_role_can_manage,
@@ -12,7 +12,7 @@ import {
 	cord_role_can_set_member_roles
 } from '#lib/cord_roles.ts';
 
-const ROLES: Array<CordRole> = [CORD_OWNER, CORD_ADMIN, CORD_MEMBER];
+const ROLES: Array<CordRole> = [CORD_OWNER, CORD_STEWARD, CORD_MEMBER];
 
 describe('CordRole', () => {
 	test('lists the roles, highest authority first', () => {
@@ -28,7 +28,7 @@ describe('the member rules', () => {
 		);
 	});
 
-	test('owners and admins manage the cord', () => {
+	test('owners and stewards manage the cord', () => {
 		assert.deepEqual(
 			ROLES.map((role) => cord_role_can_manage(role)),
 			[true, true, false]
@@ -36,10 +36,10 @@ describe('the member rules', () => {
 	});
 
 	test('removal follows the authority order', () => {
-		// rows are the remover, columns the target: owner, admin, member
+		// rows are the remover, columns the target: owner, steward, member
 		const table: Record<CordRole, [boolean, boolean, boolean]> = {
 			cord_owner: [true, true, true],
-			cord_admin: [false, false, true],
+			cord_steward: [false, false, true],
 			cord_member: [false, false, false]
 		};
 		for (const role of ROLES) {
@@ -66,7 +66,10 @@ describe('the member rules', () => {
 		}
 		// the cases the server's tests name
 		assert.isTrue(cord_leaves_no_owner(1, CORD_OWNER, null), 'the only owner leaving');
-		assert.isTrue(cord_leaves_no_owner(1, CORD_OWNER, CORD_ADMIN), 'the only owner stepping down');
+		assert.isTrue(
+			cord_leaves_no_owner(1, CORD_OWNER, CORD_STEWARD),
+			'the only owner stepping down'
+		);
 		assert.isFalse(cord_leaves_no_owner(1, CORD_OWNER, CORD_OWNER), 'keeping the role');
 		assert.isFalse(cord_leaves_no_owner(2, CORD_OWNER, null), 'another owner remains');
 		assert.isTrue(cord_leaves_no_owner(0, CORD_OWNER, null), 'a count of zero still refuses');
@@ -81,7 +84,7 @@ describe('the member rules', () => {
 		const tests = source.slice(source.indexOf('#[cfg(test)]'));
 		const RUST_ROLES: Record<string, CordRole> = {
 			Owner: CORD_OWNER,
-			Admin: CORD_ADMIN,
+			Steward: CORD_STEWARD,
 			Member: CORD_MEMBER
 		};
 

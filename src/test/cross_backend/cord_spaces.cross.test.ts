@@ -31,11 +31,11 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordSpaceJson
 } from '#lib/cord_action_specs.ts';
-import { CORD_ADMIN, CORD_MEMBER, type CordRole } from '#lib/cord_roles.ts';
+import { CORD_MEMBER, CORD_STEWARD, type CordRole } from '#lib/cord_roles.ts';
 
 /**
  * A cord's spaces end to end against a spawned `testing_cordd`: the cord's
- * owner and admins create, rename, and delete spaces, its members list them,
+ * owner and stewards create, rename, and delete spaces, its members list them,
  * and everyone outside the cord gets `cord_not_found` from every space verb,
  * whatever space they name. Each test starts from a fresh keeper and no cords
  * (`_testing_reset`).
@@ -150,15 +150,15 @@ describe('cord spaces', () => {
 		]);
 	});
 
-	test('admins manage spaces; members only see them', async () => {
+	test('stewards manage spaces; members only see them', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const admin = await fixture.create_account({ username: 'admin' });
+		const steward = await fixture.create_account({ username: 'steward' });
 		const member = await fixture.create_account({ username: 'member' });
-		await join_as(fixture, cord.id, admin, CORD_ADMIN);
+		await join_as(fixture, cord.id, steward, CORD_STEWARD);
 		await join_as(fixture, cord.id, member);
 
-		const space = await create_space(fixture, admin, cord.id, 'the hearth');
+		const space = await create_space(fixture, steward, cord.id, 'the hearth');
 		assert.deepEqual(await list_spaces(fixture, member, cord.id), [space]);
 
 		for (const [method, params] of [
@@ -174,7 +174,7 @@ describe('cord spaces', () => {
 		}
 
 		expect_output(
-			await call(fixture, admin, 'cord_space_update', {
+			await call(fixture, steward, 'cord_space_update', {
 				cord_id: cord.id,
 				space_id: space.id,
 				name: 'the stove'
@@ -182,7 +182,7 @@ describe('cord spaces', () => {
 			CordSpaceUpdateOutput
 		);
 		expect_output(
-			await call(fixture, admin, 'cord_space_delete', { cord_id: cord.id, space_id: space.id }),
+			await call(fixture, steward, 'cord_space_delete', { cord_id: cord.id, space_id: space.id }),
 			CordSpaceDeleteOutput
 		);
 		assert.deepEqual(await list_spaces(fixture, member, cord.id), []);

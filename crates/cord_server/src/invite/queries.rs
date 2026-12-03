@@ -36,8 +36,8 @@
 //! weakest lock that conflicts with the purge's `FOR UPDATE`, so a login, a
 //! revoke, or a member verb of another cord doesn't wait behind an accept.
 //! Accept takes the cord's lock before the minter's: a purge holds every
-//! admin's account row from its first statement, so a member verb on the
-//! cord can wait on the purge while holding the cord, and an accept holding
+//! instance admin's account row from its first statement, so a member verb
+//! on the cord can wait on the purge while holding the cord, and an accept holding
 //! its minter's row while waiting on the cord would close the cycle. That
 //! the cord's row is safe to hold while waiting on an account rests on a
 //! purge never writing it: a cord cell names no actor
@@ -51,7 +51,7 @@
 //!
 //! A link is live only while its minter can still mint it
 //! ([`query_cord_invite_minter_can_mint`]): the minter still manages the cord
-//! (a live owner or admin grant on it), and for a newcomer link still holds a
+//! (a live owner or steward grant on it), and for a newcomer link still holds a
 //! global `admin`. A link whose minter can't is ended, and reads and refuses
 //! as revoked. Cord's own member verbs end it eagerly, stamping `revoked_at`
 //! and releasing its reservations in the change's transaction
@@ -88,7 +88,7 @@ use crate::invite::redemption_queries::{
     query_cord_invite_redemption_complete, query_cord_invite_redemption_pending_for_actor,
     query_cord_invite_redemption_release,
 };
-use crate::roles::{CORD_ADMIN, CORD_OWNER, CORD_SCOPE_KIND};
+use crate::roles::{CORD_OWNER, CORD_SCOPE_KIND, CORD_STEWARD};
 
 /// The `cord_invite` table's columns, in projection order. The PG-gated
 /// `columns` test checks they name every live column.
@@ -199,7 +199,7 @@ pub fn is_cord_invite_token_in_bounds(token: &str) -> bool {
 pub enum CordInviteStatus {
     /// Usable.
     Active,
-    /// Revoked by the cord's owner or an admin.
+    /// Revoked by the cord's owner or a steward.
     Revoked,
     /// Past its expiry.
     Expired,
@@ -576,7 +576,7 @@ pub enum MinterAdminRead {
 /// Whether the link's minter can still mint it.
 ///
 /// That is: the link names a minter (a purge nulls `created_by`), the minter
-/// holds a live owner or admin grant on the link's cord, and, for a link that
+/// holds a live owner or steward grant on the link's cord, and, for a link that
 /// admits newcomers, a live global `admin`. "Live" is `live_role_grant_sql`'s:
 /// a deleted account or a tombstoned actor holds nothing.
 ///
@@ -619,7 +619,7 @@ pub(crate) const CORD_INVITE_END_PASS_LIMIT: u32 = 500;
 
 /// The cord roles that manage a cord, and so may mint its links
 /// ([`CordRole::can_manage`]).
-const CORD_MANAGER_ROLES: [&str; 2] = [CORD_OWNER, CORD_ADMIN];
+const CORD_MANAGER_ROLES: [&str; 2] = [CORD_OWNER, CORD_STEWARD];
 
 /// The links the sweep's end pass ends, oldest first, at most 500 a pass
 /// (`CORD_INVITE_END_PASS_LIMIT`).

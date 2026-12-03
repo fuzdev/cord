@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * A space's page: its name and kind, the keep control for its preview
-	 * tab, and for the cord's owners and admins, renaming and deleting it.
+	 * tab, and for the cord's owners and stewards, renaming and deleting it.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
 	 * shows the not-found view; a space deleted from its own page shows a
 	 * quiet line instead until the move to the overview lands.

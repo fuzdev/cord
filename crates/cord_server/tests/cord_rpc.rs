@@ -55,7 +55,7 @@ enum Caller {
     Anonymous,
     /// An instance admin who owns the cord, over a session cookie.
     Admin,
-    /// The admin's account over an API token, with no `Origin`, as a bearer
+    /// The instance admin's account over an API token, with no `Origin`, as a bearer
     /// request must be.
     AdminToken,
     /// An account with no role anywhere, over a session cookie.
@@ -231,7 +231,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     let other = "11111111-1111-4111-8111-111111111111";
     let mut failures = Vec::new();
 
-    // Each verb, malformed: anonymously, then as the admin.
+    // Each verb, malformed: anonymously, then as the instance admin who owns the cord.
     let verbs = [
         // cords (`cord_actions.rs`)
         (
@@ -436,7 +436,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id }),
             Expect::Ok(&["members"]),
         ),
-        // session only: they confer or strip roles, so the admin's own API
+        // session only: they confer or strip roles, so the instance admin's own API
         // token is refused, ahead of the params
         (
             "cord_member_role_set",
@@ -524,7 +524,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
                 "status",
             ]),
         ),
-        // session only: the admin's own API token is refused, ahead of the params
+        // session only: the instance admin's own API token is refused, ahead of the params
         (
             "cord_invite_create",
             Caller::AdminToken,

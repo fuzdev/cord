@@ -11,7 +11,7 @@
 	 * before any fetch for the new cord, and the new cord's page mounts
 	 * only once that cord loads: no tab page mounts against a cord the route
 	 * has left. The invites and settings tabs show only to the cord's owners
-	 * and admins, and their pages guard themselves too, since anyone can
+	 * and stewards, and their pages guard themselves too, since anyone can
 	 * open their URLs.
 	 *
 	 * The overview tab sits at the section's root, so `Tab`'s descendant

@@ -77,7 +77,7 @@ describe('CordPageState', () => {
 	});
 
 	test('the role comes from the cord until this cord’s member list loads, then from the list', async () => {
-		let members = [member(ALICE, 'cord_admin')];
+		let members = [member(ALICE, 'cord_steward')];
 		const { cord_page } = create_page({
 			cord_get: (input: { cord_id: Uuid }) =>
 				Promise.resolve({ cord: cord(input.cord_id, 'the porch', 'cord_member') }),
@@ -91,7 +91,7 @@ describe('CordPageState', () => {
 
 		await cord_page.members_state.fetch(PORCH_ID);
 		assert.isTrue(cord_page.members_loaded);
-		assert.strictEqual(cord_page.role, 'cord_admin', 'the list shows a role change at once');
+		assert.strictEqual(cord_page.role, 'cord_steward', 'the list shows a role change at once');
 		assert.isTrue(cord_page.can_manage);
 
 		members = [];
