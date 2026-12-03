@@ -42,9 +42,7 @@ import {
 	ssl_params,
 	SSL_PARAMS_PATH,
 	limit_zones,
-	limit_conn_directives,
 	NGINX_CONF_PATH,
-	RATE_LIMIT_ZONE,
 	NGINX_VALIDATE,
 	nginx_config_verify
 } from '@fuzdev/zap/recipe_nginx.ts';
@@ -118,22 +116,10 @@ NO_COLOR=1
 // origins. `connect-src` carries `wss://{{domain}}` for the WebSocket.
 const CSP = spa_csp({ wasm_unsafe_eval: true });
 
-// Cord's own nginx locations, injected into the HTTPS server block.
-//
-// The admin audit log streams server-sent events from
-// `/api/admin/audit/stream`. The recipe's `location /api` would buffer the
-// stream and close it after 60s without a byte, and the stream is quiet between
-// audit events, so an open audit page would drop and reconnect every minute.
-// This exact-match location wins over the `/api` prefix and carries the same
-// proxy headers (the `X-Forwarded-For` overwrite is what makes
-// `CORD_TRUSTED_PROXIES` safe), with buffering off and an hour's read timeout;
-// the browser's EventSource reconnects after that and fills the gap. It keeps
-// the `/api` rate limit, since an exact match escapes the prefix block's,
-// naming the recipe's zone through `RATE_LIMIT_ZONE` so the two can't drift.
-//
-// No `add_header` here: nginx drops inherited `add_header` directives in any
-// block that sets its own, so staying silent keeps the server-level security
-// headers.
+// The admin audit log stream (`/api/admin/audit/stream`) rides the recipe's
+// `location /api`: the spine answers it `X-Accel-Buffering: no`, so nginx
+// passes each event on as it is written, and its keep-alive comment every 15s
+// keeps an idle stream inside the block's 60s read timeout.
 //
 // `/api/ws` stays on the recipe's `/api` block, which carries the upgrade
 // headers. Its 60s read and send timeouts hold an idle socket open: the
@@ -143,26 +129,6 @@ const CSP = spa_csp({ wasm_unsafe_eval: true });
 // the relation). A signed-in frontend sends every request over the socket,
 // so the block's rate limit counts its upgrade, not those requests; the
 // server's own per-action limits count them.
-const EXTRA_LOCATIONS = `    # Admin audit log stream (server-sent events): unbuffered, long-lived.
-    location = /api/admin/audit/stream {
-        limit_req zone=${RATE_LIMIT_ZONE} burst=5 nodelay;
-${limit_conn_directives()
-	.map((directive) => `        ${directive}`)
-	.join('\n')}
-
-        proxy_pass http://127.0.0.1:{{port}};
-        proxy_http_version 1.1;
-        proxy_set_header Connection '';
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Authorization $http_authorization;
-
-        proxy_buffering off;
-        proxy_cache off;
-        proxy_read_timeout 1h;
-    }`;
 
 // The SPA fallback. The static build prerenders `/admin` as `admin.html` beside
 // an `admin/` directory with no `index.html`, so `$uri.html` must come before
@@ -541,8 +507,7 @@ export default (zap: ZapBuilder): void => {
 			hsts: { include_subdomains: true },
 			client_max_body_size: '1m',
 			client_max_body_size_comment: 'cordd takes no uploads; its JSON bodies stay small.',
-			spa_try_files: SPA_TRY_FILES,
-			extra_locations: EXTRA_LOCATIONS
+			spa_try_files: SPA_TRY_FILES
 		}),
 		validate: NGINX_VALIDATE,
 		depends_on: [
