@@ -161,6 +161,12 @@ export const CORD_SPACE_NAME_LENGTH_MAX = 100;
 export const CORD_SPACE_COUNT_MAX = 50;
 
 /**
+ * The most former members `cord_former_member_list` answers, the most recent
+ * leavers; the twin of the server's constant.
+ */
+export const CORD_FORMER_MEMBER_LIST_MAX = 200;
+
+/**
  * Characters refused anywhere in a cord name beside the control characters,
  * as inclusive code point ranges.
  *
@@ -355,6 +361,22 @@ export const CordMemberJson = object({
 	role: CordRole
 });
 export type CordMemberJson = Infer<typeof CordMemberJson>;
+
+/**
+ * A former member as the cord's owners and stewards see them: someone who held
+ * a role on the cord and whose account holds none now. Never an account id.
+ */
+export const CordFormerMemberJson = object({
+	actor_id: Uuid,
+	username: string,
+	/** The actor's name, or `null` when it's blank. */
+	display_name: nullable(string),
+	/** The role they last held; banning them takes a role that can remove it. */
+	role: CordRole,
+	/** When that role ended. */
+	left_at: Timestamp
+});
+export type CordFormerMemberJson = Infer<typeof CordFormerMemberJson>;
 
 /** A ban as the cord's owners and stewards see it. Never an account id. */
 export const CordBanJson = object({
@@ -639,6 +661,18 @@ export type CordBanListInput = Infer<typeof CordBanListInput>;
 
 export const CordBanListOutput = object({ bans: array(CordBanJson) });
 export type CordBanListOutput = Infer<typeof CordBanListOutput>;
+
+export const CordFormerMemberListInput = object({
+	cord_id: meta(Uuid, {
+		id_access: { kind: 'manage' },
+		description: 'The cord whose former members to list.'
+	}),
+	acting: ActingActor
+});
+export type CordFormerMemberListInput = Infer<typeof CordFormerMemberListInput>;
+
+export const CordFormerMemberListOutput = object({ former_members: array(CordFormerMemberJson) });
+export type CordFormerMemberListOutput = Infer<typeof CordFormerMemberListOutput>;
 
 export const CordBanDeleteInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord.' }),
@@ -947,6 +981,18 @@ export const cord_ban_list_action_spec = {
 		"A cord's bans, newest first. The cord's owners and stewards only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
+export const cord_former_member_list_action_spec = {
+	method: 'cord_former_member_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: false,
+	input: CordFormerMemberListInput,
+	output: CordFormerMemberListOutput,
+	async: true,
+	description: `A cord's former members: the people who held a role on it and whose account holds none now, each with the role they last held and when it ended, the most recent first, at most ${CORD_FORMER_MEMBER_LIST_MAX}. Anyone the cord bans isn't listed. The cord's owners and stewards only. A cookie session only.`
+} satisfies RequestResponseActionSpec;
+
 export const cord_ban_delete_action_spec = {
 	method: 'cord_ban_delete',
 	kind: 'request_response',
@@ -1031,6 +1077,7 @@ export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_leave_action_spec,
 	cord_member_ban_action_spec,
 	cord_ban_list_action_spec,
+	cord_former_member_list_action_spec,
 	cord_ban_delete_action_spec,
 	cord_space_list_action_spec,
 	cord_space_create_action_spec,

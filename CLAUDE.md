@@ -61,7 +61,7 @@ Skill(fuz-stack).
   and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a
   cord's space tabs among them, which `CordSpaceTabStrip` renders;
   `CordNameForm`, for cord and space names;
-  `CordMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
+  `CordMembers`, `CordFormerMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
   `CordNewcomerForm`; `MediaCheck` and its `Media*` parts, the a/v check,
   with `media_output.ts` routing sound to a chosen output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
@@ -224,7 +224,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   under the cord's lock, as `forbidden` with `cord_banned`, unmasked.
   Lifting a ban takes a role at least its `banned_as` (an owner lifts
   any, a steward only a steward's) and grants nothing; the person comes back
-  only through a link. (`cord_member_queries.rs`, `cord_ban_queries.rs`)
+  only through a link. Owners and stewards see whom a ban can reach past
+  the member list in `cord_former_member_list`: each live actor whose
+  account held a cord role and holds none now, by their newest grant's
+  role, minus the banned. (`cord_member_queries.rs`, `cord_ban_queries.rs`)
 - **Tokens** are stored only as a blake3 digest, returned once at mint,
   never listed or audited. A real token's refusals name their reason; any
   other token gets `cord_invite_not_found`, unless it's out of
@@ -311,7 +314,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_admin_list`
 - `cord_member_actions.rs`: `cord_member_list`, `cord_member_role_set`,
   `cord_member_remove`, `cord_leave`, `cord_member_ban`, `cord_ban_list`,
-  `cord_ban_delete`
+  `cord_former_member_list`, `cord_ban_delete`
 - `invite/actions.rs`: `cord_invite_create`, `cord_invite_list`,
   `cord_invite_revoke`, `cord_invite_preview`, `cord_invite_redeem`,
   `cord_invite_accept`
@@ -459,8 +462,8 @@ Routes, prerendered anonymous and filled in client-side:
   what the browser offers; all local, no server
 - `/c/[cord_id]` — a cord's pages, as tabs: the overview (your role, and
   the cord's spaces, with an add-a-line form for owners and stewards),
-  `members` (the members, and leaving; for owners and stewards, banning and
-  the bans list), for owners and stewards `invites` (invite links) and
+  `members` (the members, and leaving; for owners and stewards, banning, the
+  former members, banned from there, and the bans list), for owners and stewards `invites` (invite links) and
   `settings` (rename), and the space tabs, each
   `/c/[cord_id]/s/[space_id]` (the space's name and kind, saying the room
   isn't here yet, and renaming and deleting it for owners and stewards; an id

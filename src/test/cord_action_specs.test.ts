@@ -243,6 +243,7 @@ describe('cord action specs', () => {
 			'cord_member_remove',
 			'cord_member_ban',
 			'cord_ban_list',
+			'cord_former_member_list',
 			'cord_ban_delete'
 		]);
 		for (const spec of all_cord_domain_action_specs) {

@@ -26,6 +26,11 @@
 //! - `cord_ban_list`: owners and stewards. Each ban's actor id, username,
 //!   display name, time, banning actor, and `banned_as`, newest first;
 //!   never an account id.
+//! - `cord_former_member_list`: owners and stewards. The people who held a
+//!   role on the cord and whose account holds none now, each with their
+//!   last role and when it ended, the most recent first, at most
+//!   `CORD_FORMER_MEMBER_LIST_MAX`; the banned aren't listed. Who a ban of a
+//!   former member reaches; never an account id.
 //! - `cord_ban_delete`: owners and stewards, at the ban's `banned_as` or
 //!   above: an owner lifts any ban, a steward only a steward's. Lifts the ban
 //!   that names the actor or covers their account, granting nothing: the
@@ -83,9 +88,10 @@ use crate::cord_actions::{
 use crate::cord_authz::{CordRole, cord_role_in, is_cord_member};
 use crate::cord_ban_queries::{CordBan, query_cord_ban_list};
 use crate::cord_member_queries::{
-    CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE,
-    CORD_REVOKE_REASON_ROLE_SET, CordMember, CordMemberChange, CordMemberError, cord_offer_check,
-    query_cord_ban_lift, query_cord_leave, query_cord_member_ban, query_cord_member_remove,
+    CORD_FORMER_MEMBER_LIST_MAX, CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE,
+    CORD_REVOKE_REASON_REMOVE, CORD_REVOKE_REASON_ROLE_SET, CordFormerMember, CordMember,
+    CordMemberChange, CordMemberError, cord_offer_check, query_cord_ban_lift,
+    query_cord_former_members, query_cord_leave, query_cord_member_ban, query_cord_member_remove,
     query_cord_member_role_set, query_cord_members,
 };
 use crate::invite::queries::{
@@ -195,6 +201,19 @@ struct CordBanListInput {
     _acting: Option<Uuid>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordFormerMemberListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
 // -- Wire outputs -------------------------------------------------------------
 
 /// A ban as the cord's owners and stewards see it: `CordBanJson` in
@@ -207,6 +226,18 @@ fn to_cord_ban_json(ban: &CordBan) -> Value {
         "created_at": ban.created_at,
         "created_by": ban.created_by,
         "banned_as": ban.banned_as,
+    })
+}
+
+/// A former member as the cord's owners and stewards see them:
+/// `CordFormerMemberJson` in `cord_action_specs.ts`. No account id.
+fn to_cord_former_member_json(former: &CordFormerMember) -> Value {
+    json!({
+        "actor_id": former.actor_id,
+        "username": former.username,
+        "display_name": former.display_name,
+        "role": former.role,
+        "left_at": former.left_at,
     })
 }
 
@@ -571,6 +602,27 @@ async fn handle_cord_ban_list<C: GenericClient + ?Sized>(
     Ok(json!({ "bans": bans }))
 }
 
+async fn handle_cord_former_member_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordFormerMemberListInput,
+) -> Result<Value, JsonrpcError> {
+    let Some(role) = cord_role_in(&auth.role_grants, input.cord_id) else {
+        return Err(cord_not_found());
+    };
+    if !role.can_manage() {
+        return Err(member_error(
+            "cord_former_member_list",
+            CordMemberError::Forbidden,
+        ));
+    }
+    let former = query_cord_former_members(client, input.cord_id, CORD_FORMER_MEMBER_LIST_MAX)
+        .await
+        .map_err(|e| internal_error_with_source("cord_former_member_list", &e))?;
+    let former: Vec<Value> = former.iter().map(to_cord_former_member_json).collect();
+    Ok(json!({ "former_members": former }))
+}
+
 async fn handle_cord_ban_delete<C: GenericClient + ?Sized>(
     client: &C,
     ctx: &ActionContext<'_>,
@@ -690,6 +742,19 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             }),
         )
         .with_id_access(&[("cord_id", IdAccess::Manage)]),
+        ActionSpec::read_only(
+            "cord_former_member_list",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = require_actor(ctx.auth)?;
+                    let input: CordFormerMemberListInput = parse_strict_params(params)?;
+                    dispatch_db!(ctx, handle_cord_former_member_list(auth, &input))
+                })
+            }),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Manage)]),
         ActionSpec::with_side_effects(
             "cord_ban_delete",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
@@ -722,7 +787,10 @@ mod tests {
             assert!(spec.auth.needs_actor(), "{}", spec.method);
             assert_eq!(
                 spec.side_effects,
-                !matches!(spec.method, "cord_member_list" | "cord_ban_list"),
+                !matches!(
+                    spec.method,
+                    "cord_member_list" | "cord_ban_list" | "cord_former_member_list"
+                ),
                 "{}",
                 spec.method
             );
@@ -733,6 +801,7 @@ mod tests {
                 | "cord_member_remove"
                 | "cord_member_ban"
                 | "cord_ban_list"
+                | "cord_former_member_list"
                 | "cord_ban_delete" => CredentialGate::SESSION_ONLY,
                 _ => CredentialGate::Any,
             };
@@ -748,6 +817,7 @@ mod tests {
                 "cord_leave",
                 "cord_member_ban",
                 "cord_ban_list",
+                "cord_former_member_list",
                 "cord_ban_delete"
             ]
         );

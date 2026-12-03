@@ -47,6 +47,7 @@
 		role,
 		self_actor_id,
 		onleft,
+		onremoved,
 		onbanned
 	}: {
 		members_state: CordMembersState;
@@ -56,6 +57,8 @@
 		self_actor_id: Uuid | null;
 		/** Called once the viewer has left the cord. */
 		onleft: () => void;
+		/** Called once a removal succeeds, so a former-members list can catch up. */
+		onremoved?: () => void;
 		/** Called once a ban succeeds, so a bans list can catch up. */
 		onbanned?: () => void;
 	} = $props();
@@ -149,6 +152,7 @@
 			: await members_state.remove_member(actor_id);
 		if (!done) return;
 		if (ban) onbanned?.();
+		else onremoved?.();
 		await tick();
 		// the removed row took focus with it; unless it has moved on since
 		if (document.activeElement && document.activeElement !== document.body) return;

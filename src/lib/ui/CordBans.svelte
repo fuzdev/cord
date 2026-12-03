@@ -23,11 +23,14 @@
 
 	const {
 		bans_state,
-		role
+		role,
+		onlifted
 	}: {
 		bans_state: CordBansState;
 		/** The viewer's role in the cord. */
 		role: CordRole;
+		/** Called once a ban is lifted, so a former-members list can catch up. */
+		onlifted?: () => void;
 	} = $props();
 
 	const name_of = (ban: CordBanJson): string => ban.display_name ?? ban.username;
@@ -53,6 +56,7 @@
 		const bans = bans_state.bans;
 		const next = bans[bans.findIndex((b) => b.actor_id === actor_id) + 1];
 		if (!(await bans_state.lift(actor_id))) return;
+		onlifted?.();
 		await tick();
 		// the lifted row took focus with it; unless it has moved on since
 		if (document.activeElement && document.activeElement !== document.body) return;

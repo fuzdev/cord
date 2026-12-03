@@ -164,6 +164,10 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
+        "cord_former_member_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
         "cord_ban_delete",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "actor_id": w.row("banned_actor_id")})]),
     ),

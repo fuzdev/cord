@@ -287,6 +287,12 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
+            "cord_former_member_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "extra": 1 }),
+            None,
+        ),
+        (
             "cord_ban_delete",
             Admits::Actors,
             json!({ "cord_id": id, "actor_id": "not-a-uuid" }),
@@ -464,6 +470,18 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
+            "cord_former_member_list",
+            Caller::Admin,
+            json!({ "cord_id": id }),
+            Expect::Ok(&["former_members"]),
+        ),
+        (
+            "cord_former_member_list",
+            Caller::Outsider,
+            json!({ "cord_id": id }),
+            cord_not_found(),
+        ),
+        (
             "cord_member_ban",
             Caller::Outsider,
             json!({ "cord_id": id, "actor_id": other }),
@@ -483,6 +501,12 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         (
             "cord_ban_list",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_former_member_list",
             Caller::AdminToken,
             json!({}),
             session_required(),

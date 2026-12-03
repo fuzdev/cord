@@ -69,6 +69,7 @@ export const ActionSpecs: ActionSpecs = {
 	cord_leave: cord_specs.cord_leave_action_spec,
 	cord_member_ban: cord_specs.cord_member_ban_action_spec,
 	cord_ban_list: cord_specs.cord_ban_list_action_spec,
+	cord_former_member_list: cord_specs.cord_former_member_list_action_spec,
 	cord_ban_delete: cord_specs.cord_ban_delete_action_spec,
 	cord_space_list: cord_specs.cord_space_list_action_spec,
 	cord_space_create: cord_specs.cord_space_create_action_spec,
@@ -131,6 +132,7 @@ export type ActionSpecs = {
 	readonly cord_leave: typeof cord_specs.cord_leave_action_spec;
 	readonly cord_member_ban: typeof cord_specs.cord_member_ban_action_spec;
 	readonly cord_ban_list: typeof cord_specs.cord_ban_list_action_spec;
+	readonly cord_former_member_list: typeof cord_specs.cord_former_member_list_action_spec;
 	readonly cord_ban_delete: typeof cord_specs.cord_ban_delete_action_spec;
 	readonly cord_space_list: typeof cord_specs.cord_space_list_action_spec;
 	readonly cord_space_create: typeof cord_specs.cord_space_create_action_spec;
@@ -216,6 +218,7 @@ export interface ActionInputs {
 	cord_leave: Infer<typeof cord_specs.cord_leave_action_spec.input>;
 	cord_member_ban: Infer<typeof cord_specs.cord_member_ban_action_spec.input>;
 	cord_ban_list: Infer<typeof cord_specs.cord_ban_list_action_spec.input>;
+	cord_former_member_list: Infer<typeof cord_specs.cord_former_member_list_action_spec.input>;
 	cord_ban_delete: Infer<typeof cord_specs.cord_ban_delete_action_spec.input>;
 	cord_space_list: Infer<typeof cord_specs.cord_space_list_action_spec.input>;
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.input>;
@@ -313,6 +316,7 @@ export interface ActionCallInputs {
 	cord_leave: InferInput<typeof cord_specs.cord_leave_action_spec.input>;
 	cord_member_ban: InferInput<typeof cord_specs.cord_member_ban_action_spec.input>;
 	cord_ban_list: InferInput<typeof cord_specs.cord_ban_list_action_spec.input>;
+	cord_former_member_list: InferInput<typeof cord_specs.cord_former_member_list_action_spec.input>;
 	cord_ban_delete: InferInput<typeof cord_specs.cord_ban_delete_action_spec.input>;
 	cord_space_list: InferInput<typeof cord_specs.cord_space_list_action_spec.input>;
 	cord_space_create: InferInput<typeof cord_specs.cord_space_create_action_spec.input>;
@@ -408,6 +412,7 @@ export interface ActionOutputs {
 	cord_leave: Infer<typeof cord_specs.cord_leave_action_spec.output>;
 	cord_member_ban: Infer<typeof cord_specs.cord_member_ban_action_spec.output>;
 	cord_ban_list: Infer<typeof cord_specs.cord_ban_list_action_spec.output>;
+	cord_former_member_list: Infer<typeof cord_specs.cord_former_member_list_action_spec.output>;
 	cord_ban_delete: Infer<typeof cord_specs.cord_ban_delete_action_spec.output>;
 	cord_space_list: Infer<typeof cord_specs.cord_space_list_action_spec.output>;
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.output>;
@@ -679,6 +684,11 @@ export interface ActionEventDatas {
 		'cord_ban_list',
 		ActionInputs['cord_ban_list'],
 		ActionOutputs['cord_ban_list']
+	>;
+	cord_former_member_list: ActionEventRequestResponseData<
+		'cord_former_member_list',
+		ActionInputs['cord_former_member_list'],
+		ActionOutputs['cord_former_member_list']
 	>;
 	cord_ban_delete: ActionEventRequestResponseData<
 		'cord_ban_delete',

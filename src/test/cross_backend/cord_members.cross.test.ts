@@ -28,6 +28,7 @@ import {
 	CordListOutput,
 	CordBanDeleteOutput,
 	CordBanListOutput,
+	CordFormerMemberListOutput,
 	CordMemberBanOutput,
 	CordMemberListOutput,
 	CordMemberRemoveOutput,
@@ -914,6 +915,69 @@ describe('bans', () => {
 				}),
 				CordBanDeleteOutput
 			).deleted
+		);
+	});
+
+	test('the former members are who left, by their last role, until banned', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const steward = await fixture.create_account({ username: 'cord_steward' });
+		const leaver = await fixture.create_account({ username: 'leaver' });
+		const former_steward = await fixture.create_account({ username: 'former_steward' });
+		const stays = await fixture.create_account({ username: 'stays' });
+		await join_as(fixture, cord.id, steward, CORD_STEWARD);
+		await join_as(fixture, cord.id, leaver);
+		await join_as(fixture, cord.id, former_steward, CORD_STEWARD);
+		await join_as(fixture, cord.id, stays);
+		expect_output(await call(fixture, leaver, 'cord_leave', { cord_id: cord.id }), CordLeaveOutput);
+		expect_output(
+			await call(fixture, fixture, 'cord_member_remove', {
+				cord_id: cord.id,
+				actor_id: former_steward.actor.id
+			}),
+			CordMemberRemoveOutput
+		);
+		const former_members = async (caller: Caller) =>
+			expect_output(
+				await call(fixture, caller, 'cord_former_member_list', { cord_id: cord.id }),
+				CordFormerMemberListOutput
+			).former_members;
+
+		// the removal came last, so it leads
+		const listed = await former_members(steward);
+		assert.deepEqual(
+			listed.map((f) => [f.actor_id, f.username, f.role]),
+			[
+				[former_steward.actor.id, 'former_steward', CORD_STEWARD],
+				[leaver.actor.id, 'leaver', CORD_MEMBER]
+			]
+		);
+		assert.ok(listed.every((f) => !Number.isNaN(Date.parse(f.left_at))));
+		// a steward bans the former plain member, not the former steward
+		assert_refused(
+			await call(fixture, steward, 'cord_member_ban', {
+				cord_id: cord.id,
+				actor_id: former_steward.actor.id
+			}),
+			ERROR_CORD_MEMBER_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		expect_output(
+			await call(fixture, steward, 'cord_member_ban', {
+				cord_id: cord.id,
+				actor_id: leaver.actor.id
+			}),
+			CordMemberBanOutput
+		);
+		assert.deepEqual(
+			(await former_members(fixture)).map((f) => f.actor_id),
+			[former_steward.actor.id]
+		);
+		// a plain member lists none
+		assert_refused(
+			await call(fixture, stays, 'cord_former_member_list', { cord_id: cord.id }),
+			ERROR_CORD_MEMBER_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
 		);
 	});
 

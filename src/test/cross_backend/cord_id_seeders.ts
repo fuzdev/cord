@@ -103,6 +103,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 	cord_member_remove: seed((r) => ({ cord_id: r.cord_id, actor_id: r.member_actor_id })),
 	cord_member_ban: seed((r) => ({ cord_id: r.cord_id, actor_id: r.member_actor_id })),
 	cord_ban_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_former_member_list: seed((r) => ({ cord_id: r.cord_id })),
 	cord_ban_delete: seed((r) => ({ cord_id: r.cord_id, actor_id: r.banned_actor_id })),
 	cord_space_list: seed((r) => ({ cord_id: r.cord_id })),
 	cord_space_create: seed((r) => ({ cord_id: r.cord_id, kind: 'line', name: 'another space' })),

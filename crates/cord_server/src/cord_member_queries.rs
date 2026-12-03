@@ -380,6 +380,99 @@ pub async fn query_cord_members<C: GenericClient + ?Sized>(
     ))
 }
 
+/// The most rows [`query_cord_former_members`] answers: the cord's most
+/// recent leavers. The twin of `CORD_FORMER_MEMBER_LIST_MAX` in
+/// `cord_action_specs.ts`.
+pub const CORD_FORMER_MEMBER_LIST_MAX: u32 = 200;
+
+/// A former member of a cord: an actor who held a cord role on it and whose
+/// account holds none now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordFormerMember {
+    pub actor_id: Uuid,
+    pub username: String,
+    /// The actor's name, or `None` when it's blank.
+    pub display_name: Option<String>,
+    /// The role of their newest cord grant: what the ban verb judges a former
+    /// member by.
+    pub role: CordRole,
+    /// When that grant ended, UTC ISO-8601, second precision.
+    pub left_at: String,
+}
+
+/// The former members of the cord `cord_id`, the most recent leavers first,
+/// at most `limit`: the people `cord_member_ban` can reach that the member
+/// list doesn't show.
+///
+/// One row per live actor (of a live account) with any cord grant on the
+/// cord, carrying its newest grant's role and end, the order and the role
+/// [`query_cord_member_ever`] reads. An account with an actor still in the
+/// cord is left out (the member list shows it), as is one the cord already
+/// bans (the ban list does); a soft-deleted actor or account is left out
+/// too, as nobody anyone sees. A plain read with no lock.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub async fn query_cord_former_members<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    limit: u32,
+) -> Result<Vec<CordFormerMember>, CellError> {
+    let ended = "COALESCE(rg.revoked_at, rg.expires_at)";
+    let sql = format!(
+        "SELECT rg.actor_id, rg.role, a.username, ac.name, {left_at}
+         FROM role_grant rg
+         JOIN actor ac ON ac.id = rg.actor_id AND ac.deleted_at IS NULL
+         JOIN account a ON a.id = ac.account_id AND a.deleted_at IS NULL
+         WHERE rg.scope_kind = $1 AND rg.role = ANY($2::text[]) AND rg.scope_id = $3
+           AND NOT EXISTS (
+             SELECT 1 FROM role_grant n
+             WHERE n.actor_id = rg.actor_id AND n.scope_kind = $1
+               AND n.role = ANY($2::text[]) AND n.scope_id = $3
+               AND (n.created_at > rg.created_at
+                    OR (n.created_at = rg.created_at AND n.id > rg.id)))
+           AND NOT EXISTS (
+             SELECT 1 FROM role_grant l
+             JOIN actor lac ON lac.id = l.actor_id AND lac.deleted_at IS NULL
+             WHERE lac.account_id = a.id AND l.scope_kind = $1
+               AND l.role = ANY($2::text[]) AND l.scope_id = $3 AND {l_active})
+           AND NOT EXISTS (
+             SELECT 1 FROM cord_ban b WHERE b.cord_id = $3 AND b.account_id = a.id)
+         ORDER BY {ended} DESC, rg.actor_id
+         LIMIT $4",
+        left_at = iso8601_timestamp_column("", ended),
+        l_active = role_grant_active_sql("l"),
+    );
+    let rows = client
+        .query(
+            &sql,
+            &[
+                &CORD_SCOPE_KIND,
+                &CORD_ROLES.as_slice(),
+                &cord_id,
+                &i64::from(limit),
+            ],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let role: String = row.get(1);
+            let role = CordRole::from_role(&role)
+                .ok_or_else(|| CellError::Decode(format!("not a cord role: {role}")))?;
+            let name: String = row.get(3);
+            let name = name.trim();
+            Ok(CordFormerMember {
+                actor_id: row.get(0),
+                username: row.get(2),
+                display_name: (!name.is_empty()).then(|| name.to_owned()),
+                role,
+                left_at: row.get(4),
+            })
+        })
+        .collect()
+}
+
 /// Why a membership change was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum CordMemberError {

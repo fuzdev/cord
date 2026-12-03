@@ -65,6 +65,7 @@ export const ActionMethod = one_of([
 	'cord_leave',
 	'cord_member_ban',
 	'cord_ban_list',
+	'cord_former_member_list',
 	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
@@ -125,6 +126,7 @@ export const RequestResponseActionMethod = one_of([
 	'cord_leave',
 	'cord_member_ban',
 	'cord_ban_list',
+	'cord_former_member_list',
 	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
@@ -206,6 +208,7 @@ export const FrontendActionMethod = one_of([
 	'cord_leave',
 	'cord_member_ban',
 	'cord_ban_list',
+	'cord_former_member_list',
 	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
@@ -273,6 +276,7 @@ export const BackendActionMethod = one_of([
 	'cord_leave',
 	'cord_member_ban',
 	'cord_ban_list',
+	'cord_former_member_list',
 	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
@@ -331,6 +335,7 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_leave',
 	'cord_member_ban',
 	'cord_ban_list',
+	'cord_former_member_list',
 	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
@@ -611,6 +616,12 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_ban_list'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_ban_list'] }, { error: JsonrpcErrorObject }>>;
+	cord_former_member_list: (
+		input: ActionCallInputs['cord_former_member_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_former_member_list'] }, { error: JsonrpcErrorObject }>
+	>;
 	cord_ban_delete: (
 		input: ActionCallInputs['cord_ban_delete'],
 		options?: RpcClientCallOptions

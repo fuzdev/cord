@@ -14,7 +14,9 @@
 //! removes a member or a former one and keeps them out of every link until
 //! it's lifted, never reaches someone the cord hasn't seen, holds remove's
 //! tiers, ends a banned steward's links, and orders against an accept on the
-//! cord's lock, either way round.
+//! cord's lock, either way round. The former-member read lists each actor
+//! whose account left, by the role they last held, and nobody still in the
+//! cord, banned, or soft-deleted.
 //!
 //! The scenarios run in order from one test function, over a database of
 //! their own (`common::DB`), but for the ones that observe a lock
@@ -36,8 +38,8 @@ use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{
     CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE,
-    CORD_REVOKE_REASON_ROLE_SET, CordMemberError, query_cord_ban_lift, query_cord_leave,
-    query_cord_manager_role, query_cord_member_ban, query_cord_member_remove,
+    CORD_REVOKE_REASON_ROLE_SET, CordMemberError, query_cord_ban_lift, query_cord_former_members,
+    query_cord_leave, query_cord_manager_role, query_cord_member_ban, query_cord_member_remove,
     query_cord_member_role_set, query_cord_members,
 };
 use cord_server::cord_queries::{CordRow, query_cord_rename};
@@ -1420,6 +1422,118 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
         .await
         .expect("a steward bans a former member");
     assert_eq!(banned.ban.banned_as, CordRole::Steward);
+}
+
+/// The former members: everyone whose account held a cord role and holds
+/// none now, by their newest grant's role, the most recent leaver first; not
+/// an account still in the cord by another actor, a banned one (until the
+/// ban lifts), one back in, a soft-deleted one, or a stranger.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_former_members_are_who_left() {
+    let pool = DB.open().await;
+    let owner = seed_actor(&pool, "former_owner").await;
+    let left = seed_actor(&pool, "former_left").await;
+    let removed = seed_actor(&pool, "former_removed").await;
+    let stepped = seed_actor(&pool, "former_stepped").await;
+    let stays = seed_actor(&pool, "former_stays").await;
+    let (two_account, gone_actor) = fuz_testing::seed_account_actor(&pool, "former_two").await;
+    let kept_actor = fuz_testing::seed_extra_actor(&pool, two_account, "former two kept").await;
+    let banned = seed_actor(&pool, "former_banned").await;
+    let back = seed_actor(&pool, "former_back").await;
+    let (deleted_account, deleted) = fuz_testing::seed_account_actor(&pool, "former_deleted").await;
+    let _stranger = seed_actor(&pool, "former_stranger").await;
+    let cord = create_cord(&pool, "the landing", owner).await;
+    for (actor, role) in [
+        (left, CordRole::Member),
+        (removed, CordRole::Steward),
+        (stepped, CordRole::Owner),
+        (stays, CordRole::Member),
+        (gone_actor, CordRole::Member),
+        (kept_actor, CordRole::Member),
+        (banned, CordRole::Member),
+        (back, CordRole::Member),
+        (deleted, CordRole::Member),
+    ] {
+        add_member(&pool, cord.id, actor, role).await;
+    }
+    let leave = |actor: Uuid| {
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        async move {
+            in_tx!(pool, |tx| query_cord_leave(
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                actor
+            ))
+            .expect("leave");
+        }
+    };
+    in_tx!(pool, |tx| query_cord_member_role_set(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        owner,
+        stepped,
+        CordRole::Member
+    ))
+    .expect("step down");
+    for actor in [left, stepped, gone_actor, banned, back, deleted] {
+        leave(actor).await;
+    }
+    in_tx!(pool, |tx| query_cord_member_remove(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        owner,
+        removed
+    ))
+    .expect("remove");
+    in_tx!(pool, |tx| query_cord_member_ban(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        owner,
+        banned
+    ))
+    .expect("ban a former member");
+    add_member(&pool, cord.id, back, CordRole::Member).await;
+    pool.get()
+        .await
+        .expect("pool.get")
+        .execute(
+            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+            &[&deleted_account],
+        )
+        .await
+        .expect("soft-delete");
+
+    let former = |limit: u32| {
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        async move {
+            let client = pool.get().await.expect("pool.get");
+            query_cord_former_members(&client, cord_id, limit)
+                .await
+                .expect("former members")
+                .iter()
+                .map(|f| (f.actor_id, f.role))
+                .collect::<Vec<_>>()
+        }
+    };
+    // the removal came last, so it leads; a stepped-down owner who left is
+    // a former plain member
+    let listed = former(100).await;
+    assert_eq!(listed.first(), Some(&(removed, CordRole::Steward)));
+    let mut rest = listed[1..].to_vec();
+    rest.sort();
+    let mut expected = vec![(left, CordRole::Member), (stepped, CordRole::Member)];
+    expected.sort();
+    assert_eq!(rest, expected);
+    assert_eq!(former(1).await, [(removed, CordRole::Steward)]);
+    // lifting the ban lists them again
+    assert!(in_tx!(pool, |tx| query_cord_ban_lift(&tx, cord.id, owner, banned)).expect("lift"));
+    assert!(former(100).await.contains(&(banned, CordRole::Member)));
 }
 
 /// A soft-deleted account's live cord grants are revoked by a ban too, so

@@ -695,6 +695,20 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_ban_list', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
+	cord_former_member_list?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_former_member_list', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_former_member_list', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_former_member_list', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_former_member_list', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
 	cord_ban_delete?: {
 		send_request?: (
 			action_event: TypedActionEvent<'cord_ban_delete', 'send_request', 'handling'>
