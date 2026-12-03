@@ -48,6 +48,7 @@ use common::{
     seed_actor, status_of,
 };
 use cord_server::cord_authz::CordRole;
+use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{query_cord_leave, query_cord_member_remove};
 use cord_server::cord_queries::CordRow;
 use cord_server::cord_queries::query_cord_rename;
@@ -82,8 +83,8 @@ use fuz_auth::{
     CreateRoleGrantOfferInput, ROLE_ADMIN, query_role_grant_offer_create,
 };
 use fuz_cell::CellError;
-use fuz_db::Pool;
 use fuz_db::tokio_postgres::error::SqlState;
+use fuz_db::{ActionDb, Pool};
 use fuz_http::Upkeep;
 use fuz_testing::{
     RecordingConnectionCloser, backend_pid, grant_role, grant_scoped_role, in_tx, until_blocked_by,
@@ -1290,10 +1291,17 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
                         .expect("the invite cascade");
                 }
                 MinterRemoval::Revoke => {
-                    query_revoke_role_grant(&tx, grant_id, minter, None, None)
-                        .await
-                        .expect("revoke")
-                        .expect("a live grant");
+                    query_revoke_role_grant(
+                        &tx,
+                        &cord_offer_check(&ActionDb::Tx(&tx)),
+                        grant_id,
+                        minter,
+                        None,
+                        None,
+                    )
+                    .await
+                    .expect("revoke")
+                    .expect("a live grant");
                 }
                 MinterRemoval::Purge => {
                     assert!(
@@ -1524,7 +1532,14 @@ async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
     let leaving = tokio::spawn({
         let pool = pool.clone();
         let cord_id = cord.id;
-        async move { in_tx!(pool, |tx| query_cord_leave(&tx, cord_id, leaver)) }
+        async move {
+            in_tx!(pool, |tx| query_cord_leave(
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                leaver
+            ))
+        }
     });
     until_blocked_by(
         pool,
@@ -2143,7 +2158,11 @@ async fn scenario_a_remove_of_the_minter_races_a_use(
         let cord_id = cord.id;
         tokio::spawn(async move {
             in_tx!(pool, |tx| query_cord_member_remove(
-                &tx, cord_id, owner, minter
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                owner,
+                minter
             ))
         })
     };

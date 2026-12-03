@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use common::{DB, accept, add_member, create_cord, mint, seed_actor, status_of};
 use cord_server::cord_authz::CordRole;
+use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{
     query_cord_leave, query_cord_member_remove, query_cord_member_role_set, query_cord_members,
 };
@@ -38,7 +39,7 @@ use cord_server::invite::queries::{
 use cord_server::invite::sweep::cord_invite_end_pass;
 use cord_server::roles::CORD_SCOPE_KIND;
 use fuz_auth::AuditEmitter;
-use fuz_db::Pool;
+use fuz_db::{ActionDb, Pool};
 use fuz_testing::in_tx;
 use uuid::Uuid;
 
@@ -450,7 +451,11 @@ async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
     let (owner_link, _) = mint(pool, cord.id, owner, None, None, false).await;
 
     let change = in_tx!(pool, |tx| query_cord_member_remove(
-        &tx, cord.id, owner, removed
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        owner,
+        removed
     ))
     .expect("remove");
     let ended: Vec<Uuid> = change
@@ -471,6 +476,7 @@ async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
 
     let change = in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         demoted,
@@ -484,7 +490,13 @@ async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
         .collect();
     assert_eq!(ended, [demoted_id]);
 
-    let change = in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, leaving)).expect("leave");
+    let change = in_tx!(pool, |tx| query_cord_leave(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        leaving
+    ))
+    .expect("leave");
     let ended: Vec<Uuid> = change
         .ended_links
         .iter()
@@ -495,6 +507,7 @@ async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
     // an owner stepping down to steward still manages, so keeps their links
     let change = in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         co_owner,

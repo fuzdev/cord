@@ -10,7 +10,9 @@
 //! and the role-grant offer flow) refuse them. Only Cord's own verbs confer them,
 //! through the spine's role-grant creation query.
 
-use fuz_auth::{RoleRegistry, RoleSpec};
+use std::sync::{Arc, LazyLock};
+
+use fuz_auth::{AdminOfferAuthorize, RoleRegistry, RoleSpec};
 
 /// The cord's owner: every power over the cord, including handing it on.
 pub const CORD_OWNER: &str = "cord_owner";
@@ -37,19 +39,35 @@ pub const CORD_SCOPE_KIND: &str = "cord";
 /// Never in practice: the cord role names are statically valid and distinct
 /// from the builtins, so [`RoleRegistry::new`] can't fail here.
 #[must_use]
+pub fn cord_role_registry() -> &'static Arc<RoleRegistry> {
+    &CORD_ROLE_REGISTRY
+}
+
+/// The one registry instance, built on first use: the router's spec set and
+/// the member verbs' grant revokes ([`crate::cord_member_queries::cord_offer_check`])
+/// share it.
 #[expect(
     clippy::expect_used,
     reason = "the cord role names are statically valid and builtin-distinct"
 )]
-pub fn cord_role_registry() -> RoleRegistry {
-    RoleRegistry::new(
-        CORD_ROLES
-            .iter()
-            .map(|role| RoleSpec::new(*role, Vec::new()))
-            .collect(),
+static CORD_ROLE_REGISTRY: LazyLock<Arc<RoleRegistry>> = LazyLock::new(|| {
+    Arc::new(
+        RoleRegistry::new(
+            CORD_ROLES
+                .iter()
+                .map(|role| RoleSpec::new(*role, Vec::new()))
+                .collect(),
+        )
+        .expect("the cord role names are statically valid and builtin-distinct"),
     )
-    .expect("the cord role names are statically valid and builtin-distinct")
-}
+});
+
+/// The offer policy Cord mounts: the spine's admin-only check.
+///
+/// A global admin offers; the spine refuses a scoped builtin role before it
+/// runs. The router's spec set and
+/// [`crate::cord_member_queries::cord_offer_check`] share it.
+pub const CORD_OFFER_AUTHORIZE: AdminOfferAuthorize = AdminOfferAuthorize;
 
 #[cfg(test)]
 mod tests {

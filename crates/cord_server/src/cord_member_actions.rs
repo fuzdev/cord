@@ -54,10 +54,20 @@
 //! or a role set to plain member) ends the links they minted on it, in the
 //! same transaction, each audited as `cord_invite_revoke` with a `reason`
 //! naming why (`minter_removed`, `minter_left`, or `minter_demoted`).
+//!
+//! Each grant revoke also ends the pending role-grant offers it stood behind
+//! (the spine's supersede cascade): each is audited as the spine's
+//! `role_grant_offer_supersede` (`reason` `role_grant_revoked`, the revoked
+//! grant as `cause_id`), and both its parties are told, as the spine's own
+//! revokes tell them (`queue_revoke_supersede_notifications`).
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
-use fuz_auth::{AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext};
+use fuz_auth::role_grant_offer_queries::{RoleGrantOfferError, SupersededOffer};
+use fuz_auth::{
+    AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext,
+    emit_revoke_supersede_audits, queue_revoke_supersede_notifications,
+};
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source, invalid_params,
     not_found, parse_strict_params,
@@ -74,7 +84,7 @@ use crate::cord_authz::{CordRole, cord_role_in, is_cord_member};
 use crate::cord_ban_queries::{CordBan, query_cord_ban_list};
 use crate::cord_member_queries::{
     CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE,
-    CORD_REVOKE_REASON_ROLE_SET, CordMember, CordMemberChange, CordMemberError,
+    CORD_REVOKE_REASON_ROLE_SET, CordMember, CordMemberChange, CordMemberError, cord_offer_check,
     query_cord_ban_lift, query_cord_leave, query_cord_member_ban, query_cord_member_remove,
     query_cord_member_role_set, query_cord_members,
 };
@@ -249,7 +259,38 @@ fn member_error(method: &str, e: CordMemberError) -> JsonrpcError {
             Some(ERROR_CORD_MEMBER_BAN_SELF),
         ),
         CordMemberError::Db(e) => internal_error_with_source(method, &e),
+        CordMemberError::Revoke(RoleGrantOfferError::GrantorCheck(e)) => e,
+        CordMemberError::Revoke(e) => internal_error_with_source(method, &e),
     }
+}
+
+/// Report the offers a grant revoke ended, as the spine's revokes do: one
+/// `role_grant_offer_supersede` row each (`role_grant_revoked`, the revoked
+/// grant as `cause_id`), and both parties of each told after the commit.
+async fn report_superseded_offers<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    superseded: &[SupersededOffer],
+    revoked_grant_id: Uuid,
+) -> Result<(), JsonrpcError> {
+    emit_revoke_supersede_audits(
+        ctx.audit,
+        ctx.post_commit_effects,
+        client,
+        auth,
+        ctx.client_ip.clone(),
+        superseded,
+        revoked_grant_id,
+    )
+    .await?;
+    queue_revoke_supersede_notifications(
+        ctx.post_commit_effects,
+        ctx.notification_sender,
+        superseded,
+        revoked_grant_id,
+    );
+    Ok(())
 }
 
 /// Audit a change as the spine's grant events: one `role_grant_revoke` per
@@ -279,6 +320,14 @@ async fn audit_member_change<C: GenericClient + ?Sized>(
             AuditEventType::RoleGrantRevoke,
             &grant(revoked.role_grant_id, revoked.role),
             Some(("reason", json!(reason))),
+        )
+        .await?;
+        report_superseded_offers(
+            client,
+            ctx,
+            auth,
+            &revoked.superseded_offers,
+            revoked.role_grant_id,
         )
         .await?;
     }
@@ -338,6 +387,7 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
     require_member(auth, input.cord_id)?;
     let change = query_cord_member_role_set(
         client,
+        &cord_offer_check(&ctx.db),
         input.cord_id,
         auth.actor.id,
         input.actor_id,
@@ -365,9 +415,15 @@ async fn handle_cord_member_remove<C: GenericClient + ?Sized>(
     input: &CordMemberRemoveInput,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let change = query_cord_member_remove(client, input.cord_id, auth.actor.id, input.actor_id)
-        .await
-        .map_err(|e| member_error("cord_member_remove", e))?;
+    let change = query_cord_member_remove(
+        client,
+        &cord_offer_check(&ctx.db),
+        input.cord_id,
+        auth.actor.id,
+        input.actor_id,
+    )
+    .await
+    .map_err(|e| member_error("cord_member_remove", e))?;
     audit_member_change(
         client,
         ctx,
@@ -388,9 +444,14 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
     input: &CordLeaveInput,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let change = query_cord_leave(client, input.cord_id, auth.actor.id)
-        .await
-        .map_err(|e| member_error("cord_leave", e))?;
+    let change = query_cord_leave(
+        client,
+        &cord_offer_check(&ctx.db),
+        input.cord_id,
+        auth.actor.id,
+    )
+    .await
+    .map_err(|e| member_error("cord_leave", e))?;
     audit_member_change(
         client,
         ctx,
@@ -411,9 +472,15 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
     input: &CordBanTargetInput,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let banned = query_cord_member_ban(client, input.cord_id, auth.actor.id, input.actor_id)
-        .await
-        .map_err(|e| member_error("cord_member_ban", e))?;
+    let banned = query_cord_member_ban(
+        client,
+        &cord_offer_check(&ctx.db),
+        input.cord_id,
+        auth.actor.id,
+        input.actor_id,
+    )
+    .await
+    .map_err(|e| member_error("cord_member_ban", e))?;
     for change in &banned.removed {
         audit_member_change(
             client,
@@ -441,6 +508,14 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
                 role_grant_id: dormant.revoked.role_grant_id,
             },
             Some(("reason", json!(CORD_REVOKE_REASON_BAN))),
+        )
+        .await?;
+        report_superseded_offers(
+            client,
+            ctx,
+            auth,
+            &dormant.revoked.superseded_offers,
+            dormant.revoked.role_grant_id,
         )
         .await?;
         for ended in &dormant.ended_links {

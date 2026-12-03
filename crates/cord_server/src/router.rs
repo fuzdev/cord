@@ -252,10 +252,8 @@ pub fn cord_server_action_specs(
     specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
         audit,
         connection_closer,
-        // a global admin offers; the spine refuses a scoped builtin role
-        // before this gate runs
-        Arc::new(fuz_auth::AdminOfferAuthorize),
-        Arc::new(crate::roles::cord_role_registry()),
+        Arc::new(crate::roles::CORD_OFFER_AUTHORIZE),
+        Arc::clone(crate::roles::cord_role_registry()),
     ));
     specs.extend(crate::cord_actions::cord_action_specs());
     specs

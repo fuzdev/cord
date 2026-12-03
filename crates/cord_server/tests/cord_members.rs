@@ -33,6 +33,7 @@ mod common;
 use common::{DB, add_member, assert_refused, create_cord, mint, purge_account_steps, seed_actor};
 use cord_server::cord_authz::{CordRole, cord_role_in};
 use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
+use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{
     CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE,
     CORD_REVOKE_REASON_ROLE_SET, CordMemberError, query_cord_ban_lift, query_cord_leave,
@@ -46,7 +47,7 @@ use cord_server::invite::queries::{
 use cord_server::roles::{CORD_MEMBER, CORD_SCOPE_KIND};
 use fuz_auth::account_queries::{query_account_lock_for_purge, query_account_purge_advisory_lock};
 use fuz_auth::query_scope_lock_exclusive;
-use fuz_db::Pool;
+use fuz_db::{ActionDb, Pool};
 use fuz_testing::{backend_pid, in_tx, until_blocked_by, until_lock_waiters};
 use uuid::Uuid;
 
@@ -175,7 +176,11 @@ async fn bans_keep_their_account_out() {
         let cord_id = cord.id;
         async move {
             in_tx!(pool, |tx| query_cord_member_ban(
-                &tx, cord_id, caller, target
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                caller,
+                target
             ))
         }
     };
@@ -228,7 +233,13 @@ async fn bans_keep_their_account_out() {
     accept(member).await.expect("back through a link");
 
     // a former member: leaving first doesn't dodge it
-    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, leaver)).expect("leave");
+    in_tx!(pool, |tx| query_cord_leave(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        leaver
+    ))
+    .expect("leave");
     let banned = ban(owner, leaver).await.expect("ban a former member");
     assert!(banned.created && banned.removed.is_empty());
     assert_refused!(accept(leaver).await, CordInviteError::Banned);
@@ -323,7 +334,13 @@ async fn scenario_a_ban_racing_an_accept(pool: &Pool, ban_first: bool) {
     let target = seed_actor(pool, &format!("race_target_{suffix}")).await;
     let cord = create_cord(pool, &format!("race {suffix}"), owner).await;
     add_member(pool, cord.id, target, CordRole::Member).await;
-    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, target)).expect("leave");
+    in_tx!(pool, |tx| query_cord_leave(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        target
+    ))
+    .expect("leave");
     let (link, link_id) = mint(pool, cord.id, owner, None, None, false).await;
     let target_account: Uuid = {
         let client = pool.get().await.expect("pool.get");
@@ -359,7 +376,11 @@ async fn scenario_a_ban_racing_an_accept(pool: &Pool, ban_first: bool) {
         let cord_id = cord.id;
         tokio::spawn(async move {
             in_tx!(pool, |tx| query_cord_member_ban(
-                &tx, cord_id, owner, target
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                owner,
+                target
             ))
         })
     };
@@ -449,6 +470,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             steward,
             member,
@@ -459,6 +481,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             member,
             member,
@@ -469,6 +492,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             stranger,
             member,
@@ -479,6 +503,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             owner,
             stranger,
@@ -489,6 +514,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             Uuid::nil(),
             owner,
             member,
@@ -501,6 +527,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     // active cord grant they hold
     let change = in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         member,
@@ -531,6 +558,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     // setting the same role again changes nothing
     let change = in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         member,
@@ -544,6 +572,7 @@ async fn scenario_only_owners_set_roles(pool: &Pool, porch: &Porch) {
     add_member(pool, cord.id, other, CordRole::Steward).await;
     in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         other,
@@ -574,6 +603,7 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             owner,
             owner,
@@ -582,13 +612,22 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
         CordMemberError::LastOwner,
     );
     assert_refused!(
-        in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, owner)),
+        in_tx!(pool, |tx| query_cord_leave(
+            &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
+            cord.id,
+            owner
+        )),
         CordMemberError::LastOwner,
     );
     // removing yourself is leaving, so the remove verb refuses it outright
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_remove(
-            &tx, cord.id, owner, owner
+            &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
+            cord.id,
+            owner,
+            owner
         )),
         CordMemberError::SelfRemove,
     );
@@ -596,6 +635,7 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
     // a second owner lets the first step down
     in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         steward,
@@ -604,6 +644,7 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
     .expect("second owner");
     in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         owner,
@@ -624,6 +665,7 @@ async fn scenario_the_last_owner_stays(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             owner,
             owner,
@@ -649,6 +691,7 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_remove(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             new_steward,
             new_owner
@@ -659,7 +702,11 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
     for caller in [new_owner, new_steward, other] {
         assert_refused!(
             in_tx!(pool, |tx| query_cord_member_remove(
-                &tx, cord.id, caller, caller
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord.id,
+                caller,
+                caller
             )),
             CordMemberError::SelfRemove,
         );
@@ -667,13 +714,18 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
     // a member removes no one
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_remove(
-            &tx, cord.id, other, owner
+            &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
+            cord.id,
+            other,
+            owner
         )),
         CordMemberError::Forbidden,
     );
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_remove(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             new_steward,
             stranger
@@ -682,6 +734,7 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
     );
     let change = in_tx!(pool, |tx| query_cord_member_remove(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         new_steward,
         other
@@ -695,6 +748,7 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
     // the owner removes a steward
     in_tx!(pool, |tx| query_cord_member_remove(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         new_owner,
         new_steward
@@ -706,7 +760,12 @@ async fn scenario_remove(pool: &Pool, porch: &Porch) {
     );
     // a removed member is out: they can't act on the cord
     assert_refused!(
-        in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, other)),
+        in_tx!(pool, |tx| query_cord_leave(
+            &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
+            cord.id,
+            other
+        )),
         CordMemberError::CordNotFound,
     );
 }
@@ -719,7 +778,13 @@ async fn scenario_leave(pool: &Pool, porch: &Porch) {
         ..
     } = porch.clone();
     let new_owner = steward;
-    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, owner)).expect("a member leaves");
+    in_tx!(pool, |tx| query_cord_leave(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        owner
+    ))
+    .expect("a member leaves");
     assert_eq!(
         revoke_reasons(pool, cord.id, owner).await.last().unwrap(),
         CORD_REVOKE_REASON_LEAVE
@@ -755,12 +820,18 @@ async fn scenario_soft_deleted_actors_arent_members(pool: &Pool, porch: &Porch) 
     );
     // so a soft-deleted owner doesn't count toward keeping the cord owned
     assert_refused!(
-        in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, new_owner)),
+        in_tx!(pool, |tx| query_cord_leave(
+            &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
+            cord.id,
+            new_owner
+        )),
         CordMemberError::LastOwner,
     );
     assert_refused!(
         in_tx!(pool, |tx| query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
             cord.id,
             new_owner,
             stranger,
@@ -783,7 +854,9 @@ async fn scenario_two_owners_leaving_at_once(pool: &Pool) {
             tokio::spawn(async move {
                 let mut client = pool.get().await.expect("pool.get");
                 let tx = client.transaction().await.expect("begin");
-                let result = query_cord_leave(&tx, cord_id, actor).await;
+                let result =
+                    query_cord_leave(&tx, &cord_offer_check(&ActionDb::Tx(&tx)), cord_id, actor)
+                        .await;
                 // hold the lock a moment so the other leave has to wait on it
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 if result.is_ok() {
@@ -857,6 +930,7 @@ async fn scenario_the_unlocked_verbs_read_the_role_afresh(
     let stale = snapshot().await;
     in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         shed.id,
         host,
         deputy,
@@ -871,7 +945,11 @@ async fn scenario_the_unlocked_verbs_read_the_role_afresh(
     // removed: the stale snapshot still says member, the fresh read masks
     let stale = snapshot().await;
     in_tx!(pool, |tx| query_cord_member_remove(
-        &tx, shed.id, host, deputy
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        shed.id,
+        host,
+        deputy
     ))
     .expect("remove");
     assert_eq!(cord_role_in(&stale, shed.id), Some(CordRole::Member));
@@ -909,13 +987,22 @@ async fn scenario_accept_remove_and_role_set_race(pool: &Pool, shed: &CordRow, h
                         Err(e @ CordInviteError::Db(_)) => Err(format!("{e:?}")),
                         Err(e) => Err(format!("unexpected: {e:?}")),
                     },
-                    1 => match query_cord_member_remove(&tx, cord_id, host, target).await {
+                    1 => match query_cord_member_remove(
+                        &tx,
+                        &cord_offer_check(&ActionDb::Tx(&tx)),
+                        cord_id,
+                        host,
+                        target,
+                    )
+                    .await
+                    {
                         Ok(_) => Ok("removed"),
                         Err(CordMemberError::MemberNotFound) => Ok("not in"),
                         Err(e) => Err(format!("{e:?}")),
                     },
                     _ => match query_cord_member_role_set(
                         &tx,
+                        &cord_offer_check(&ActionDb::Tx(&tx)),
                         cord_id,
                         host,
                         target,
@@ -1043,7 +1130,11 @@ async fn scenario_a_purge_of_a_renamer_mid_remove(pool: &Pool) {
         let cord_id = cord.id;
         async move {
             in_tx!(pool, |tx| query_cord_member_remove(
-                &tx, cord_id, host, renamer
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                host,
+                renamer
             ))
         }
     });
@@ -1117,6 +1208,7 @@ async fn scenario_the_scope_lock_comes_first(pool: &Pool) {
         async move {
             in_tx!(pool, |tx| query_cord_member_role_set(
                 &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
                 cord_id,
                 host,
                 target,
@@ -1208,7 +1300,13 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
     add_member(&pool, cord.id, former_steward, CordRole::Steward).await;
     add_member(&pool, cord.id, former_member, CordRole::Member).await;
     for leaving in [former_steward, former_member] {
-        in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, leaving)).expect("leave");
+        in_tx!(pool, |tx| query_cord_leave(
+            &tx,
+            &cord_offer_check(&ActionDb::Tx(&tx)),
+            cord.id,
+            leaving
+        ))
+        .expect("leave");
     }
     let (link, _) = mint(&pool, cord.id, owner, None, None, false).await;
     let ban = |caller: Uuid, target: Uuid| {
@@ -1216,7 +1314,11 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
         let cord_id = cord.id;
         async move {
             in_tx!(pool, |tx| query_cord_member_ban(
-                &tx, cord_id, caller, target
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                caller,
+                target
             ))
         }
     };
@@ -1285,7 +1387,13 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
     let sib_steward = fuz_testing::seed_extra_actor(&pool, sib_account, "tier sib steward").await;
     add_member(&pool, cord.id, sib_plain, CordRole::Member).await;
     add_member(&pool, cord.id, sib_steward, CordRole::Steward).await;
-    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, sib_steward)).expect("leave");
+    in_tx!(pool, |tx| query_cord_leave(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        sib_steward
+    ))
+    .expect("leave");
     assert_refused!(ban(steward, sib_plain).await, CordMemberError::Forbidden);
 
     // an owner stepped down to member who then left is judged by the
@@ -1294,13 +1402,20 @@ async fn bans_reach_every_actor_and_keep_the_tiers() {
     add_member(&pool, cord.id, stepped, CordRole::Owner).await;
     in_tx!(pool, |tx| query_cord_member_role_set(
         &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
         cord.id,
         owner,
         stepped,
         CordRole::Member
     ))
     .expect("step down");
-    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, stepped)).expect("leave");
+    in_tx!(pool, |tx| query_cord_leave(
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        stepped
+    ))
+    .expect("leave");
     let banned = ban(steward, stepped)
         .await
         .expect("a steward bans a former member");
@@ -1341,7 +1456,11 @@ async fn a_ban_reaches_a_soft_deleted_account() {
             .any(|(a, _)| *a == target)
     );
     let banned = in_tx!(pool, |tx| query_cord_member_ban(
-        &tx, cord.id, owner, target
+        &tx,
+        &cord_offer_check(&ActionDb::Tx(&tx)),
+        cord.id,
+        owner,
+        target
     ))
     .expect("ban the soft-deleted steward");
     assert!(banned.removed.is_empty(), "not a live member");
@@ -1388,7 +1507,11 @@ async fn scenario_a_ban_waits_out_a_purge_of_its_target(pool: &Pool) {
         let cord_id = cord.id;
         async move {
             in_tx!(pool, |tx| query_cord_member_ban(
-                &tx, cord_id, owner, target
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                owner,
+                target
             ))
         }
     });
@@ -1429,7 +1552,11 @@ async fn scenario_a_purge_waits_out_a_ban_of_its_target(pool: &Pool) {
         let cord_id = cord.id;
         async move {
             in_tx!(pool, |tx| query_cord_member_ban(
-                &tx, cord_id, owner, target
+                &tx,
+                &cord_offer_check(&ActionDb::Tx(&tx)),
+                cord_id,
+                owner,
+                target
             ))
         }
     });
@@ -1463,4 +1590,152 @@ async fn scenario_a_purge_waits_out_a_ban_of_its_target(pool: &Pool) {
             .expect("read"),
         "the purge took the ban with the account"
     );
+}
+
+/// A [`fuz_auth::NotificationSender`] that records every frame it sends.
+#[derive(Default)]
+struct RecordingSender(std::sync::Mutex<Vec<(Uuid, serde_json::Value)>>);
+
+impl fuz_auth::NotificationSender for RecordingSender {
+    fn send_to_account(&self, account_id: Uuid, message: &str) -> usize {
+        let frame = serde_json::from_str(message).expect("a notification frame is JSON");
+        self.0.lock().unwrap().push((account_id, frame));
+        1
+    }
+}
+
+/// A removal's grant revoke ends the pending offers it stood behind — one made
+/// to the member of the revoked role at the cord, and one the member made that
+/// its remaining grants don't authorize — and the verb reports each as the
+/// spine's revokes do: a `role_grant_offer_supersede` row with the revoked
+/// grant as `cause_id`, and both parties told.
+#[tokio::test]
+async fn a_removal_reports_the_offers_its_revoke_superseded() {
+    use std::sync::Arc;
+
+    use fuz_auth::role_grant_offer_queries::{
+        CreateRoleGrantOfferInput, default_expiry_from_now, query_role_grant_offer_create,
+    };
+    use fuz_testing::{assert_rpc_ok, dispatch_options, perform_as, seed_account_actor};
+    use serde_json::json;
+
+    let pool = DB.open().await;
+    let (owner_account, owner) = seed_account_actor(&pool, "offers_owner").await;
+    let (member_account, member) = seed_account_actor(&pool, "offers_member").await;
+    let (recipient_account, _) = seed_account_actor(&pool, "offers_recipient").await;
+    let cord = create_cord(&pool, "the offers", owner).await;
+    add_member(&pool, cord.id, member, CordRole::Member).await;
+    let grant: Uuid = {
+        let client = pool.get().await.expect("pool.get");
+        client
+            .query_one(
+                "SELECT id FROM role_grant WHERE actor_id = $1 AND scope_id = $2",
+                &[&member, &cord.id],
+            )
+            .await
+            .expect("the member's grant")
+            .get(0)
+    };
+    let offer = |from: Uuid, to: Uuid| {
+        let pool = &pool;
+        let cord_id = cord.id;
+        async move {
+            let client = pool.get().await.expect("pool.get");
+            query_role_grant_offer_create(
+                &client,
+                CreateRoleGrantOfferInput {
+                    from_actor_id: from,
+                    to_account_id: to,
+                    to_actor_id: None,
+                    role: CORD_MEMBER.to_owned(),
+                    scope_kind: Some(CORD_SCOPE_KIND.to_owned()),
+                    scope_id: Some(cord_id),
+                    message: None,
+                    expires_at: default_expiry_from_now(),
+                },
+            )
+            .await
+            .expect("a direct offer")
+            .id
+        }
+    };
+    // to the member, of the role it holds at the cord; and by the member
+    let incoming = offer(owner, member_account).await;
+    let outgoing = offer(member, recipient_account).await;
+
+    let sender = Arc::new(RecordingSender::default());
+    let audit = Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default()));
+    let options = fuz_actions::perform_action::PerformActionOptions {
+        notification_sender: Arc::<RecordingSender>::clone(&sender),
+        ..dispatch_options(
+            &pool,
+            cord_server::router::cord_server_action_specs(
+                Arc::clone(&audit),
+                Arc::new(fuz_auth::NoopConnectionCloser),
+            ),
+        )
+    };
+    assert_rpc_ok(
+        perform_as(
+            &options,
+            "cord_member_remove",
+            json!({ "cord_id": cord.id, "actor_id": member }),
+            owner_account,
+            fuz_auth::CredentialType::Session,
+        )
+        .await,
+    );
+    options.audit.drain_inflight().await;
+    audit.drain_inflight().await;
+
+    let client = pool.get().await.expect("pool.get");
+    for offer_id in [incoming, outgoing] {
+        let superseded: bool = client
+            .query_one(
+                "SELECT superseded_at IS NOT NULL FROM role_grant_offer WHERE id = $1",
+                &[&offer_id],
+            )
+            .await
+            .expect("the offer")
+            .get(0);
+        assert!(superseded, "{offer_id} is superseded");
+        let metadata: serde_json::Value = serde_json::from_str(
+            client
+                .query_one(
+                    "SELECT metadata::text FROM audit_log \
+                     WHERE event_type = 'role_grant_offer_supersede' AND metadata->>'offer_id' = $1",
+                    &[&offer_id.to_string()],
+                )
+                .await
+                .expect("one supersede row")
+                .get::<_, &str>(0),
+        )
+        .expect("metadata is JSON");
+        assert_eq!(metadata["reason"], json!("role_grant_revoked"));
+        assert_eq!(metadata["cause_id"], json!(grant.to_string()));
+    }
+    let mut told: Vec<(Uuid, String)> = sender
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, frame)| frame["method"] == json!("role_grant_offer_supersede"))
+        .map(|(account, frame)| {
+            assert_eq!(frame["params"]["reason"], json!("role_grant_revoked"));
+            assert_eq!(frame["params"]["cause_id"], json!(grant));
+            (
+                *account,
+                frame["params"]["offer"]["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    told.sort();
+    let mut expected = vec![
+        (owner_account, incoming.to_string()),
+        (member_account, incoming.to_string()),
+        (member_account, outgoing.to_string()),
+        (recipient_account, outgoing.to_string()),
+    ];
+    expected.sort();
+    assert_eq!(told, expected, "both parties of each offer are told");
 }

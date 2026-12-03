@@ -50,14 +50,26 @@
 //! the cord's lock, then the member's account (the spine's grant revoke takes
 //! it), then the links, the order accept and redeem take them.
 //!
+//! A grant revoke also ends the pending role-grant offers it stood behind
+//! (the spine's `query_revoke_role_grant`): offers of the revoked role at the
+//! cord made to the member, and offers the member made that the grants they
+//! keep no longer authorize, re-checked under the policy Cord mounts
+//! ([`cord_offer_check`]). Each revoke reports them
+//! ([`RevokedCordGrant::superseded_offers`]) for the verb to audit and
+//! announce.
+//!
 //! Call the change functions inside a transaction; the lock is held until it
 //! ends.
 
 use deadpool_postgres::GenericClient;
-use fuz_auth::role_grant_offer_queries::query_revoke_role_grant;
-use fuz_auth::{query_create_role_grant, query_scope_lock_shared, role_grant_active_sql};
+use fuz_auth::role_grant_offer_queries::{
+    RoleGrantOfferError, SupersededOffer, query_revoke_role_grant,
+};
+use fuz_auth::{
+    OfferGrantorCheck, query_create_role_grant, query_scope_lock_shared, role_grant_active_sql,
+};
 use fuz_cell::CellError;
-use fuz_db::iso8601_timestamp_column;
+use fuz_db::{ActionDb, iso8601_timestamp_column};
 use uuid::Uuid;
 
 use crate::cord_authz::{CordRole, leaves_no_owner};
@@ -67,7 +79,7 @@ use crate::cord_ban_queries::{
 };
 use crate::cord_queries::{CORD_CELL_KIND, CordData, CordRow};
 use crate::invite::queries::{CordInviteRevoked, query_cord_invite_revoke_by_minter};
-use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
+use crate::roles::{CORD_OFFER_AUTHORIZE, CORD_ROLES, CORD_SCOPE_KIND, cord_role_registry};
 
 /// The revoke reason `query_cord_member_role_set` records on the old grant.
 pub const CORD_REVOKE_REASON_ROLE_SET: &str = "cord_member_role_set";
@@ -393,13 +405,57 @@ pub enum CordMemberError {
     /// A driver or decode failure.
     #[error(transparent)]
     Db(#[from] CellError),
+    /// The spine's grant revoke failed: a driver failure, or its grantor
+    /// re-check failing hard (a read inside it).
+    #[error("the grant revoke failed")]
+    Revoke(#[source] RoleGrantOfferError),
 }
 
 /// A cord grant a change revoked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevokedCordGrant {
     pub role_grant_id: Uuid,
     pub role: CordRole,
+    /// The pending offers the revoke ended (the spine's supersede cascade),
+    /// which the verb audits and announces with this grant as their cause.
+    pub superseded_offers: Vec<SupersededOffer>,
+}
+
+/// The grantor re-check a cord grant revoke runs on the revokee's outgoing
+/// offers.
+///
+/// The offer policy Cord mounts ([`CORD_OFFER_AUTHORIZE`]) over Cord's role
+/// registry, reading through `db`,
+/// the request's transaction.
+#[must_use]
+pub fn cord_offer_check<'a>(db: &'a ActionDb<'a>) -> OfferGrantorCheck<'a> {
+    OfferGrantorCheck {
+        authorize: &CORD_OFFER_AUTHORIZE,
+        roles: cord_role_registry(),
+        db,
+    }
+}
+
+/// Revoke one grant through the spine, under `check`.
+async fn revoke_grant<C: GenericClient + ?Sized>(
+    client: &C,
+    check: &OfferGrantorCheck<'_>,
+    role_grant_id: Uuid,
+    actor_id: Uuid,
+    revoked_by: Uuid,
+    reason: &str,
+) -> Result<Option<Vec<SupersededOffer>>, CordMemberError> {
+    let result = query_revoke_role_grant(
+        client,
+        check,
+        role_grant_id,
+        actor_id,
+        Some(revoked_by),
+        Some(reason),
+    )
+    .await
+    .map_err(CordMemberError::Revoke)?;
+    Ok(result.map(|result| result.superseded_offers))
 }
 
 /// What a membership change did to one member.
@@ -453,27 +509,29 @@ async fn lock_and_read<C: GenericClient + ?Sized>(
 /// Revoke every cord grant `member` holds on the cord.
 async fn revoke_member_grants<C: GenericClient + ?Sized>(
     client: &C,
+    check: &OfferGrantorCheck<'_>,
     member: &CordMember,
     revoked_by: Uuid,
     reason: &str,
 ) -> Result<Vec<RevokedCordGrant>, CordMemberError> {
     let mut revoked = Vec::with_capacity(member.grants.len());
     for &(role_grant_id, role) in &member.grants {
-        let result = query_revoke_role_grant(
-            client,
-            role_grant_id,
-            member.actor_id,
-            Some(revoked_by),
-            Some(reason),
-        )
-        .await
-        .map_err(CellError::Db)?;
         // `None` means it was already revoked; under the cord lock only a
         // cascade outside Cord's verbs could do that, and it's gone either way
-        if result.is_some() {
+        if let Some(superseded_offers) = revoke_grant(
+            client,
+            check,
+            role_grant_id,
+            member.actor_id,
+            revoked_by,
+            reason,
+        )
+        .await?
+        {
             revoked.push(RevokedCordGrant {
                 role_grant_id,
                 role,
+                superseded_offers,
             });
         }
     }
@@ -494,6 +552,7 @@ async fn revoke_member_grants<C: GenericClient + ?Sized>(
 /// failure.
 pub async fn query_cord_member_role_set<C: GenericClient + ?Sized>(
     client: &C,
+    check: &OfferGrantorCheck<'_>,
     cord_id: Uuid,
     caller_actor_id: Uuid,
     target_actor_id: Uuid,
@@ -521,6 +580,7 @@ pub async fn query_cord_member_role_set<C: GenericClient + ?Sized>(
     }
     let revoked = revoke_member_grants(
         client,
+        check,
         &target,
         caller_actor_id,
         CORD_REVOKE_REASON_ROLE_SET,
@@ -561,6 +621,7 @@ pub async fn query_cord_member_role_set<C: GenericClient + ?Sized>(
 /// failure.
 pub async fn query_cord_member_remove<C: GenericClient + ?Sized>(
     client: &C,
+    check: &OfferGrantorCheck<'_>,
     cord_id: Uuid,
     caller_actor_id: Uuid,
     target_actor_id: Uuid,
@@ -583,8 +644,14 @@ pub async fn query_cord_member_remove<C: GenericClient + ?Sized>(
     if leaves_no_owner(cord_owner_count(&members), target.role, None) {
         return Err(CordMemberError::LastOwner);
     }
-    let revoked =
-        revoke_member_grants(client, &target, caller_actor_id, CORD_REVOKE_REASON_REMOVE).await?;
+    let revoked = revoke_member_grants(
+        client,
+        check,
+        &target,
+        caller_actor_id,
+        CORD_REVOKE_REASON_REMOVE,
+    )
+    .await?;
     let ended_links = query_cord_invite_revoke_by_minter(client, cord_id, target.actor_id).await?;
     Ok(CordMemberChange {
         member: target,
@@ -604,6 +671,7 @@ pub async fn query_cord_member_remove<C: GenericClient + ?Sized>(
 /// driver failure.
 pub async fn query_cord_leave<C: GenericClient + ?Sized>(
     client: &C,
+    check: &OfferGrantorCheck<'_>,
     cord_id: Uuid,
     caller_actor_id: Uuid,
 ) -> Result<CordMemberChange, CordMemberError> {
@@ -611,8 +679,14 @@ pub async fn query_cord_leave<C: GenericClient + ?Sized>(
     if leaves_no_owner(cord_owner_count(&members), caller.role, None) {
         return Err(CordMemberError::LastOwner);
     }
-    let revoked =
-        revoke_member_grants(client, &caller, caller_actor_id, CORD_REVOKE_REASON_LEAVE).await?;
+    let revoked = revoke_member_grants(
+        client,
+        check,
+        &caller,
+        caller_actor_id,
+        CORD_REVOKE_REASON_LEAVE,
+    )
+    .await?;
     let ended_links = query_cord_invite_revoke_by_minter(client, cord_id, caller_actor_id).await?;
     Ok(CordMemberChange {
         member: caller,
@@ -773,6 +847,7 @@ async fn query_cord_member_ever<C: GenericClient + ?Sized>(
 /// [`CordMemberError`] naming the rule the ban breaks, or a driver failure.
 pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
     client: &C,
+    check: &OfferGrantorCheck<'_>,
     cord_id: Uuid,
     caller_actor_id: Uuid,
     target_actor_id: Uuid,
@@ -830,8 +905,14 @@ pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
     }
     let mut removed = Vec::with_capacity(targets.len());
     for target in targets {
-        let revoked =
-            revoke_member_grants(client, target, caller_actor_id, CORD_REVOKE_REASON_BAN).await?;
+        let revoked = revoke_member_grants(
+            client,
+            check,
+            target,
+            caller_actor_id,
+            CORD_REVOKE_REASON_BAN,
+        )
+        .await?;
         let ended_links =
             query_cord_invite_revoke_by_minter(client, cord_id, target.actor_id).await?;
         removed.push(CordMemberChange {
@@ -853,18 +934,18 @@ pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
         }) {
             continue;
         }
-        let result = query_revoke_role_grant(
+        let Some(superseded_offers) = revoke_grant(
             client,
+            check,
             grant.role_grant_id,
             grant.actor_id,
-            Some(caller_actor_id),
-            Some(CORD_REVOKE_REASON_BAN),
+            caller_actor_id,
+            CORD_REVOKE_REASON_BAN,
         )
-        .await
-        .map_err(CellError::Db)?;
-        if result.is_none() {
+        .await?
+        else {
             continue;
-        }
+        };
         let ended_links = if dormant_actors.contains(&grant.actor_id) {
             Vec::new()
         } else {
@@ -876,6 +957,7 @@ pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
             revoked: RevokedCordGrant {
                 role_grant_id: grant.role_grant_id,
                 role: grant.role,
+                superseded_offers,
             },
             ended_links,
         });
@@ -1008,6 +1090,7 @@ mod tests {
             revoked: vec![RevokedCordGrant {
                 role_grant_id: Uuid::from_u128(1),
                 role: CordRole::Member,
+                superseded_offers: Vec::new(),
             }],
             granted: None,
             ended_links: Vec::new(),

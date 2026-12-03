@@ -25,6 +25,7 @@ mod common;
 
 use common::{DB, add_member, assert_refused, create_cord, purge_account_steps, seed_actor};
 use cord_server::cord_authz::CordRole;
+use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_queries::{CORD_STAMPED_GRANTS, CordRow};
 use cord_server::cord_space_queries::{
     CORD_SPACE_CELL_KIND, CORD_SPACE_COUNT_MAX, CordSpaceError, CordSpaceKind, CordSpaceRow,
@@ -39,7 +40,7 @@ use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::{CellListParams, query_cell_get, query_cell_list};
 use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::{CellGrantLevel, CellVisibility};
-use fuz_db::Pool;
+use fuz_db::{ActionDb, Pool};
 use fuz_testing::{backend_pid, grant_role, in_tx, until_blocked_by, until_lock_waiters_or};
 use uuid::Uuid;
 
@@ -463,14 +464,17 @@ async fn scenario_the_role_is_read_afresh(pool: &Pool, den: &Den) {
     let space = create(pool, den.cord.id, deputy, "deputy's")
         .await
         .expect("a steward creates");
-    in_tx!(pool, |tx| {
+    in_tx!(pool, |tx| async {
+        let db = ActionDb::Tx(&tx);
         cord_server::cord_member_queries::query_cord_member_role_set(
             &tx,
+            &cord_offer_check(&db),
             den.cord.id,
             den.owner,
             deputy,
             CordRole::Member,
         )
+        .await
     })
     .expect("demote");
     assert_refused!(
@@ -485,13 +489,16 @@ async fn scenario_the_role_is_read_afresh(pool: &Pool, den: &Den) {
         delete(pool, den.cord.id, space.id, deputy).await,
         CordSpaceError::Forbidden,
     );
-    in_tx!(pool, |tx| {
+    in_tx!(pool, |tx| async {
+        let db = ActionDb::Tx(&tx);
         cord_server::cord_member_queries::query_cord_member_remove(
             &tx,
+            &cord_offer_check(&db),
             den.cord.id,
             den.owner,
             deputy,
         )
+        .await
     })
     .expect("remove");
     assert_refused!(
@@ -612,6 +619,7 @@ async fn scenario_a_demotion_holding_the_lock(pool: &Pool) {
     let demotion_pid = backend_pid(&demotion).await;
     cord_server::cord_member_queries::query_cord_member_role_set(
         &demotion,
+        &cord_offer_check(&ActionDb::Tx(&demotion)),
         cord.id,
         owner,
         deputy,
