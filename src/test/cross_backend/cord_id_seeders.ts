@@ -1,0 +1,115 @@
+/**
+ * cord's id seeders for `describe_spine_cross_suites`' seeded-foreign runner:
+ * one world per call, a cord owned by an invited non-admin, so the runner
+ * calls as a cord owner who is a stranger to the other world's cord.
+ *
+ * `cord_create` is admin-only, so the keeper creates the cord, then brings
+ * the owner in through a link and makes them `cord_owner`. The keeper stays
+ * in both worlds' cords, which is no reach of the owner's: an instance admin
+ * has no implicit cord access, and the runner calls as the owner.
+ *
+ * @module
+ */
+
+import type { IdSeeder, IdWorldSeeder } from '@fuzdev/fuz_app/testing/cross_backend/id_seeding.ts';
+import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
+import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
+
+import {
+	CordInviteAcceptOutput,
+	CordMemberBanOutput,
+	CordMemberRoleSetOutput,
+	CordSpaceCreateOutput
+} from '#lib/cord_action_specs.ts';
+import { CORD_OWNER, CORD_STEWARD } from '#lib/cord_roles.ts';
+
+import { call, create_cord, mint, type Fixture } from './cord_cross_helpers.ts';
+
+/** Bring `account` into `cord_id` through a fresh link the keeper mints. */
+const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
+	const { token } = await mint(fixture, fixture, cord_id);
+	expect_output(
+		await call(fixture, account, 'cord_invite_accept', { token }),
+		CordInviteAcceptOutput
+	);
+};
+
+/**
+ * A cord owned by a fresh non-admin, with a member, a banned former member, a
+ * space and an unredeemed link.
+ */
+const cord_world: IdWorldSeeder = async (fixture) => {
+	const cord = await create_cord(fixture, 'a seeded cord');
+	const owner = await fixture.create_account();
+	await join(fixture, cord.id, owner);
+	expect_output(
+		await call(fixture, fixture, 'cord_member_role_set', {
+			cord_id: cord.id,
+			actor_id: owner.actor.id,
+			role: CORD_OWNER
+		}),
+		CordMemberRoleSetOutput
+	);
+	const member = await fixture.create_account();
+	await join(fixture, cord.id, member);
+	const banned = await fixture.create_account();
+	await join(fixture, cord.id, banned);
+	expect_output(
+		await call(fixture, fixture, 'cord_member_ban', {
+			cord_id: cord.id,
+			actor_id: banned.actor.id
+		}),
+		CordMemberBanOutput
+	);
+	const { space } = expect_output(
+		await call(fixture, fixture, 'cord_space_create', {
+			cord_id: cord.id,
+			kind: 'line',
+			name: 'a seeded space'
+		}),
+		CordSpaceCreateOutput
+	);
+	const { invite } = await mint(fixture, fixture, cord.id);
+	return {
+		owner,
+		rows: {
+			cord_id: cord.id,
+			member_actor_id: member.actor.id,
+			banned_actor_id: banned.actor.id,
+			space_id: space.id,
+			invite_id: invite.id
+		}
+	};
+};
+
+const seed = (
+	params: (rows: Readonly<Record<string, string>>) => Record<string, unknown>
+): IdSeeder => ({ world: cord_world, params: (w) => params(w.rows) });
+
+/** cord's own masked methods, each over a cord world. */
+export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
+	cord_get: seed((r) => ({ cord_id: r.cord_id })),
+	cord_update: seed((r) => ({ cord_id: r.cord_id, name: 'a renamed cord' })),
+	cord_leave: seed((r) => ({ cord_id: r.cord_id })),
+	cord_invite_create: seed((r) => ({ cord_id: r.cord_id })),
+	cord_invite_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_invite_revoke: seed((r) => ({ cord_id: r.cord_id, invite_id: r.invite_id })),
+	cord_member_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_member_role_set: seed((r) => ({
+		cord_id: r.cord_id,
+		actor_id: r.member_actor_id,
+		role: CORD_STEWARD
+	})),
+	cord_member_remove: seed((r) => ({ cord_id: r.cord_id, actor_id: r.member_actor_id })),
+	cord_member_ban: seed((r) => ({ cord_id: r.cord_id, actor_id: r.member_actor_id })),
+	cord_ban_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_ban_delete: seed((r) => ({ cord_id: r.cord_id, actor_id: r.banned_actor_id })),
+	cord_space_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_space_create: seed((r) => ({ cord_id: r.cord_id, kind: 'line', name: 'another space' })),
+	cord_space_update: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.space_id,
+		name: 'a renamed space'
+	})),
+	cord_space_delete: seed((r) => ({ cord_id: r.cord_id, space_id: r.space_id }))
+};

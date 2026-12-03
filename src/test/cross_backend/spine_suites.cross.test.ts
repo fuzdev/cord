@@ -20,6 +20,7 @@ import {
 
 import { CORD_SESSION_COOKIE_NAME } from './cord_backend_config.ts';
 import { CORD_ID_ACCESS_EXEMPTIONS, CORD_ID_ACCESS_OVERRIDES } from './cord_id_access_tables.ts';
+import { CORD_ID_SEEDERS } from './cord_id_seeders.ts';
 import { cord_roles, cord_rpc_endpoints, cord_surface_source } from './cord_surface_spec.ts';
 
 const handle = inject_backend_handle();
@@ -69,6 +70,10 @@ describe_spine_cross_suites(handle, {
 	// `id_access_census.test.ts` runs the same census in-process
 	id_access_exemptions: CORD_ID_ACCESS_EXEMPTIONS,
 	id_access_overrides: CORD_ID_ACCESS_OVERRIDES,
+	// cord's own masked verbs, each over a cord world (the spine's seeders
+	// are inherited; cord mounts none of the spine's masked cell verbs)
+	id_seeders: CORD_ID_SEEDERS,
+	id_seeding_skips: {},
 	expected_skips: {
 		...declare_skips(NO_CELL_VERBS, [
 			'cell CRUD parity > owner lifecycle: create → get → update → delete → list',
