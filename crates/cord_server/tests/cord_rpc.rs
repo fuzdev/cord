@@ -33,7 +33,11 @@ use axum::http::{Request, StatusCode};
 use common::{DB, create_cord, mint};
 use cord_server::cord_actions::{ERROR_CORD_NAME_INVALID, ERROR_CORD_NOT_FOUND, cord_action_specs};
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NAME_INVALID;
-use cord_server::invite::actions::ERROR_CORD_INVITE_USERNAME_INVALID;
+use cord_server::invite::actions::{
+    ERROR_CORD_INVITE_USERNAME_INVALID, ERROR_CORD_INVITE_USERNAME_UNAVAILABLE,
+};
+use cord_server::invite::redemption_queries::CORD_INVITE_REDEMPTION_HOLD_SECONDS;
+use cord_server::invite::sweep::CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT;
 use cord_server::router::{BuiltRouter, CORD_SESSION_COOKIE_NAME, build_router};
 use fuz_actions::server::SpineBackendOptions;
 use fuz_auth::{ROLE_ADMIN, TokenScopeDocument};
@@ -496,6 +500,196 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         let case = (*method, *caller, params, expect);
         failures.extend(check(&router, &credentials, case).await);
     }
-
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    redeem_past_the_hold_audits_the_release(&router, &db, cord, admin).await;
+    a_refused_redeem_rolls_its_release_back(&router, &db, cord, admin).await;
+}
+
+/// A redeem that releases a reservation past its hold and is then refused
+/// rolls the release back with its transaction: the reservation's invite
+/// stays, its use stays spent, and no expire event is written.
+async fn a_refused_redeem_rolls_its_release_back(
+    router: &GatedRouter,
+    db: &fuz_db::Pool,
+    cord: uuid::Uuid,
+    admin: uuid::Uuid,
+) {
+    let (token, invite_id) = mint(db, cord, admin, Some(3600), Some(2), true).await;
+    let redeem = |username: &'static str| {
+        let token = token.clone();
+        async move {
+            let body = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "cord_invite_redeem",
+                "params": { "token": token, "username": username },
+            });
+            let req = Request::builder()
+                .method("POST")
+                .uri("/api/rpc")
+                .header("content-type", "application/json")
+                .header("origin", TESTING_ALLOWED_ORIGIN)
+                .body(Body::from(body.to_string()))
+                .expect("request builds");
+            let res = router
+                .clone()
+                .send_for_testing(req, fuz_http::TEST_PEER)
+                .await;
+            serde_json::from_slice::<Value>(res.body()).expect("a JSON-RPC response")
+        }
+    };
+    let held = redeem("rolled_back").await;
+    assert_eq!(held["result"]["created"], json!(true), "{held}");
+    let client = db.get().await.expect("pool.get");
+    client
+        .execute(
+            "UPDATE cord_invite_redemption
+             SET created_at = NOW() - $2::bigint * INTERVAL '1 second'
+             WHERE cord_invite_id = $1",
+            &[
+                &invite_id,
+                &(i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS) + 1),
+            ],
+        )
+        .await
+        .expect("age the reservation past its hold");
+    // an account has the name, so the redeem is refused after its release
+    let refused = redeem("admin").await;
+    assert_eq!(
+        refused["error"]["data"]["reason"],
+        json!(ERROR_CORD_INVITE_USERNAME_UNAVAILABLE),
+        "{refused}"
+    );
+    let use_count: i32 = client
+        .query_one(
+            "SELECT use_count FROM cord_invite WHERE id = $1",
+            &[&invite_id],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert_eq!(use_count, 1, "no refund survives the refusal");
+    let still_reserved: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM invite WHERE username = 'rolled_back' AND claimed_at IS NULL",
+            &[],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(still_reserved, 1, "the reservation's invite stays");
+    let expired: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM audit_log
+             WHERE event_type = $1 AND metadata->>'invite_id' = $2",
+            &[
+                &CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
+                &invite_id.to_string(),
+            ],
+        )
+        .await
+        .expect("count")
+        .get(0);
+    assert_eq!(expired, 0, "no expire event for a rolled-back release");
+}
+
+/// A redeem through the router of a username whose reservation's hold has
+/// run out: the redeem releases it, refunds its use, and reserves the name
+/// afresh, audited as `cord_invite_redemption_expire` (anonymous: no actor,
+/// the caller's IP, the uses refunded) beside the fresh `cord_invite_redeem`.
+async fn redeem_past_the_hold_audits_the_release(
+    router: &GatedRouter,
+    db: &fuz_db::Pool,
+    cord: uuid::Uuid,
+    admin: uuid::Uuid,
+) {
+    let (token, invite_id) = mint(db, cord, admin, Some(3600), Some(1), true).await;
+    let redeem = || async {
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "cord_invite_redeem",
+            "params": { "token": token, "username": "lapsing" },
+        });
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/rpc")
+            .header("content-type", "application/json")
+            .header("origin", TESTING_ALLOWED_ORIGIN)
+            .body(Body::from(body.to_string()))
+            .expect("request builds");
+        let res = router
+            .clone()
+            .send_for_testing(req, fuz_http::TEST_PEER)
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(res.body()).expect("a JSON-RPC response");
+        body["result"]["created"].clone()
+    };
+    assert_eq!(redeem().await, json!(true));
+    let client = db.get().await.expect("pool.get");
+    client
+        .execute(
+            "UPDATE cord_invite_redemption
+             SET created_at = NOW() - $2::bigint * INTERVAL '1 second'
+             WHERE cord_invite_id = $1",
+            &[
+                &invite_id,
+                &(i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS) + 1),
+            ],
+        )
+        .await
+        .expect("age the reservation past its hold");
+    // the link was used up by the lapsed reservation; the release frees it
+    assert_eq!(redeem().await, json!(true));
+    let events: Vec<(String, Option<uuid::Uuid>, Option<String>, Value)> = client
+        .query(
+            "SELECT event_type, actor_id, ip, metadata::text FROM audit_log
+             WHERE metadata->>'invite_id' = $1
+             ORDER BY seq",
+            &[&invite_id.to_string()],
+        )
+        .await
+        .expect("audit rows")
+        .iter()
+        .map(|row| {
+            let metadata: String = row.get(3);
+            (
+                row.get(0),
+                row.get(1),
+                row.get(2),
+                serde_json::from_str(&metadata).expect("metadata"),
+            )
+        })
+        .collect();
+    let kinds: Vec<&str> = events.iter().map(|e| e.0.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "cord_invite_redeem",
+            CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
+            "cord_invite_redeem",
+        ],
+        "{events:?}"
+    );
+    let (_, actor, ip, metadata) = &events[1];
+    assert_eq!(*actor, None, "anonymous");
+    assert!(ip.is_some(), "the caller's IP");
+    assert_eq!(metadata["refunded"], json!(1));
+    assert_eq!(
+        metadata["released_signup_invite_ids"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let use_count: i32 = client
+        .query_one(
+            "SELECT use_count FROM cord_invite WHERE id = $1",
+            &[&invite_id],
+        )
+        .await
+        .expect("row")
+        .get(0);
+    assert_eq!(use_count, 1, "refunded, then spent afresh");
 }

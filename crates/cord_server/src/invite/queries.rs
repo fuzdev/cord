@@ -22,9 +22,11 @@
 //! the link's lock as well.
 //!
 //! Both lock the link's minter's account row before the link's, the link
-//! read unlocked to find the minter and re-checked under its lock. A purge
-//! of the minter takes that row `FOR UPDATE` and then writes rows an accept
-//! or redeem goes on to: it deletes the minter's unclaimed invites (one may
+//! read unlocked to find the minter and re-checked under its lock, and so do
+//! a revoke ([`query_cord_invite_revoke`], `FOR SHARE`) and the sweep's
+//! passes (`FOR SHARE` with `SKIP LOCKED`). A purge of the minter takes that
+//! row `FOR UPDATE` and then writes rows an accept, redeem, or revoke goes
+//! on to: it deletes the minter's unclaimed invites (one may
 //! be a redemption's), and its cascade deletes the minter's actor and sets
 //! the link's `created_by` null. A link lock taken first would hold what the
 //! purge waits on while waiting on the purge. They lock the account in
@@ -426,6 +428,14 @@ pub struct CordInviteRevoked {
 /// releases its reservations without waiting for the expiry sweep. Returns
 /// `None` when the cord has no such link.
 ///
+/// Share-locks the link's minter's account before the link, as redeem and
+/// the sweep do: a soft-delete or purge of the minter holds that account
+/// while it voids the minter's unclaimed spine invites (the purge then
+/// writes the link), and the release here deletes some of the same
+/// invites, so taking the link first could close a cycle with it. The
+/// minter is read unlocked; no writer changes it but a purge, which nulls it
+/// and holds the account until it commits.
+///
 /// # Errors
 ///
 /// [`CellError::Db`] on a driver failure.
@@ -434,6 +444,23 @@ pub async fn query_cord_invite_revoke<C: GenericClient + ?Sized>(
     cord_id: Uuid,
     invite_id: Uuid,
 ) -> Result<Option<CordInviteRevoked>, CellError> {
+    if let Some(row) = client
+        .query_opt(
+            "SELECT created_by FROM cord_invite WHERE id = $1 AND cord_id = $2",
+            &[&invite_id, &cord_id],
+        )
+        .await?
+        && let Some(minter) = row.get::<_, Option<Uuid>>(0)
+    {
+        client
+            .query(
+                "SELECT a.id FROM account a JOIN actor ac ON ac.account_id = a.id
+                 WHERE ac.id = $1
+                 FOR SHARE OF a",
+                &[&minter],
+            )
+            .await?;
+    }
     let sql = format!(
         "UPDATE cord_invite SET revoked_at = NOW()
          WHERE id = $1 AND cord_id = $2 AND revoked_at IS NULL
@@ -584,7 +611,7 @@ pub async fn query_cord_invite_minter_can_mint<C: GenericClient + ?Sized>(
 
 /// The most links one end pass selects, oldest first; the rest wait for the
 /// next pass.
-const CORD_INVITE_END_PASS_LIMIT: u32 = 500;
+pub(crate) const CORD_INVITE_END_PASS_LIMIT: u32 = 500;
 
 /// The cord roles that manage a cord, and so may mint its links
 /// ([`CordRole::can_manage`]).
@@ -664,6 +691,35 @@ pub async fn query_cord_invite_try_lock_unrevoked<C: GenericClient + ?Sized>(
     client: &C,
     invite_id: Uuid,
 ) -> Result<Option<CordInviteRow>, CellError> {
+    let Some(minter) = try_lock_minter_account(client, invite_id).await? else {
+        return Ok(None);
+    };
+    let sql = format!(
+        "SELECT {} FROM cord_invite i
+         WHERE i.id = $1 AND i.revoked_at IS NULL
+         FOR NO KEY UPDATE OF i SKIP LOCKED",
+        invite_cols("i"),
+    );
+    Ok(client
+        .query_opt(&sql, &[&invite_id])
+        .await?
+        .as_ref()
+        .map(decode_invite)
+        .filter(|invite| invite.created_by == minter))
+}
+
+/// Share-lock the account of the link `invite_id`'s minter with
+/// `SKIP LOCKED`, the sweep's first lock on a link: `Some(minter)` once it
+/// holds it (`Some(None)` for a link with no minter, which takes no lock: it
+/// has been purged), `None` when the link is gone or another transaction
+/// holds the account in a mode `FOR SHARE` conflicts with.
+///
+/// The minter is read unlocked; the caller locks the link next and checks
+/// its `created_by` is still `minter`.
+async fn try_lock_minter_account<C: GenericClient + ?Sized>(
+    client: &C,
+    invite_id: Uuid,
+) -> Result<Option<Option<Uuid>>, CellError> {
     let Some(row) = client
         .query_opt(
             "SELECT created_by FROM cord_invite WHERE id = $1",
@@ -687,9 +743,29 @@ pub async fn query_cord_invite_try_lock_unrevoked<C: GenericClient + ?Sized>(
     {
         return Ok(None);
     }
+    Ok(Some(minter))
+}
+
+/// Lock the unrevoked link `invite_id` for the sweep's hold pass and read it.
+///
+/// As [`query_cord_invite_try_lock_unrevoked`] does, unless it has expired:
+/// an expired link's reservations are the expiry pass's, which refunds
+/// nothing.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_invite_try_lock_holding<C: GenericClient + ?Sized>(
+    client: &C,
+    invite_id: Uuid,
+) -> Result<Option<CordInviteRow>, CellError> {
+    let Some(minter) = try_lock_minter_account(client, invite_id).await? else {
+        return Ok(None);
+    };
     let sql = format!(
         "SELECT {} FROM cord_invite i
          WHERE i.id = $1 AND i.revoked_at IS NULL
+           AND (i.expires_at IS NULL OR i.expires_at > NOW())
          FOR NO KEY UPDATE OF i SKIP LOCKED",
         invite_cols("i"),
     );
@@ -727,11 +803,12 @@ pub(crate) async fn query_cord_invite_expired_beyond<C: GenericClient + ?Sized>(
 /// returning its cord's id.
 ///
 /// `None` when it hasn't (by the database clock), when there's no such
-/// link, or when another transaction holds its lock.
+/// link, or when another transaction holds its lock or its minter's account.
 ///
-/// The lock is the link lock accept and redeem take (`FOR NO KEY UPDATE`),
-/// taken with `SKIP LOCKED`, so the expiry sweep orders against them as revoke
-/// does, and passes over a busy link instead of waiting on it.
+/// The minter's account first, share-locked, then the link lock accept and
+/// redeem take (`FOR NO KEY UPDATE`), both with `SKIP LOCKED`, so the expiry
+/// pass orders against them and against a soft-delete or purge of the minter
+/// as revoke does, and passes over a busy link instead of waiting on it.
 ///
 /// # Errors
 ///
@@ -741,14 +818,18 @@ pub async fn query_cord_invite_try_lock_expired_beyond<C: GenericClient + ?Sized
     invite_id: Uuid,
     grace_seconds: u32,
 ) -> Result<Option<Uuid>, CellError> {
+    let Some(minter) = try_lock_minter_account(client, invite_id).await? else {
+        return Ok(None);
+    };
     Ok(client
         .query_opt(
             "SELECT cord_id FROM cord_invite
              WHERE id = $1
                AND expires_at IS NOT NULL
                AND expires_at + $2::bigint * INTERVAL '1 second' <= NOW()
+               AND created_by IS NOT DISTINCT FROM $3
              FOR NO KEY UPDATE SKIP LOCKED",
-            &[&invite_id, &i64::from(grace_seconds)],
+            &[&invite_id, &i64::from(grace_seconds), &minter],
         )
         .await?
         .map(|row| row.get(0)))

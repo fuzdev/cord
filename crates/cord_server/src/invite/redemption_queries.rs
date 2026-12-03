@@ -18,6 +18,22 @@
 //! than the accept grace
 //! ([`query_cord_invite_expired_with_waiting_redemptions`]).
 //!
+//! A reservation on an unexpired link is held for
+//! [`CORD_INVITE_REDEMPTION_HOLD_SECONDS`] from its redemption. One still
+//! waiting on its signup then is released and its use refunded to the link,
+//! by the sweep's hold pass
+//! ([`query_cord_invite_redemption_release_held_out`]) or by the next
+//! redeem of the link, which releases every such reservation under its lock
+//! on the link before it answers. Redeeming a waiting username again within
+//! its hold answers it without extending the hold, so a username can't be
+//! held past it without another redeem (and its share of the per-IP
+//! budget). That redeem's refund and its new use cancel out, so a token
+//! holder can keep a name reserved by redeeming it again every hour;
+//! closing that needs a signup bound to a secret, which is out of scope
+//! here. An expired link's reservations stay until the expiry pass, and a
+//! revoke, the end of a link, and the expiry pass release without
+//! refunding: the link is dead.
+//!
 //! The link's use is spent at redemption, so the accept that follows spends
 //! none and still succeeds once the link's other uses run out. When the
 //! newcomer's signup claimed no invite (under open signup, or because an
@@ -63,6 +79,7 @@ use uuid::Uuid;
 
 use crate::cord_member_queries::live_role_grant_sql;
 use crate::cord_queries::{CordRow, query_cord_get};
+use crate::invite::queries::CORD_INVITE_END_PASS_LIMIT;
 use crate::invite::queries::{
     CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS, CordInviteError, CordInviteRow, CordInviteStatus,
     MinterAdminRead, query_cord_invite_by_token_hash, query_cord_invite_expired_beyond,
@@ -83,6 +100,14 @@ pub const CORD_INVITE_REDEMPTION_COLUMNS: [&str; 7] = [
 ];
 
 const CORD_INVITE_REDEMPTION_TIMESTAMP_COLUMNS: [&str; 2] = ["created_at", "accepted_at"];
+
+/// How long a redemption holds its username for the newcomer's signup, in
+/// seconds (one hour), from the redemption.
+///
+/// A reservation still unclaimed then is released and its use refunded to
+/// the link; redeeming the username again within the hold doesn't extend
+/// it.
+pub const CORD_INVITE_REDEMPTION_HOLD_SECONDS: u32 = 60 * 60;
 
 /// A `cord_invite_redemption` row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,8 +211,24 @@ pub struct CordInviteRedeemed {
     pub invite_id: Uuid,
     pub redemption: CordInviteRedemptionRow,
     /// `false` when this username's redemption through the link was already
-    /// waiting, so nothing changed and no use was spent.
+    /// waiting, so this username's reservation is unchanged and no use was
+    /// spent (other reservations past their hold may have been released; see
+    /// `released_held_out`).
     pub created: bool,
+    /// The link's reservations past their hold that this redeem released,
+    /// refunding their uses, under its lock on the link before it answered.
+    pub released_held_out: Option<CordInviteHoldReleased>,
+}
+
+/// Reservations released because their hold ran out, and the uses refunded
+/// for them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordInviteHoldReleased {
+    /// The spine username invites deleted, never empty.
+    pub released_signup_invite_ids: Vec<Uuid>,
+    /// The uses given back to the link: one per release, but never taking
+    /// `use_count` below zero.
+    pub refunded: i32,
 }
 
 /// Redeem the newcomer link whose token hashes to `token_hash` for
@@ -204,16 +245,21 @@ pub struct CordInviteRedeemed {
 /// the link is still waiting (unaccepted, its signup invite unclaimed, and no
 /// account holding the username), return it unchanged, spending nothing:
 /// accept would still honor that reservation, so a newcomer retrying after a
-/// failed signup can redeem it again. Otherwise the link must be open to a
-/// new reservation: refuse it expired or exhausted; refuse a username an
-/// account has (live or soft-deleted) or an unclaimed spine invite reserves;
-/// then create the spine username invite in the minter's name, record the
-/// redemption, and spend one use.
+/// failed signup can redeem it again. Before that check, on a link not yet
+/// expired, every reservation past its hold
+/// ([`CORD_INVITE_REDEMPTION_HOLD_SECONDS`]) is released and its use
+/// refunded, so a held-out username is reserved afresh and a link those
+/// reservations alone used up admits a new one. Otherwise the link must be
+/// open to a new reservation: refuse it expired or exhausted; refuse a
+/// username an account has (live or soft-deleted) or an unclaimed spine
+/// invite reserves; then create the spine username invite in the minter's
+/// name, record the redemption, and spend one use.
 ///
 /// So a waiting username is answered with `created: false` wherever accept
-/// would take it: on an active or exhausted link, and on one expired within
-/// the grace. A dead link, revoked (its minter's authority ended included),
-/// expired past the grace, or not for newcomers, refuses a waiting username
+/// would take it: within its hold on an active or exhausted link, and on
+/// one expired within the grace, hold or not. A dead link, revoked (its
+/// minter's authority ended included), expired past the grace, or not for
+/// newcomers, refuses a waiting username
 /// as it would any other, so it tells nobody which usernames are waiting on
 /// it.
 ///
@@ -260,6 +306,20 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
     // ahead of the waiting check: accept refuses a link whose minter can't
     // mint it, waiting reservations included
     let minted_by = require_minting_minter(client, &invite, live_minter).await?;
+    // on an unexpired link, release every reservation past its hold here,
+    // under the link's lock, refunding their uses, so a link they alone used
+    // up admits a new name and a held-out username is reserved afresh below;
+    // an expired link's are left to the expiry pass
+    let mut invite = invite;
+    let released_held_out = if status == CordInviteStatus::Expired {
+        None
+    } else {
+        release_held_out_redemptions(client, invite.id).await?
+    };
+    if let Some(released) = &released_held_out {
+        invite.use_count = (invite.use_count - released.refunded).max(0);
+    }
+    let status = invite.status();
     // a waiting reservation is answered wherever accept would still honor it
     if let Some(redemption) = query_waiting_redemption(client, invite.id, username).await? {
         return Ok(CordInviteRedeemed {
@@ -267,6 +327,7 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
             invite_id: invite.id,
             redemption,
             created: false,
+            released_held_out,
         });
     }
     // a new reservation needs a live link
@@ -309,6 +370,7 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
         invite_id: invite.id,
         redemption,
         created: true,
+        released_held_out,
     })
 }
 
@@ -566,6 +628,124 @@ pub async fn query_cord_invite_redemption_release<C: GenericClient + ?Sized>(
         }
     }
     Ok(released)
+}
+
+/// Release the held-out reservations of the link `cord_invite_id` and refund
+/// their uses.
+///
+/// Those whose hold ([`CORD_INVITE_REDEMPTION_HOLD_SECONDS`], by the database
+/// clock) has run out while still waiting on their signup; `None` when none
+/// was released.
+///
+/// The sweep's hold pass, under its locks on the minter's account and the
+/// link. Each spine invite is deleted through
+/// [`query_invite_delete_unclaimed`], which rechecks `claimed_at`, so a
+/// signup claiming one at the boundary keeps it (the delete waits on the
+/// signup's row lock and then finds it claimed) and its use stays spent. The
+/// refund never takes `use_count` below zero.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_invite_redemption_release_held_out<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_invite_id: Uuid,
+) -> Result<Option<CordInviteHoldReleased>, CellError> {
+    release_held_out_redemptions(client, cord_invite_id).await
+}
+
+/// [`query_cord_invite_redemption_release_held_out`]'s body, which a redeem
+/// also runs under its own lock on the link.
+async fn release_held_out_redemptions<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_invite_id: Uuid,
+) -> Result<Option<CordInviteHoldReleased>, CellError> {
+    let held_out: Vec<Uuid> = client
+        .query(
+            "SELECT i.id FROM cord_invite_redemption r
+             JOIN invite i ON i.id = r.signup_invite_id
+             WHERE r.cord_invite_id = $1
+               AND r.accepted_at IS NULL
+               AND i.claimed_at IS NULL
+               AND r.created_at + $2::bigint * INTERVAL '1 second' <= NOW()
+             ORDER BY r.created_at, r.id",
+            &[
+                &cord_invite_id,
+                &i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS),
+            ],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let mut released = Vec::with_capacity(held_out.len());
+    for signup_invite_id in held_out {
+        // rechecks `claimed_at`, so a signup that claimed it meanwhile keeps it
+        if query_invite_delete_unclaimed(client, &signup_invite_id).await? {
+            released.push(signup_invite_id);
+        }
+    }
+    if released.is_empty() {
+        return Ok(None);
+    }
+    let count = i32::try_from(released.len())
+        .map_err(|_| CellError::Decode("too many reservations to refund".to_owned()))?;
+    // the caller holds the link's lock, so the count read here stands
+    let use_count: i32 = client
+        .query_one(
+            "SELECT use_count FROM cord_invite WHERE id = $1",
+            &[&cord_invite_id],
+        )
+        .await?
+        .get(0);
+    let refunded = count.min(use_count).max(0);
+    client
+        .execute(
+            "UPDATE cord_invite SET use_count = use_count - $2::int WHERE id = $1",
+            &[&cord_invite_id, &refunded],
+        )
+        .await?;
+    Ok(Some(CordInviteHoldReleased {
+        released_signup_invite_ids: released,
+        refunded,
+    }))
+}
+
+/// The links the sweep's hold pass releases and refunds, the longest-held
+/// first, at most `CORD_INVITE_END_PASS_LIMIT` a pass.
+///
+/// Those holding a reservation whose hold has run out while it still waits
+/// on its signup.
+///
+/// Only unrevoked, unexpired links: an expired one's reservations wait for
+/// the expiry pass, which releases them past the accept grace without a
+/// refund. Unlocked: the sweep locks each link on its own before releasing.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_invite_with_held_out_redemptions<C: GenericClient + ?Sized>(
+    client: &C,
+) -> Result<Vec<Uuid>, CellError> {
+    let sql = format!(
+        "SELECT ci.id FROM cord_invite ci
+         JOIN cord_invite_redemption r ON r.cord_invite_id = ci.id
+         JOIN invite i ON i.id = r.signup_invite_id
+         WHERE ci.revoked_at IS NULL
+           AND (ci.expires_at IS NULL OR ci.expires_at > NOW())
+           AND r.accepted_at IS NULL
+           AND i.claimed_at IS NULL
+           AND r.created_at + $1::bigint * INTERVAL '1 second' <= NOW()
+         GROUP BY ci.id
+         ORDER BY MIN(r.created_at), ci.id
+         LIMIT {CORD_INVITE_END_PASS_LIMIT}"
+    );
+    Ok(client
+        .query(&sql, &[&i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS)])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
 }
 
 /// The links that expired more than `grace_seconds` ago and still have

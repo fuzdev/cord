@@ -126,6 +126,13 @@ export const CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX = 30 * 24 * 60 * 60;
  * constant.
  */
 export const CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS = 60 * 60;
+/**
+ * How long a newcomer link's redemption holds its username for the
+ * newcomer's signup, in seconds (one hour); the twin of the server's
+ * constant. A reservation still unclaimed then is released and its use
+ * refunded to the link; redeeming the username again doesn't extend it.
+ */
+export const CORD_INVITE_REDEMPTION_HOLD_SECONDS = 60 * 60;
 /** The most uses an invite link may be given. */
 export const CORD_INVITE_MAX_USES_MAX = 1000;
 /** The longest invite token the server looks up; the twin of the server's constant. */
@@ -324,7 +331,10 @@ export const CordInviteJson = object({
 	use_count: Int,
 	revoked_at: nullable(Timestamp),
 	status: CordInviteStatus,
-	/** How many times the link was redeemed for a newcomer; each spent a use. */
+	/**
+	 * How many times the link was redeemed for a newcomer; each spent a use,
+	 * refunded if its hold ran out before the newcomer signed up.
+	 */
 	redemption_count: Int,
 	/** How many of those newcomers have since accepted the link. */
 	redemption_accepted_count: Int
@@ -752,7 +762,7 @@ export const cord_invite_redeem_action_spec = {
 	output: CordInviteRedeemOutput,
 	async: true,
 	rate_limit: 'ip',
-	description: `Reserve a username on the instance through a newcomer link, spending one of its uses; the newcomer then signs up with that username and accepts the link. Needs no session, and ignores one. Redeeming the same username through the same link again, before its signup, changes nothing and answers \`created: false\` wherever accept would still take it: once the link is used up, or expired within the accept grace. A new username needs an active link. A dead link (revoked, which includes one whose minter can no longer make it because they no longer manage the cord or are no longer an instance admin; expired past the grace; or not for newcomers) refuses a waiting username as it would any other. Besides the IP budget the public actions share, each IP gets ${CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS} redeems per ${CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS / 60_000} minutes.`
+	description: `Reserve a username on the instance through a newcomer link, spending one of its uses; the newcomer then signs up with that username and accepts the link. Needs no session, and ignores one. The username is held for ${CORD_INVITE_REDEMPTION_HOLD_SECONDS / 60} minutes: on a link that hasn't expired, if its signup hasn't claimed it by then, the reservation lapses on the next sweep or the link's next redeem, the link gets its use back, and the username is free again. Redeeming the same username through the same link again, before its signup, changes nothing (the hold isn't extended) and answers \`created: false\` wherever accept would still take it: once the link is used up, or expired within the accept grace. Past the hold, on a link not yet expired, it reserves the username afresh. A new username needs an active link. A dead link (revoked, which includes one whose minter can no longer make it because they no longer manage the cord or are no longer an instance admin; expired past the grace; or not for newcomers) refuses a waiting username as it would any other. Besides the IP budget the public actions share, each IP gets ${CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS} redeems per ${CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS / 60_000} minutes.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_invite_accept_action_spec = {

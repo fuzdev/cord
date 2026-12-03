@@ -57,9 +57,11 @@ CREATE INDEX IF NOT EXISTS cord_invite_cord_idx ON cord_invite (cord_id, created
 ///
 /// - `cord_invite_id` is the link; a redemption goes with its link.
 /// - `signup_invite_id` is the spine's username invite the redemption
-///   created, which the newcomer's signup claims. It goes null if an admin
-///   deletes that invite while it's unclaimed: the redemption stays as a
-///   record, its use stays spent, and nobody can accept through it.
+///   created, which the newcomer's signup claims. It goes null once that
+///   invite is deleted unclaimed (by an admin, a release, the reservation's
+///   hold running out, or a soft-delete or purge of the minter voiding it):
+///   the redemption stays as a record, and nobody can accept through it.
+///   Only a hold running out refunds its use.
 /// - `username` is the reserved username, lowercased as the spine stores it.
 /// - `accepted_by` and `accepted_at` are filled together when the newcomer
 ///   accepts the link, and never change after. `accepted_by` is a record

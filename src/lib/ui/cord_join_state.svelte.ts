@@ -516,11 +516,15 @@ export class CordJoinState {
 	 *
 	 * Retrying after a failed signup redeems the same username again, which
 	 * the server answers without spending another use wherever accept would
-	 * still take it: once the link is used up, or expired within the accept
-	 * grace. The page's form holds the username read-only once reserved, so a
-	 * retry never spends a second use on a new name; a `username` refusal of
-	 * the reserved name (unavailable or invalid) means the reservation is
-	 * gone, so it drops the redemption and the field opens again. A link that
+	 * still take it, within the reservation's hold
+	 * (`CORD_INVITE_REDEMPTION_HOLD_SECONDS`): once the link is used up, or
+	 * expired within the accept grace. Past the hold, on a link not yet
+	 * expired, the reservation lapses, and the retry reserves the username
+	 * afresh (`created: true`) if it's still free. The page's form holds the username read-only once reserved,
+	 * so a retry never spends a second use on a new name; a `username` refusal
+	 * of the reserved name (unavailable or invalid) means the reservation is
+	 * gone and someone else has the name, so it drops the redemption and the
+	 * field opens again. A link that
 	 * ended with its minter's authority is refused as revoked, a dead link.
 	 */
 	async join_as_newcomer(

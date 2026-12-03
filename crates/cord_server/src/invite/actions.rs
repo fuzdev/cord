@@ -30,10 +30,15 @@
 //!   the instance through a newcomer link, spending one of its uses
 //!   ([`crate::invite::redemption_queries`]); the newcomer then signs up
 //!   through the stock invite-gated signup with that username and accepts
-//!   the link. Redeeming a username already waiting on the link answers
+//!   the link. A reservation is held for
+//!   [`crate::invite::redemption_queries::CORD_INVITE_REDEMPTION_HOLD_SECONDS`].
+//!   Redeeming a username already waiting on the link answers
 //!   `created: false` and spends nothing wherever accept would still take
-//!   it (exhausted, or expired within the grace). Audited as
-//!   `cord_invite_redeem` when it reserves.
+//!   it (exhausted, or expired within the grace), within its hold, which it
+//!   doesn't extend; past the hold, on a link not yet expired, the waiting
+//!   reservation is released, its use refunded (audited as
+//!   `cord_invite_redemption_expire`), and the username reserved afresh. Audited as `cord_invite_redeem` when it
+//!   reserves.
 //! - `cord_invite_accept`: a cookie session only, like the spine's other
 //!   self-service grant paths. Grants `cord_member` on the cord and spends a
 //!   use, or completes the caller's redemption of the link, whose use was
@@ -177,6 +182,7 @@ use crate::invite::queries::{
     query_cord_invite_minter_can_mint, query_cord_invite_revoke,
 };
 use crate::invite::redemption_queries::{query_actor_holds_global_admin, query_cord_invite_redeem};
+use crate::invite::sweep::CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT;
 
 /// Error reason: no link has that token (or id, on this cord).
 pub const ERROR_CORD_INVITE_NOT_FOUND: &str = "cord_invite_not_found";
@@ -724,6 +730,23 @@ async fn handle_cord_invite_redeem<C: GenericClient + ?Sized>(
     let redeemed = query_cord_invite_redeem(client, &token_hash, &username)
         .await
         .map_err(|e| invite_error("cord_invite_redeem", e))?;
+    if let Some(released) = &redeemed.released_held_out {
+        // the link's reservations past their hold, released and refunded under
+        // its lock before the redeem answered; anonymous, as the redeem is
+        audit_cord_event(
+            client,
+            ctx,
+            None,
+            CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
+            json!({
+                "cord_id": redeemed.cord.id,
+                "invite_id": redeemed.invite_id,
+                "released_signup_invite_ids": released.released_signup_invite_ids,
+                "refunded": released.refunded,
+            }),
+        )
+        .await?;
+    }
     if redeemed.created {
         // anonymous: the row carries no actor or account, only the IP
         audit_cord_event(

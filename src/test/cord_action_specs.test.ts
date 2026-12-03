@@ -21,6 +21,7 @@ import {
 	CORD_INVITE_EXPIRES_IN_SECONDS_MAX,
 	CORD_INVITE_EXPIRES_IN_SECONDS_MIN,
 	CORD_INVITE_MAX_USES_MAX,
+	CORD_INVITE_REDEMPTION_HOLD_SECONDS,
 	CordInviteCreateInput,
 	CORD_INVITE_TOKEN_LENGTH_MAX,
 	CordInviteToken,
@@ -295,6 +296,19 @@ describe('CordInviteRedeemInput', () => {
 		for (const username of ['ab', '1abc', 'abc_', 'a b c', 'ab.cd', 'x'.repeat(40)]) {
 			assert.ok(!is(CordInviteRedeemInput, { token: 't', username }), JSON.stringify(username));
 		}
+	});
+
+	test("states the reservation's hold and that a retry doesn't extend it", () => {
+		const { description } = cord_invite_redeem_action_spec;
+		assert.include(
+			description,
+			`The username is held for ${CORD_INVITE_REDEMPTION_HOLD_SECONDS / 60} minutes`
+		);
+		assert.include(description, "the hold isn't extended");
+		// a link that expires during the hold keeps its reservations
+		assert.include(description, "on a link that hasn't expired, if its signup hasn't claimed it");
+		assert.include(description, 'the reservation lapses on the next sweep');
+		assert.include(description, 'Past the hold, on a link not yet expired');
 	});
 
 	test('takes no acting actor, since redeem never reads the caller', () => {

@@ -1,6 +1,8 @@
-//! The invite sweep: ends the links whose minter can no longer mint them,
-//! and releases the waiting reservations of newcomer links that expired past
-//! the accept grace.
+//! The invite sweep, which tidies links and reservations in three passes.
+//!
+//! It ends the links whose minter can no longer mint them, releases the
+//! waiting reservations of newcomer links that expired past the accept
+//! grace, and releases, with a refund, the reservations whose hold ran out.
 //!
 //! A redemption reserves its username as a spine username invite, which the
 //! stock signup admits whoever signs up with. Revoking the link releases the
@@ -15,7 +17,7 @@
 //! server, on the spine's periodic task loop
 //! ([`fuz_http::spawn_periodic`]): a pass at startup, after migrations, then
 //! one every [`CORD_INVITE_SWEEP_INTERVAL`], until shutdown. Each tick runs
-//! the end pass, then the expiry pass.
+//! the end pass, then the expiry pass, then the hold pass.
 //!
 //! A link lives only while its minter can still mint it
 //! ([`query_cord_invite_minter_can_mint`]). Cord's member verbs end a link
@@ -34,15 +36,31 @@
 //! `reason: "minter_lost_authority"` and the released spine invite ids, with
 //! no actor, account, or IP.
 //!
-//! The expiry pass ([`cord_invite_sweep_pass`]) selects the links expired past the
-//! grace (by the database clock) that still have waiting reservations, then
-//! releases each in its own transaction: it takes the link's lock with
-//! `SKIP LOCKED`, the link lock accept and redeem take, so it orders
-//! against them as revoke does, and a link that's busy waits for the next
-//! pass. It then releases through
+//! The expiry pass ([`cord_invite_sweep_pass`]) selects the links expired
+//! past the grace (by the database clock) that still have waiting
+//! reservations, then releases each in its own transaction: it share-locks
+//! the minter's account and then takes the link's lock, the link lock accept
+//! and redeem take, both with `SKIP LOCKED`, so it orders against them and
+//! against a soft-delete or purge of the minter as revoke does, and a link
+//! that's busy waits for the next pass. It then releases through
 //! [`query_cord_invite_redemption_release`] and audits `cord_invite_expire`
 //! with the released spine invite ids, in the same transaction. The event
 //! has no actor, account, or IP: no request is behind it.
+//!
+//! The hold pass ([`cord_invite_hold_pass`]) selects the live links (not
+//! revoked, not expired) holding a reservation still waiting on its signup
+//! a hold
+//! ([`crate::invite::redemption_queries::CORD_INVITE_REDEMPTION_HOLD_SECONDS`])
+//! after it was made, the longest-held first and at most
+//! `CORD_INVITE_END_PASS_LIMIT` a pass, then
+//! releases each link's in its own transaction, under the same `SKIP LOCKED`
+//! locks as the end pass, through
+//! [`query_cord_invite_redemption_release_held_out`], which refunds their
+//! uses to the link. It audits `cord_invite_redemption_expire`
+//! with the released spine invite ids and the uses refunded, with no actor,
+//! account, or IP. A signup claiming a reservation as the pass reaches it
+//! keeps it: the pass waits on the signup's lock on the spine invite and then
+//! finds it claimed.
 //!
 //! Failures never stop the server: a failed link is logged and the pass
 //! moves on, and a pass that can't reach the database is logged and retried
@@ -64,10 +82,13 @@ use crate::invite::queries::{
     CORD_INVITE_END_REASON_MINTER_LOST_AUTHORITY, CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS,
     CordInviteRevoked, MinterAdminRead, query_cord_invite_minter_can_mint,
     query_cord_invite_minter_lost_authority, query_cord_invite_revoke,
-    query_cord_invite_try_lock_expired_beyond, query_cord_invite_try_lock_unrevoked,
+    query_cord_invite_try_lock_expired_beyond, query_cord_invite_try_lock_holding,
+    query_cord_invite_try_lock_unrevoked,
 };
 use crate::invite::redemption_queries::{
-    query_cord_invite_expired_with_waiting_redemptions, query_cord_invite_redemption_release,
+    CordInviteHoldReleased, query_cord_invite_expired_with_waiting_redemptions,
+    query_cord_invite_redemption_release, query_cord_invite_redemption_release_held_out,
+    query_cord_invite_with_held_out_redemptions,
 };
 
 /// How often the invite sweep runs after its startup pass (10 minutes).
@@ -79,6 +100,21 @@ pub const CORD_INVITE_EXPIRE_AUDIT_EVENT: &str = "cord_invite_expire";
 /// The audit event the end pass writes for each link it ends, as a revoke
 /// writes.
 pub const CORD_INVITE_REVOKE_AUDIT_EVENT: &str = "cord_invite_revoke";
+
+/// The audit event the hold pass writes for each link whose reservations it
+/// releases, and a redeem for a reservation past its hold it releases.
+pub const CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT: &str = "cord_invite_redemption_expire";
+
+/// One link's reservations the hold pass released.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordInviteHoldExpired {
+    pub cord_id: Uuid,
+    pub invite_id: Uuid,
+    /// The spine username invites deleted, never empty.
+    pub released_signup_invite_ids: Vec<Uuid>,
+    /// The uses refunded to the link.
+    pub refunded: i32,
+}
 
 /// One link the end pass ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,8 +135,8 @@ pub struct CordInviteExpireReleased {
 }
 
 /// Spawn the invite sweep, which runs until `shutdown` is cancelled: a pass
-/// now, then one every `interval`, each the end pass and then the expiry
-/// pass.
+/// now, then one every `interval`, each the end pass, the expiry pass, and
+/// the hold pass.
 ///
 /// Shutdown drops a pass in progress, which rolls back the link it was on;
 /// the next start's pass picks it up. The handle resolves once the sweep has
@@ -131,6 +167,13 @@ pub fn spawn_cord_invite_sweep(
                 tracing::info!(
                     links = released.len(),
                     "released the waiting reservations of expired newcomer links"
+                );
+            }
+            let held_out = cord_invite_hold_pass(&pool, &audit).await;
+            if !held_out.is_empty() {
+                tracing::info!(
+                    links = held_out.len(),
+                    "released the reservations whose hold ran out"
                 );
             }
             // a pass logs its own failures and never fails the loop
@@ -241,6 +284,108 @@ async fn end_link(
         cord_id: invite.cord_id,
         invite_id: invite.id,
         released_signup_invite_ids,
+    }))
+}
+
+/// One hold pass, returning what it released.
+///
+/// Releases the reservations of every live (unrevoked, unexpired) link whose
+/// hold
+/// ([`crate::invite::redemption_queries::CORD_INVITE_REDEMPTION_HOLD_SECONDS`])
+/// ran out while they waited on their signup, refunding their uses, each
+/// link in its own transaction, auditing `cord_invite_redemption_expire` for
+/// each.
+///
+/// Never fails: a database it can't reach, or a link that fails, is logged
+/// at `warn` and left for the next pass.
+pub async fn cord_invite_hold_pass(
+    pool: &Pool,
+    audit: &Arc<AuditEmitter>,
+) -> Vec<CordInviteHoldExpired> {
+    let mut client = match pool.get().await {
+        Ok(client) => client,
+        Err(e) => {
+            tracing::warn!(
+                error = %fuz_sys::cli::format_error_chain(&e),
+                "cord invite hold pass: no database connection"
+            );
+            return Vec::new();
+        }
+    };
+    let invite_ids = match query_cord_invite_with_held_out_redemptions(&client).await {
+        Ok(invite_ids) => invite_ids,
+        Err(e) => {
+            tracing::warn!(
+                error = %fuz_sys::cli::format_error_chain(&e),
+                "cord invite hold pass: selecting links failed"
+            );
+            return Vec::new();
+        }
+    };
+    let mut expired = Vec::new();
+    for invite_id in invite_ids {
+        match hold_link(&mut client, audit, invite_id).await {
+            Ok(Some(link)) => expired.push(link),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    error = %fuz_sys::cli::format_error_chain(&e),
+                    %invite_id,
+                    "cord invite hold pass: releasing a link's held-out reservations failed"
+                );
+            }
+        }
+    }
+    expired
+}
+
+/// Release one link's held-out reservations in their own transaction, or
+/// `None` when it or its minter's account is busy, it no longer qualifies,
+/// or a signup claimed what was waiting.
+async fn hold_link(
+    client: &mut Object,
+    audit: &Arc<AuditEmitter>,
+    invite_id: Uuid,
+) -> Result<Option<CordInviteHoldExpired>, SweepLinkError> {
+    let tx = client.transaction().await.map_err(CellError::Db)?;
+    // dropping `tx` uncommitted rolls it back
+    let Some(invite) = query_cord_invite_try_lock_holding(&tx, invite_id).await? else {
+        return Ok(None);
+    };
+    let Some(CordInviteHoldReleased {
+        released_signup_invite_ids,
+        refunded,
+    }) = query_cord_invite_redemption_release_held_out(&tx, invite.id).await?
+    else {
+        return Ok(None);
+    };
+    let post_commit = CollectingAuditPostCommit::default();
+    // no request behind it, so no actor, account, or IP
+    audit
+        .emit_in_tx(
+            &tx,
+            AuditLogInput::for_custom_event(
+                CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
+                AuditRouting::InTx,
+                AuditRouting::Pool,
+            )
+            .metadata(json!({
+                "cord_id": invite.cord_id,
+                "invite_id": invite.id,
+                "released_signup_invite_ids": released_signup_invite_ids,
+                "refunded": refunded,
+            })),
+            &post_commit,
+        )
+        .await
+        .map_err(CellError::Db)?;
+    commit_checked(tx).await.map_err(SweepLinkError::Commit)?;
+    post_commit.drain().await;
+    Ok(Some(CordInviteHoldExpired {
+        cord_id: invite.cord_id,
+        invite_id: invite.id,
+        released_signup_invite_ids,
+        refunded,
     }))
 }
 
@@ -383,6 +528,7 @@ mod tests {
         let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
         assert!(cord_invite_end_pass(&pool, &audit).await.is_empty());
         assert!(cord_invite_sweep_pass(&pool, &audit).await.is_empty());
+        assert!(cord_invite_hold_pass(&pool, &audit).await.is_empty());
     }
 
     #[tokio::test]

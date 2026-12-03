@@ -56,10 +56,12 @@ use cord_server::invite::queries::{
     query_cord_invite_list, query_cord_invite_revoke,
 };
 use cord_server::invite::redemption_queries::{
-    CordInviteRedeemed, query_actor_holds_global_admin, query_actor_holds_global_admin_unlocked,
+    CORD_INVITE_REDEMPTION_HOLD_SECONDS, CordInviteRedeemed, query_actor_holds_global_admin,
+    query_actor_holds_global_admin_unlocked,
 };
 use cord_server::invite::sweep::{
-    CORD_INVITE_EXPIRE_AUDIT_EVENT, CordInviteExpireReleased, cord_invite_sweep_pass,
+    CORD_INVITE_EXPIRE_AUDIT_EVENT, CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
+    CordInviteExpireReleased, cord_invite_hold_pass, cord_invite_sweep_pass,
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::runtime::extra_upkeep;
@@ -145,6 +147,21 @@ async fn count(pool: &Pool, sql: &str) -> i64 {
     client.query_one(sql, &[]).await.expect("count").get(0)
 }
 
+/// Move the redemptions of `username` through the link `invite_id` to
+/// `seconds` ago, as a hold would see them.
+async fn backdate_redemption(pool: &Pool, invite_id: Uuid, username: &str, seconds: i64) {
+    let client = pool.get().await.expect("pool.get");
+    client
+        .execute(
+            "UPDATE cord_invite_redemption
+             SET created_at = NOW() - $3::bigint * INTERVAL '1 second'
+             WHERE cord_invite_id = $1 AND username = $2",
+            &[&invite_id, &username, &seconds],
+        )
+        .await
+        .expect("backdate the redemption");
+}
+
 /// Move the link's expiry to `seconds` ago.
 async fn backdate(pool: &Pool, invite_id: Uuid, seconds: i64) {
     let client = pool.get().await.expect("pool.get");
@@ -227,6 +244,11 @@ async fn newcomer_links_admit_new_people() {
     scenario_dead_links_never_say_whether_a_username_is_free(&pool, &cord, admin).await;
     scenario_redemptions_never_overshoot_max_uses(&pool, &cord, admin).await;
     scenario_a_purge_of_an_accepted_newcomer(&pool, &cord, admin).await;
+    scenario_a_held_out_reservation_is_released_and_refunded(&pool, &cord, admin).await;
+    scenario_redeeming_again_never_extends_the_hold(&pool, &cord, admin).await;
+    scenario_a_refund_never_goes_below_zero(&pool, &cord, admin).await;
+    scenario_a_redeem_releases_what_outlived_its_hold(&pool, &cord, admin).await;
+    scenario_an_expired_link_keeps_its_reservations_past_the_hold(&pool, &cord, admin).await;
 }
 
 /// The races on real row locks, which only PostgreSQL shows waiting.
@@ -256,6 +278,275 @@ async fn newcomer_links_race_removals_and_purges_in_lock_order() {
             scenario_a_remove_of_the_minter_races_a_use(&pool, &cord, admin, racer, first).await;
         }
     }
+}
+
+/// The hold pass and the lock order a revoke and the sweep's passes share,
+/// on real row locks, which only PostgreSQL shows waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn the_hold_and_the_minter_lock_on_real_row_locks() {
+    let pool = DB.postgres_only().open().await;
+    let admin = seed_admin(&pool, "admin").await;
+    let cord = create_cord(&pool, "the porch", admin).await;
+    scenario_the_hold_pass_skips_what_another_transaction_holds(&pool, &cord).await;
+    scenario_a_signup_claiming_at_the_hold_keeps_its_reservation(&pool, &cord, admin).await;
+    scenario_a_redeem_waits_out_a_signup_claiming_at_the_hold(&pool, &cord, admin).await;
+    scenario_a_revoke_waits_out_a_purge_of_the_minter(&pool, &cord).await;
+    scenario_the_expiry_pass_skips_a_minter_being_purged(&pool, &cord).await;
+}
+
+/// The hold pass passes over a link whose row another transaction holds, or
+/// whose minter's account a soft-delete or member verb holds
+/// (`FOR NO KEY UPDATE`), without waiting, and releases them on the next
+/// pass once the holder is gone.
+async fn scenario_the_hold_pass_skips_what_another_transaction_holds(pool: &Pool, cord: &CordRow) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let busy_minter = seed_minter(pool, cord.id, "hold_busy_link").await;
+    let held_minter = seed_minter(pool, cord.id, "hold_held_account").await;
+    let (busy, busy_id) = mint(pool, cord.id, busy_minter, Some(3600), Some(3), true).await;
+    let (held, held_id) = mint(pool, cord.id, held_minter, Some(3600), Some(3), true).await;
+    redeem(pool, &busy, "hold_busy").await.expect("redeem");
+    redeem(pool, &held, "hold_held").await.expect("redeem");
+    backdate_redemption(pool, busy_id, "hold_busy", hold + 1).await;
+    backdate_redemption(pool, held_id, "hold_held", hold + 1).await;
+    let held_account = account_of(pool, held_minter).await;
+
+    let mut holder_client = pool.get().await.expect("pool.get");
+    let holder = holder_client.transaction().await.expect("begin");
+    holder
+        .execute(
+            "SELECT 1 FROM cord_invite WHERE id = $1 FOR NO KEY UPDATE",
+            &[&busy_id],
+        )
+        .await
+        .expect("hold the link");
+    holder
+        .execute(
+            "SELECT 1 FROM account WHERE id = $1 FOR NO KEY UPDATE",
+            &[&held_account],
+        )
+        .await
+        .expect("hold the minter's account");
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let expired =
+        tokio::time::timeout(Duration::from_secs(10), cord_invite_hold_pass(pool, &audit))
+            .await
+            .expect("the pass skips what is held rather than waiting on it");
+    assert!(
+        expired
+            .iter()
+            .all(|e| e.invite_id != busy_id && e.invite_id != held_id),
+        "{expired:?}"
+    );
+    assert!(signup_admits(pool, "hold_busy").await);
+    assert!(signup_admits(pool, "hold_held").await);
+    holder.rollback().await.expect("release the holds");
+    let expired: Vec<Uuid> = cord_invite_hold_pass(pool, &audit)
+        .await
+        .iter()
+        .map(|e| e.invite_id)
+        .collect();
+    assert!(
+        expired.contains(&busy_id) && expired.contains(&held_id),
+        "{expired:?}"
+    );
+    assert_eq!(use_count(pool, busy_id).await, 0);
+    assert_eq!(use_count(pool, held_id).await, 0);
+}
+
+/// A signup claiming a held-out reservation as the hold pass reaches it: the
+/// pass waits on the signup's lock on the spine invite, then finds it
+/// claimed, so the newcomer keeps it and its use stays spent.
+async fn scenario_a_signup_claiming_at_the_hold_keeps_its_reservation(
+    pool: &Pool,
+    cord: &CordRow,
+    admin: Uuid,
+) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
+    let redeemed = redeem(pool, &link, "just_in_time").await.expect("redeem");
+    backdate_redemption(pool, link_id, "just_in_time", hold + 1).await;
+    let newcomer = seed_actor(pool, "just_in_time_account").await;
+    let newcomer_account = account_of(pool, newcomer).await;
+
+    // the stock signup's steps: lock the matching invite, then claim it
+    let mut signup_client = pool.get().await.expect("pool.get");
+    let signup = signup_client.transaction().await.expect("begin");
+    let signup_pid = backend_pid(&signup).await;
+    let matched = query_invite_find_unclaimed_match_for_update(&signup, None, "just_in_time")
+        .await
+        .expect("match")
+        .expect("the reservation");
+    assert_eq!(Some(matched.id), redeemed.redemption.signup_invite_id);
+
+    let passing = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+            cord_invite_hold_pass(&pool, &audit).await
+        }
+    });
+    until_blocked_by(
+        pool,
+        signup_pid,
+        "the hold pass waits on the signup's invite",
+    )
+    .await;
+    assert!(
+        query_invite_claim_unscoped(&signup, &matched.id, &newcomer_account)
+            .await
+            .expect("claim")
+    );
+    signup.commit().await.expect("commit the signup");
+    let expired = passing.await.expect("the pass");
+    assert!(
+        expired.iter().all(|e| e.invite_id != link_id),
+        "{expired:?}"
+    );
+    assert_eq!(use_count(pool, link_id).await, 1, "its use stays spent");
+    assert_eq!(claimed_by(pool, matched.id).await, Some(newcomer_account));
+}
+
+/// A redeem's release of a reservation past its hold, against a signup
+/// claiming that reservation: the redeem, holding the link, waits on the
+/// signup's lock on the spine invite, then finds it claimed, so the newcomer
+/// keeps it, nothing is refunded, and the redeem goes on to reserve its own
+/// name.
+async fn scenario_a_redeem_waits_out_a_signup_claiming_at_the_hold(
+    pool: &Pool,
+    cord: &CordRow,
+    admin: Uuid,
+) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
+    let redeemed = redeem(pool, &link, "claimed_in_time")
+        .await
+        .expect("redeem");
+    backdate_redemption(pool, link_id, "claimed_in_time", hold + 1).await;
+    let newcomer = seed_actor(pool, "claimed_in_time_account").await;
+    let newcomer_account = account_of(pool, newcomer).await;
+
+    let mut signup_client = pool.get().await.expect("pool.get");
+    let signup = signup_client.transaction().await.expect("begin");
+    let signup_pid = backend_pid(&signup).await;
+    let matched = query_invite_find_unclaimed_match_for_update(&signup, None, "claimed_in_time")
+        .await
+        .expect("match")
+        .expect("the reservation");
+    assert_eq!(Some(matched.id), redeemed.redemption.signup_invite_id);
+
+    let redeeming = tokio::spawn({
+        let pool = pool.clone();
+        let link = link.clone();
+        async move { redeem(&pool, &link, "after_the_claim").await }
+    });
+    until_blocked_by(pool, signup_pid, "the redeem waits on the signup's invite").await;
+    assert!(
+        query_invite_claim_unscoped(&signup, &matched.id, &newcomer_account)
+            .await
+            .expect("claim")
+    );
+    signup.commit().await.expect("commit the signup");
+    let fresh = redeeming
+        .await
+        .expect("the redeem task")
+        .expect("the redeem");
+    assert!(fresh.created);
+    assert!(fresh.released_held_out.is_none(), "nothing released");
+    assert_eq!(use_count(pool, link_id).await, 2, "no refund");
+    assert_eq!(claimed_by(pool, matched.id).await, Some(newcomer_account));
+}
+
+/// A manager's revoke racing a purge of the link's minter: the purge holds
+/// the minter's account and voids their unclaimed invites, then its cascade
+/// writes the link; the revoke share-locks the minter's account before the
+/// link, so it waits on the purge there rather than holding the link the
+/// purge's cascade needs, and both commit.
+async fn scenario_a_revoke_waits_out_a_purge_of_the_minter(pool: &Pool, cord: &CordRow) {
+    let minter = seed_minter(pool, cord.id, "revoke_vs_purge").await;
+    let minter_account = account_of(pool, minter).await;
+    let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
+    redeem(pool, &link, "revoke_vs_purge_name")
+        .await
+        .expect("redeem");
+
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    let purge_pid = backend_pid(&purge).await;
+    query_account_purge_advisory_lock(&purge)
+        .await
+        .expect("the purge lock");
+    query_count_active_accounts_with_global_role_locked(&purge, ROLE_ADMIN, None)
+        .await
+        .expect("the last-admin guard");
+    assert!(
+        query_account_lock_for_purge(&purge, &minter_account)
+            .await
+            .expect("lock for purge")
+    );
+    query_invite_delete_unclaimed_by_creators(&purge, &[minter])
+        .await
+        .expect("the invite void");
+
+    let revoking = tokio::spawn({
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        async move { in_tx!(pool, |tx| query_cord_invite_revoke(&tx, cord_id, link_id)) }
+    });
+    until_blocked_by(pool, purge_pid, "the revoke waits on the minter's account").await;
+    let purged = match query_purge_account(&purge, &minter_account).await {
+        Ok(_) => purge.commit().await,
+        Err(e) => Err(e),
+    };
+    let revoked = revoking.await.expect("the revoke task");
+    assert!(purged.is_ok(), "the purge commits: {purged:?}");
+    let revoked = revoked
+        .expect("the revoke commits, no deadlock")
+        .expect("the link");
+    assert!(revoked.revoked);
+    assert!(
+        revoked.released_signup_invite_ids.is_empty(),
+        "the purge voided the reservation first"
+    );
+    assert_eq!(status_of(pool, &link).await, CordInviteStatus::Revoked);
+}
+
+/// The expiry pass passes over a link expired past the grace whose minter's
+/// account a purge holds, rather than waiting on it.
+async fn scenario_the_expiry_pass_skips_a_minter_being_purged(pool: &Pool, cord: &CordRow) {
+    let grace = i64::from(CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS);
+    let minter = seed_minter(pool, cord.id, "expiry_vs_purge").await;
+    let minter_account = account_of(pool, minter).await;
+    let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
+    redeem(pool, &link, "expiry_vs_purge_name")
+        .await
+        .expect("redeem");
+    backdate(pool, link_id, grace + 1).await;
+
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    assert!(
+        query_account_lock_for_purge(&purge, &minter_account)
+            .await
+            .expect("lock for purge")
+    );
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let released = tokio::time::timeout(
+        Duration::from_secs(10),
+        cord_invite_sweep_pass(pool, &audit),
+    )
+    .await
+    .expect("the pass skips a minter being purged");
+    assert!(
+        released.iter().all(|r| r.invite_id != link_id),
+        "{released:?}"
+    );
+    purge.rollback().await.expect("release the purge");
+    let released = cord_invite_sweep_pass(pool, &audit).await;
+    assert!(
+        released.iter().any(|r| r.invite_id == link_id),
+        "{released:?}"
+    );
 }
 
 /// The invite sweep, which skips a link another transaction holds, alone and
@@ -1932,4 +2223,229 @@ async fn scenario_a_remove_of_the_minter_races_a_use(
         }
     }
     assert_eq!(reserved, 0, "{label}: no reservation outlives the link");
+}
+
+/// A reservation still waiting when its hold runs out is released and its
+/// use refunded by the hold pass, audited with no actor; a claimed one, and
+/// one still within its hold, are untouched; a revoke releases without a
+/// refund.
+async fn scenario_a_held_out_reservation_is_released_and_refunded(
+    pool: &Pool,
+    cord: &CordRow,
+    admin: Uuid,
+) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(5), true).await;
+    let lapsed = redeem(pool, &link, "lapsed").await.expect("redeem");
+    let lapsed_too = redeem(pool, &link, "lapsed_too").await.expect("redeem");
+    redeem(pool, &link, "claimer").await.expect("redeem");
+    sign_up(pool, "claimer").await;
+    redeem(pool, &link, "within").await.expect("redeem");
+    for username in ["lapsed", "lapsed_too", "claimer"] {
+        backdate_redemption(pool, link_id, username, hold + 1).await;
+    }
+    backdate_redemption(pool, link_id, "within", hold - 60).await;
+    assert_eq!(use_count(pool, link_id).await, 4);
+
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let expired = cord_invite_hold_pass(pool, &audit).await;
+    let mine: Vec<_> = expired.iter().filter(|e| e.invite_id == link_id).collect();
+    let lapsed_invites = vec![
+        lapsed.redemption.signup_invite_id.expect("invite"),
+        lapsed_too.redemption.signup_invite_id.expect("invite"),
+    ];
+    assert_eq!(mine.len(), 1, "{expired:?}");
+    assert_eq!(mine[0].released_signup_invite_ids, lapsed_invites);
+    assert_eq!(mine[0].refunded, 2);
+    assert_eq!(use_count(pool, link_id).await, 2, "two uses refunded");
+    for username in ["lapsed", "lapsed_too"] {
+        assert!(
+            !signup_admits(pool, username).await,
+            "{username} is free again"
+        );
+    }
+    assert!(signup_admits(pool, "within").await, "within its hold");
+    // the claimed one keeps its invite, and its use
+    assert_eq!(
+        count(
+            pool,
+            "SELECT COUNT(*) FROM invite WHERE username = 'claimer' AND claimed_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    {
+        let client = pool.get().await.expect("pool.get");
+        let rows = client
+            .query(
+                "SELECT actor_id, ip, metadata::text FROM audit_log
+                 WHERE event_type = $1 AND metadata->>'invite_id' = $2",
+                &[
+                    &CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
+                    &link_id.to_string(),
+                ],
+            )
+            .await
+            .expect("audit rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get::<_, Option<Uuid>>(0), None);
+        assert_eq!(rows[0].get::<_, Option<String>>(1), None);
+        let metadata: serde_json::Value =
+            serde_json::from_str(&rows[0].get::<_, String>(2)).expect("metadata");
+        assert_eq!(
+            metadata,
+            serde_json::json!({
+                "cord_id": cord.id,
+                "invite_id": link_id,
+                "released_signup_invite_ids": lapsed_invites,
+                "refunded": 2,
+            })
+        );
+    }
+    // nothing more to release, and the released usernames are free to reserve
+    assert!(
+        cord_invite_hold_pass(pool, &audit)
+            .await
+            .iter()
+            .all(|e| e.invite_id != link_id)
+    );
+    assert!(redeem(pool, &link, "lapsed").await.expect("redeem").created);
+    assert_eq!(use_count(pool, link_id).await, 3);
+
+    // a revoke releases what's waiting without a refund: the link is dead
+    {
+        let client = pool.get().await.expect("pool.get");
+        let revoked = query_cord_invite_revoke(&client, cord.id, link_id)
+            .await
+            .expect("revoke")
+            .expect("exists");
+        assert_eq!(revoked.released_signup_invite_ids.len(), 2);
+    }
+    assert_eq!(use_count(pool, link_id).await, 3, "no refund on a revoke");
+}
+
+/// Redeeming a waiting username again within its hold changes nothing,
+/// its hold included; past the hold, a redeem releases it, refunds its use,
+/// and reserves the username afresh.
+async fn scenario_redeeming_again_never_extends_the_hold(pool: &Pool, cord: &CordRow, admin: Uuid) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(1), true).await;
+    let first = redeem(pool, &link, "patient").await.expect("redeem");
+    backdate_redemption(pool, link_id, "patient", hold - 60).await;
+    let created_at = |pool: Pool| async move {
+        let client = pool.get().await.expect("pool.get");
+        client
+            .query_one(
+                "SELECT created_at <= NOW() - $2::bigint * INTERVAL '1 second'
+                 FROM cord_invite_redemption WHERE id = $1",
+                &[&first.redemption.id, &(hold - 60)],
+            )
+            .await
+            .expect("row")
+            .get::<_, bool>(0)
+    };
+    let again = redeem(pool, &link, "patient").await.expect("redeem");
+    assert!(!again.created);
+    assert!(again.released_held_out.is_none());
+    assert!(created_at(pool.clone()).await, "the hold isn't extended");
+    assert_eq!(use_count(pool, link_id).await, 1);
+
+    // past the hold, on a link the reservation used up: released, refunded,
+    // and reserved afresh with the refunded use
+    backdate_redemption(pool, link_id, "patient", hold + 1).await;
+    let fresh = redeem(pool, &link, "patient").await.expect("redeem");
+    assert!(fresh.created);
+    let released = fresh
+        .released_held_out
+        .expect("the old reservation released");
+    assert_eq!(
+        released.released_signup_invite_ids,
+        [first.redemption.signup_invite_id.expect("invite")]
+    );
+    assert_eq!(released.refunded, 1);
+    assert_ne!(fresh.redemption.id, first.redemption.id);
+    assert_eq!(use_count(pool, link_id).await, 1);
+    assert!(signup_admits(pool, "patient").await);
+    assert_eq!(redemption_list(pool, link_id).await.len(), 2);
+}
+
+/// A refund never takes `use_count` below zero.
+async fn scenario_a_refund_never_goes_below_zero(pool: &Pool, cord: &CordRow, admin: Uuid) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
+    redeem(pool, &link, "unspent").await.expect("redeem");
+    backdate_redemption(pool, link_id, "unspent", hold + 1).await;
+    {
+        let client = pool.get().await.expect("pool.get");
+        client
+            .execute(
+                "UPDATE cord_invite SET use_count = 0 WHERE id = $1",
+                &[&link_id],
+            )
+            .await
+            .expect("zero the count");
+    }
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let expired = cord_invite_hold_pass(pool, &audit).await;
+    let mine = expired
+        .iter()
+        .find(|e| e.invite_id == link_id)
+        .expect("released");
+    assert_eq!(mine.refunded, 0);
+    assert_eq!(use_count(pool, link_id).await, 0);
+}
+
+/// Any redeem of a link releases its reservations past their hold, under its
+/// lock on the link, so a link they alone used up admits a new username.
+async fn scenario_a_redeem_releases_what_outlived_its_hold(
+    pool: &Pool,
+    cord: &CordRow,
+    admin: Uuid,
+) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(1), true).await;
+    let squatted = redeem(pool, &link, "squatted").await.expect("redeem");
+    assert!(matches!(
+        redeem(pool, &link, "newcomer_after").await,
+        Err(CordInviteError::Exhausted)
+    ));
+    backdate_redemption(pool, link_id, "squatted", hold + 1).await;
+    let fresh = redeem(pool, &link, "newcomer_after").await.expect("redeem");
+    assert!(fresh.created);
+    let released = fresh.released_held_out.expect("the squat released");
+    assert_eq!(
+        released.released_signup_invite_ids,
+        [squatted.redemption.signup_invite_id.expect("invite")]
+    );
+    assert_eq!(released.refunded, 1);
+    assert_eq!(use_count(pool, link_id).await, 1);
+    assert!(!signup_admits(pool, "squatted").await);
+    assert!(signup_admits(pool, "newcomer_after").await);
+}
+
+/// The hold covers unexpired links only: on a link expired within the
+/// accept grace, a reservation past its hold is left to the expiry pass, and
+/// a redeem of it answers `created: false` as before, refunding nothing.
+async fn scenario_an_expired_link_keeps_its_reservations_past_the_hold(
+    pool: &Pool,
+    cord: &CordRow,
+    admin: Uuid,
+) {
+    let hold = i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS);
+    let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
+    redeem(pool, &link, "expiring_hold").await.expect("redeem");
+    backdate_redemption(pool, link_id, "expiring_hold", hold + 1).await;
+    backdate(pool, link_id, 1).await;
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    assert!(
+        cord_invite_hold_pass(pool, &audit)
+            .await
+            .iter()
+            .all(|e| e.invite_id != link_id)
+    );
+    let again = redeem(pool, &link, "expiring_hold").await.expect("redeem");
+    assert!(!again.created);
+    assert!(again.released_held_out.is_none());
+    assert_eq!(use_count(pool, link_id).await, 1);
+    assert!(signup_admits(pool, "expiring_hold").await);
 }

@@ -170,7 +170,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   transaction inserted.
   Accept locks the cord, then the link's minter's account, then the
   link, then the redemption; redeem locks the minter's account, then the
-  link, and no cord. Revoke must not take the cord lock after the link's.
+  link, then, releasing reservations past their hold, their spine invites,
+  and no cord. Revoke must not take the cord lock after the link's;
+  it share-locks the minter's account before the link, as redeem does.
   The minter's account comes before the link because a purge holds it,
   then deletes the minter's unclaimed invites and nulls the link's
   `created_by`; the minter is found by an unlocked read of the link and
@@ -191,12 +193,13 @@ The load-bearing rules. Each module named holds the full reasoning.
   Remove, leave, and a demotion to member end the member's links after
   their grant revoke: the cord, then the member's account (the spine's
   revoke takes it `FOR NO KEY UPDATE`), then the links in id order, the
-  order accept and redeem meet them in. The sweep takes the link lock with
-  `SKIP LOCKED`; its end pass takes the minter's account `FOR SHARE`
-  first, also with `SKIP LOCKED`, so it skips a purge, a soft-delete, or
-  a member verb holding that account rather than waiting on or
-  interleaving with it. Space create takes the cord lock alone, then
-  reads the role and counts live spaces against
+  order accept and redeem meet them in. Every sweep pass (end, expiry,
+  hold) takes the minter's account `FOR SHARE` and then the link, both
+  with `SKIP LOCKED`, so it skips a purge, a soft-delete, or a member verb
+  holding that account, or a busy link, rather than waiting on or
+  interleaving with it; a soft-delete or purge voids the minter's unclaimed
+  spine invites, which a revoke or a pass releases. Space create takes the
+  cord lock alone, then reads the role and counts live spaces against
   `CORD_SPACE_COUNT_MAX`, so the cap is exact; space rename and delete
   take no cord lock, read the role afresh, and lock only the space's row.
   The read-only verbs trust the snapshot. (`cord_member_queries.rs`,
@@ -233,10 +236,18 @@ The load-bearing rules. Each module named holds the full reasoning.
   use), signs up through the stock invite-gated signup, then accepts
   signed in, spending nothing; accept stays open until
   `CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS` past expiry, while a revoke
-  refuses at once. Revoke, the end of the link with its minter's
-  authority, and the sweep release waiting reservations. Redeem answers
-  whether a username is free, so beyond the spine's shared IP class it
-  has its own per-IP budget
+  refuses at once. A reservation on an unexpired link is held for
+  `CORD_INVITE_REDEMPTION_HOLD_SECONDS` (an hour) from its redemption:
+  one still unclaimed then is released and its use refunded, by the
+  sweep's hold pass or by the link's next redeem, which releases them all
+  under its lock before it answers (both audited
+  `cord_invite_redemption_expire`). Redeeming a waiting username within
+  the hold doesn't extend it; past it, the redeem reserves it afresh, so a
+  token holder can keep a name by redeeming it hourly (closing that needs
+  a signup bound to a secret, out of scope). Revoke, the end of the link
+  with its minter's authority, and the expiry pass release waiting
+  reservations without a refund. Redeem answers whether a username is
+  free, so beyond the spine's shared IP class it has its own per-IP budget
   (`CORD_INVITE_REDEEM_RATE_LIMIT`, declared on the router's limiters by
   `cord_action_rate_limits` and charged by the dispatcher with the class
   budget in one atomic check; none under `testing_cordd`).
