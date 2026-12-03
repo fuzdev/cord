@@ -19,6 +19,7 @@ import {
 } from '@fuzdev/fuz_app/testing/cross_backend/spine_suites.ts';
 
 import { CORD_SESSION_COOKIE_NAME } from './cord_backend_config.ts';
+import { CORD_ID_ACCESS_EXEMPTIONS, CORD_ID_ACCESS_OVERRIDES } from './cord_id_access_tables.ts';
 import { cord_roles, cord_rpc_endpoints, cord_surface_source } from './cord_surface_spec.ts';
 
 const handle = inject_backend_handle();
@@ -57,12 +58,17 @@ describe_spine_cross_suites(handle, {
 	suite_roles: { cell_grant: ROLE_KEEPER, conferral: ROLE_ADMIN },
 	exclude: {
 		actor_lookup: 'testing_cordd mounts no actor_lookup resolver',
-		actor_search: 'testing_cordd mounts no actor_search resolver'
+		actor_search: 'testing_cordd mounts no actor_search resolver',
+		self_service_role:
+			"testing_cordd mounts no self_service_role_set, and registers none of the spine's self-service or revoked_with roles"
 	},
 	overrides,
 	// every cord-owned side-effecting or public spec carries a rate class
 	// (`crates/cord_server/tests/rate_limit_census.rs` holds the same table)
 	rate_limit_exemptions: {},
+	// `id_access_census.test.ts` runs the same census in-process
+	id_access_exemptions: CORD_ID_ACCESS_EXEMPTIONS,
+	id_access_overrides: CORD_ID_ACCESS_OVERRIDES,
 	expected_skips: {
 		...declare_skips(NO_CELL_VERBS, [
 			'cell CRUD parity > owner lifecycle: create → get → update → delete → list',
@@ -137,7 +143,10 @@ describe_spine_cross_suites(handle, {
 			'cell relations parity > relation reads filter non-viewable targets (D8): viewer-grant sees only independently-viewable children',
 			'cell relations parity > clone D8: shallow drops edges to non-viewable children (no count leak)',
 			'cell relations parity > clone D8: deep silently skips non-viewable children (no count leak)',
-			'cell relations parity > cell mutation audit metadata omits a null kind and path'
+			'cell relations parity > cell mutation audit metadata omits a null kind and path',
+			'cell relations parity > a grant to a missing or deleted actor is refused 404 actor not found, after the manage mask',
+			'cell relations parity > audit_list pages by seq_before; out-of-range paging is invalid_params before the gate',
+			'cell relations parity > item move reaches listed slots only: a hidden-child slot answers as an empty slot'
 		]),
 		...declare_skips(NO_FACT_STORE, [
 			'cell ref admission parity (possession-gated refs) > create admits a new ref only for a holder; refusals are identical for stored and unstored hashes',

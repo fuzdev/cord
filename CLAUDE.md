@@ -666,6 +666,8 @@ query and path readers in place (the spine's shared census), and
 `rate_limit_census.rs` the spine's rate census over the specs `cordd` mounts
 (`router::cord_server_action_specs`): every spec with side effects or
 callable without an account carries a rate class or a reasoned exemption;
+`id_access_census.rs` the spine's id-access census over the same specs:
+every id field a spec takes declares how its access is checked;
 `pool_census.rs` the spine's pool census over the same specs, on a pool of
 one client with a silent caller: none waits on a second client before its
 first answer. `transaction_isolation.rs` boots `cordd`'s router on a
@@ -712,7 +714,10 @@ dropped after the run. It's gated behind `FUZ_TEST_CROSS_BACKEND`, so a bare
 one `describe_spine_cross_suites` call, gated on the mount flags
 `cord_backend_config.ts` states, with the suites cord can't run excluded
 with their reasons, and the rate census over the live manifest, its
-`rate_limit_exemptions` the same table as `rate_limit_census.rs`'s; `auth`
+`rate_limit_exemptions` the same table as `rate_limit_census.rs`'s, and the
+id-access census over the declared surface, its tables in
+`cord_id_access_tables.ts` (`src/test/id_access_census.test.ts` runs the same
+census in `gro check`); `auth`
 covers what those leave out (the one-shot bootstrap, the instance-admin RPC
 and audit stream gates for a member and a bearer token), `cords` the cord
 verbs, `cord_members` invite links and members, `cord_newcomers` newcomer
@@ -720,7 +725,7 @@ links, `cord_spaces` the space verbs, and `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds
 `all_cord_action_specs` to the registry `testing_cordd` mounts (each
-method's input shape, auth, side effects, and rate-limit class), the
+method's input shape, auth, side effects, rate-limit class, and id access), the
 protocol and `_testing_*` actions aside. The config is
 `cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`, the
 shared steps `cord_cross_helpers.ts`.

@@ -39,6 +39,7 @@ import { meta } from '@fuzdev/fuz_schema/meta.ts';
 // bring in the `sensitivity` and `invalid_reason` keys of `SchemaMeta` (declaration merging)
 import type {} from '@fuzdev/fuz_app/sensitivity.ts';
 import type {} from '@fuzdev/fuz_app/schema_meta.ts';
+import type {} from '@fuzdev/fuz_app/id_access.ts';
 import {
 	ActingActor,
 	Timestamp,
@@ -424,7 +425,7 @@ export const CordListOutput = object({ cords: array(CordJson) });
 export type CordListOutput = Infer<typeof CordListOutput>;
 
 export const CordGetInput = object({
-	cord_id: meta(Uuid, { description: 'The cord to read.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord to read.' }),
 	acting: ActingActor
 });
 export type CordGetInput = Infer<typeof CordGetInput>;
@@ -433,7 +434,7 @@ export const CordGetOutput = object({ cord: CordJson });
 export type CordGetOutput = Infer<typeof CordGetOutput>;
 
 export const CordUpdateInput = object({
-	cord_id: meta(Uuid, { description: 'The cord to change.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord to change.' }),
 	name: meta(CordName, {
 		description: "The cord's new name.",
 		invalid_reason: ERROR_CORD_NAME_INVALID
@@ -452,7 +453,10 @@ export const CordAdminListOutput = object({ cords: array(CordAdminJson) });
 export type CordAdminListOutput = Infer<typeof CordAdminListOutput>;
 
 export const CordInviteCreateInput = object({
-	cord_id: meta(Uuid, { description: 'The cord the link invites to.' }),
+	cord_id: meta(Uuid, {
+		id_access: { kind: 'manage' },
+		description: 'The cord the link invites to.'
+	}),
 	expires_in_seconds: meta(
 		optional(
 			pipe(
@@ -486,7 +490,10 @@ export const CordInviteCreateOutput = object({
 export type CordInviteCreateOutput = Infer<typeof CordInviteCreateOutput>;
 
 export const CordInviteListInput = object({
-	cord_id: meta(Uuid, { description: 'The cord whose links to list.' }),
+	cord_id: meta(Uuid, {
+		id_access: { kind: 'manage' },
+		description: 'The cord whose links to list.'
+	}),
 	acting: ActingActor
 });
 export type CordInviteListInput = Infer<typeof CordInviteListInput>;
@@ -495,8 +502,11 @@ export const CordInviteListOutput = object({ invites: array(CordInviteJson) });
 export type CordInviteListOutput = Infer<typeof CordInviteListOutput>;
 
 export const CordInviteRevokeInput = object({
-	cord_id: meta(Uuid, { description: "The link's cord." }),
-	invite_id: meta(Uuid, { description: 'The link to revoke.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The link's cord." }),
+	invite_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The link to revoke.'
+	}),
 	acting: ActingActor
 });
 export type CordInviteRevokeInput = Infer<typeof CordInviteRevokeInput>;
@@ -567,7 +577,10 @@ export const CordInviteAcceptOutput = object({
 export type CordInviteAcceptOutput = Infer<typeof CordInviteAcceptOutput>;
 
 export const CordMemberListInput = object({
-	cord_id: meta(Uuid, { description: 'The cord whose members to list.' }),
+	cord_id: meta(Uuid, {
+		id_access: { kind: 'member' },
+		description: 'The cord whose members to list.'
+	}),
 	acting: ActingActor
 });
 export type CordMemberListInput = Infer<typeof CordMemberListInput>;
@@ -576,8 +589,11 @@ export const CordMemberListOutput = object({ members: array(CordMemberJson) });
 export type CordMemberListOutput = Infer<typeof CordMemberListOutput>;
 
 export const CordMemberRoleSetInput = object({
-	cord_id: meta(Uuid, { description: 'The cord.' }),
-	actor_id: meta(Uuid, { description: 'The member whose role to set.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord.' }),
+	actor_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The member whose role to set.'
+	}),
 	role: meta(CordRole, { description: 'Their new role.' }),
 	acting: ActingActor
 });
@@ -587,8 +603,11 @@ export const CordMemberRoleSetOutput = object({ member: CordMemberJson });
 export type CordMemberRoleSetOutput = Infer<typeof CordMemberRoleSetOutput>;
 
 export const CordMemberRemoveInput = object({
-	cord_id: meta(Uuid, { description: 'The cord.' }),
-	actor_id: meta(Uuid, { description: 'The member to remove.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord.' }),
+	actor_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The member to remove.'
+	}),
 	acting: ActingActor
 });
 export type CordMemberRemoveInput = Infer<typeof CordMemberRemoveInput>;
@@ -597,8 +616,11 @@ export const CordMemberRemoveOutput = object({ ok: literal(true) });
 export type CordMemberRemoveOutput = Infer<typeof CordMemberRemoveOutput>;
 
 export const CordMemberBanInput = object({
-	cord_id: meta(Uuid, { description: 'The cord.' }),
-	actor_id: meta(Uuid, { description: 'A current or former member to ban.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord.' }),
+	actor_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'A current or former member to ban.'
+	}),
 	acting: ActingActor
 });
 export type CordMemberBanInput = Infer<typeof CordMemberBanInput>;
@@ -607,7 +629,10 @@ export const CordMemberBanOutput = object({ ban: CordBanJson });
 export type CordMemberBanOutput = Infer<typeof CordMemberBanOutput>;
 
 export const CordBanListInput = object({
-	cord_id: meta(Uuid, { description: 'The cord whose bans to list.' }),
+	cord_id: meta(Uuid, {
+		id_access: { kind: 'manage' },
+		description: 'The cord whose bans to list.'
+	}),
 	acting: ActingActor
 });
 export type CordBanListInput = Infer<typeof CordBanListInput>;
@@ -616,8 +641,11 @@ export const CordBanListOutput = object({ bans: array(CordBanJson) });
 export type CordBanListOutput = Infer<typeof CordBanListOutput>;
 
 export const CordBanDeleteInput = object({
-	cord_id: meta(Uuid, { description: 'The cord.' }),
-	actor_id: meta(Uuid, { description: 'The actor the ban names.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord.' }),
+	actor_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The actor the ban names.'
+	}),
 	acting: ActingActor
 });
 export type CordBanDeleteInput = Infer<typeof CordBanDeleteInput>;
@@ -626,7 +654,7 @@ export const CordBanDeleteOutput = object({ deleted: boolean });
 export type CordBanDeleteOutput = Infer<typeof CordBanDeleteOutput>;
 
 export const CordLeaveInput = object({
-	cord_id: meta(Uuid, { description: 'The cord to leave.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord to leave.' }),
 	acting: ActingActor
 });
 export type CordLeaveInput = Infer<typeof CordLeaveInput>;
@@ -635,7 +663,10 @@ export const CordLeaveOutput = object({ ok: literal(true) });
 export type CordLeaveOutput = Infer<typeof CordLeaveOutput>;
 
 export const CordSpaceListInput = object({
-	cord_id: meta(Uuid, { description: 'The cord whose spaces to list.' }),
+	cord_id: meta(Uuid, {
+		id_access: { kind: 'member' },
+		description: 'The cord whose spaces to list.'
+	}),
 	acting: ActingActor
 });
 export type CordSpaceListInput = Infer<typeof CordSpaceListInput>;
@@ -644,7 +675,10 @@ export const CordSpaceListOutput = object({ spaces: array(CordSpaceJson) });
 export type CordSpaceListOutput = Infer<typeof CordSpaceListOutput>;
 
 export const CordSpaceCreateInput = object({
-	cord_id: meta(Uuid, { description: 'The cord to add the space to.' }),
+	cord_id: meta(Uuid, {
+		id_access: { kind: 'manage' },
+		description: 'The cord to add the space to.'
+	}),
 	kind: meta(CordSpaceKind, { description: 'What the space is.' }),
 	name: meta(CordSpaceName, {
 		description: "The new space's name.",
@@ -658,8 +692,11 @@ export const CordSpaceCreateOutput = object({ space: CordSpaceJson });
 export type CordSpaceCreateOutput = Infer<typeof CordSpaceCreateOutput>;
 
 export const CordSpaceUpdateInput = object({
-	cord_id: meta(Uuid, { description: "The space's cord." }),
-	space_id: meta(Uuid, { description: 'The space to rename.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The space to rename.'
+	}),
 	name: meta(CordSpaceName, {
 		description: "The space's new name.",
 		invalid_reason: ERROR_CORD_SPACE_NAME_INVALID
@@ -672,8 +709,11 @@ export const CordSpaceUpdateOutput = object({ space: CordSpaceJson });
 export type CordSpaceUpdateOutput = Infer<typeof CordSpaceUpdateOutput>;
 
 export const CordSpaceDeleteInput = object({
-	cord_id: meta(Uuid, { description: "The space's cord." }),
-	space_id: meta(Uuid, { description: 'The space to delete.' }),
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The space to delete.'
+	}),
 	acting: ActingActor
 });
 export type CordSpaceDeleteInput = Infer<typeof CordSpaceDeleteInput>;

@@ -157,8 +157,8 @@ use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
 use fuz_auth::primitive_schemas::{USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN};
 use fuz_auth::{
-    AuditEventType, AuthSpec, CredentialGate, DEFAULT_RATE_LIMITER_MAX_KEYS, RateLimitClass,
-    RateLimiterOptions, RequestActorContext, is_valid_username_for_creation,
+    AuditEventType, AuthSpec, CredentialGate, DEFAULT_RATE_LIMITER_MAX_KEYS, IdAccess,
+    RateLimitClass, RateLimiterOptions, RequestActorContext, is_valid_username_for_creation,
 };
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
@@ -854,6 +854,7 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[("cord_id", IdAccess::Manage)])
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
             "cord_invite_list",
@@ -866,7 +867,8 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
                     dispatch_db!(ctx, handle_cord_invite_list(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Manage)]),
         ActionSpec::with_side_effects(
             "cord_invite_revoke",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -879,6 +881,10 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("invite_id", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
             "cord_invite_preview",

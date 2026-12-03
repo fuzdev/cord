@@ -65,7 +65,7 @@ use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
 use fuz_auth::role_grant_offer_queries::{RoleGrantOfferError, SupersededOffer};
 use fuz_auth::{
-    AuditEventType, AuthSpec, CredentialGate, RateLimitClass, RequestActorContext,
+    AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
     emit_revoke_supersede_audits, queue_revoke_supersede_notifications,
 };
 use fuz_http::{
@@ -610,7 +610,8 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                     dispatch_db!(ctx, handle_cord_member_list(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Member)]),
         ActionSpec::with_side_effects(
             "cord_member_role_set",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
@@ -623,6 +624,10 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("actor_id", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::with_side_effects(
             "cord_member_remove",
@@ -636,6 +641,10 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("actor_id", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::with_side_effects(
             "cord_leave",
@@ -649,6 +658,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[("cord_id", IdAccess::Member)])
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::with_side_effects(
             "cord_member_ban",
@@ -662,6 +672,10 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("actor_id", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
             "cord_ban_list",
@@ -674,7 +688,8 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                     dispatch_db!(ctx, handle_cord_ban_list(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Manage)]),
         ActionSpec::with_side_effects(
             "cord_ban_delete",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
@@ -687,6 +702,10 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("actor_id", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Account),
     ]
 }

@@ -32,7 +32,7 @@ use std::sync::Arc;
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
 use fuz_auth::{
-    AuditEventType, AuditLogInput, AuditRouting, AuthSpec, CredentialGate, ROLE_ADMIN,
+    AuditEventType, AuditLogInput, AuditRouting, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
     RateLimitClass, RequestActorContext, ResolvedAuthContext,
 };
 use fuz_http::{
@@ -518,7 +518,8 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
                     dispatch_db!(ctx, handle_cord_get(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Member)]),
         ActionSpec::with_side_effects(
             "cord_update",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -531,6 +532,7 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[("cord_id", IdAccess::Manage)])
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
             "cord_admin_list",

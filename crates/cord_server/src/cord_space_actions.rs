@@ -20,7 +20,7 @@
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
-use fuz_auth::{AuthSpec, CredentialGate, RateLimitClass, RequestActorContext};
+use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
     invalid_input_params, not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
@@ -301,7 +301,8 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
                     dispatch_db!(ctx, handle_cord_space_list(auth, &input))
                 })
             }),
-        ),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Member)]),
         ActionSpec::with_side_effects(
             "cord_space_create",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -314,6 +315,7 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[("cord_id", IdAccess::Manage)])
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cord_space_update",
@@ -327,6 +329,10 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("space_id", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cord_space_delete",
@@ -340,6 +346,10 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("space_id", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Mutation),
     ]
 }
