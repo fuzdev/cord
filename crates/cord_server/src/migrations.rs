@@ -8,6 +8,7 @@
 
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
+use crate::cord_ban_queries::CORD_BAN_COLUMNS;
 use crate::invite::queries::CORD_INVITE_COLUMNS;
 use crate::invite::redemption_queries::CORD_INVITE_REDEMPTION_COLUMNS;
 
@@ -85,6 +86,35 @@ CREATE INDEX IF NOT EXISTS cord_invite_redemption_invite_idx
     ON cord_invite_redemption (cord_invite_id, created_at);
 ";
 
+/// `cord_ban`: who may not join a cord, one row per banned account.
+///
+/// - Keyed by account, not actor: an account's other actors are the same
+///   person. The row goes with the cord's cell and with a purged account.
+/// - `actor_id` is the actor the ban named, for the record, with no foreign
+///   key, as a redemption's `accepted_by` keeps naming a purged actor.
+/// - `created_by` is the manager who banned, null once their actor is
+///   purged.
+/// - `banned_as` is that manager's cord role when they banned
+///   (`cord_owner` or `cord_admin`); lifting the ban takes at least that
+///   role, so an admin can't lift an owner's ban.
+/// - `account_id` is indexed for the account-side reads (accept's check by
+///   actor, a purge's cascade), and `created_by` for the cascade that nulls
+///   it when the banning manager's actor is purged.
+const CORD_BAN_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_ban (
+    cord_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    account_id UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+    actor_id UUID NOT NULL,
+    created_by UUID REFERENCES actor(id) ON DELETE SET NULL,
+    banned_as TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (cord_id, account_id),
+    CONSTRAINT cord_ban_banned_as_manager CHECK (banned_as IN ('cord_owner', 'cord_admin'))
+);
+CREATE INDEX IF NOT EXISTS cord_ban_account_idx ON cord_ban (account_id);
+CREATE INDEX IF NOT EXISTS cord_ban_created_by_idx ON cord_ban (created_by);
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_invite_schema",
@@ -93,6 +123,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_invite_redemption_schema",
         sql: CORD_INVITE_REDEMPTION_SCHEMA,
+    },
+    Migration {
+        name: "cord_ban_schema",
+        sql: CORD_BAN_SCHEMA,
     },
 ];
 
@@ -107,6 +141,7 @@ pub const CORD_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
     projections: &[
         ("cord_invite", &CORD_INVITE_COLUMNS),
         ("cord_invite_redemption", &CORD_INVITE_REDEMPTION_COLUMNS),
+        ("cord_ban", &CORD_BAN_COLUMNS),
     ],
     exempt: &[],
 };

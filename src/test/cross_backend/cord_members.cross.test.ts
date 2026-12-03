@@ -26,15 +26,20 @@ import {
 	CordInviteRevokeOutput,
 	CordLeaveOutput,
 	CordListOutput,
+	CordBanDeleteOutput,
+	CordBanListOutput,
+	CordMemberBanOutput,
 	CordMemberListOutput,
 	CordMemberRemoveOutput,
 	CordMemberRoleSetOutput,
+	ERROR_CORD_BANNED,
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
 	ERROR_CORD_INVITE_FORBIDDEN,
 	ERROR_CORD_INVITE_NOT_FOUND,
 	ERROR_CORD_INVITE_REVOKED,
 	ERROR_CORD_LAST_OWNER,
+	ERROR_CORD_MEMBER_BAN_SELF,
 	ERROR_CORD_MEMBER_FORBIDDEN,
 	ERROR_CORD_MEMBER_NOT_FOUND,
 	ERROR_CORD_MEMBER_REMOVE_SELF,
@@ -824,6 +829,121 @@ describe('members', () => {
 				[member.actor.id, member.actor.id],
 				[admin.actor.id, admin.actor.id]
 			]
+		);
+	});
+});
+
+describe('bans', () => {
+	test('a ban removes a member and refuses their links until it is lifted', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const guest = await fixture.create_account({ username: 'guest' });
+		await join_as(fixture, cord.id, guest);
+		const { token } = await mint(fixture, fixture, cord.id);
+
+		const banned = expect_output(
+			await call(fixture, fixture, 'cord_member_ban', {
+				cord_id: cord.id,
+				actor_id: guest.actor.id
+			}),
+			CordMemberBanOutput
+		);
+		assert.strictEqual(banned.ban.actor_id, guest.actor.id);
+		assert.strictEqual(banned.ban.created_by, fixture.actor.id);
+		assert.strictEqual(banned.ban.banned_as, CORD_OWNER);
+		assert.deepEqual(await roster(fixture, fixture, cord.id), [[fixture.actor.id, CORD_OWNER]]);
+		assert_refused(
+			await call(fixture, guest, 'cord_invite_accept', { token }),
+			ERROR_CORD_BANNED,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		const listed = expect_output(
+			await call(fixture, fixture, 'cord_ban_list', { cord_id: cord.id }),
+			CordBanListOutput
+		).bans;
+		assert.deepEqual(
+			listed.map((b) => [b.actor_id, b.username]),
+			[[guest.actor.id, 'guest']]
+		);
+		const bans = await audit_events(fixture, 'cord_member_ban');
+		assert.strictEqual(bans.length, 1);
+		assert.deepInclude(bans[0]!.metadata, { cord_id: cord.id, actor_id: guest.actor.id });
+
+		const lifted = expect_output(
+			await call(fixture, fixture, 'cord_ban_delete', {
+				cord_id: cord.id,
+				actor_id: guest.actor.id
+			}),
+			CordBanDeleteOutput
+		);
+		assert.isTrue(lifted.deleted);
+		expect_output(
+			await call(fixture, guest, 'cord_invite_accept', { token }),
+			CordInviteAcceptOutput
+		);
+		assert.strictEqual((await audit_events(fixture, 'cord_ban_delete')).length, 1);
+	});
+
+	test("an admin lifts no owner's ban", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const admin = await fixture.create_account({ username: 'cord_admin' });
+		const guest = await fixture.create_account({ username: 'guest' });
+		await join_as(fixture, cord.id, admin, CORD_ADMIN);
+		await join_as(fixture, cord.id, guest);
+		expect_output(
+			await call(fixture, fixture, 'cord_member_ban', {
+				cord_id: cord.id,
+				actor_id: guest.actor.id
+			}),
+			CordMemberBanOutput
+		);
+		assert_refused(
+			await call(fixture, admin, 'cord_ban_delete', {
+				cord_id: cord.id,
+				actor_id: guest.actor.id
+			}),
+			ERROR_CORD_MEMBER_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		assert.isTrue(
+			expect_output(
+				await call(fixture, fixture, 'cord_ban_delete', {
+					cord_id: cord.id,
+					actor_id: guest.actor.id
+				}),
+				CordBanDeleteOutput
+			).deleted
+		);
+	});
+
+	test('a plain member neither bans nor lists bans, and nobody bans themself', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const member = await fixture.create_account({ username: 'member' });
+		const other = await fixture.create_account({ username: 'other' });
+		await join_as(fixture, cord.id, member);
+		await join_as(fixture, cord.id, other);
+		assert_refused(
+			await call(fixture, member, 'cord_member_ban', {
+				cord_id: cord.id,
+				actor_id: other.actor.id
+			}),
+			ERROR_CORD_MEMBER_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		assert_refused(
+			await call(fixture, member, 'cord_ban_list', { cord_id: cord.id }),
+			ERROR_CORD_MEMBER_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		assert_refused(
+			await call(fixture, fixture, 'cord_member_ban', {
+				cord_id: cord.id,
+				actor_id: fixture.actor.id
+			}),
+			ERROR_CORD_MEMBER_BAN_SELF,
+			JSONRPC_ERROR_CODES.invalid_params
 		);
 	});
 });

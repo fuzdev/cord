@@ -10,7 +10,11 @@
 //! both get out; an invite accept racing a removal and a role change on
 //! the same actor ends with at most one role and no deadlock; and a role set
 //! and an accept take the cord's scope lock before any row, so with the lock
-//! held exclusive (as a teardown would) they wait holding nothing.
+//! held exclusive (as a teardown would) they wait holding nothing. A ban
+//! removes a member or a former one and keeps them out of every link until
+//! it's lifted, never reaches someone the cord hasn't seen, holds remove's
+//! tiers, ends a banned admin's links, and orders against an accept on the
+//! cord's lock, either way round.
 //!
 //! The scenarios run in order from one test function, over a database of
 //! their own (`common::DB`), but for the ones that observe a lock
@@ -28,9 +32,11 @@ mod common;
 
 use common::{DB, add_member, assert_refused, create_cord, mint, purge_account_steps, seed_actor};
 use cord_server::cord_authz::{CordRole, cord_role_in};
+use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
 use cord_server::cord_member_queries::{
-    CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE, CORD_REVOKE_REASON_ROLE_SET,
-    CordMemberError, query_cord_leave, query_cord_manager_role, query_cord_member_remove,
+    CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE,
+    CORD_REVOKE_REASON_ROLE_SET, CordMemberError, query_cord_ban_lift, query_cord_leave,
+    query_cord_manager_role, query_cord_member_ban, query_cord_member_remove,
     query_cord_member_role_set, query_cord_members,
 };
 use cord_server::cord_queries::{CordRow, query_cord_rename};
@@ -140,6 +146,264 @@ async fn membership_changes_take_their_locks_in_order() {
     let pool = DB.postgres_only().open().await;
     scenario_a_purge_of_a_renamer_mid_remove(&pool).await;
     scenario_the_scope_lock_comes_first(&pool).await;
+    for ban_first in [false, true] {
+        scenario_a_ban_racing_an_accept(&pool, ban_first).await;
+    }
+    scenario_a_ban_waits_out_a_purge_of_its_target(&pool).await;
+    scenario_a_purge_waits_out_a_ban_of_its_target(&pool).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bans_keep_their_account_out() {
+    let pool = DB.open().await;
+    let owner = seed_actor(&pool, "ban_owner").await;
+    let co_owner = seed_actor(&pool, "ban_co_owner").await;
+    let admin = seed_actor(&pool, "ban_admin").await;
+    let other_admin = seed_actor(&pool, "ban_other_admin").await;
+    let member = seed_actor(&pool, "ban_member").await;
+    let leaver = seed_actor(&pool, "ban_leaver").await;
+    let stranger = seed_actor(&pool, "ban_stranger").await;
+    let cord = create_cord(&pool, "the yard", owner).await;
+    add_member(&pool, cord.id, co_owner, CordRole::Owner).await;
+    add_member(&pool, cord.id, admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, other_admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, member, CordRole::Member).await;
+    add_member(&pool, cord.id, leaver, CordRole::Member).await;
+    let (link, _) = mint(&pool, cord.id, owner, None, None, false).await;
+    let ban = |caller: Uuid, target: Uuid| {
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        async move {
+            in_tx!(pool, |tx| query_cord_member_ban(
+                &tx, cord_id, caller, target
+            ))
+        }
+    };
+    let accept = |actor: Uuid| {
+        let pool = pool.clone();
+        let link = link.clone();
+        async move {
+            in_tx!(pool, |tx| query_cord_invite_accept(
+                &tx,
+                &hash_cord_invite_token(&link),
+                actor
+            ))
+        }
+    };
+
+    // a member: removed, refused at every link, back through a link once lifted
+    let banned = ban(admin, member).await.expect("ban");
+    assert!(banned.created);
+    assert_eq!(banned.removed.len(), 1);
+    assert_eq!(banned.ban.actor_id, member);
+    assert_eq!(banned.ban.created_by, Some(admin));
+    assert!(
+        !roster(&pool, cord.id)
+            .await
+            .iter()
+            .any(|(a, _)| *a == member)
+    );
+    assert_eq!(
+        revoke_reasons(&pool, cord.id, member).await,
+        [CORD_REVOKE_REASON_BAN]
+    );
+    assert_refused!(accept(member).await, CordInviteError::Banned);
+    // banning again keeps the first ban
+    let again = ban(owner, member).await.expect("ban again");
+    assert!(!again.created);
+    assert!(again.removed.is_empty());
+    assert_eq!(again.ban.created_by, Some(admin));
+    let lifted = in_tx!(pool, |tx| query_cord_ban_lift(&tx, cord.id, admin, member)).expect("lift");
+    assert!(lifted);
+    assert!(
+        !roster(&pool, cord.id)
+            .await
+            .iter()
+            .any(|(a, _)| *a == member),
+        "lifting grants nothing"
+    );
+    accept(member).await.expect("back through a link");
+
+    // a former member: leaving first doesn't dodge it
+    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, leaver)).expect("leave");
+    let banned = ban(owner, leaver).await.expect("ban a former member");
+    assert!(banned.created && banned.removed.is_empty());
+    assert_refused!(accept(leaver).await, CordInviteError::Banned);
+
+    // someone the cord has never seen
+    assert_refused!(ban(owner, stranger).await, CordMemberError::MemberNotFound);
+    // remove's tiers: an admin bans no admin or owner, nobody bans themself
+    assert_refused!(ban(admin, other_admin).await, CordMemberError::Forbidden);
+    assert_refused!(ban(admin, owner).await, CordMemberError::Forbidden);
+    assert_refused!(ban(member, leaver).await, CordMemberError::Forbidden);
+    assert_refused!(ban(owner, owner).await, CordMemberError::SelfBan);
+    // an owner bans another owner while one remains
+    let banned = ban(owner, co_owner).await.expect("ban an owner");
+    assert!(banned.created);
+
+    // a banned admin's links end with the removal
+    let (admins_link, admins_link_id) = mint(&pool, cord.id, other_admin, None, None, false).await;
+    let banned = ban(owner, other_admin).await.expect("ban an admin");
+    let ended: Vec<Uuid> = banned.removed[0]
+        .ended_links
+        .iter()
+        .map(|e| e.invite.invite.id)
+        .collect();
+    assert_eq!(ended, [admins_link_id]);
+    assert_eq!(
+        common::status_of(&pool, &admins_link).await,
+        cord_server::invite::queries::CordInviteStatus::Revoked
+    );
+
+    // the list: newest first, each naming its actor and who banned
+    let client = pool.get().await.expect("pool.get");
+    let bans: Vec<(Uuid, Option<Uuid>)> = query_cord_ban_list(&client, cord.id)
+        .await
+        .expect("list")
+        .iter()
+        .map(|b| (b.actor_id, b.created_by))
+        .collect();
+    assert_eq!(
+        bans,
+        [
+            (other_admin, Some(owner)),
+            (co_owner, Some(owner)),
+            (leaver, Some(owner)),
+        ]
+    );
+    // each ban records its banner's role; an admin lifts no owner's ban
+    let roles: Vec<(Uuid, CordRole)> = query_cord_ban_list(&client, cord.id)
+        .await
+        .expect("list")
+        .iter()
+        .map(|b| (b.actor_id, b.banned_as))
+        .collect();
+    assert!(
+        roles.iter().all(|(_, role)| *role == CordRole::Owner),
+        "{roles:?}"
+    );
+    assert_refused!(
+        in_tx!(pool, |tx| query_cord_ban_lift(&tx, cord.id, admin, leaver)),
+        CordMemberError::Forbidden
+    );
+    // a plain member neither lifts nor sees
+    drop(client);
+    add_member(&pool, cord.id, stranger, CordRole::Member).await;
+    assert_refused!(
+        in_tx!(pool, |tx| query_cord_ban_lift(
+            &tx, cord.id, stranger, leaver
+        )),
+        CordMemberError::Forbidden
+    );
+}
+
+/// A ban racing an accept of the banned person, on the cord's lock: an
+/// accept that holds the cord first commits, and the ban then removes them;
+/// a ban that holds it first commits, and the accept then refuses
+/// `Banned`. A stall holds the side going second's path open: the link row
+/// for an accept going first, the target's account for a ban going first
+/// (the ban waits at its explicit `FOR KEY SHARE` on the account, holding
+/// the cord).
+async fn scenario_a_ban_racing_an_accept(pool: &Pool, ban_first: bool) {
+    let suffix = if ban_first {
+        "ban_first"
+    } else {
+        "accept_first"
+    };
+    let owner = seed_actor(pool, &format!("race_owner_{suffix}")).await;
+    let target = seed_actor(pool, &format!("race_target_{suffix}")).await;
+    let cord = create_cord(pool, &format!("race {suffix}"), owner).await;
+    add_member(pool, cord.id, target, CordRole::Member).await;
+    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, target)).expect("leave");
+    let (link, link_id) = mint(pool, cord.id, owner, None, None, false).await;
+    let target_account: Uuid = {
+        let client = pool.get().await.expect("pool.get");
+        client
+            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&target])
+            .await
+            .expect("actor")
+            .get(0)
+    };
+
+    let mut stall_client = pool.get().await.expect("pool.get");
+    let stall = stall_client.transaction().await.expect("begin");
+    let stall_pid = backend_pid(&stall).await;
+    if ban_first {
+        stall
+            .execute(
+                "SELECT 1 FROM account WHERE id = $1 FOR UPDATE",
+                &[&target_account],
+            )
+            .await
+            .expect("hold the target's account");
+    } else {
+        stall
+            .execute(
+                "SELECT 1 FROM cord_invite WHERE id = $1 FOR NO KEY UPDATE",
+                &[&link_id],
+            )
+            .await
+            .expect("hold the link");
+    }
+    let banning = || {
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        tokio::spawn(async move {
+            in_tx!(pool, |tx| query_cord_member_ban(
+                &tx, cord_id, owner, target
+            ))
+        })
+    };
+    let accepting = || {
+        let pool = pool.clone();
+        let link = link.clone();
+        tokio::spawn(async move {
+            in_tx!(pool, |tx| query_cord_invite_accept(
+                &tx,
+                &hash_cord_invite_token(&link),
+                target
+            ))
+        })
+    };
+    let (banned, accepted) = if ban_first {
+        let banned = banning();
+        until_blocked_by(pool, stall_pid, "the ban waits holding the cord").await;
+        let accepted = accepting();
+        until_lock_waiters(pool, 2, "the accept waits on the cord").await;
+        (banned, accepted)
+    } else {
+        let accepted = accepting();
+        until_blocked_by(pool, stall_pid, "the accept waits holding the cord").await;
+        let banned = banning();
+        until_lock_waiters(pool, 2, "the ban waits on the cord").await;
+        (banned, accepted)
+    };
+    stall.rollback().await.expect("release the stall");
+    let banned = banned
+        .await
+        .expect("the ban task")
+        .unwrap_or_else(|e| panic!("{suffix}: the ban commits: {e:?}"));
+    let accepted = accepted.await.expect("the accept task");
+    assert!(banned.created, "{suffix}");
+    if ban_first {
+        assert_refused!(accepted, CordInviteError::Banned);
+        assert!(banned.removed.is_empty(), "{suffix}");
+    } else {
+        accepted.unwrap_or_else(|e| panic!("{suffix}: the accept joins first: {e:?}"));
+        assert_eq!(banned.removed.len(), 1, "{suffix}: the ban removes them");
+    }
+    assert!(
+        !roster(pool, cord.id)
+            .await
+            .iter()
+            .any(|(a, _)| *a == target)
+    );
+    let client = pool.get().await.expect("pool.get");
+    assert!(
+        query_cord_banned(&client, cord.id, target)
+            .await
+            .expect("read")
+    );
 }
 
 /// Owners first, soft-deleted actors left out.
@@ -887,4 +1151,284 @@ async fn scenario_the_scope_lock_comes_first(pool: &Pool) {
     ];
     expected.sort();
     assert_eq!(members, expected);
+}
+
+/// A ban of an account with several actors removes every one of them, and
+/// refuses each at accept; remove's tiers hold against each actor and a
+/// former member's last role; and nobody bans another actor of their own
+/// account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bans_reach_every_actor_and_keep_the_tiers() {
+    let pool = DB.open().await;
+    let owner = seed_actor(&pool, "tier_owner").await;
+    let (admin_account, admin) = fuz_testing::seed_account_actor(&pool, "tier_admin").await;
+    let admin_alt = fuz_testing::seed_extra_actor(&pool, admin_account, "tier admin alt").await;
+    let (two_account, first) = fuz_testing::seed_account_actor(&pool, "tier_two").await;
+    let second = fuz_testing::seed_extra_actor(&pool, two_account, "tier two second").await;
+    let (mixed_account, plain) = fuz_testing::seed_account_actor(&pool, "tier_mixed").await;
+    let mixed_admin = fuz_testing::seed_extra_actor(&pool, mixed_account, "tier mixed admin").await;
+    let former_admin = seed_actor(&pool, "tier_former_admin").await;
+    let former_member = seed_actor(&pool, "tier_former_member").await;
+    let cord = create_cord(&pool, "the field", owner).await;
+    add_member(&pool, cord.id, admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, admin_alt, CordRole::Member).await;
+    add_member(&pool, cord.id, first, CordRole::Member).await;
+    add_member(&pool, cord.id, second, CordRole::Member).await;
+    add_member(&pool, cord.id, plain, CordRole::Member).await;
+    add_member(&pool, cord.id, mixed_admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, former_admin, CordRole::Admin).await;
+    add_member(&pool, cord.id, former_member, CordRole::Member).await;
+    for leaving in [former_admin, former_member] {
+        in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, leaving)).expect("leave");
+    }
+    let (link, _) = mint(&pool, cord.id, owner, None, None, false).await;
+    let ban = |caller: Uuid, target: Uuid| {
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        async move {
+            in_tx!(pool, |tx| query_cord_member_ban(
+                &tx, cord_id, caller, target
+            ))
+        }
+    };
+
+    // every actor of the account goes, and each is refused at accept
+    let banned = ban(admin, first).await.expect("ban");
+    let mut removed: Vec<Uuid> = banned.removed.iter().map(|c| c.member.actor_id).collect();
+    removed.sort();
+    let mut both = vec![first, second];
+    both.sort();
+    assert_eq!(removed, both);
+    assert_eq!(banned.ban.banned_as, CordRole::Admin);
+    for actor in [first, second] {
+        assert_refused!(
+            in_tx!(pool, |tx| query_cord_invite_accept(
+                &tx,
+                &hash_cord_invite_token(&link),
+                actor
+            )),
+            CordInviteError::Banned
+        );
+    }
+    // an admin bans no account with an admin among its actors
+    assert_refused!(ban(admin, plain).await, CordMemberError::Forbidden);
+    // nor a former admin, judged by the role they last held; a former
+    // plain member is theirs to ban
+    assert_refused!(ban(admin, former_admin).await, CordMemberError::Forbidden);
+    let banned = ban(admin, former_member)
+        .await
+        .expect("ban a former member");
+    assert!(banned.created && banned.removed.is_empty());
+    // nobody bans another actor of their own account
+    assert_refused!(ban(admin, admin_alt).await, CordMemberError::SelfBan);
+    // an owner bans the former admin, and lifts the admin's ban; the admin
+    // lifts only admin bans
+    ban(owner, former_admin)
+        .await
+        .expect("an owner bans a former admin");
+    assert_refused!(
+        in_tx!(pool, |tx| query_cord_ban_lift(
+            &tx,
+            cord.id,
+            admin,
+            former_admin
+        )),
+        CordMemberError::Forbidden
+    );
+    assert!(
+        in_tx!(pool, |tx| query_cord_ban_lift(
+            &tx,
+            cord.id,
+            admin,
+            former_member
+        ))
+        .expect("lift")
+    );
+    // lifting by the second actor's id lifts the account's ban
+    assert!(in_tx!(pool, |tx| query_cord_ban_lift(&tx, cord.id, owner, second)).expect("lift"));
+
+    // tiers account-wide: a plain actor whose sibling last held admin (and
+    // left) is no admin's to ban
+    let (sib_account, sib_plain) = fuz_testing::seed_account_actor(&pool, "tier_sib").await;
+    let sib_admin = fuz_testing::seed_extra_actor(&pool, sib_account, "tier sib admin").await;
+    add_member(&pool, cord.id, sib_plain, CordRole::Member).await;
+    add_member(&pool, cord.id, sib_admin, CordRole::Admin).await;
+    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, sib_admin)).expect("leave");
+    assert_refused!(ban(admin, sib_plain).await, CordMemberError::Forbidden);
+
+    // an owner stepped down to member who then left is judged by the
+    // member role they last held
+    let stepped = seed_actor(&pool, "tier_stepped").await;
+    add_member(&pool, cord.id, stepped, CordRole::Owner).await;
+    in_tx!(pool, |tx| query_cord_member_role_set(
+        &tx,
+        cord.id,
+        owner,
+        stepped,
+        CordRole::Member
+    ))
+    .expect("step down");
+    in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, stepped)).expect("leave");
+    let banned = ban(admin, stepped)
+        .await
+        .expect("an admin bans a former member");
+    assert_eq!(banned.ban.banned_as, CordRole::Admin);
+}
+
+/// A soft-deleted account's live cord grants are revoked by a ban too, so
+/// an undelete brings nobody back into the cord.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ban_reaches_a_soft_deleted_account() {
+    let pool = DB.open().await;
+    let owner = seed_actor(&pool, "dormant_owner").await;
+    let (account, target) = fuz_testing::seed_account_actor(&pool, "dormant_target").await;
+    let cord = create_cord(&pool, "the cellar", owner).await;
+    add_member(&pool, cord.id, target, CordRole::Admin).await;
+    let soft_delete = |deleted: bool| {
+        let pool = pool.clone();
+        async move {
+            let client = pool.get().await.expect("pool.get");
+            client
+                .execute(
+                    if deleted {
+                        "UPDATE account SET deleted_at = NOW() WHERE id = $1"
+                    } else {
+                        "UPDATE account SET deleted_at = NULL WHERE id = $1"
+                    },
+                    &[&account],
+                )
+                .await
+                .expect("soft-delete");
+        }
+    };
+    soft_delete(true).await;
+    assert!(
+        !roster(&pool, cord.id)
+            .await
+            .iter()
+            .any(|(a, _)| *a == target)
+    );
+    let banned = in_tx!(pool, |tx| query_cord_member_ban(
+        &tx, cord.id, owner, target
+    ))
+    .expect("ban the soft-deleted admin");
+    assert!(banned.removed.is_empty(), "not a live member");
+    assert_eq!(banned.dormant.len(), 1);
+    assert_eq!(banned.dormant[0].revoked.role, CordRole::Admin);
+    soft_delete(false).await;
+    assert!(
+        !roster(&pool, cord.id)
+            .await
+            .iter()
+            .any(|(a, _)| *a == target),
+        "the undelete brings them back into nothing"
+    );
+    assert_eq!(
+        revoke_reasons(&pool, cord.id, target).await,
+        [CORD_REVOKE_REASON_BAN]
+    );
+}
+
+/// A ban of a current member racing a purge of their account, on real row
+/// locks: the ban resolves the account, then key-share-locks it before any
+/// revoke, so it waits on the purge's `FOR UPDATE` holding only the cord and
+/// then finds the account gone, rather than meeting the purge's cascade
+/// over the grants it would revoke.
+async fn scenario_a_ban_waits_out_a_purge_of_its_target(pool: &Pool) {
+    let owner = seed_actor(pool, "purge_race_owner").await;
+    let (account, target) = fuz_testing::seed_account_actor(pool, "purge_race_target").await;
+    let cord = create_cord(pool, "purge race", owner).await;
+    add_member(pool, cord.id, target, CordRole::Member).await;
+
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    let purge_pid = backend_pid(&purge).await;
+    query_account_purge_advisory_lock(&purge)
+        .await
+        .expect("the purge lock");
+    assert!(
+        query_account_lock_for_purge(&purge, &account)
+            .await
+            .expect("lock for purge")
+    );
+    let banning = tokio::spawn({
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        async move {
+            in_tx!(pool, |tx| query_cord_member_ban(
+                &tx, cord_id, owner, target
+            ))
+        }
+    });
+    until_blocked_by(pool, purge_pid, "the ban waits on the target's account").await;
+    let purged = match purge_account_steps(&purge, target, account).await {
+        Ok(()) => purge.commit().await,
+        Err(e) => Err(e),
+    };
+    assert!(purged.is_ok(), "the purge commits: {purged:?}");
+    let banned = banning.await.expect("the ban task");
+    assert_refused!(banned, CordMemberError::MemberNotFound);
+}
+
+/// A purge of a ban's target racing the ban the other way round: the ban
+/// holds the target's account (its key share, then its grant revoke's
+/// `FOR NO KEY UPDATE`) and waits on a held link while ending the target's
+/// links, and the purge's `FOR UPDATE` waits on the ban, so the ban commits
+/// and then the purge does, with no deadlock.
+async fn scenario_a_purge_waits_out_a_ban_of_its_target(pool: &Pool) {
+    let owner = seed_actor(pool, "ban_then_purge_owner").await;
+    let (account, target) = fuz_testing::seed_account_actor(pool, "ban_then_purge_target").await;
+    let cord = create_cord(pool, "ban then purge", owner).await;
+    add_member(pool, cord.id, target, CordRole::Admin).await;
+    let (_, link_id) = mint(pool, cord.id, target, None, None, false).await;
+
+    let mut stall_client = pool.get().await.expect("pool.get");
+    let stall = stall_client.transaction().await.expect("begin");
+    let stall_pid = backend_pid(&stall).await;
+    stall
+        .execute(
+            "SELECT 1 FROM cord_invite WHERE id = $1 FOR NO KEY UPDATE",
+            &[&link_id],
+        )
+        .await
+        .expect("hold the target's link");
+    let banning = tokio::spawn({
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        async move {
+            in_tx!(pool, |tx| query_cord_member_ban(
+                &tx, cord_id, owner, target
+            ))
+        }
+    });
+    until_blocked_by(
+        pool,
+        stall_pid,
+        "the ban waits at the link, holding the account",
+    )
+    .await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let mut client = pool.get().await.expect("pool.get");
+            let tx = client.transaction().await?;
+            query_account_purge_advisory_lock(&tx).await?;
+            purge_account_steps(&tx, target, account).await?;
+            tx.commit().await
+        }
+    });
+    until_lock_waiters(pool, 2, "the purge waits on the ban").await;
+    stall.rollback().await.expect("release the stall");
+    let banned = banning.await.expect("the ban task");
+    let purged = purging.await.expect("the purge task");
+    let banned = banned.unwrap_or_else(|e| panic!("the ban commits first: {e:?}"));
+    assert!(banned.created);
+    assert!(purged.is_ok(), "the purge then commits: {purged:?}");
+    let client = pool.get().await.expect("pool.get");
+    assert!(
+        !query_cord_banned(&client, cord.id, target)
+            .await
+            .expect("read"),
+        "the purge took the ban with the account"
+    );
 }

@@ -70,7 +70,7 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
 /// live there). The auth tables are then wiped and a fresh keeper seeded, all
 /// in one transaction, so no cord or link outlives the accounts that were in
 /// it.
-const CORD_TABLES: &[&str] = &["cord_invite_redemption", "cord_invite"];
+const CORD_TABLES: &[&str] = &["cord_ban", "cord_invite_redemption", "cord_invite"];
 
 #[tokio::main]
 async fn main() -> ExitCode {

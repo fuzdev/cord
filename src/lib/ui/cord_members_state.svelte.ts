@@ -1,6 +1,7 @@
 /**
  * Reactive state for one cord's members: the list, setting a member's role,
- * removing a member, and leaving.
+ * removing or banning a member, and leaving. The cord's bans are
+ * `CordBansState`'s.
  *
  * The server applies the member rules to membership it reads under the
  * cord's lock; the page uses the twins in `cord_roles.ts` only to decide
@@ -24,6 +25,7 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type {
 	CordLeaveOutput,
+	CordMemberBanOutput,
 	CordMemberJson,
 	CordMemberRemoveOutput,
 	CordMemberRoleSetOutput
@@ -45,6 +47,10 @@ export class CordMembersState {
 	readonly remove: KeyedAsyncSlot<Uuid, CordMemberRemoveOutput> = new KeyedAsyncSlot({
 		map_error: to_cord_error_message
 	});
+	/** Bans, by the member's actor id. */
+	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot({
+		map_error: to_cord_error_message
+	});
 	readonly leave: AsyncSlot<CordLeaveOutput> = new AsyncSlot({ map_error: to_cord_error_message });
 
 	/** The cord whose members are loaded, or `null` before the first fetch. */
@@ -64,6 +70,7 @@ export class CordMembersState {
 	// call's entry for the same member
 	readonly #role_changing: SvelteMap<Uuid, symbol> = new SvelteMap();
 	readonly #removing: SvelteMap<Uuid, symbol> = new SvelteMap();
+	readonly #banning: SvelteMap<Uuid, symbol> = new SvelteMap();
 
 	/** How many owners the cord has, for the last-owner rule. */
 	readonly owner_count: number = $derived(this.members.filter((m) => m.role === CORD_OWNER).length);
@@ -81,8 +88,10 @@ export class CordMembersState {
 				this.loaded_cord_id = null;
 				this.role_set.reset();
 				this.remove.reset();
+				this.ban.reset();
 				this.#role_changing.clear();
 				this.#removing.clear();
+				this.#banning.clear();
 				this.leave.reset();
 			}
 			this.cord_id = cord_id;
@@ -160,6 +169,33 @@ export class CordMembersState {
 			return result !== undefined;
 		} finally {
 			if (this.#removing.get(actor_id) === token) this.#removing.delete(actor_id);
+		}
+	}
+
+	/** Whether banning the member `actor_id` is running, through the reload after it. */
+	banning(actor_id: Uuid): boolean {
+		return this.#banning.has(actor_id);
+	}
+
+	/**
+	 * Ban a member, which removes them, then reload the list. Does nothing
+	 * while banning that member is already running.
+	 *
+	 * @returns whether the ban succeeded (the error is on `ban`)
+	 */
+	async ban_member(actor_id: Uuid): Promise<boolean> {
+		const cord_id = this.cord_id;
+		if (!cord_id || this.#banning.has(actor_id)) return false;
+		const token = Symbol('ban');
+		this.#banning.set(actor_id, token);
+		try {
+			const result = await this.ban.run(actor_id, () =>
+				this.#api.cord_member_ban({ cord_id, actor_id })
+			);
+			if (this.cord_id === cord_id) await this.fetch(cord_id);
+			return result !== undefined;
+		} finally {
+			if (this.#banning.get(actor_id) === token) this.#banning.delete(actor_id);
 		}
 	}
 

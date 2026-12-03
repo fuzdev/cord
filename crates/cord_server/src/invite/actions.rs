@@ -47,7 +47,9 @@
 //!   back and spends nothing; when that completes their redemption, it's
 //!   audited as `cord_invite_accept` with no grant. When the accept claims
 //!   the redemption's spine invite (the caller's signup claimed none), the
-//!   event names it (`claimed_signup_invite_id`).
+//!   event names it (`claimed_signup_invite_id`). An account banned from the
+//!   cord is refused first, `forbidden` with `cord_banned`, unmasked: the
+//!   token's holder already knows the cord.
 //!
 //! A link lives only while its minter can still mint it: they still manage
 //! the cord, and for a newcomer link still hold a global `admin`. When its
@@ -117,7 +119,8 @@
 //! other token in bounds gets `cord_invite_not_found`. A token out of bounds (empty, or
 //! over [`CORD_INVITE_TOKEN_LENGTH_MAX`] UTF-16 code units) is no secret, so
 //! it gets the spec's params refusal instead. A member who can't manage
-//! links gets `cord_invite_forbidden`.
+//! links gets `cord_invite_forbidden`, and an account banned from the cord
+//! gets `cord_banned` at accept.
 //!
 //! Past what an anonymous preview shows, redeem on a live newcomer link
 //! also tells its caller whether a username is free (no account has it and
@@ -208,6 +211,9 @@ pub const ERROR_CORD_INVITE_NEWCOMER_FORBIDDEN: &str = "cord_invite_newcomer_for
 pub const ERROR_CORD_INVITE_NEWCOMER_UNBOUNDED: &str = "cord_invite_newcomer_unbounded";
 /// Error reason: the link is for people who already have an account.
 pub const ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS: &str = "cord_invite_not_for_newcomers";
+/// Error reason: the caller's account is banned from the cord, so no link
+/// brings them back in.
+pub const ERROR_CORD_BANNED: &str = "cord_banned";
 /// Error reason: the username breaks the instance's username rules.
 pub const ERROR_CORD_INVITE_USERNAME_INVALID: &str = "cord_invite_username_invalid";
 /// Error reason: an account has the username, or an invite reserves it.
@@ -365,6 +371,9 @@ fn invite_error(method: &str, e: CordInviteError) -> JsonrpcError {
             "this invite link is for people who already have an account; sign in to use it",
             Some(ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS),
         ),
+        CordInviteError::Banned => {
+            forbidden("you're banned from this cord", Some(ERROR_CORD_BANNED))
+        }
         CordInviteError::UsernameUnavailable => conflict(
             "that username is taken",
             Some(ERROR_CORD_INVITE_USERNAME_UNAVAILABLE),

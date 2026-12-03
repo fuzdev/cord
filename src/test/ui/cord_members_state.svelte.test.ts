@@ -192,6 +192,48 @@ describe('CordMembersState', () => {
 		assert.isNull(refused.remove.error(ALICE));
 	});
 
+	test('ban_member bans, which removes, and reloads; a refusal keeps its reason', async () => {
+		let members = [member(ALICE, 'alice', 'cord_owner'), member(BOB, 'bob', 'cord_member')];
+		const bans: Array<string> = [];
+		const state = new CordMembersState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_member_list: () => Promise.resolve({ members }),
+				cord_member_ban: (input: { actor_id: string }) => {
+					bans.push(input.actor_id);
+					members = members.filter((m) => m.actor_id !== input.actor_id);
+					return Promise.resolve({
+						ban: {
+							actor_id: input.actor_id as Uuid,
+							username: 'bob',
+							display_name: null,
+							created_at: '2026-12-02T00:00:00Z',
+							created_by: ALICE,
+							banned_as: 'cord_owner'
+						}
+					});
+				}
+			})
+		});
+		await state.fetch(CORD_ID);
+		assert.isTrue(await state.ban_member(BOB));
+		assert.isFalse(state.banning(BOB));
+		assert.deepEqual(bans, [BOB]);
+		assert.deepEqual(
+			state.members.map((m) => m.username),
+			['alice']
+		);
+
+		const refused = new CordMembersState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_member_list: () => Promise.resolve({ members: [] }),
+				cord_member_ban: () => Promise.reject(rpc_error(ERROR_CORD_MEMBER_FORBIDDEN))
+			})
+		});
+		await refused.fetch(CORD_ID);
+		assert.isFalse(await refused.ban_member(BOB));
+		assert.match(refused.ban.error(BOB)!, /can't make that change/);
+	});
+
 	test('leave_cord leaves', async () => {
 		const { api, calls } = create_members_api([member(ALICE, 'alice', 'cord_member')]);
 		const state = new CordMembersState({ api });

@@ -274,6 +274,24 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         ("cord_leave", Admits::Actors, json!({ "cord_id": 7 }), None),
+        (
+            "cord_member_ban",
+            Admits::Actors,
+            json!({ "cord_id": id }),
+            None,
+        ),
+        (
+            "cord_ban_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "extra": 1 }),
+            None,
+        ),
+        (
+            "cord_ban_delete",
+            Admits::Actors,
+            json!({ "cord_id": id, "actor_id": "not-a-uuid" }),
+            None,
+        ),
         // invite links (`invite/actions.rs`)
         (
             "cord_invite_create",
@@ -428,6 +446,49 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         (
             "cord_member_remove",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        // bans: managers, over a cookie session only, and masked outside
+        (
+            "cord_ban_list",
+            Caller::Admin,
+            json!({ "cord_id": id }),
+            Expect::Ok(&["bans"]),
+        ),
+        (
+            "cord_ban_list",
+            Caller::Outsider,
+            json!({ "cord_id": id }),
+            cord_not_found(),
+        ),
+        (
+            "cord_member_ban",
+            Caller::Outsider,
+            json!({ "cord_id": id, "actor_id": other }),
+            cord_not_found(),
+        ),
+        (
+            "cord_ban_delete",
+            Caller::Outsider,
+            json!({ "cord_id": id, "actor_id": other }),
+            cord_not_found(),
+        ),
+        (
+            "cord_member_ban",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_ban_list",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_ban_delete",
             Caller::AdminToken,
             json!({}),
             session_required(),

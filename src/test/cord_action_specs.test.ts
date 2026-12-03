@@ -227,18 +227,23 @@ describe('cord action specs', () => {
 			'cord_member_role_set',
 			'cord_member_remove',
 			'cord_leave',
+			'cord_member_ban',
+			'cord_ban_delete',
 			'cord_space_create',
 			'cord_space_update',
 			'cord_space_delete'
 		]);
 	});
 
-	test('take the verbs that confer or strip a role or mint a link over a cookie session only', () => {
+	test('take the verbs that confer or strip a role, mint a link, or ban over a cookie session only', () => {
 		const session_methods = new Set([
 			'cord_invite_create',
 			'cord_invite_accept',
 			'cord_member_role_set',
-			'cord_member_remove'
+			'cord_member_remove',
+			'cord_member_ban',
+			'cord_ban_list',
+			'cord_ban_delete'
 		]);
 		for (const spec of all_cord_domain_action_specs) {
 			const session_only = session_methods.has(spec.method);
@@ -260,7 +265,9 @@ describe('cord action specs', () => {
 			'cord_invite_accept',
 			'cord_member_role_set',
 			'cord_member_remove',
-			'cord_leave'
+			'cord_leave',
+			'cord_member_ban',
+			'cord_ban_delete'
 		]);
 		for (const spec of all_cord_domain_action_specs) {
 			const expected = account_methods.has(spec.method)

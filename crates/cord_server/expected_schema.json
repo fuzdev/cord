@@ -101,6 +101,14 @@
     "parent_id",
     "position"
   ],
+  "cord_ban": [
+    "account_id",
+    "actor_id",
+    "banned_as",
+    "cord_id",
+    "created_at",
+    "created_by"
+  ],
   "cord_invite": [
     "admits_newcomers",
     "cord_id",

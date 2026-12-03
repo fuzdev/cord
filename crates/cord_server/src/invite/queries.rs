@@ -78,6 +78,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::cord_authz::CordRole;
+use crate::cord_ban_queries::query_cord_banned;
 use crate::cord_member_queries::{
     live_role_grant_sql, query_cord_lock, query_cord_member_role, query_cord_role_grant_create,
 };
@@ -496,6 +497,9 @@ pub const CORD_INVITE_END_REASON_MINTER_REMOVED: &str = "minter_removed";
 /// The audit `reason` of a link ended because its minter was set to a role
 /// that can't manage the cord.
 pub const CORD_INVITE_END_REASON_MINTER_DEMOTED: &str = "minter_demoted";
+/// The audit `reason` of a link ended because its minter was banned from
+/// the cord.
+pub const CORD_INVITE_END_REASON_MINTER_BANNED: &str = "minter_banned";
 /// The audit `reason` of a link ended because its minter left the cord.
 pub const CORD_INVITE_END_REASON_MINTER_LEFT: &str = "minter_left";
 /// The audit `reason` of a link the sweep ended because its minter can no
@@ -935,9 +939,11 @@ pub(crate) async fn query_cord_invite_spend_use<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// Why accepting or redeeming a link failed. Accept refuses with the first
-/// four only; the newcomer and username reasons are redeem's. A link whose
-/// minter can no longer mint it is `Revoked` to both.
+/// Why accepting or redeeming a link failed.
+///
+/// Accept refuses with the first four and `Banned` only; the newcomer and
+/// username reasons are redeem's. A link whose minter can no longer mint it
+/// is `Revoked` to both.
 #[derive(Debug, thiserror::Error)]
 pub enum CordInviteError {
     /// No link has that token, or its cord is gone.
@@ -956,6 +962,9 @@ pub enum CordInviteError {
     /// The link is for people who already have an account.
     #[error("the invite link doesn't admit newcomers")]
     NotForNewcomers,
+    /// The caller's account is banned from the link's cord.
+    #[error("the caller is banned from the cord")]
+    Banned,
     /// An account has the username, or an unclaimed invite reserves it.
     #[error("the username is taken or reserved")]
     UsernameUnavailable,
@@ -999,6 +1008,8 @@ pub struct CordInviteAccepted {
 /// fallback finds nothing: the reservation's use stays spent, and the caller
 /// accepts as anyone else, spending another.
 ///
+/// - A caller whose account is banned from the cord
+///   ([`crate::cord_ban_queries`]) is refused first, under the cord's lock.
 /// - A caller already in the cord gets their current role back and spends
 ///   no use, whatever the link's state (completing their pending
 ///   redemption, if any).
@@ -1018,7 +1029,7 @@ pub struct CordInviteAccepted {
 /// # Errors
 ///
 /// [`CordInviteError`] naming why the link can't be used (`NotFound`,
-/// `Revoked`, `Expired`, or `Exhausted`), or a driver failure.
+/// `Revoked`, `Expired`, or `Exhausted`), `Banned`, or a driver failure.
 pub async fn query_cord_invite_accept<C: GenericClient + ?Sized>(
     client: &C,
     token_hash: &str,
@@ -1037,6 +1048,12 @@ pub async fn query_cord_invite_accept<C: GenericClient + ?Sized>(
     let Some(cord) = query_cord_lock(client, unlocked.cord_id).await? else {
         return Err(CordInviteError::NotFound);
     };
+    // under the cord's lock, which a ban takes too, and ahead of everything
+    // else: a banned account rejoins through no link, a pending redemption
+    // included, and isn't told it's a member
+    if query_cord_banned(client, cord.id, actor_id).await? {
+        return Err(CordInviteError::Banned);
+    }
     let Some(invite) =
         query_cord_invite_lock_with_minter_account(client, token_hash, unlocked.created_by).await?
     else {

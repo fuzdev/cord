@@ -11,10 +11,35 @@
 //!   themself (`cord_member_remove_self`); they leave instead, so the audit
 //!   records a leave as a leave.
 //! - `cord_leave`: any member, except the last owner.
+//! - `cord_member_ban`: owners and admins. Bans the account of a current or
+//!   former member (anyone who has held a role on the cord), removing each
+//!   of its actors still in the cord, in one transaction. Remove's tiers
+//!   hold against every actor removed and against a former member's
+//!   last-held role, so an admin bans only plain members, current or former;
+//!   someone the cord has never seen is `cord_member_not_found`. Nobody
+//!   bans themself (`cord_member_ban_self`). The ban records the caller's
+//!   role (`banned_as`). Banning an account already banned keeps the first
+//!   ban. Audited as the removals' grant revokes (reason `cord_member_ban`)
+//!   and their ended links (reason `minter_banned`), then `cord_member_ban`
+//!   (with `banned_as` and `created`) when it writes the ban or removes
+//!   anyone.
+//! - `cord_ban_list`: owners and admins. Each ban's actor id, username,
+//!   display name, time, banning actor, and `banned_as`, newest first;
+//!   never an account id.
+//! - `cord_ban_delete`: owners and admins, at the ban's `banned_as` or
+//!   above: an owner lifts any ban, an admin only an admin's. Lifts the ban
+//!   that names the actor or covers their account, granting nothing: the
+//!   person comes back only through a link. Answers whether a ban was
+//!   lifted; audited as `cord_ban_delete` when one was.
 //!
-//! Role set and remove take a cookie session only: role set confers a role
-//! (up to owner) and remove can strip a cord of its owners, so a leaked API
-//! token must reach neither. List and leave, which confer nothing, take any
+//! A ban is enforced at accept, under the cord's lock, which the ban verbs
+//! take too, as `forbidden` with `cord_banned`
+//! ([`crate::invite::actions`]).
+//!
+//! Role set, remove, and the ban verbs take a cookie session only: role set
+//! confers a role (up to owner), remove and ban can strip a cord of its
+//! owners, and unban reopens the cord to someone, so a leaked API token must
+//! reach none of them. List and leave, which confer nothing, take any
 //! credential.
 //!
 //! Each change is audited as the spine's `role_grant_revoke`, one per
@@ -45,15 +70,17 @@ use crate::cord_actions::{
     CordGrantAudit, audit_cord_event, audit_cord_grant_event, cord_not_found, dispatch_db,
     dispatch_db_ctx, handler, require_actor,
 };
-use crate::cord_authz::{CordRole, is_cord_member};
+use crate::cord_authz::{CordRole, cord_role_in, is_cord_member};
+use crate::cord_ban_queries::{CordBan, query_cord_ban_list};
 use crate::cord_member_queries::{
-    CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE, CORD_REVOKE_REASON_ROLE_SET, CordMember,
-    CordMemberChange, CordMemberError, query_cord_leave, query_cord_member_remove,
+    CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE,
+    CORD_REVOKE_REASON_ROLE_SET, CordMember, CordMemberChange, CordMemberError,
+    query_cord_ban_lift, query_cord_leave, query_cord_member_ban, query_cord_member_remove,
     query_cord_member_role_set, query_cord_members,
 };
 use crate::invite::queries::{
-    CORD_INVITE_END_REASON_MINTER_DEMOTED, CORD_INVITE_END_REASON_MINTER_LEFT,
-    CORD_INVITE_END_REASON_MINTER_REMOVED,
+    CORD_INVITE_END_REASON_MINTER_BANNED, CORD_INVITE_END_REASON_MINTER_DEMOTED,
+    CORD_INVITE_END_REASON_MINTER_LEFT, CORD_INVITE_END_REASON_MINTER_REMOVED,
 };
 
 /// Error reason: the target isn't a member of the cord.
@@ -62,6 +89,9 @@ pub const ERROR_CORD_MEMBER_NOT_FOUND: &str = "cord_member_not_found";
 pub const ERROR_CORD_MEMBER_FORBIDDEN: &str = "cord_member_forbidden";
 /// Error reason: the change would leave the cord with no owner.
 pub const ERROR_CORD_LAST_OWNER: &str = "cord_last_owner";
+/// Error reason: `cord_member_ban` named the caller, or another actor of the
+/// caller's own account.
+pub const ERROR_CORD_MEMBER_BAN_SELF: &str = "cord_member_ban_self";
 /// Error reason: `cord_member_remove` named the caller; `cord_leave` is how
 /// a member takes themself out.
 pub const ERROR_CORD_MEMBER_REMOVE_SELF: &str = "cord_member_remove_self";
@@ -125,7 +155,50 @@ struct CordLeaveInput {
     _acting: Option<Uuid>,
 }
 
+/// `cord_member_ban` and `cord_ban_delete`'s params: the cord and the actor
+/// the ban names.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordBanTargetInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    actor_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordBanListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
 // -- Wire outputs -------------------------------------------------------------
+
+/// A ban as the cord's owners and admins see it: `CordBanJson` in
+/// `cord_action_specs.ts`. No account id.
+fn to_cord_ban_json(ban: &CordBan) -> Value {
+    json!({
+        "actor_id": ban.actor_id,
+        "username": ban.username,
+        "display_name": ban.display_name,
+        "created_at": ban.created_at,
+        "created_by": ban.created_by,
+        "banned_as": ban.banned_as,
+    })
+}
 
 /// A member as the cord's members see them: `CordMemberJson` in
 /// `cord_action_specs.ts`. No account id, email, or timestamps.
@@ -170,6 +243,10 @@ fn member_error(method: &str, e: CordMemberError) -> JsonrpcError {
         CordMemberError::SelfRemove => invalid_params(
             "you can't remove yourself from a cord; use cord_leave",
             Some(ERROR_CORD_MEMBER_REMOVE_SELF),
+        ),
+        CordMemberError::SelfBan => invalid_params(
+            "you can't ban yourself from a cord",
+            Some(ERROR_CORD_MEMBER_BAN_SELF),
         ),
         CordMemberError::Db(e) => internal_error_with_source(method, &e),
     }
@@ -327,6 +404,121 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
     Ok(json!({ "ok": true }))
 }
 
+async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordBanTargetInput,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let banned = query_cord_member_ban(client, input.cord_id, auth.actor.id, input.actor_id)
+        .await
+        .map_err(|e| member_error("cord_member_ban", e))?;
+    for change in &banned.removed {
+        audit_member_change(
+            client,
+            ctx,
+            auth,
+            input.cord_id,
+            change,
+            CORD_REVOKE_REASON_BAN,
+            CORD_INVITE_END_REASON_MINTER_BANNED,
+        )
+        .await?;
+    }
+    // a dormant actor's grants and links, revoked as a removal's are
+    for dormant in &banned.dormant {
+        audit_cord_grant_event(
+            client,
+            ctx,
+            auth,
+            AuditEventType::RoleGrantRevoke,
+            &CordGrantAudit {
+                target_account_id: banned.ban.account_id,
+                target_actor_id: dormant.actor_id,
+                cord_id: input.cord_id,
+                role: dormant.revoked.role,
+                role_grant_id: dormant.revoked.role_grant_id,
+            },
+            Some(("reason", json!(CORD_REVOKE_REASON_BAN))),
+        )
+        .await?;
+        for ended in &dormant.ended_links {
+            audit_cord_event(
+                client,
+                ctx,
+                Some(auth),
+                "cord_invite_revoke",
+                json!({
+                    "cord_id": input.cord_id,
+                    "invite_id": ended.invite.invite.id,
+                    "released_signup_invite_ids": ended.released_signup_invite_ids,
+                    "reason": CORD_INVITE_END_REASON_MINTER_BANNED,
+                }),
+            )
+            .await?;
+        }
+    }
+    // the ban written, or a repeat that revoked anything left behind
+    if banned.created || !banned.removed.is_empty() || !banned.dormant.is_empty() {
+        audit_cord_event(
+            client,
+            ctx,
+            Some(auth),
+            "cord_member_ban",
+            json!({
+                "cord_id": input.cord_id,
+                "actor_id": input.actor_id,
+                "banned_as": banned.ban.banned_as,
+                "created": banned.created,
+            }),
+        )
+        .await?;
+    }
+    Ok(json!({ "ban": to_cord_ban_json(&banned.ban) }))
+}
+
+async fn handle_cord_ban_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordBanListInput,
+) -> Result<Value, JsonrpcError> {
+    let Some(role) = cord_role_in(&auth.role_grants, input.cord_id) else {
+        return Err(cord_not_found());
+    };
+    if !role.can_manage() {
+        return Err(member_error("cord_ban_list", CordMemberError::Forbidden));
+    }
+    let bans = query_cord_ban_list(client, input.cord_id)
+        .await
+        .map_err(|e| internal_error_with_source("cord_ban_list", &e))?;
+    let bans: Vec<Value> = bans.iter().map(to_cord_ban_json).collect();
+    Ok(json!({ "bans": bans }))
+}
+
+async fn handle_cord_ban_delete<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordBanTargetInput,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let deleted = query_cord_ban_lift(client, input.cord_id, auth.actor.id, input.actor_id)
+        .await
+        .map_err(|e| member_error("cord_ban_delete", e))?;
+    if deleted {
+        audit_cord_event(
+            client,
+            ctx,
+            Some(auth),
+            "cord_ban_delete",
+            json!({ "cord_id": input.cord_id, "actor_id": input.actor_id }),
+        )
+        .await?;
+    }
+    Ok(json!({ "deleted": deleted }))
+}
+
 // -- Specs --------------------------------------------------------------------
 
 /// The member action specs.
@@ -383,6 +575,44 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             }),
         )
         .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::with_side_effects(
+            "cord_member_ban",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = require_actor(ctx.auth)?;
+                    let input: CordBanTargetInput = parse_strict_params(params)?;
+                    dispatch_db_ctx!(ctx, handle_cord_member_ban(auth, &input))
+                })
+            }),
+        )
+        .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::read_only(
+            "cord_ban_list",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = require_actor(ctx.auth)?;
+                    let input: CordBanListInput = parse_strict_params(params)?;
+                    dispatch_db!(ctx, handle_cord_ban_list(auth, &input))
+                })
+            }),
+        ),
+        ActionSpec::with_side_effects(
+            "cord_ban_delete",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = require_actor(ctx.auth)?;
+                    let input: CordBanTargetInput = parse_strict_params(params)?;
+                    dispatch_db_ctx!(ctx, handle_cord_ban_delete(auth, &input))
+                })
+            }),
+        )
+        .with_rate_limit(RateLimitClass::Account),
     ]
 }
 
@@ -398,14 +628,18 @@ mod tests {
             assert!(spec.auth.needs_actor(), "{}", spec.method);
             assert_eq!(
                 spec.side_effects,
-                spec.method != "cord_member_list",
+                !matches!(spec.method, "cord_member_list" | "cord_ban_list"),
                 "{}",
                 spec.method
             );
         }
         for spec in &specs {
             let gate = match spec.method {
-                "cord_member_role_set" | "cord_member_remove" => CredentialGate::SESSION_ONLY,
+                "cord_member_role_set"
+                | "cord_member_remove"
+                | "cord_member_ban"
+                | "cord_ban_list"
+                | "cord_ban_delete" => CredentialGate::SESSION_ONLY,
                 _ => CredentialGate::Any,
             };
             assert_eq!(spec.auth, AuthSpec::authenticated(gate), "{}", spec.method);
@@ -417,7 +651,10 @@ mod tests {
                 "cord_member_list",
                 "cord_member_role_set",
                 "cord_member_remove",
-                "cord_leave"
+                "cord_leave",
+                "cord_member_ban",
+                "cord_ban_list",
+                "cord_ban_delete"
             ]
         );
     }
@@ -487,6 +724,10 @@ mod tests {
         assert_eq!(
             reason(CordMemberError::SelfRemove),
             Some(json!(ERROR_CORD_MEMBER_REMOVE_SELF))
+        );
+        assert_eq!(
+            reason(CordMemberError::SelfBan),
+            Some(json!(ERROR_CORD_MEMBER_BAN_SELF))
         );
     }
 }

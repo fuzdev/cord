@@ -61,6 +61,10 @@ use fuz_db::iso8601_timestamp_column;
 use uuid::Uuid;
 
 use crate::cord_authz::{CordRole, leaves_no_owner};
+use crate::cord_ban_queries::{
+    CordBan, query_cord_ban_create, query_cord_ban_delete, query_cord_ban_get,
+    query_cord_ban_get_by_actor,
+};
 use crate::cord_queries::{CORD_CELL_KIND, CordData, CordRow};
 use crate::invite::queries::{CordInviteRevoked, query_cord_invite_revoke_by_minter};
 use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
@@ -71,6 +75,8 @@ pub const CORD_REVOKE_REASON_ROLE_SET: &str = "cord_member_role_set";
 pub const CORD_REVOKE_REASON_REMOVE: &str = "cord_member_remove";
 /// The revoke reason `query_cord_leave` records.
 pub const CORD_REVOKE_REASON_LEAVE: &str = "cord_leave";
+/// The revoke reason `query_cord_member_ban` records.
+pub const CORD_REVOKE_REASON_BAN: &str = "cord_member_ban";
 
 /// A `SELECT {select}` over the **live** role grants matching `conditions`:
 /// not revoked, not expired, and held by a live (not soft-deleted) actor of a
@@ -376,6 +382,10 @@ pub enum CordMemberError {
     /// The caller targeted themself for removal; leaving is its own verb.
     #[error("the caller can't remove themself; they leave instead")]
     SelfRemove,
+    /// The caller targeted themself, or another actor of their own account,
+    /// for a ban.
+    #[error("the caller can't ban themself")]
+    SelfBan,
     /// The change would leave the cord with no owner.
     #[error("the cord would have no owner")]
     LastOwner,
@@ -609,6 +619,317 @@ pub async fn query_cord_leave<C: GenericClient + ?Sized>(
         granted: None,
         ended_links,
     })
+}
+
+/// What a ban did: the member changes it made (one per actor of the banned
+/// account still in the cord, none for a former member), and the ban.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordMemberBan {
+    /// The removals, each with the grants it revoked and the links it ended.
+    pub removed: Vec<CordMemberChange>,
+    /// The cord grants the ban revoked from the account's actors that aren't
+    /// live members (a soft-deleted actor, or one of a soft-deleted
+    /// account), which an undelete would otherwise bring back.
+    pub dormant: Vec<CordDormantRevoke>,
+    /// The ban as it now stands.
+    pub ban: CordBan,
+    /// Whether this call wrote the ban; `false` when it already stood.
+    pub created: bool,
+}
+
+/// An unrevoked cord grant of an actor who isn't a live member (tombstoned,
+/// or of a tombstoned account) that a ban revoked, and the links that
+/// actor minted on the cord that it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordDormantRevoke {
+    pub actor_id: Uuid,
+    pub revoked: RevokedCordGrant,
+    pub ended_links: Vec<CordInviteRevoked>,
+}
+
+/// One cord grant (any state) of an actor of an account, newest first per
+/// actor: what a ban judges and revokes.
+struct AccountCordGrant {
+    role_grant_id: Uuid,
+    actor_id: Uuid,
+    role: CordRole,
+    revoked: bool,
+}
+
+/// Every cord grant on the cord `cord_id` held by any actor of the account
+/// `account_id`, tombstoned actors and a tombstoned account included, live,
+/// revoked, or expired, ordered by actor and then newest first.
+async fn query_cord_account_grants<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    account_id: Uuid,
+) -> Result<Vec<AccountCordGrant>, CellError> {
+    let rows = client
+        .query(
+            "SELECT rg.id, rg.actor_id, rg.role, rg.revoked_at IS NOT NULL
+             FROM role_grant rg
+             JOIN actor ac ON ac.id = rg.actor_id
+             WHERE ac.account_id = $1 AND rg.scope_kind = $2 AND rg.scope_id = $3
+               AND rg.role = ANY($4::text[])
+             ORDER BY rg.actor_id, rg.created_at DESC, rg.id DESC",
+            &[
+                &account_id,
+                &CORD_SCOPE_KIND,
+                &cord_id,
+                &CORD_ROLES.as_slice(),
+            ],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let role: String = row.get(2);
+            let role = CordRole::from_role(&role)
+                .ok_or_else(|| CellError::Decode(format!("not a cord role: {role}")))?;
+            Ok(AccountCordGrant {
+                role_grant_id: row.get(0),
+                actor_id: row.get(1),
+                role,
+                revoked: row.get(3),
+            })
+        })
+        .collect()
+}
+
+/// The actor `actor_id`'s account and the cord role they last held on the
+/// cord `cord_id` (their newest cord grant, live, revoked, or expired), if
+/// they have ever held one, else `None`.
+///
+/// The ban verb's reach: the cord's current and former members, so leaving
+/// first can't dodge a ban, and nobody the cord has never seen, so the verb
+/// tells a manager nothing about the instance's other accounts. The role is
+/// what remove's tiers judge a former member by.
+async fn query_cord_member_ever<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Option<(Uuid, CordRole)>, CellError> {
+    let Some(row) = client
+        .query_opt(
+            "SELECT ac.account_id, rg.role FROM actor ac
+             JOIN role_grant rg ON rg.actor_id = ac.id
+             WHERE ac.id = $1 AND rg.scope_kind = $2 AND rg.scope_id = $3
+               AND rg.role = ANY($4::text[])
+             ORDER BY rg.created_at DESC, rg.id DESC
+             LIMIT 1",
+            &[
+                &actor_id,
+                &CORD_SCOPE_KIND,
+                &cord_id,
+                &CORD_ROLES.as_slice(),
+            ],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let role: String = row.get(1);
+    let role = CordRole::from_role(&role)
+        .ok_or_else(|| CellError::Decode(format!("not a cord role: {role}")))?;
+    Ok(Some((row.get(0), role)))
+}
+
+/// Ban the account of the actor `target_actor_id` from the cord, as the
+/// caller, removing every actor of that account still in it.
+///
+/// Owners and admins ban. The target must be a current or former member
+/// (any cord grant on this cord, live or revoked), else
+/// [`CordMemberError::MemberNotFound`], as for remove. Remove's tiers
+/// ([`CordRole::can_remove`]) hold against every actor of the account still
+/// in the cord, and against a former member's last-held role, so an admin
+/// bans only plain members, current or former. Each of the account's actors
+/// still in the cord is removed (and the cord keeps an owner), its grants
+/// revoked with the reason [`CORD_REVOKE_REASON_BAN`] and its links on the
+/// cord ended ([`query_cord_invite_revoke_by_minter`]); then the ban is
+/// written, keyed by account, with the caller's role as `banned_as`.
+///
+/// It reads past live membership too: every cord grant any actor of the
+/// account holds or has held on the cord, a soft-deleted actor's or
+/// account's included. Remove's tiers hold against each actor's newest
+/// grant (so an admin bans no account that has, or last had, an admin or
+/// owner actor), and every one still unrevoked is revoked, so undeleting
+/// the account or an actor brings nobody back. The last-owner rule counts
+/// live members only. A former
+/// member is banned without a removal. Banning an account already banned
+/// keeps the first ban (removing any of its actors that got back in some
+/// other way). Nobody bans themself, or another actor of their own account.
+///
+/// The account's row is key-share-locked once it's resolved, before any
+/// revoke: a purge of the account takes it `FOR UPDATE` and then cascades
+/// into the grants and bans this writes, so the purge is waited out (and the
+/// ban then finds no account) or waits for the ban, never interleaving.
+///
+/// Under the cord's scope lock and row lock, as the other member changes:
+/// an accept of the cord, which reads the ban under the same lock, either
+/// commits first (and is removed here) or waits and is refused.
+///
+/// # Errors
+///
+/// [`CordMemberError`] naming the rule the ban breaks, or a driver failure.
+pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    caller_actor_id: Uuid,
+    target_actor_id: Uuid,
+) -> Result<CordMemberBan, CordMemberError> {
+    let (members, caller) = lock_and_read(client, cord_id, caller_actor_id).await?;
+    if target_actor_id == caller_actor_id {
+        return Err(CordMemberError::SelfBan);
+    }
+    if !caller.role.can_manage() {
+        return Err(CordMemberError::Forbidden);
+    }
+    let Some((account_id, last_role)) =
+        query_cord_member_ever(client, cord_id, target_actor_id).await?
+    else {
+        return Err(CordMemberError::MemberNotFound);
+    };
+    if account_id == caller.account_id {
+        return Err(CordMemberError::SelfBan);
+    }
+    if client
+        .query_opt(
+            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
+            &[&account_id],
+        )
+        .await
+        .map_err(CellError::Db)?
+        .is_none()
+    {
+        return Err(CordMemberError::MemberNotFound);
+    }
+    let targets: Vec<&CordMember> = members
+        .iter()
+        .filter(|m| m.account_id == account_id)
+        .collect();
+    // remove's tiers, account-wide: each live actor's role, and each actor's
+    // newest cord grant (the role it holds or last held, tombstoned or not)
+    let grants = query_cord_account_grants(client, cord_id, account_id).await?;
+    let mut last_roles: Vec<CordRole> = vec![last_role];
+    let mut seen: Option<Uuid> = None;
+    for grant in &grants {
+        if seen != Some(grant.actor_id) {
+            seen = Some(grant.actor_id);
+            last_roles.push(grant.role);
+        }
+    }
+    if targets.iter().any(|t| !caller.role.can_remove(t.role))
+        || last_roles.iter().any(|role| !caller.role.can_remove(*role))
+    {
+        return Err(CordMemberError::Forbidden);
+    }
+    let owners = cord_owner_count(&members);
+    let owners_removed = targets.iter().filter(|t| t.role == CordRole::Owner).count();
+    if owners > 0 && owners_removed >= owners {
+        return Err(CordMemberError::LastOwner);
+    }
+    let mut removed = Vec::with_capacity(targets.len());
+    for target in targets {
+        let revoked =
+            revoke_member_grants(client, target, caller_actor_id, CORD_REVOKE_REASON_BAN).await?;
+        let ended_links =
+            query_cord_invite_revoke_by_minter(client, cord_id, target.actor_id).await?;
+        removed.push(CordMemberChange {
+            member: target.clone(),
+            revoked,
+            granted: None,
+            ended_links,
+        });
+    }
+    // what live membership doesn't show: an unrevoked grant of a tombstoned
+    // actor or account, which an undelete would bring back
+    let mut dormant = Vec::new();
+    let mut dormant_actors: Vec<Uuid> = Vec::new();
+    for grant in grants.iter().filter(|g| !g.revoked) {
+        if removed.iter().any(|c| {
+            c.revoked
+                .iter()
+                .any(|r| r.role_grant_id == grant.role_grant_id)
+        }) {
+            continue;
+        }
+        let result = query_revoke_role_grant(
+            client,
+            grant.role_grant_id,
+            grant.actor_id,
+            Some(caller_actor_id),
+            Some(CORD_REVOKE_REASON_BAN),
+        )
+        .await
+        .map_err(CellError::Db)?;
+        if result.is_none() {
+            continue;
+        }
+        let ended_links = if dormant_actors.contains(&grant.actor_id) {
+            Vec::new()
+        } else {
+            dormant_actors.push(grant.actor_id);
+            query_cord_invite_revoke_by_minter(client, cord_id, grant.actor_id).await?
+        };
+        dormant.push(CordDormantRevoke {
+            actor_id: grant.actor_id,
+            revoked: RevokedCordGrant {
+                role_grant_id: grant.role_grant_id,
+                role: grant.role,
+            },
+            ended_links,
+        });
+    }
+    let created = query_cord_ban_create(
+        client,
+        cord_id,
+        account_id,
+        target_actor_id,
+        caller_actor_id,
+        caller.role,
+    )
+    .await?;
+    let ban = query_cord_ban_get(client, cord_id, account_id)
+        .await?
+        .ok_or_else(|| CellError::Decode("the ban just written is gone".to_owned()))?;
+    Ok(CordMemberBan {
+        removed,
+        dormant,
+        ban,
+        created,
+    })
+}
+
+/// Lift the ban that names the actor `actor_id`, or covers their account,
+/// from the cord, as the caller; returns whether a ban was lifted.
+///
+/// Owners and admins unban, at the role the ban was made at or above: an
+/// owner lifts any ban, an admin only a ban an admin made. Unbanning grants
+/// nothing: the person comes back only through a link. Under the cord's
+/// locks, as a ban.
+///
+/// # Errors
+///
+/// [`CordMemberError::CordNotFound`] outside the cord,
+/// [`CordMemberError::Forbidden`] for a plain member or an admin lifting an
+/// owner's ban, or a driver failure.
+pub async fn query_cord_ban_lift<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    caller_actor_id: Uuid,
+    actor_id: Uuid,
+) -> Result<bool, CordMemberError> {
+    let (_, caller) = lock_and_read(client, cord_id, caller_actor_id).await?;
+    if !caller.role.can_manage() {
+        return Err(CordMemberError::Forbidden);
+    }
+    let Some(ban) = query_cord_ban_get_by_actor(client, cord_id, actor_id).await? else {
+        return Ok(false);
+    };
+    // roles order owner first, so a lower role compares greater
+    if caller.role > ban.banned_as {
+        return Err(CordMemberError::Forbidden);
+    }
+    Ok(query_cord_ban_delete(client, cord_id, actor_id).await?)
 }
 
 #[cfg(test)]

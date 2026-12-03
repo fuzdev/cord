@@ -47,6 +47,9 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
         ),
         ("cord_member_remove", json!({"cord_id": id, "actor_id": id})),
         ("cord_leave", json!({"cord_id": id})),
+        ("cord_member_ban", json!({"cord_id": id, "actor_id": id})),
+        ("cord_ban_list", json!({"cord_id": id})),
+        ("cord_ban_delete", json!({"cord_id": id, "actor_id": id})),
         ("cord_space_list", json!({"cord_id": id})),
         (
             "cord_space_create",

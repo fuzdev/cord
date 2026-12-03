@@ -1,8 +1,10 @@
 <script lang="ts">
 	/**
 	 * A cord's members, for anyone in it: each member's name and role, role
-	 * controls for owners, remove for owners and admins where the member rules
-	 * allow it, and leaving, with a confirm step. The rules come from the
+	 * controls for owners, remove and ban for owners and admins where the
+	 * member rules allow it, and leaving, each with a confirm step. A ban
+	 * removes the member and keeps them out of every invite link until it's
+	 * lifted. The rules come from the
 	 * twins in `cord_roles.ts`; the server applies them again.
 	 *
 	 * A role change is a choice in the select, then "apply": the select alone
@@ -14,8 +16,8 @@
 	 * it back after: to the apply button on cancel, and on confirm to the apply
 	 * button while the change runs, then to the select once applied. A
 	 * member's controls stay pending until the list reloads with the change.
-	 * Removing a member moves focus to the next member's first control, or to
-	 * the heading when none follows.
+	 * Removing or banning a member moves focus to the next member's first
+	 * control, or to the heading when none follows.
 	 *
 	 * @module
 	 */
@@ -44,7 +46,8 @@
 		members_state,
 		role,
 		self_actor_id,
-		onleft
+		onleft,
+		onbanned
 	}: {
 		members_state: CordMembersState;
 		/** The viewer's role in the cord. */
@@ -53,6 +56,8 @@
 		self_actor_id: Uuid | null;
 		/** Called once the viewer has left the cord. */
 		onleft: () => void;
+		/** Called once a ban succeeds, so a bans list can catch up. */
+		onbanned?: () => void;
 	} = $props();
 
 	const can_set_roles = $derived(cord_role_can_set_member_roles(role));
@@ -136,10 +141,14 @@
 		if (e.key === 'Escape') void cancel();
 	};
 
-	const remove = async (actor_id: Uuid): Promise<void> => {
+	const remove = async (actor_id: Uuid, ban = false): Promise<void> => {
 		const members = members_state.members;
 		const next = members[members.findIndex((m) => m.actor_id === actor_id) + 1];
-		if (!(await members_state.remove_member(actor_id))) return;
+		const done = ban
+			? await members_state.ban_member(actor_id)
+			: await members_state.remove_member(actor_id);
+		if (!done) return;
+		if (ban) onbanned?.();
 		await tick();
 		// the removed row took focus with it; unless it has moved on since
 		if (document.activeElement && document.activeElement !== document.body) return;
@@ -163,7 +172,8 @@
 			{#each members_state.members as member (member.actor_id)}
 				{@const is_self = member.actor_id === self_actor_id}
 				{@const role_error = members_state.role_set.error(member.actor_id)}
-				{@const remove_error = members_state.remove.error(member.actor_id)}
+				{@const remove_error =
+					members_state.remove.error(member.actor_id) ?? members_state.ban.error(member.actor_id)}
 				<li class="py_xs" tabindex="-1" {@attach ref(row_els, member.actor_id)}>
 					<div class="row_wrap gap_sm">
 						<span>
@@ -227,6 +237,25 @@
 										onclick={() => do_confirm()}
 									>
 										<span class="py_sm">remove {name_of(member)} from this cord</span>
+									</button>
+								{/snippet}
+							</ConfirmButton>
+							<ConfirmButton
+								onconfirm={() => void remove(member.actor_id, true)}
+								title="ban {name_of(member)}"
+								class="sized_sm"
+								label="ban"
+								pending={members_state.banning(member.actor_id)}
+							>
+								{#snippet popover_content(_popover, do_confirm)}
+									<button
+										type="button"
+										class="palette_c background-color:var(--paper_100)"
+										onclick={() => do_confirm()}
+									>
+										<span class="py_sm">
+											ban {name_of(member)}: remove them, and no invite link brings them back
+										</span>
 									</button>
 								{/snippet}
 							</ConfirmButton>

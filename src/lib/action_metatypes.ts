@@ -63,6 +63,9 @@ export const ActionMethod = one_of([
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
+	'cord_member_ban',
+	'cord_ban_list',
+	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
 	'cord_space_update',
@@ -120,6 +123,9 @@ export const RequestResponseActionMethod = one_of([
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
+	'cord_member_ban',
+	'cord_ban_list',
+	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
 	'cord_space_update',
@@ -198,6 +204,9 @@ export const FrontendActionMethod = one_of([
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
+	'cord_member_ban',
+	'cord_ban_list',
+	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
 	'cord_space_update',
@@ -262,6 +271,9 @@ export const BackendActionMethod = one_of([
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
+	'cord_member_ban',
+	'cord_ban_list',
+	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
 	'cord_space_update',
@@ -317,6 +329,9 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
+	'cord_member_ban',
+	'cord_ban_list',
+	'cord_ban_delete',
 	'cord_space_list',
 	'cord_space_create',
 	'cord_space_update',
@@ -588,6 +603,18 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_leave'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_leave'] }, { error: JsonrpcErrorObject }>>;
+	cord_member_ban: (
+		input: ActionCallInputs['cord_member_ban'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_member_ban'] }, { error: JsonrpcErrorObject }>>;
+	cord_ban_list: (
+		input: ActionCallInputs['cord_ban_list'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_ban_list'] }, { error: JsonrpcErrorObject }>>;
+	cord_ban_delete: (
+		input: ActionCallInputs['cord_ban_delete'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_ban_delete'] }, { error: JsonrpcErrorObject }>>;
 	cord_space_list: (
 		input: ActionCallInputs['cord_space_list'],
 		options?: RpcClientCallOptions

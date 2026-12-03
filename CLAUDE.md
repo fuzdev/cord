@@ -61,7 +61,7 @@ Skill(fuz-stack).
   and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a
   cord's space tabs among them, which `CordSpaceTabStrip` renders;
   `CordNameForm`, for cord and space names;
-  `CordMembers`, `CordInvites`, `CordInviteForm`,
+  `CordMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
   `CordNewcomerForm`; `MediaCheck` and its `Media*` parts, the a/v check,
   with `media_output.ts` routing sound to a chosen output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
@@ -101,7 +101,8 @@ Skill(fuz-stack).
 - `cord_queries.rs`, `cord_actions.rs` — cords, and the helpers the other
   action modules share (audit, the fresh manager-role gate)
 - `cord_member_queries.rs`, `cord_member_actions.rs` — membership, the
-  live-grant SQL builders, the cord lock
+  live-grant SQL builders, the cord lock, and the ban verbs
+- `cord_ban_queries.rs` — the `cord_ban` table
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
@@ -155,7 +156,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   after the IDOR mask. Space names share the cord name rules and
   validator, with their own length. (`cord_space_queries.rs`)
 - **Serialization.** Every membership change (role set, remove, leave,
-  accept) takes the cord's scope lock shared (the spine's
+  ban, lifting a ban, accept) takes the cord's scope lock shared (the spine's
   `query_scope_lock_shared`, keyed by the cord id), holding no row, then
   locks the cord's cell row, then re-reads membership and applies
   the rules to that read, never the request's snapshot; this relies on
@@ -193,7 +194,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   Remove, leave, and a demotion to member end the member's links after
   their grant revoke: the cord, then the member's account (the spine's
   revoke takes it `FOR NO KEY UPDATE`), then the links in id order, the
-  order accept and redeem meet them in. Every sweep pass (end, expiry,
+  order accept and redeem meet them in. A ban takes the target's account
+  `FOR KEY SHARE` once it has resolved it, before any revoke, so a purge
+  of the account is waited out rather than met mid-cascade, then revokes
+  and ends links as remove does. Every sweep pass (end, expiry,
   hold) takes the minter's account `FOR SHARE` and then the link, both
   with `SKIP LOCKED`, so it skips a purge, a soft-delete, or a member verb
   holding that account, or a busy link, rather than waiting on or
@@ -208,6 +212,22 @@ The load-bearing rules. Each module named holds the full reasoning.
   soft-deleted ones keep their grants but aren't listed, targeted, or
   counted. `live_role_grant_sql` and `live_cord_grant_sql` are the one
   place that tombstone filter lives; every role read goes through them.
+- **Bans** are keyed by account (an account's actors are one person) in
+  `cord_ban`, naming the actor banned, who banned them, and their role
+  then (`banned_as`). Owners and admins ban a current or former member
+  (anyone who has held a role on the cord, so leaving first doesn't dodge
+  it; someone never seen is `cord_member_not_found`). Remove's tiers hold
+  account-wide, against each live actor's role and each actor's newest
+  cord grant, so an admin bans only accounts whose every actor is or last
+  was a plain member. The ban removes the account's live actors, revokes
+  every unrevoked cord grant of its actors (a soft-deleted actor's or
+  account's included, so an undelete brings nobody back), and ends their
+  links, all in one transaction; the last-owner rule counts live members
+  only, and nobody bans themself. Accept refuses a banned account first,
+  under the cord's lock, as `forbidden` with `cord_banned`, unmasked.
+  Lifting a ban takes a role at least its `banned_as` (an owner lifts
+  any, an admin only an admin's) and grants nothing; the person comes back
+  only through a link. (`cord_member_queries.rs`, `cord_ban_queries.rs`)
 - **Tokens** are stored only as a blake3 digest, returned once at mint,
   never listed or audited. A real token's refusals name their reason; any
   other token gets `cord_invite_not_found`, unless it's out of
@@ -293,7 +313,8 @@ The load-bearing rules. Each module named holds the full reasoning.
 - `cord_actions.rs`: `cord_create`, `cord_list`, `cord_get`, `cord_update`,
   `cord_admin_list`
 - `cord_member_actions.rs`: `cord_member_list`, `cord_member_role_set`,
-  `cord_member_remove`, `cord_leave`
+  `cord_member_remove`, `cord_leave`, `cord_member_ban`, `cord_ban_list`,
+  `cord_ban_delete`
 - `invite/actions.rs`: `cord_invite_create`, `cord_invite_list`,
   `cord_invite_revoke`, `cord_invite_preview`, `cord_invite_redeem`,
   `cord_invite_accept`
@@ -302,8 +323,9 @@ The load-bearing rules. Each module named holds the full reasoning.
 
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
-`cord_invite_accept`) take a cookie session only, so a leaked API token
-reaches none of them; a token gets the spine's `credential_type_required`.
+`cord_invite_accept`) and the ban verbs take a cookie session only, so a
+leaked API token reaches none of them; a token gets the spine's
+`credential_type_required`.
 The rest take any credential: `cord_invite_revoke` and `cord_leave` confer
 nothing, and `cord_create` is gated on the instance `admin` grant, as the
 spine's admin-gated `role_grant_assign` is.
@@ -443,8 +465,9 @@ Routes, prerendered anonymous and filled in client-side:
   what the browser offers; all local, no server
 - `/c/[cord_id]` — a cord's pages, as tabs: the overview (your role, and
   the cord's spaces, with an add-a-line form for owners and admins),
-  `members` (the members, and leaving), for owners and admins `invites`
-  (invite links) and `settings` (rename), and the space tabs, each
+  `members` (the members, and leaving; for owners and admins, banning and
+  the bans list), for owners and admins `invites` (invite links) and
+  `settings` (rename), and the space tabs, each
   `/c/[cord_id]/s/[space_id]` (the space's name and kind, saying the room
   isn't here yet, and renaming and deleting it for owners and admins; an id
   the loaded list lacks shows the not-found view); the one section not

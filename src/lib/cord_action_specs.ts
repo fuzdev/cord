@@ -100,6 +100,10 @@ export const ERROR_CORD_MEMBER_FORBIDDEN = 'cord_member_forbidden';
 export const ERROR_CORD_LAST_OWNER = 'cord_last_owner';
 /** Error reason: `cord_member_remove` named the caller; a member takes themself out with `cord_leave`. */
 export const ERROR_CORD_MEMBER_REMOVE_SELF = 'cord_member_remove_self';
+/** Error reason: `cord_member_ban` named the caller, or another actor of the caller's own account. */
+export const ERROR_CORD_MEMBER_BAN_SELF = 'cord_member_ban_self';
+/** Error reason: the caller's account is banned from the cord, so no link brings them back in. */
+export const ERROR_CORD_BANNED = 'cord_banned';
 /** Error reason: no live space under the cord has that id. */
 export const ERROR_CORD_SPACE_NOT_FOUND = 'cord_space_not_found';
 /** Error reason: only the cord's owner or admins manage its spaces. */
@@ -351,6 +355,21 @@ export const CordMemberJson = object({
 });
 export type CordMemberJson = Infer<typeof CordMemberJson>;
 
+/** A ban as the cord's owners and admins see it. Never an account id. */
+export const CordBanJson = object({
+	/** The actor the ban was made against. */
+	actor_id: Uuid,
+	username: string,
+	/** The actor's name, or `null` when it's blank. */
+	display_name: nullable(string),
+	created_at: Timestamp,
+	/** The owner or admin who banned, `null` once their actor is gone. */
+	created_by: nullable(Uuid),
+	/** The banner's role when they banned; lifting the ban takes at least it. */
+	banned_as: CordRole
+});
+export type CordBanJson = Infer<typeof CordBanJson>;
+
 /**
  * What a space is; the twin of the server's `CordSpaceKind`. A `line` is a
  * live room: voice, video, screenshare, and text that isn't kept.
@@ -577,6 +596,35 @@ export type CordMemberRemoveInput = Infer<typeof CordMemberRemoveInput>;
 export const CordMemberRemoveOutput = object({ ok: literal(true) });
 export type CordMemberRemoveOutput = Infer<typeof CordMemberRemoveOutput>;
 
+export const CordMemberBanInput = object({
+	cord_id: meta(Uuid, { description: 'The cord.' }),
+	actor_id: meta(Uuid, { description: 'A current or former member to ban.' }),
+	acting: ActingActor
+});
+export type CordMemberBanInput = Infer<typeof CordMemberBanInput>;
+
+export const CordMemberBanOutput = object({ ban: CordBanJson });
+export type CordMemberBanOutput = Infer<typeof CordMemberBanOutput>;
+
+export const CordBanListInput = object({
+	cord_id: meta(Uuid, { description: 'The cord whose bans to list.' }),
+	acting: ActingActor
+});
+export type CordBanListInput = Infer<typeof CordBanListInput>;
+
+export const CordBanListOutput = object({ bans: array(CordBanJson) });
+export type CordBanListOutput = Infer<typeof CordBanListOutput>;
+
+export const CordBanDeleteInput = object({
+	cord_id: meta(Uuid, { description: 'The cord.' }),
+	actor_id: meta(Uuid, { description: 'The actor the ban names.' }),
+	acting: ActingActor
+});
+export type CordBanDeleteInput = Infer<typeof CordBanDeleteInput>;
+
+export const CordBanDeleteOutput = object({ deleted: boolean });
+export type CordBanDeleteOutput = Infer<typeof CordBanDeleteOutput>;
+
 export const CordLeaveInput = object({
 	cord_id: meta(Uuid, { description: 'The cord to leave.' }),
 	acting: ActingActor
@@ -775,7 +823,7 @@ export const cord_invite_accept_action_spec = {
 	output: CordInviteAcceptOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `Join a cord through an invite link, as a member. A cookie session only. Someone already in the cord keeps their role and spends no use of the link, and so does a newcomer who redeemed the link before signing up, whose use was spent then; they may accept until ${CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS / 60} minutes after the link expires. A link whose minter can no longer make it (they left the cord, were removed or made a plain member, lost their account, or, for a newcomer link, are no longer an instance admin) is refused as revoked, a newcomer's redemption included.`
+	description: `Join a cord through an invite link, as a member. A cookie session only. Someone already in the cord keeps their role and spends no use of the link, and so does a newcomer who redeemed the link before signing up, whose use was spent then; they may accept until ${CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS / 60} minutes after the link expires. A link whose minter can no longer make it (they left the cord, were removed or made a plain member, lost their account, or, for a newcomer link, are no longer an instance admin) is refused as revoked, a newcomer's redemption included. Someone banned from the cord is refused, whatever the link.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_member_list_action_spec = {
@@ -830,6 +878,47 @@ export const cord_leave_action_spec = {
 	rate_limit: 'account',
 	description:
 		"Leave a cord. Anyone but the cord's last owner. Ends the invite links the member made to the cord."
+} satisfies RequestResponseActionSpec;
+
+export const cord_member_ban_action_spec = {
+	method: 'cord_member_ban',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordMemberBanInput,
+	output: CordMemberBanOutput,
+	async: true,
+	rate_limit: 'account',
+	description:
+		"Ban someone from a cord: a current member, whom it removes, or a former one, so leaving first doesn't avoid it. The ban covers their whole account, and no invite link brings them back until it's lifted. An owner bans anyone but the last owner; an admin bans plain members, current or former. Nobody bans themself. The ban records the banner's role. Banning someone already banned keeps the first ban. Ends the invite links the member made to the cord. A cookie session only."
+} satisfies RequestResponseActionSpec;
+
+export const cord_ban_list_action_spec = {
+	method: 'cord_ban_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: false,
+	input: CordBanListInput,
+	output: CordBanListOutput,
+	async: true,
+	description:
+		"A cord's bans, newest first. The cord's owners and admins only. A cookie session only."
+} satisfies RequestResponseActionSpec;
+
+export const cord_ban_delete_action_spec = {
+	method: 'cord_ban_delete',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordBanDeleteInput,
+	output: CordBanDeleteOutput,
+	async: true,
+	rate_limit: 'account',
+	description:
+		'Lift a ban. An owner lifts any ban; an admin lifts only a ban an admin made. It gives back no role: the person comes back only through an invite link. Answers whether a ban was lifted. A cookie session only.'
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_list_action_spec = {
@@ -900,6 +989,9 @@ export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_member_role_set_action_spec,
 	cord_member_remove_action_spec,
 	cord_leave_action_spec,
+	cord_member_ban_action_spec,
+	cord_ban_list_action_spec,
+	cord_ban_delete_action_spec,
 	cord_space_list_action_spec,
 	cord_space_create_action_spec,
 	cord_space_update_action_spec,

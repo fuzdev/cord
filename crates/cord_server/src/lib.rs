@@ -29,11 +29,13 @@
 //! and [`cord_member_actions`]; a cord's spaces, child cells of the cord's,
 //! in [`cord_space_queries`] and [`cord_space_actions`]; invite links, in
 //! [`invite`], over cord's own `cord_invite` and `cord_invite_redemption`
-//! tables ([`migrations`]).
+//! tables ([`migrations`]); bans, in [`cord_ban_queries`] over `cord_ban`,
+//! with their verbs in [`cord_member_actions`].
 
 pub mod app;
 pub mod cord_actions;
 pub mod cord_authz;
+pub mod cord_ban_queries;
 pub mod cord_member_actions;
 pub mod cord_member_queries;
 pub mod cord_queries;
