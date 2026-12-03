@@ -12,6 +12,11 @@
 //!   records a leave as a leave.
 //! - `cord_leave`: any member, except the last owner.
 //!
+//! Role set and remove take a cookie session only: role set confers a role
+//! (up to owner) and remove can strip a cord of its owners, so a leaked API
+//! token must reach neither. List and leave, which confer nothing, take any
+//! credential.
+//!
 //! Each change is audited as the spine's `role_grant_revoke`, one per
 //! revoked grant with a `reason` naming the verb (`cord_member_role_set`,
 //! `cord_member_remove`, or `cord_leave`), and, for a role change,
@@ -312,7 +317,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
         ),
         ActionSpec::with_side_effects(
             "cord_member_role_set",
-            AuthSpec::authenticated(CredentialGate::Any),
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             handler(|params, ctx| {
                 Box::pin(async move {
@@ -325,7 +330,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::with_side_effects(
             "cord_member_remove",
-            AuthSpec::authenticated(CredentialGate::Any),
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             handler(|params, ctx| {
                 Box::pin(async move {
@@ -368,6 +373,13 @@ mod tests {
                 "{}",
                 spec.method
             );
+        }
+        for spec in &specs {
+            let gate = match spec.method {
+                "cord_member_role_set" | "cord_member_remove" => CredentialGate::SESSION_ONLY,
+                _ => CredentialGate::Any,
+            };
+            assert_eq!(spec.auth, AuthSpec::authenticated(gate), "{}", spec.method);
         }
         let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
         assert_eq!(

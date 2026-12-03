@@ -1,19 +1,21 @@
 //! Cord's invite-link actions.
 //!
-//! - `cord_invite_create`: the cord's owner or admins. Mints a link with an
-//!   optional expiry and use limit and returns its raw token, the only time
-//!   the token is ever shown. Audited as `cord_invite_create`. A link that
-//!   admits newcomers (`admits_newcomers`) also needs the caller to be an
-//!   instance admin (a global `admin` grant) and carries both a use limit
-//!   and an expiry, of at most
+//! - `cord_invite_create`: the cord's owner or admins, over a cookie session
+//!   only: a link is a membership credential, so a leaked API token must not
+//!   mint one. Mints a link with an optional expiry and use limit and returns
+//!   its raw token, the only time the token is ever shown. Audited as
+//!   `cord_invite_create`. A link that admits newcomers (`admits_newcomers`)
+//!   also needs the caller to be an instance admin (a global `admin` grant)
+//!   and carries both a use limit and an expiry, of at most
 //!   [`CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX`].
 //! - `cord_invite_list`: the owner or admins. The cord's links with their
 //!   status and redemption counts, never their tokens.
-//! - `cord_invite_revoke`: the owner or admins. Idempotent: revoking a
-//!   revoked link succeeds and changes nothing. The revoke that revokes also
-//!   deletes the reservations still waiting on their signup, and is audited
-//!   as `cord_invite_revoke`. An expired link can be revoked too, which
-//!   releases its reservations ahead of the expiry sweep
+//! - `cord_invite_revoke`: the owner or admins, over any credential, since a
+//!   revoke confers nothing (a token can clean up a leaked link). Idempotent:
+//!   revoking a revoked link succeeds and changes nothing. The revoke that
+//!   revokes also deletes the reservations still waiting on their signup,
+//!   and is audited as `cord_invite_revoke`. An expired link can be revoked
+//!   too, which releases its reservations ahead of the expiry sweep
 //!   ([`crate::invite::sweep`]).
 //! - `cord_invite_preview`: anyone holding a token, signed in or not. The
 //!   link's status, whether it admits newcomers, and whether it can be
@@ -82,16 +84,14 @@
 //! it is also held to its own, tighter per-IP budget,
 //! [`CORD_INVITE_REDEEM_RATE_LIMIT`] ([`CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS`]
 //! calls per [`CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS`]): a real join takes
-//! one or two redeems, and a few more after a taken username. The spine's
-//! spec rate limit takes only its fixed classes over the shared limiters, so
-//! the redeem handler charges its own limiter first thing, before it parses
-//! its input or runs a query (the dispatcher has already opened the
-//! transaction by then, which a refusal rolls back), through the spine's
-//! `check_action_rate_limit`, which refuses with the dispatcher's own
-//! `rate_limited` error (a `retry_after` in seconds in its `data`). A caller
-//! over the budget has already spent a unit of the shared budget; the
-//! dispatcher charges that before the handler runs. `testing_cordd` builds
-//! no limiters ([`fuz_auth::RateLimiterMode::DisabledForTesting`]), this one
+//! one or two redeems, and a few more after a taken username. The router
+//! declares it as a per-method budget beside the class limiters
+//! ([`crate::router::cord_action_rate_limits`]), so the dispatcher charges
+//! it with the shared IP class in one atomic check, ahead of params
+//! validation and before any transaction opens: a refused call spends
+//! nothing on either budget, and gets the dispatcher's `rate_limited` error
+//! (a `retry_after` in seconds in its `data`). `testing_cordd` builds no
+//! limiters ([`fuz_auth::RateLimiterMode::DisabledForTesting`]), this one
 //! included.
 //!
 //! ## What a token tells its holder
@@ -135,14 +135,12 @@
 //! account whose signup claimed none, trusts the username no more than the
 //! spine's own claim would have.
 
-use std::sync::Arc;
-
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
 use fuz_auth::primitive_schemas::{USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN};
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, DEFAULT_RATE_LIMITER_MAX_KEYS, RateLimitClass,
-    RateLimiter, RateLimiterOptions, RequestActorContext, is_valid_username_for_creation,
+    RateLimiterOptions, RequestActorContext, is_valid_username_for_creation,
 };
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
@@ -216,26 +214,6 @@ pub const CORD_INVITE_REDEEM_RATE_LIMIT: RateLimiterOptions = RateLimiterOptions
     window_ms: CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS,
     max_keys: Some(DEFAULT_RATE_LIMITER_MAX_KEYS),
 };
-
-/// Charge one redeem to the caller's IP in `limiter`, refusing with the
-/// spine's `rate_limited` error once the IP is over
-/// [`CORD_INVITE_REDEEM_RATE_LIMIT`]. An unresolved IP buckets under the
-/// spine's shared sentinel rather than passing; no limiter (under
-/// `testing_cordd`) passes everything.
-fn check_cord_invite_redeem_rate_limit(
-    limiter: Option<&RateLimiter>,
-    client_ip: Option<&str>,
-) -> Result<(), JsonrpcError> {
-    fuz_actions::check_action_rate_limit(
-        Some(RateLimitClass::Ip),
-        None,
-        client_ip,
-        fuz_actions::ActionLimiters {
-            ip: limiter,
-            ..Default::default()
-        },
-    )
-}
 
 // -- Wire inputs --------------------------------------------------------------
 
@@ -821,16 +799,17 @@ async fn handle_cord_invite_accept<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
-/// The invite-link action specs; `redeem_rate_limiter` is redeem's own
-/// per-IP limiter ([`CORD_INVITE_REDEEM_RATE_LIMIT`]), `None` under
-/// `testing_cordd`.
-pub(crate) fn cord_invite_action_specs(
-    redeem_rate_limiter: Option<Arc<RateLimiter>>,
-) -> Vec<ActionSpec> {
+/// The invite-link action specs.
+///
+/// Redeem's own per-IP budget ([`CORD_INVITE_REDEEM_RATE_LIMIT`]) is the
+/// router's to declare ([`crate::router::cord_action_rate_limits`]), not a
+/// spec's.
+pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
     vec![
         ActionSpec::with_side_effects(
             "cord_invite_create",
-            AuthSpec::authenticated(CredentialGate::Any),
+            // a link is a membership credential: no API token mints one
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             handler(|params, ctx| {
                 Box::pin(async move {
@@ -883,15 +862,8 @@ pub(crate) fn cord_invite_action_specs(
             "cord_invite_redeem",
             AuthSpec::public(),
             InputShape::Object,
-            handler(move |params, ctx| {
-                // first thing, so a flood of malformed input spends the budget
-                // and a throttled caller costs no query of its own
-                let throttled = check_cord_invite_redeem_rate_limit(
-                    redeem_rate_limiter.as_deref(),
-                    ctx.client_ip.as_deref(),
-                );
+            handler(|params, ctx| {
                 Box::pin(async move {
-                    throttled?;
                     let input = parse_cord_invite_redeem_params(&params)?;
                     dispatch_db_ctx!(ctx, handle_cord_invite_redeem(&input))
                 })
@@ -942,7 +914,7 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let specs = cord_invite_action_specs(None);
+        let specs = cord_invite_action_specs();
         let find = |method: &str| {
             specs
                 .iter()
@@ -969,11 +941,20 @@ mod tests {
         for method in ["cord_invite_list", "cord_invite_preview"] {
             assert!(!find(method).side_effects, "{method}");
         }
-        assert_eq!(
-            find("cord_invite_accept").auth,
-            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
-            "accept is cookie-session only"
-        );
+        for method in ["cord_invite_create", "cord_invite_accept"] {
+            assert_eq!(
+                find(method).auth,
+                AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+                "{method} is cookie-session only"
+            );
+        }
+        for method in ["cord_invite_list", "cord_invite_revoke"] {
+            assert_eq!(
+                find(method).auth,
+                AuthSpec::authenticated(CredentialGate::Any),
+                "{method} takes any credential"
+            );
+        }
         assert_eq!(
             find("cord_invite_preview").auth,
             AuthSpec::optional_identity(CredentialGate::Any),
@@ -988,7 +969,7 @@ mod tests {
 
     #[test]
     fn role_changes_are_rate_limited_per_account_and_anonymous_reach_per_ip() {
-        for spec in cord_invite_action_specs(None) {
+        for spec in cord_invite_action_specs() {
             let expected = match spec.method {
                 "cord_invite_create" | "cord_invite_revoke" | "cord_invite_accept" => {
                     Some(RateLimitClass::Account)
@@ -997,44 +978,6 @@ mod tests {
                 _ => None,
             };
             assert_eq!(spec.rate_limit, expected, "{}", spec.method);
-        }
-    }
-
-    #[test]
-    fn redeem_has_its_own_per_ip_budget() {
-        use fuz_http::JsonrpcErrorCode;
-
-        let limiter = RateLimiter::new(CORD_INVITE_REDEEM_RATE_LIMIT);
-        let ip = Some("203.0.113.7");
-        for attempt in 0..CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS {
-            check_cord_invite_redeem_rate_limit(Some(&limiter), ip)
-                .unwrap_or_else(|e| panic!("attempt {attempt} is within the budget: {e:?}"));
-        }
-        let err = check_cord_invite_redeem_rate_limit(Some(&limiter), ip)
-            .expect_err("one past the budget is refused");
-        // the spine dispatcher's own refusal, so the frontend reads it alike
-        assert_eq!(err.code, JsonrpcErrorCode::RateLimited);
-        assert_eq!(err.message, "rate limited");
-        let retry_after = err
-            .data
-            .and_then(|d| d["retry_after"].as_u64())
-            .expect("carries retry_after");
-        assert!(
-            retry_after > 0 && retry_after <= CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS / 1000,
-            "{retry_after}"
-        );
-        // per IP: another address keeps its own budget
-        check_cord_invite_redeem_rate_limit(Some(&limiter), Some("198.51.100.9"))
-            .expect("another IP is unaffected");
-        // an unresolved IP is a bucket, not an exemption
-        for _ in 0..CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS {
-            check_cord_invite_redeem_rate_limit(Some(&limiter), None).expect("within the budget");
-        }
-        check_cord_invite_redeem_rate_limit(Some(&limiter), None)
-            .expect_err("the unresolved bucket is held to the budget");
-        // no limiter, as under `testing_cordd`: never throttled
-        for _ in 0..=CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS {
-            check_cord_invite_redeem_rate_limit(None, ip).expect("no limiter, no gate");
         }
     }
 

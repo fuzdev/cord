@@ -693,13 +693,13 @@ export const cord_invite_create_action_spec = {
 	method: 'cord_invite_create',
 	kind: 'request_response',
 	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordInviteCreateInput,
 	output: CordInviteCreateOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `Create an invite link to a cord, with an optional expiry and use limit. The cord's owner or admins only; a link that admits newcomers also needs an instance admin (a global \`admin\` grant) and both limits, with an expiry of at most ${CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX / (24 * 60 * 60)} days. Returns the link's token, which is never shown again.`
+	description: `Create an invite link to a cord, with an optional expiry and use limit. The cord's owner or admins only; a link that admits newcomers also needs an instance admin (a global \`admin\` grant) and both limits, with an expiry of at most ${CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX / (24 * 60 * 60)} days. Returns the link's token, which is never shown again. A cookie session only.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_invite_list_action_spec = {
@@ -785,28 +785,28 @@ export const cord_member_role_set_action_spec = {
 	method: 'cord_member_role_set',
 	kind: 'request_response',
 	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordMemberRoleSetInput,
 	output: CordMemberRoleSetOutput,
 	async: true,
 	rate_limit: 'account',
 	description:
-		"Set a member's role in a cord. The cord's owners only; a cord keeps at least one owner."
+		"Set a member's role in a cord. The cord's owners only; a cord keeps at least one owner. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_member_remove_action_spec = {
 	method: 'cord_member_remove',
 	kind: 'request_response',
 	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordMemberRemoveInput,
 	output: CordMemberRemoveOutput,
 	async: true,
 	rate_limit: 'account',
 	description:
-		'Remove another member from a cord. An owner removes anyone but the last owner; an admin removes plain members. Nobody removes themself; they leave with `cord_leave`.'
+		'Remove another member from a cord. An owner removes anyone but the last owner; an admin removes plain members. Nobody removes themself; they leave with `cord_leave`. A cookie session only.'
 } satisfies RequestResponseActionSpec;
 
 export const cord_leave_action_spec = {

@@ -214,6 +214,7 @@ async fn newcomer_links_admit_new_people() {
     scenario_a_scoped_admin_grant_is_no_authority(&pool, &cord, admin, demoted, &demoted_link)
         .await;
     scenario_a_soft_deleted_minter_closes_the_link(&pool, &cord).await;
+    scenario_a_tombstoned_minter_actor_closes_the_link(&pool, &cord).await;
     scenario_a_purged_minter_fails_closed(&pool, &cord).await;
     scenario_dead_links_never_say_whether_a_username_is_free(&pool, &cord, admin).await;
     scenario_redemptions_never_overshoot_max_uses(&pool, &cord, admin).await;
@@ -802,6 +803,36 @@ async fn scenario_a_soft_deleted_minter_closes_the_link(pool: &Pool, cord: &Cord
     }
     assert!(matches!(
         redeem(pool, &departed_link, "someone").await,
+        Err(CordInviteError::NewcomersClosed)
+    ));
+}
+
+/// A tombstoned minter actor closes the link though its account stays live.
+async fn scenario_a_tombstoned_minter_actor_closes_the_link(pool: &Pool, cord: &CordRow) {
+    let retired = seed_admin(pool, "retired").await;
+    let (retired_link, _) = mint(pool, cord.id, retired, Some(3600), Some(3), true).await;
+    {
+        let client = pool.get().await.expect("pool.get");
+        client
+            .execute(
+                "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+                &[&retired],
+            )
+            .await
+            .expect("tombstone the minter's actor");
+        let account_live: bool = client
+            .query_one(
+                "SELECT deleted_at IS NULL FROM account
+                 WHERE id = (SELECT account_id FROM actor WHERE id = $1)",
+                &[&retired],
+            )
+            .await
+            .expect("row")
+            .get(0);
+        assert!(account_live, "only the actor is tombstoned");
+    }
+    assert!(matches!(
+        redeem(pool, &retired_link, "someone").await,
         Err(CordInviteError::NewcomersClosed)
     ));
 }

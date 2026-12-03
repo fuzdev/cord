@@ -180,7 +180,7 @@ fn compose_full_router(
     // One set of per-action limiters shared by the RPC and WebSocket
     // transports and the spine's auth spec set, so a caller gets one budget
     // across them, not one per surface.
-    let limits = ActionRateLimits::defaults(backend.rate_limiters);
+    let limits = cord_action_rate_limits(backend.rate_limiters);
     let registry =
         build_action_registry(app, extra_action_specs_factory, final_action_specs_factory)?;
 
@@ -222,21 +222,31 @@ fn compose_full_router(
     Ok(compose_stack([api_group], fallback_group(), &stack_options))
 }
 
+/// The action limiters, every class at the spine defaults.
+///
+/// `cord_invite_redeem` is also held to its own, tighter per-IP budget
+/// ([`crate::invite::actions::CORD_INVITE_REDEEM_RATE_LIMIT`]) on top of the
+/// shared IP class, since redeem answers whether a username is free.
+#[must_use]
+pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLimits {
+    ActionRateLimits::defaults(mode).with_method(
+        "cord_invite_redeem",
+        crate::invite::actions::CORD_INVITE_REDEEM_RATE_LIMIT,
+    )
+}
+
 /// The action specs `cordd` mounts: the spine's protocol actions, its
 /// account, admin, and role-grant-offer actions over cord's role registry and
 /// cord's offer gate, then cord's own actions.
 ///
 /// `audit` and `connection_closer` are the backend's
-/// (`AppBackend::audit_emitter`, `AppBackend::connection_closer`), and
-/// `invite_redeem_rate_limiter` is the app's (see
-/// [`crate::cord_actions::cord_action_specs`]); the rate census
+/// (`AppBackend::audit_emitter`, `AppBackend::connection_closer`); the rate census
 /// (`tests/rate_limit_census.rs`) builds the same set over inert ones, and the
 /// pool census (`tests/pool_census.rs`) over a pool of one client.
 #[must_use]
 pub fn cord_server_action_specs(
     audit: Arc<fuz_auth::AuditEmitter>,
     connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
-    invite_redeem_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
 ) -> Vec<fuz_actions::ActionSpec> {
     let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
     specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
@@ -247,9 +257,7 @@ pub fn cord_server_action_specs(
         Arc::new(fuz_auth::AdminOfferAuthorize),
         Arc::new(crate::roles::cord_role_registry()),
     ));
-    specs.extend(crate::cord_actions::cord_action_specs(
-        invite_redeem_rate_limiter,
-    ));
+    specs.extend(crate::cord_actions::cord_action_specs());
     specs
 }
 
@@ -266,7 +274,6 @@ fn build_action_registry(
     let mut specs = cord_server_action_specs(
         Arc::clone(&app.backend.audit_emitter),
         app.backend.connection_closer(),
-        app.cord_invite_redeem_rate_limiter.clone(),
     );
     // The `testing_cordd` seam for the `_testing_*` actions; production
     // passes no factory, so `fuz_testing` stays out of the `cordd` graph.
@@ -535,13 +542,21 @@ mod tests {
 
     #[test]
     fn redeem_gets_its_own_limiter_only_when_enforced() {
-        assert!(lazy_app().cord_invite_redeem_rate_limiter.is_some());
+        let enforced = cord_action_rate_limits(RateLimiterMode::Enforced);
+        assert!(enforced.method("cord_invite_redeem").is_some());
+        // no other method carries a budget of its own
+        assert!(enforced.method("cord_invite_preview").is_none());
         // `testing_cordd`'s mode, so the cross suite redeems unthrottled
-        let disabled = lazy_app_over(
-            fuz_testing::UNREACHABLE_DATABASE_URL,
-            RateLimiterMode::DisabledForTesting,
-        );
-        assert!(disabled.cord_invite_redeem_rate_limiter.is_none());
+        let disabled = cord_action_rate_limits(RateLimiterMode::DisabledForTesting);
+        assert!(disabled.method("cord_invite_redeem").is_none());
+        // the declaration names a mounted, IP-classed method, in every mode
+        let registry = build_action_registry(&lazy_app(), None, None).expect("registry compiles");
+        enforced
+            .check_methods(&registry)
+            .expect("enforced budget is valid");
+        disabled
+            .check_methods(&registry)
+            .expect("disabled budget is valid");
     }
 
     /// POST one JSON-RPC request from `peer` and return the HTTP status and
@@ -568,7 +583,7 @@ mod tests {
     /// Redeem through the whole router and the spine's dispatcher, which
     /// needs a live connection (it opens redeem's transaction before the
     /// handler runs) but no schema: an empty token is refused at params
-    /// validation, after the limiter charges and before any query. So the
+    /// validation, after the limiters charge and before any query. So the
     /// test's database is a bare one of its own.
     #[tokio::test]
     async fn redeem_refuses_past_its_budget_per_ip() {
@@ -635,7 +650,7 @@ mod tests {
             assert!(registry.get(method).is_some(), "missing action {method}");
         }
         // every cord spec, however the list grows
-        for spec in crate::cord_actions::cord_action_specs(None) {
+        for spec in crate::cord_actions::cord_action_specs() {
             assert!(
                 registry.get(spec.method).is_some(),
                 "missing action {}",

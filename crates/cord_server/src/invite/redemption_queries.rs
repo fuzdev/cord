@@ -48,7 +48,7 @@
 
 use deadpool_postgres::GenericClient;
 use fuz_auth::ROLE_ADMIN;
-use fuz_auth::account_queries::{query_account_by_username, query_account_lock_live_many};
+use fuz_auth::account_queries::{query_account_by_username, query_account_lock_live_parties};
 use fuz_auth::invite_queries::{
     InviteCreateError, query_create_invite, query_invite_claim_unscoped,
     query_invite_delete_unclaimed,
@@ -308,8 +308,14 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
 }
 
 /// Share-lock the account row of the actor `minter`, returning `minter` when
-/// the account is live, `None` when it's deleted, tombstoned, or the actor is
-/// gone.
+/// the actor and its account are live, `None` when the account is deleted or
+/// tombstoned, or the actor is tombstoned or gone.
+///
+/// Through the spine's `query_account_lock_live_parties`, which resolves the
+/// actor's account inside the locking statement and reads the actor's
+/// tombstone after the lock. A tombstoned minter on a live account is
+/// refused here, as `require_admin_minter`'s live-actor admin check refused
+/// it before.
 ///
 /// Taken before the link's lock, under the share lock `query_create_invite`
 /// takes on its issuer's account. A removal of the minter takes that row
@@ -325,20 +331,10 @@ async fn query_lock_live_minter<C: GenericClient + ?Sized>(
     client: &C,
     minter: Uuid,
 ) -> Result<Option<Uuid>, CordInviteError> {
-    // an actor's account never changes, so it is read unlocked
-    let Some(minter_account) = client
-        .query_opt("SELECT account_id FROM actor WHERE id = $1", &[&minter])
+    let parties = query_account_lock_live_parties(client, &[], &[minter])
         .await
-        .map_err(CellError::Db)?
-        .map(|row| row.get::<_, Uuid>(0))
-    else {
-        return Ok(None);
-    };
-    let live = query_account_lock_live_many(client, &[minter_account])
-        .await
-        .map_err(CellError::Db)?
-        .contains(&minter_account);
-    Ok(live.then_some(minter))
+        .map_err(CellError::Db)?;
+    Ok(parties.actor_is_live(&minter).then_some(minter))
 }
 
 /// The link's minter, if it is `live_minter` (whose account

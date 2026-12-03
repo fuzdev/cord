@@ -90,8 +90,7 @@ Skill(fuz-stack).
   spine's server toolkit (`fuz_actions::server`: signals, the READ COMMITTED
   boot check before migrations, the shutdown close — a 1001 to every live
   WebSocket and the end of every audit stream — and drain), `app.rs`
-  (`CordApp`, the composition root: the spine's `AppBackend` beside the
-  invite limiter)
+  (`CordApp`, the composition root over the spine's `AppBackend`)
 - `router.rs` — the routes, the `fuz_http::compose_stack` groups (one
   `api` group and the fallback, both capped at 1 MiB and origin-checked, so
   every path refuses a foreign `Origin` and answers a declared over-cap body
@@ -213,10 +212,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   `CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS` past expiry, while a revoke
   refuses at once. Revoke and the expiry sweep release waiting
   reservations. Redeem answers whether a username is free, so beyond the
-  spine's shared IP class it has its own per-IP limiter
-  (`CORD_INVITE_REDEEM_RATE_LIMIT`, charged in the handler; none under
-  `testing_cordd`). (`invite/redemption_queries.rs`, `invite/queries.rs`,
-  `invite/sweep.rs`, `invite/actions.rs`)
+  spine's shared IP class it has its own per-IP budget
+  (`CORD_INVITE_REDEEM_RATE_LIMIT`, declared on the router's limiters by
+  `cord_action_rate_limits` and charged by the dispatcher with the class
+  budget in one atomic check; none under `testing_cordd`).
+  (`invite/redemption_queries.rs`, `invite/queries.rs`, `invite/sweep.rs`,
+  `invite/actions.rs`)
 - **Cord names** refuse, before trimming, the ranges in
   `CORD_NAME_FORBIDDEN_CHAR_RANGES` (control, format, and invisible
   characters, except the join characters and emoji variation selectors,
@@ -263,6 +264,14 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_invite_accept`
 - `cord_space_actions.rs`: `cord_space_list`, `cord_space_create`,
   `cord_space_update`, `cord_space_delete`
+
+The verbs that confer or strip a role or mint a credential
+(`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
+`cord_invite_accept`) take a cookie session only, so a leaked API token
+reaches none of them; a token gets the spine's `credential_type_required`.
+The rest take any credential: `cord_invite_revoke` and `cord_leave` confer
+nothing, and `cord_create` is gated on the instance `admin` grant, as the
+spine's admin-gated `role_grant_assign` is.
 
 ## Recipes
 

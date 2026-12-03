@@ -94,6 +94,15 @@ fn not_an_instance_admin() -> Expect {
     Expect::Refused(StatusCode::FORBIDDEN, FORBIDDEN, Some(data))
 }
 
+/// The credential gate's refusal of an API token on a session-only verb.
+fn session_required() -> Expect {
+    let data = json!({
+        "reason": "credential_type_required",
+        "required_credential_types": ["session"],
+    });
+    Expect::Refused(StatusCode::FORBIDDEN, FORBIDDEN, Some(data))
+}
+
 /// The IDOR mask: anyone outside the cord, as for a missing one.
 fn cord_not_found() -> Expect {
     let data = json!({ "reason": ERROR_CORD_NOT_FOUND });
@@ -341,7 +350,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         }
     }
     // every mounted cord verb has its row
-    for spec in cord_action_specs(None) {
+    for spec in cord_action_specs() {
         let Some((_, admits, ..)) = verbs.iter().find(|(m, ..)| *m == spec.method) else {
             failures.push(format!("{} has no row", spec.method));
             continue;
@@ -405,6 +414,20 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id }),
             Expect::Ok(&["members"]),
         ),
+        // session only: they confer or strip roles, so the admin's own API
+        // token is refused, ahead of the params
+        (
+            "cord_member_role_set",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_member_remove",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
         (
             "cord_member_list",
             Caller::Outsider,
@@ -438,17 +461,16 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         // session only: the admin's own API token is refused, ahead of the params
         (
+            "cord_invite_create",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
             "cord_invite_accept",
             Caller::AdminToken,
             json!({ "token": "" }),
-            Expect::Refused(
-                StatusCode::FORBIDDEN,
-                FORBIDDEN,
-                Some(json!({
-                    "reason": "credential_type_required",
-                    "required_credential_types": ["session"],
-                })),
-            ),
+            session_required(),
         ),
         // spaces
         (

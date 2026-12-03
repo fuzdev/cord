@@ -16,7 +16,7 @@
 //!   instance admins over a cookie session
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
-//! `fuz_actions::server::AppBackend` beside cord's invite limiter; [`router`]
+//! `fuz_actions::server::AppBackend`; [`router`]
 //! carves narrow route states out of it; [`runtime::run_app`] owns the process
 //! lifecycle, over the spine's server toolkit (`fuz_actions::server`, whose
 //! boot refuses a database not at READ COMMITTED, which the membership

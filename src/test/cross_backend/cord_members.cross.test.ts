@@ -247,6 +247,47 @@ describe('invite links', () => {
 		assert.strictEqual(expect_output(preview, CordInvitePreviewOutput).status, 'active');
 	});
 
+	test("the verbs that confer or strip a role or mint a link refuse the owner's tokens", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const guest = await fixture.create_account({ username: 'guest' });
+		const { token } = await mint(fixture, fixture, cord.id);
+		assert.ok((await call(fixture, guest, 'cord_invite_accept', { token })).ok, 'the guest joins');
+
+		const calls = [
+			['cord_invite_create', { cord_id: cord.id }],
+			['cord_member_role_set', { cord_id: cord.id, actor_id: guest.actor.id, role: CORD_ADMIN }],
+			['cord_member_remove', { cord_id: cord.id, actor_id: guest.actor.id }]
+		] as const;
+		for (const headers of [
+			fixture.create_bearer_headers(),
+			fixture.create_daemon_token_headers()
+		]) {
+			for (const [method, params] of calls) {
+				const res = await cross_rpc_call(
+					fixture.fresh_transport({ origin: null }),
+					rpc_path,
+					method,
+					params,
+					headers
+				);
+				assert_refused(res, ERROR_CREDENTIAL_TYPE_REQUIRED);
+			}
+		}
+
+		// nothing changed: one link, and the guest still a plain member
+		const invites = expect_output(
+			await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
+			CordInviteListOutput
+		).invites;
+		assert.strictEqual(invites.length, 1);
+		const members = expect_output(
+			await call(fixture, fixture, 'cord_member_list', { cord_id: cord.id }),
+			CordMemberListOutput
+		).members;
+		assert.strictEqual(members.find((m) => m.actor_id === guest.actor.id)?.role, CORD_MEMBER);
+	});
+
 	test('revoked, expired, and exhausted links are refused', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);

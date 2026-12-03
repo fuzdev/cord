@@ -232,9 +232,15 @@ describe('cord action specs', () => {
 		]);
 	});
 
-	test('take invite accept over a cookie session only', () => {
+	test('take the verbs that confer or strip a role or mint a link over a cookie session only', () => {
+		const session_methods = new Set([
+			'cord_invite_create',
+			'cord_invite_accept',
+			'cord_member_role_set',
+			'cord_member_remove'
+		]);
 		for (const spec of all_cord_domain_action_specs) {
-			const session_only = spec.method === 'cord_invite_accept';
+			const session_only = session_methods.has(spec.method);
 			assert.deepEqual(
 				spec.auth?.credential_types,
 				session_only ? ['session'] : undefined,
