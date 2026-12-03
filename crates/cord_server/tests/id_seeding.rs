@@ -1,0 +1,227 @@
+//! The spine's seeded-foreign runner over the action specs `cordd` mounts
+//! (`cord_server_action_specs`), on the pool census's backend: each masked id
+//! field of a cord verb answers another cord's row as it answers a nil id,
+//! and the owner's own cord otherwise. Twin of
+//! `src/test/cross_backend/cord_id_seeders.ts`.
+//!
+//! One world per call, a cord owned by an invited non-admin: an instance
+//! admin creates it, brings the owner in through a link and makes them
+//! `cord_owner`, then adds a member, a banned former member, a space, and an
+//! unredeemed link. The admin stays in the cord, which is no reach of the
+//! owner's: an instance admin has no implicit cord access, and the runner
+//! calls as the owner.
+
+#![expect(
+    clippy::panic,
+    reason = "test helpers outside `#[test]` fns panic on a failed seeding step"
+)]
+
+use std::future::Future;
+use std::num::NonZeroUsize;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use cord_server::roles::{CORD_OWNER, CORD_STEWARD};
+use cord_server::router::{CORD_BACKEND_SPEC, cord_server_action_specs};
+use fuz_testing::{
+    IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions,
+    TestAppBackendOptions, TestEngine, TestingDbOptions,
+};
+use serde_json::{Value, json};
+
+type World<'c> = Pin<Box<dyn Future<Output = IdSeededWorld> + Send + 'c>>;
+
+fn text(value: &Value, pointer: &str) -> String {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("id seeding: no {pointer} in {value}"))
+        .to_owned()
+}
+
+/// Bring `account` into `cord_id` through a fresh link `minter` mints.
+async fn join(
+    ctx: &IdSeedingContext<'_>,
+    minter: &IdSeedingAccount,
+    cord_id: &str,
+    account: &IdSeedingAccount,
+) {
+    let minted = ctx
+        .call(minter, "cord_invite_create", json!({"cord_id": cord_id}))
+        .await;
+    ctx.call(
+        account,
+        "cord_invite_accept",
+        json!({"token": text(&minted, "/token")}),
+    )
+    .await;
+}
+
+/// A cord owned by a fresh non-admin, with a member, a banned former member,
+/// a space and an unredeemed link.
+fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
+    Box::pin(async move {
+        let admin = ctx.account("seeded_admin", &[fuz_auth::ROLE_ADMIN]).await;
+        let cord = ctx
+            .call(&admin, "cord_create", json!({"name": "a seeded cord"}))
+            .await;
+        let cord_id = text(&cord, "/cord/id");
+        let owner = ctx.account("seeded_owner", &[]).await;
+        join(ctx, &admin, &cord_id, &owner).await;
+        ctx.call(
+            &admin,
+            "cord_member_role_set",
+            json!({"cord_id": cord_id, "actor_id": owner.actor_id, "role": CORD_OWNER}),
+        )
+        .await;
+        let member = ctx.account("seeded_member", &[]).await;
+        join(ctx, &admin, &cord_id, &member).await;
+        let banned = ctx.account("seeded_banned", &[]).await;
+        join(ctx, &admin, &cord_id, &banned).await;
+        ctx.call(
+            &admin,
+            "cord_member_ban",
+            json!({"cord_id": cord_id, "actor_id": banned.actor_id}),
+        )
+        .await;
+        let space = ctx
+            .call(
+                &admin,
+                "cord_space_create",
+                json!({"cord_id": cord_id, "kind": "line", "name": "a seeded space"}),
+            )
+            .await;
+        let invite = ctx
+            .call(&admin, "cord_invite_create", json!({"cord_id": cord_id}))
+            .await;
+        IdSeededWorld {
+            rows: [
+                ("cord_id", cord_id),
+                ("member_actor_id", member.actor_id.to_string()),
+                ("banned_actor_id", banned.actor_id.to_string()),
+                ("space_id", text(&space, "/space/id")),
+                ("invite_id", text(&invite, "/invite/id")),
+            ]
+            .into_iter()
+            .collect(),
+            owner,
+        }
+    })
+}
+
+macro_rules! seed {
+    ($params:expr) => {
+        IdSeeder::new(cord_world, $params)
+    };
+}
+
+/// Cord's own masked methods, each over a cord world.
+const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
+    (
+        "cord_get",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_update",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "name": "a renamed cord"})]),
+    ),
+    (
+        "cord_leave",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_invite_create",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_invite_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_invite_revoke",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "invite_id": w.row("invite_id")})]),
+    ),
+    (
+        "cord_member_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_member_role_set",
+        seed!(|w| vec![
+            json!({"cord_id": w.row("cord_id"), "actor_id": w.row("member_actor_id"), "role": CORD_STEWARD})
+        ]),
+    ),
+    (
+        "cord_member_remove",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "actor_id": w.row("member_actor_id")})]),
+    ),
+    (
+        "cord_member_ban",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "actor_id": w.row("member_actor_id")})]),
+    ),
+    (
+        "cord_ban_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_ban_delete",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "actor_id": w.row("banned_actor_id")})]),
+    ),
+    (
+        "cord_space_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_space_create",
+        seed!(|w| vec![
+            json!({"cord_id": w.row("cord_id"), "kind": "line", "name": "another space"})
+        ]),
+    ),
+    (
+        "cord_space_update",
+        seed!(|w| vec![
+            json!({"cord_id": w.row("cord_id"), "space_id": w.row("space_id"), "name": "a renamed space"})
+        ]),
+    ),
+    (
+        "cord_space_delete",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("space_id")})]),
+    ),
+];
+
+#[tokio::test]
+async fn cord_passes_id_seeding() {
+    let db = TestingDbOptions {
+        suite: "cord_id_seeding",
+        migrations: CORD_BACKEND_SPEC.migration_namespaces,
+        setup_sql: None,
+        engine: TestEngine::Any,
+    }
+    .open()
+    .await;
+    let backend = fuz_testing::test_app_backend(
+        &CORD_BACKEND_SPEC,
+        TestAppBackendOptions {
+            database_url: db.url(),
+            pool_max_size: NonZeroUsize::MIN,
+            ..TestAppBackendOptions::inert(
+                fuz_http::AllowedOrigins::parse("http://localhost")
+                    .expect("the test allowlist parses"),
+            )
+        },
+    );
+    fuz_testing::assert_id_seeding(
+        &backend,
+        |backend| {
+            cord_server_action_specs(
+                Arc::clone(&backend.audit_emitter),
+                backend.connection_closer(),
+            )
+        },
+        &IdSeedingOptions {
+            seeders: CORD_ID_SEEDERS,
+            ..IdSeedingOptions::default()
+        },
+    )
+    .await;
+}
