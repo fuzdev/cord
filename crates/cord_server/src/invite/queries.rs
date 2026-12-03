@@ -47,6 +47,17 @@
 //! newcomer holds that account, then its cascade deletes the actor, so the
 //! accept waits the purge out and then fails on the removed account.
 //!
+//! A link is live only while its minter can still mint it
+//! ([`query_cord_invite_minter_can_mint`]): the minter still manages the cord
+//! (a live owner or admin grant on it), and for a newcomer link still holds a
+//! global `admin`. A link whose minter can't is ended, and reads and refuses
+//! as revoked. Cord's own member verbs end it eagerly, stamping `revoked_at`
+//! and releasing its reservations in the change's transaction
+//! ([`query_cord_invite_revoke_by_minter`]); accept, redeem, and preview read
+//! the rule at use, for the changes Cord doesn't make (an account delete or
+//! purge, a lost global `admin`); and the sweep stamps what those leave
+//! ([`crate::invite::sweep`]).
+//!
 //! A newcomer link spends its use at redemption, not at accept: the
 //! newcomer's accept finds their redemption and joins without spending
 //! another. Revoking a newcomer link releases its waiting reservations, and
@@ -66,13 +77,15 @@ use uuid::Uuid;
 
 use crate::cord_authz::CordRole;
 use crate::cord_member_queries::{
-    query_cord_lock, query_cord_member_role, query_cord_role_grant_create,
+    live_role_grant_sql, query_cord_lock, query_cord_member_role, query_cord_role_grant_create,
 };
 use crate::cord_queries::CordRow;
 use crate::invite::redemption_queries::{
+    query_actor_holds_global_admin, query_actor_holds_global_admin_unlocked,
     query_cord_invite_redemption_complete, query_cord_invite_redemption_pending_for_actor,
     query_cord_invite_redemption_release,
 };
+use crate::roles::{CORD_ADMIN, CORD_OWNER, CORD_SCOPE_KIND};
 
 /// The `cord_invite` table's columns, in projection order. The PG-gated
 /// `columns` test checks they name every live column.
@@ -450,6 +463,244 @@ pub async fn query_cord_invite_revoke<C: GenericClient + ?Sized>(
         }))
 }
 
+/// The audit `reason` of a link a member verb ended because its minter was
+/// removed from the cord.
+pub const CORD_INVITE_END_REASON_MINTER_REMOVED: &str = "minter_removed";
+/// The audit `reason` of a link ended because its minter was set to a role
+/// that can't manage the cord.
+pub const CORD_INVITE_END_REASON_MINTER_DEMOTED: &str = "minter_demoted";
+/// The audit `reason` of a link ended because its minter left the cord.
+pub const CORD_INVITE_END_REASON_MINTER_LEFT: &str = "minter_left";
+/// The audit `reason` of a link the sweep ended because its minter can no
+/// longer mint it, through a change outside Cord's verbs (an account delete
+/// or purge, a lost global `admin`).
+pub const CORD_INVITE_END_REASON_MINTER_LOST_AUTHORITY: &str = "minter_lost_authority";
+
+/// End every live link the actor `minter` minted on the cord `cord_id`.
+///
+/// Stamps `revoked_at` and releases each one's waiting reservations, as a
+/// revoke does ([`query_cord_invite_revoke`]). Returns each link it ended,
+/// in id order. A link already revoked is left as it is, and so is one
+/// expired more than [`CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS`] ago, as
+/// the sweep's end pass leaves it: accept refuses it anyway, and the expiry
+/// pass releases what it reserved, so it isn't stamped and audited again.
+///
+/// The member verbs call it once a change leaves `minter` unable to mint on
+/// the cord (removed, left, or set to a plain member), after revoking their
+/// grants, so under the cord's lock and the minter's account lock that
+/// revoke takes. Those come before the links' locks, the order accept (cord,
+/// then the minter's account, then the link) and redeem (the minter's
+/// account, then the link) take them, so neither waits on a link this holds
+/// while holding what this waits on. The links are locked in id order.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_invite_revoke_by_minter<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    minter: Uuid,
+) -> Result<Vec<CordInviteRevoked>, CellError> {
+    let live: Vec<Uuid> = client
+        .query(
+            "SELECT id FROM cord_invite
+             WHERE cord_id = $1 AND created_by = $2 AND revoked_at IS NULL
+               AND (expires_at IS NULL
+                    OR expires_at + $3::bigint * INTERVAL '1 second' > NOW())
+             ORDER BY id
+             FOR NO KEY UPDATE",
+            &[
+                &cord_id,
+                &minter,
+                &i64::from(CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS),
+            ],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    let mut ended = Vec::with_capacity(live.len());
+    for invite_id in live {
+        if let Some(revoked) = query_cord_invite_revoke(client, cord_id, invite_id).await?
+            && revoked.revoked
+        {
+            ended.push(revoked);
+        }
+    }
+    Ok(ended)
+}
+
+/// How [`query_cord_invite_minter_can_mint`] reads a newcomer link's
+/// minter's global `admin` grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinterAdminRead {
+    /// A share lock on the admitting grant ([`query_actor_holds_global_admin`]),
+    /// so a revoke of it is ordered against the caller's transaction: what a
+    /// redeem's new reservation rests on.
+    Locked,
+    /// A plain read ([`query_actor_holds_global_admin_unlocked`]).
+    Unlocked,
+}
+
+/// Whether the link's minter can still mint it.
+///
+/// That is: the link names a minter (a purge nulls `created_by`), the minter
+/// holds a live owner or admin grant on the link's cord, and, for a link that
+/// admits newcomers, a live global `admin`. "Live" is `live_role_grant_sql`'s:
+/// a deleted account or a tombstoned actor holds nothing.
+///
+/// A link whose minter can't is ended: accept and redeem refuse it as
+/// revoked, and preview shows it revoked. The cord role read
+/// is unlocked: Cord's member verbs end the link eagerly under the cord's
+/// lock, which accept holds, and the minter's account lock, which redeem
+/// holds. A spine-side change committing just after the read is ordered after
+/// the verb, as if the verb had finished first.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub async fn query_cord_invite_minter_can_mint<C: GenericClient + ?Sized>(
+    client: &C,
+    invite: &CordInviteRow,
+    admin_read: MinterAdminRead,
+) -> Result<bool, CellError> {
+    let Some(minter) = invite.created_by else {
+        return Ok(false);
+    };
+    if !query_cord_member_role(client, invite.cord_id, minter)
+        .await?
+        .is_some_and(CordRole::can_manage)
+    {
+        return Ok(false);
+    }
+    if !invite.admits_newcomers {
+        return Ok(true);
+    }
+    match admin_read {
+        MinterAdminRead::Locked => query_actor_holds_global_admin(client, minter).await,
+        MinterAdminRead::Unlocked => query_actor_holds_global_admin_unlocked(client, minter).await,
+    }
+}
+
+/// The most links one end pass selects, oldest first; the rest wait for the
+/// next pass.
+const CORD_INVITE_END_PASS_LIMIT: u32 = 500;
+
+/// The cord roles that manage a cord, and so may mint its links
+/// ([`CordRole::can_manage`]).
+const CORD_MANAGER_ROLES: [&str; 2] = [CORD_OWNER, CORD_ADMIN];
+
+/// The links the sweep's end pass ends, oldest first, at most 500 a pass
+/// (`CORD_INVITE_END_PASS_LIMIT`).
+///
+/// Those whose minter can no longer mint them, by
+/// [`query_cord_invite_minter_can_mint`]'s rule in one statement: not yet
+/// revoked, and not expired more than `grace_seconds` ago (past that, accept
+/// refuses them anyway and the expiry pass releases what they reserved).
+///
+/// Unlocked: the sweep locks each link on its own and re-checks it.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_invite_minter_lost_authority<C: GenericClient + ?Sized>(
+    client: &C,
+    grace_seconds: u32,
+) -> Result<Vec<Uuid>, CellError> {
+    let manager = live_role_grant_sql(
+        "1",
+        "rg.actor_id = ci.created_by AND rg.scope_kind = $2
+           AND rg.scope_id = ci.cord_id AND rg.role = ANY($3::text[])",
+    );
+    let admin = live_role_grant_sql(
+        "1",
+        "rg.actor_id = ci.created_by AND rg.role = $4 AND rg.scope_id IS NULL",
+    );
+    let sql = format!(
+        "SELECT ci.id FROM cord_invite ci
+         WHERE ci.revoked_at IS NULL
+           AND (ci.expires_at IS NULL
+                OR ci.expires_at + $1::bigint * INTERVAL '1 second' > NOW())
+           AND (ci.created_by IS NULL
+                OR NOT EXISTS ({manager})
+                OR (ci.admits_newcomers AND NOT EXISTS ({admin})))
+         ORDER BY ci.created_at, ci.id
+         LIMIT {CORD_INVITE_END_PASS_LIMIT}"
+    );
+    Ok(client
+        .query(
+            &sql,
+            &[
+                &i64::from(grace_seconds),
+                &CORD_SCOPE_KIND,
+                &CORD_MANAGER_ROLES.as_slice(),
+                &fuz_auth::ROLE_ADMIN,
+            ],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+/// Lock the unrevoked link `invite_id` for the sweep and read it.
+///
+/// Its minter's account first, both with `SKIP LOCKED`; `None` when either is
+/// busy, the link is gone or revoked, or its minter changed between the
+/// reads.
+///
+/// The order accept and redeem take (the minter's account, then the link).
+/// The account lock is `FOR SHARE`, redeem's, so it skips every writer that
+/// holds the account row: a purge (`FOR UPDATE`, then a write of the link),
+/// and a soft-delete or a member verb's grant revoke (`FOR NO KEY UPDATE`).
+/// Interleaving with those instead would let them meet over the minter's
+/// unclaimed invites, which a soft-delete voids while this releases them.
+/// A link with no minter takes no account lock: it has been purged.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_invite_try_lock_unrevoked<C: GenericClient + ?Sized>(
+    client: &C,
+    invite_id: Uuid,
+) -> Result<Option<CordInviteRow>, CellError> {
+    let Some(row) = client
+        .query_opt(
+            "SELECT created_by FROM cord_invite WHERE id = $1",
+            &[&invite_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let minter: Option<Uuid> = row.get(0);
+    if let Some(minter) = minter
+        && client
+            .query_opt(
+                "SELECT a.id FROM account a JOIN actor ac ON ac.account_id = a.id
+                 WHERE ac.id = $1
+                 FOR SHARE OF a SKIP LOCKED",
+                &[&minter],
+            )
+            .await?
+            .is_none()
+    {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT {} FROM cord_invite i
+         WHERE i.id = $1 AND i.revoked_at IS NULL
+         FOR NO KEY UPDATE OF i SKIP LOCKED",
+        invite_cols("i"),
+    );
+    Ok(client
+        .query_opt(&sql, &[&invite_id])
+        .await?
+        .as_ref()
+        .map(decode_invite)
+        .filter(|invite| invite.created_by == minter))
+}
+
 /// Whether the link `invite_id` expired more than `grace_seconds` ago, by
 /// the database clock. A link with no expiry never has.
 ///
@@ -541,12 +792,13 @@ pub async fn query_cord_invite_lock_by_token_hash<C: GenericClient + ?Sized>(
 /// waits for the accept. It doesn't conflict with the member verbs' or a
 /// login's `FOR NO KEY UPDATE`, nor with redeem's `FOR SHARE`.
 ///
-/// `created_by` is re-checked under the link's lock. Null is fine: a purge
-/// committed after the unlocked read nulled it, and the grant then names no
-/// grantor, as it would have had the purge committed first. Any other change
-/// would leave the accept writing a `granted_by` it holds no lock on; no
-/// writer changes a link's minter, so that refuses as a broken invariant
-/// rather than going on.
+/// `created_by` is re-checked under the link's lock. Null passes here: a
+/// purge committed after the unlocked read nulled it, and the link is then
+/// dead, which accept's minter check refuses
+/// ([`query_cord_invite_minter_can_mint`]). Any other change would leave the
+/// accept writing a `granted_by` it holds no lock on; no writer changes a
+/// link's minter, so that refuses as a broken invariant rather than going
+/// on.
 ///
 /// # Errors
 ///
@@ -603,13 +855,15 @@ pub(crate) async fn query_cord_invite_spend_use<C: GenericClient + ?Sized>(
 }
 
 /// Why accepting or redeeming a link failed. Accept refuses with the first
-/// four only; the newcomer and username reasons are redeem's.
+/// four only; the newcomer and username reasons are redeem's. A link whose
+/// minter can no longer mint it is `Revoked` to both.
 #[derive(Debug, thiserror::Error)]
 pub enum CordInviteError {
     /// No link has that token, or its cord is gone.
     #[error("no such invite link")]
     NotFound,
-    /// The link was revoked.
+    /// The link was revoked, or ended because its minter can no longer mint
+    /// it.
     #[error("the invite link was revoked")]
     Revoked,
     /// The link has expired.
@@ -621,10 +875,6 @@ pub enum CordInviteError {
     /// The link is for people who already have an account.
     #[error("the invite link doesn't admit newcomers")]
     NotForNewcomers,
-    /// The link's minter is gone or no longer an instance admin, so it
-    /// brings no one new onto the instance.
-    #[error("the invite link no longer admits newcomers")]
-    NewcomersClosed,
     /// An account has the username, or an unclaimed invite reserves it.
     #[error("the username is taken or reserved")]
     UsernameUnavailable,
@@ -671,16 +921,18 @@ pub struct CordInviteAccepted {
 /// - A caller already in the cord gets their current role back and spends
 ///   no use, whatever the link's state (completing their pending
 ///   redemption, if any).
+/// - Anyone else is refused as revoked when the link's minter can no longer
+///   mint it ([`query_cord_invite_minter_can_mint`], read under the cord's
+///   lock and after the link's), a pending redemption included: a link ends
+///   with its minter's authority, and its reservations with it.
 /// - A caller with a pending redemption joins unless the link was revoked
 ///   or expired more than [`CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS`]
 ///   ago: the use was spent at redemption, so an exhausted link still
-///   admits them. The minter's authority isn't re-read: it was checked when
-///   the link was redeemed, and it confers nothing here but the cord role.
+///   admits them.
 /// - Anyone else needs an active link, and spends a use.
 ///
 /// A join grants the link's role on the cord, in the caller's transaction,
-/// with the link's minter as its `granted_by` (who may since have left the
-/// cord), or none, once their actor is purged.
+/// with the link's minter as its `granted_by`.
 ///
 /// # Errors
 ///
@@ -733,7 +985,14 @@ pub async fn query_cord_invite_accept<C: GenericClient + ?Sized>(
             claimed_signup_invite_id,
         });
     }
-    match (invite.status(), &pending) {
+    let status = if invite.status() != CordInviteStatus::Revoked
+        && !query_cord_invite_minter_can_mint(client, &invite, MinterAdminRead::Unlocked).await?
+    {
+        CordInviteStatus::Revoked
+    } else {
+        invite.status()
+    };
+    match (status, &pending) {
         (CordInviteStatus::Active, _) | (CordInviteStatus::Exhausted, Some(_)) => {}
         (CordInviteStatus::Expired, Some(_)) => {
             if query_cord_invite_expired_beyond(
@@ -794,6 +1053,15 @@ mod tests {
             fuz_db::omit_columns(&CORD_INVITE_COLUMNS, &["token_hash"]),
             CORD_INVITE_READ_COLUMNS
         );
+    }
+
+    #[test]
+    fn manager_roles_are_the_roles_that_manage() {
+        let managing: Vec<&str> = crate::roles::CORD_ROLES
+            .into_iter()
+            .filter(|role| CordRole::from_role(role).is_some_and(CordRole::can_manage))
+            .collect();
+        assert_eq!(managing, CORD_MANAGER_ROLES);
     }
 
     #[test]

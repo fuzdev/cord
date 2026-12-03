@@ -6,7 +6,10 @@
 //! limit; the status a read reports follows revocation, the database
 //! clock, and the use count; accepting grants exactly one `cord_member` role
 //! and spends one use, an existing member spends none, and concurrent
-//! accepts never spend more uses than the link has.
+//! accepts never spend more uses than the link has; a link lives only while
+//! its minter can mint it, so a remove, a leave, or a demotion to member ends
+//! the minter's links on that cord at once, and an account delete or purge
+//! ends them at use, then through the sweep's end pass.
 //!
 //! Its scenarios run in order from one test function, over a database of
 //! its own (`common::DB`).
@@ -20,16 +23,23 @@
 
 mod common;
 
-use common::{DB, accept, create_cord, mint, seed_actor, status_of};
+use std::sync::Arc;
+
+use common::{DB, accept, add_member, create_cord, mint, seed_actor, status_of};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_member_queries::query_cord_members;
+use cord_server::cord_member_queries::{
+    query_cord_leave, query_cord_member_remove, query_cord_member_role_set, query_cord_members,
+};
 use cord_server::cord_queries::CordRow;
 use cord_server::invite::queries::{
-    CordInviteError, CordInviteStatus, hash_cord_invite_token, query_cord_invite_list,
-    query_cord_invite_revoke,
+    CORD_INVITE_END_REASON_MINTER_LOST_AUTHORITY, CordInviteError, CordInviteStatus,
+    hash_cord_invite_token, query_cord_invite_list, query_cord_invite_revoke,
 };
+use cord_server::invite::sweep::cord_invite_end_pass;
 use cord_server::roles::CORD_SCOPE_KIND;
+use fuz_auth::AuditEmitter;
 use fuz_db::Pool;
+use fuz_testing::in_tx;
 use uuid::Uuid;
 
 async fn cord_grant_count(pool: &Pool, cord_id: Uuid, actor_id: Uuid) -> i64 {
@@ -60,8 +70,95 @@ async fn invite_links_admit_existing_accounts() {
     scenario_an_unknown_token(&pool, &cord, third).await;
     scenario_the_list(&pool, &cord, &[expiring_id, revokable_id, invite_id]).await;
     scenario_a_deleted_cord_takes_its_links(&pool, &cord, owner, third).await;
-    scenario_a_purged_minter_leaves_the_link_standing(&pool).await;
+    scenario_a_purged_minters_link_is_dead(&pool).await;
+    scenario_the_member_verbs_end_a_managers_links(&pool).await;
+    scenario_a_deleted_minter_ends_at_use_then_by_the_sweep(&pool).await;
     scenario_accepts_never_overshoot_max_uses(&pool).await;
+}
+
+/// The sweep's end pass, on real row locks, passes over a link whose minter's
+/// account another transaction holds (a purge's `FOR UPDATE`, or a
+/// soft-delete's or member verb's `FOR NO KEY UPDATE`) or whose own row is
+/// held: it returns without ending them and without waiting, and ends them
+/// on the next pass once the holder is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "pglet: row-granular SKIP LOCKED (pglet skips every row while another transaction holds its one writer lock)"]
+async fn the_end_pass_skips_what_another_transaction_holds() {
+    let pool = DB.postgres_only().open().await;
+    let host = seed_actor(&pool, "skip_host").await;
+    let cord = create_cord(&pool, "the porch", host).await;
+    let mut links = Vec::new();
+    for name in ["purging", "deleting", "busy_link"] {
+        let minter = seed_actor(&pool, name).await;
+        add_member(&pool, cord.id, minter, CordRole::Admin).await;
+        let (token, id) = mint(&pool, cord.id, minter, None, None, false).await;
+        links.push((minter, token, id));
+    }
+    let account_of = async |client: &deadpool_postgres::Client, actor: Uuid| -> Uuid {
+        client
+            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&actor])
+            .await
+            .expect("actor")
+            .get(0)
+    };
+    let mut holder_client = pool.get().await.expect("pool.get");
+    let mut accounts = Vec::new();
+    for (minter, ..) in &links {
+        accounts.push(account_of(&holder_client, *minter).await);
+    }
+    // every minter loses their authority
+    holder_client
+        .execute(
+            "UPDATE account SET deleted_at = NOW() WHERE id = ANY($1::uuid[])",
+            &[&accounts],
+        )
+        .await
+        .expect("soft-delete the minters");
+    let holder = holder_client.transaction().await.expect("begin");
+    holder
+        .execute(
+            "SELECT 1 FROM account WHERE id = $1 FOR UPDATE",
+            &[&accounts[0]],
+        )
+        .await
+        .expect("hold the first minter's account, as a purge does");
+    holder
+        .execute(
+            "SELECT 1 FROM account WHERE id = $1 FOR NO KEY UPDATE",
+            &[&accounts[1]],
+        )
+        .await
+        .expect("hold the second minter's account, as a soft-delete does");
+    holder
+        .execute(
+            "SELECT 1 FROM cord_invite WHERE id = $1 FOR NO KEY UPDATE",
+            &[&links[2].2],
+        )
+        .await
+        .expect("hold the third link's row");
+
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        cord_invite_end_pass(&pool, &audit),
+    )
+    .await
+    .expect("the pass skips what is held rather than waiting on it");
+    for (_, token, id) in &links {
+        assert!(ended.iter().all(|e| e.invite_id != *id), "{ended:?}");
+        assert_eq!(status_of(&pool, token).await, CordInviteStatus::Active);
+    }
+
+    holder.rollback().await.expect("release the holds");
+    let ended: Vec<Uuid> = cord_invite_end_pass(&pool, &audit)
+        .await
+        .iter()
+        .map(|e| e.invite_id)
+        .collect();
+    for (_, token, id) in &links {
+        assert!(ended.contains(id), "{ended:?}");
+        assert_eq!(status_of(&pool, token).await, CordInviteStatus::Revoked);
+    }
 }
 
 /// The stored row: a digest, the member role, no newcomer flag; then the
@@ -295,7 +392,9 @@ async fn scenario_a_deleted_cord_takes_its_links(
     assert_eq!(left, 0, "links cascade with their cord");
 }
 
-async fn scenario_a_purged_minter_leaves_the_link_standing(pool: &Pool) {
+/// A purged minter's link is dead: its `created_by` is null, and accept
+/// refuses it as revoked.
+async fn scenario_a_purged_minters_link_is_dead(pool: &Pool) {
     let minter = seed_actor(pool, "minter").await;
     let joiner = seed_actor(pool, "joiner").await;
     let kept = create_cord(pool, "the yard", minter).await;
@@ -320,8 +419,174 @@ async fn scenario_a_purged_minter_leaves_the_link_standing(pool: &Pool) {
             .get(0);
         assert_eq!(created_by, None);
     }
-    let joined = accept(pool, &kept_token, joiner).await.expect("accept");
-    assert_eq!(joined.role, CordRole::Member);
+    assert!(matches!(
+        accept(pool, &kept_token, joiner).await,
+        Err(CordInviteError::Revoked)
+    ));
+    assert_eq!(cord_grant_count(pool, kept.id, joiner).await, 0);
+}
+
+/// Remove, demotion to member, and leave each end the member's links on the
+/// cord in the change's transaction, and only theirs, on that cord; an owner
+/// stepping down to admin, who can still manage, keeps theirs.
+async fn scenario_the_member_verbs_end_a_managers_links(pool: &Pool) {
+    let owner = seed_actor(pool, "verb_owner").await;
+    let co_owner = seed_actor(pool, "verb_co_owner").await;
+    let removed = seed_actor(pool, "verb_removed").await;
+    let demoted = seed_actor(pool, "verb_demoted").await;
+    let leaving = seed_actor(pool, "verb_leaving").await;
+    let guest = seed_actor(pool, "verb_guest").await;
+    let cord = create_cord(pool, "the den", owner).await;
+    let elsewhere = create_cord(pool, "the attic", removed).await;
+    add_member(pool, cord.id, co_owner, CordRole::Owner).await;
+    for admin in [removed, demoted, leaving] {
+        add_member(pool, cord.id, admin, CordRole::Admin).await;
+    }
+    let (removed_link, removed_id) = mint(pool, cord.id, removed, None, None, false).await;
+    let (removed_elsewhere, _) = mint(pool, elsewhere.id, removed, None, None, false).await;
+    let (demoted_link, demoted_id) = mint(pool, cord.id, demoted, None, None, false).await;
+    let (leaving_link, leaving_id) = mint(pool, cord.id, leaving, None, None, false).await;
+    let (co_owner_link, _) = mint(pool, cord.id, co_owner, None, None, false).await;
+    let (owner_link, _) = mint(pool, cord.id, owner, None, None, false).await;
+
+    let change = in_tx!(pool, |tx| query_cord_member_remove(
+        &tx, cord.id, owner, removed
+    ))
+    .expect("remove");
+    let ended: Vec<Uuid> = change
+        .ended_links
+        .iter()
+        .map(|e| e.invite.invite.id)
+        .collect();
+    assert_eq!(ended, [removed_id]);
+    assert_eq!(
+        status_of(pool, &removed_link).await,
+        CordInviteStatus::Revoked
+    );
+    assert_eq!(
+        status_of(pool, &removed_elsewhere).await,
+        CordInviteStatus::Active,
+        "a link on another cord they still manage stays"
+    );
+
+    let change = in_tx!(pool, |tx| query_cord_member_role_set(
+        &tx,
+        cord.id,
+        owner,
+        demoted,
+        CordRole::Member
+    ))
+    .expect("demote");
+    let ended: Vec<Uuid> = change
+        .ended_links
+        .iter()
+        .map(|e| e.invite.invite.id)
+        .collect();
+    assert_eq!(ended, [demoted_id]);
+
+    let change = in_tx!(pool, |tx| query_cord_leave(&tx, cord.id, leaving)).expect("leave");
+    let ended: Vec<Uuid> = change
+        .ended_links
+        .iter()
+        .map(|e| e.invite.invite.id)
+        .collect();
+    assert_eq!(ended, [leaving_id]);
+
+    // an owner stepping down to admin still manages, so keeps their links
+    let change = in_tx!(pool, |tx| query_cord_member_role_set(
+        &tx,
+        cord.id,
+        owner,
+        co_owner,
+        CordRole::Admin
+    ))
+    .expect("step down");
+    assert!(change.ended_links.is_empty());
+
+    for link in [&removed_link, &demoted_link, &leaving_link] {
+        assert_eq!(status_of(pool, link).await, CordInviteStatus::Revoked);
+        assert!(matches!(
+            accept(pool, link, guest).await,
+            Err(CordInviteError::Revoked)
+        ));
+    }
+    assert_eq!(
+        status_of(pool, &co_owner_link).await,
+        CordInviteStatus::Active
+    );
+    accept(pool, &co_owner_link, guest)
+        .await
+        .expect("the stepped-down owner's link still admits");
+    assert_eq!(status_of(pool, &owner_link).await, CordInviteStatus::Active);
+}
+
+/// A soft-deleted minter's link is refused at accept, though its stored
+/// status still reads active; the sweep's end pass then stamps it revoked
+/// and audits why.
+async fn scenario_a_deleted_minter_ends_at_use_then_by_the_sweep(pool: &Pool) {
+    let host = seed_actor(pool, "deleted_host").await;
+    let minter = seed_actor(pool, "deleted_minter").await;
+    let guest = seed_actor(pool, "deleted_guest").await;
+    let cord = create_cord(pool, "the shed", host).await;
+    add_member(pool, cord.id, minter, CordRole::Admin).await;
+    let (link, link_id) = mint(pool, cord.id, minter, None, None, false).await;
+    let (host_link, _) = mint(pool, cord.id, host, None, None, false).await;
+    {
+        let client = pool.get().await.expect("pool.get");
+        client
+            .execute(
+                "UPDATE account SET deleted_at = NOW()
+                 WHERE id = (SELECT account_id FROM actor WHERE id = $1)",
+                &[&minter],
+            )
+            .await
+            .expect("soft-delete the minter");
+    }
+    assert_eq!(status_of(pool, &link).await, CordInviteStatus::Active);
+    assert!(matches!(
+        accept(pool, &link, guest).await,
+        Err(CordInviteError::Revoked)
+    ));
+
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let ended = cord_invite_end_pass(pool, &audit).await;
+    assert!(
+        ended
+            .iter()
+            .any(|e| e.invite_id == link_id && e.cord_id == cord.id),
+        "{ended:?}"
+    );
+    assert_eq!(status_of(pool, &link).await, CordInviteStatus::Revoked);
+    assert_eq!(status_of(pool, &host_link).await, CordInviteStatus::Active);
+    assert!(
+        cord_invite_end_pass(pool, &audit)
+            .await
+            .iter()
+            .all(|e| e.invite_id != link_id),
+        "a stamped link isn't ended twice"
+    );
+    let client = pool.get().await.expect("pool.get");
+    let rows = client
+        .query(
+            "SELECT actor_id, metadata::text FROM audit_log
+             WHERE event_type = 'cord_invite_revoke' AND metadata->>'invite_id' = $1",
+            &[&link_id.to_string()],
+        )
+        .await
+        .expect("audit rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, Option<Uuid>>(0), None, "no actor");
+    let metadata: serde_json::Value =
+        serde_json::from_str(&rows[0].get::<_, String>(1)).expect("metadata");
+    assert_eq!(
+        metadata,
+        serde_json::json!({
+            "cord_id": cord.id,
+            "invite_id": link_id,
+            "released_signup_invite_ids": [],
+            "reason": CORD_INVITE_END_REASON_MINTER_LOST_AUTHORITY,
+        })
+    );
 }
 
 async fn scenario_accepts_never_overshoot_max_uses(pool: &Pool) {

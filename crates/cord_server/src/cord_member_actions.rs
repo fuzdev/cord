@@ -24,6 +24,11 @@
 //! membership read inside the transaction under the cord's row lock
 //! ([`crate::cord_member_queries`]); the request's role-grant snapshot only
 //! answers `cord_not_found` early to anyone outside the cord.
+//!
+//! A change that leaves its member unable to manage the cord (remove, leave,
+//! or a role set to plain member) ends the links they minted on it, in the
+//! same transaction, each audited as `cord_invite_revoke` with a `reason`
+//! naming why (`minter_removed`, `minter_left`, or `minter_demoted`).
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
@@ -37,14 +42,18 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{
-    CordGrantAudit, audit_cord_grant_event, cord_not_found, dispatch_db, dispatch_db_ctx, handler,
-    require_actor,
+    CordGrantAudit, audit_cord_event, audit_cord_grant_event, cord_not_found, dispatch_db,
+    dispatch_db_ctx, handler, require_actor,
 };
 use crate::cord_authz::{CordRole, is_cord_member};
 use crate::cord_member_queries::{
     CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE, CORD_REVOKE_REASON_ROLE_SET, CordMember,
     CordMemberChange, CordMemberError, query_cord_leave, query_cord_member_remove,
     query_cord_member_role_set, query_cord_members,
+};
+use crate::invite::queries::{
+    CORD_INVITE_END_REASON_MINTER_DEMOTED, CORD_INVITE_END_REASON_MINTER_LEFT,
+    CORD_INVITE_END_REASON_MINTER_REMOVED,
 };
 
 /// Error reason: the target isn't a member of the cord.
@@ -167,7 +176,8 @@ fn member_error(method: &str, e: CordMemberError) -> JsonrpcError {
 }
 
 /// Audit a change as the spine's grant events: one `role_grant_revoke` per
-/// revoked grant, then `role_grant_create` for a new one.
+/// revoked grant, then `role_grant_create` for a new one; then each link the
+/// change ended, as `cord_invite_revoke` with `end_reason`.
 async fn audit_member_change<C: GenericClient + ?Sized>(
     client: &C,
     ctx: &ActionContext<'_>,
@@ -175,6 +185,7 @@ async fn audit_member_change<C: GenericClient + ?Sized>(
     cord_id: Uuid,
     change: &CordMemberChange,
     reason: &str,
+    end_reason: &str,
 ) -> Result<(), JsonrpcError> {
     let grant = |role_grant_id, role| CordGrantAudit {
         target_account_id: change.member.account_id,
@@ -202,6 +213,21 @@ async fn audit_member_change<C: GenericClient + ?Sized>(
             AuditEventType::RoleGrantCreate,
             &grant(role_grant_id, role),
             None,
+        )
+        .await?;
+    }
+    for ended in &change.ended_links {
+        audit_cord_event(
+            client,
+            ctx,
+            Some(auth),
+            "cord_invite_revoke",
+            json!({
+                "cord_id": cord_id,
+                "invite_id": ended.invite.invite.id,
+                "released_signup_invite_ids": ended.released_signup_invite_ids,
+                "reason": end_reason,
+            }),
         )
         .await?;
     }
@@ -249,6 +275,7 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
         input.cord_id,
         &change,
         CORD_REVOKE_REASON_ROLE_SET,
+        CORD_INVITE_END_REASON_MINTER_DEMOTED,
     )
     .await?;
     Ok(json!({ "member": to_cord_member_json(&change.member, input.role) }))
@@ -271,6 +298,7 @@ async fn handle_cord_member_remove<C: GenericClient + ?Sized>(
         input.cord_id,
         &change,
         CORD_REVOKE_REASON_REMOVE,
+        CORD_INVITE_END_REASON_MINTER_REMOVED,
     )
     .await?;
     Ok(json!({ "ok": true }))
@@ -293,6 +321,7 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
         input.cord_id,
         &change,
         CORD_REVOKE_REASON_LEAVE,
+        CORD_INVITE_END_REASON_MINTER_LEFT,
     )
     .await?;
     Ok(json!({ "ok": true }))

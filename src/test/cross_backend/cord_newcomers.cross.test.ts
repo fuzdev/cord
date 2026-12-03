@@ -35,7 +35,6 @@ import {
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
 	ERROR_CORD_INVITE_INVALID,
-	ERROR_CORD_INVITE_NEWCOMERS_CLOSED,
 	ERROR_CORD_INVITE_REVOKED,
 	ERROR_CORD_INVITE_NEWCOMER_FORBIDDEN,
 	ERROR_CORD_INVITE_NEWCOMER_UNBOUNDED,
@@ -664,7 +663,7 @@ describe('revoking a newcomer link', () => {
 });
 
 describe('newcomer links and their minter', () => {
-	test('close once the minter is no longer an instance admin', async () => {
+	test('end once the minter is no longer an instance admin', async () => {
 		const fixture = await setup_test();
 		const second = await fixture.create_account({ username: 'second_admin', roles: [ROLE_ADMIN] });
 		const cord = expect_output(
@@ -694,16 +693,19 @@ describe('newcomer links and their minter', () => {
 			RoleGrantRevokeOutput
 		);
 
-		assert_refused(
-			await call_anonymous(fixture, 'cord_invite_redeem', { token, username: 'newcomer' }),
-			ERROR_CORD_INVITE_NEWCOMERS_CLOSED,
-			JSONRPC_ERROR_CODES.conflict
-		);
-		// a username already waiting keeps its reservation, which accept still takes
-		assert.isFalse((await redeem_anonymous(fixture, token, 'early')).created);
-		// still active, but closed to newcomers, so an anonymous preview names no cord
+		// the link ended with its minter's authority, so it refuses as revoked,
+		// a waiting username as any other, since accept would refuse it too
+		for (const username of ['newcomer', 'early']) {
+			assert_refused(
+				await call_anonymous(fixture, 'cord_invite_redeem', { token, username }),
+				ERROR_CORD_INVITE_REVOKED,
+				JSONRPC_ERROR_CODES.conflict
+			);
+		}
+		// the preview reads it as revoked, before the sweep stamps it, and names
+		// no cord
 		assert.deepEqual(await preview_anonymous(fixture, token), {
-			status: 'active',
+			status: 'revoked',
 			admits_newcomers: true,
 			newcomers_open: false,
 			cord: null,

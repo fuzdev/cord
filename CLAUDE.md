@@ -84,7 +84,7 @@ Skill(fuz-stack).
 - `main.rs` (`cordd`, `cordd db-status`; the strict command line — anything
   else exits `2`), `runtime.rs` (`run_app`, `RunAppOptions`, the env —
   the spine's `BaseServerEnv` with `CORD_TRUSTED_PROXIES` — and
-  `extra_upkeep`: the invite expiry sweep, run with the spine's auth cleanup
+  `extra_upkeep`: the invite sweep, run with the spine's auth cleanup
   beside the server and joined on shutdown; the auth cleanup closes the
   sockets and audit streams of each expired session it deletes), over the
   spine's server toolkit (`fuz_actions::server`: signals, the READ COMMITTED
@@ -105,7 +105,7 @@ Skill(fuz-stack).
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
-  redemptions), `sweep.rs` (the expiry sweep), `actions.rs` (the verbs)
+  redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
 - `migrations.rs` — the `cord` namespace and its column projections
 
 ## Invariants
@@ -187,9 +187,16 @@ The load-bearing rules. Each module named holds the full reasoning.
   fails; the redemption's `accepted_by` is a record with no foreign key,
   so a purge never writes it. Redeem takes the minter's account
   `FOR SHARE`, and a new reservation then share-locks the minter's global
-  `admin` grant (account before grant, the last-admin guard's order). The
-  sweep takes the link lock with `SKIP LOCKED`. Space create takes the
-  cord lock alone, then reads the role and counts live spaces against
+  `admin` grant (account before grant, the last-admin guard's order).
+  Remove, leave, and a demotion to member end the member's links after
+  their grant revoke: the cord, then the member's account (the spine's
+  revoke takes it `FOR NO KEY UPDATE`), then the links in id order, the
+  order accept and redeem meet them in. The sweep takes the link lock with
+  `SKIP LOCKED`; its end pass takes the minter's account `FOR SHARE`
+  first, also with `SKIP LOCKED`, so it skips a purge, a soft-delete, or
+  a member verb holding that account rather than waiting on or
+  interleaving with it. Space create takes the cord lock alone, then
+  reads the role and counts live spaces against
   `CORD_SPACE_COUNT_MAX`, so the cap is exact; space rename and delete
   take no cord lock, read the role afresh, and lock only the space's row.
   The read-only verbs trust the snapshot. (`cord_member_queries.rs`,
@@ -204,15 +211,32 @@ The load-bearing rules. Each module named holds the full reasoning.
   `CordInviteToken`'s bounds, which the verbs refuse at params validation
   as the spec does. (`invite/actions.rs` holds what a token tells its
   holder.)
+- **A link lives while its minter could mint it**: the minter still
+  manages the cord (a live owner or admin grant on it), and for a
+  newcomer link still holds a global `admin`
+  (`query_cord_invite_minter_can_mint`). An ended link reads and refuses
+  as `revoked`; no other status or reason marks it. Remove, leave, and a
+  role set to plain member end the member's links on the cord in their
+  own transaction, releasing reservations and auditing
+  `cord_invite_revoke` with a `reason` (`minter_removed`, `minter_left`,
+  `minter_demoted`); an owner stepping down to admin keeps theirs. What
+  Cord doesn't write (an account delete or purge, a lost global `admin`)
+  ends a link at use: accept and redeem refuse it as revoked, a
+  newcomer's pending redemption and a waiting username included, and
+  preview shows it revoked. The sweep's end pass then stamps it, with
+  `reason: "minter_lost_authority"` and no actor, so the managers' list
+  catches up on later passes.
+  (`invite/queries.rs`, `cord_member_queries.rs`, `invite/sweep.rs`)
 - **Newcomer links**: an instance admin who manages the cord mints one,
   bounded in uses and expiry. The newcomer redeems it signed out for a
   username (a spine username invite in the minter's name, spending a
   use), signs up through the stock invite-gated signup, then accepts
   signed in, spending nothing; accept stays open until
   `CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS` past expiry, while a revoke
-  refuses at once. Revoke and the expiry sweep release waiting
-  reservations. Redeem answers whether a username is free, so beyond the
-  spine's shared IP class it has its own per-IP budget
+  refuses at once. Revoke, the end of the link with its minter's
+  authority, and the sweep release waiting reservations. Redeem answers
+  whether a username is free, so beyond the spine's shared IP class it
+  has its own per-IP budget
   (`CORD_INVITE_REDEEM_RATE_LIMIT`, declared on the router's limiters by
   `cord_action_rate_limits` and charged by the dispatcher with the class
   budget in one atomic check; none under `testing_cordd`).

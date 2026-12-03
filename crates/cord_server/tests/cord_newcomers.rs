@@ -5,15 +5,15 @@
 //! What only the database can show: a redemption creates the spine's
 //! username invite in the minter's name, records the redemption, and spends
 //! one use; redeeming the same username again changes nothing wherever
-//! accept would still honor it (an exhausted link, one expired within the
-//! grace, one whose minter is no longer an admin), is refused on a link
-//! expired past the grace, and answers as a fresh redemption once its spine
-//! invite is gone, or once an account holds its username; a taken or
-//! reserved username is refused, though a closed or expired link answers it
-//! with its own refusal, as it does a free one; the minter's global `admin`
-//! is re-read at every new reservation, so a demoted, deleted, or purged
-//! minter closes the link to new usernames; concurrent redemptions never
-//! spend more uses than the link has;
+//! accept would still honor it (an exhausted link, or one expired within the
+//! grace), is refused on a link expired past the grace, and answers as a
+//! fresh redemption once its spine invite is gone, or once an account holds
+//! its username; a taken or reserved username is refused, though an ended or
+//! expired link answers it with its own refusal, as it does a free one; the
+//! minter's authority (their cord role and global `admin`) is re-read at
+//! every redemption and every accept, so a demoted, deleted, tombstoned, or
+//! purged minter ends the link, waiting reservations and pending accepts
+//! included; concurrent redemptions never spend more uses than the link has;
 //! the newcomer's accept after signing up spends nothing, even from an
 //! exhausted link or within the grace after expiry, and finds the
 //! redemption by username when their signup claimed no invite; and a
@@ -48,7 +48,7 @@ use common::{
     seed_actor, status_of,
 };
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_member_queries::query_cord_leave;
+use cord_server::cord_member_queries::{query_cord_leave, query_cord_member_remove};
 use cord_server::cord_queries::CordRow;
 use cord_server::cord_queries::query_cord_rename;
 use cord_server::invite::queries::{
@@ -93,6 +93,14 @@ use uuid::Uuid;
 async fn seed_admin(pool: &Pool, username: &str) -> Uuid {
     let actor = seed_actor(pool, username).await;
     grant_role(pool, actor, ROLE_ADMIN).await;
+    actor
+}
+
+/// Seed an actor who may mint newcomer links on the cord `cord_id`: a global
+/// `admin` and one of the cord's admins.
+async fn seed_minter(pool: &Pool, cord_id: Uuid, username: &str) -> Uuid {
+    let actor = seed_admin(pool, username).await;
+    add_member(pool, cord_id, actor, CordRole::Admin).await;
     actor
 }
 
@@ -210,11 +218,11 @@ async fn newcomer_links_admit_new_people() {
     scenario_a_signup_that_claimed_no_invite(&pool, &cord, admin).await;
     scenario_an_account_that_took_a_waiting_username(&pool, &cord, admin).await;
     scenario_an_older_email_invite_won_the_claim(&pool, &cord, admin).await;
-    let (demoted, demoted_link) = scenario_a_demoted_minter_closes_the_link(&pool, &cord).await;
+    let (demoted, demoted_link) = scenario_a_demoted_minter_ends_the_link(&pool, &cord).await;
     scenario_a_scoped_admin_grant_is_no_authority(&pool, &cord, admin, demoted, &demoted_link)
         .await;
-    scenario_a_soft_deleted_minter_closes_the_link(&pool, &cord).await;
-    scenario_a_tombstoned_minter_actor_closes_the_link(&pool, &cord).await;
+    scenario_a_soft_deleted_minter_ends_the_link(&pool, &cord).await;
+    scenario_a_tombstoned_minter_actor_ends_the_link(&pool, &cord).await;
     scenario_a_purged_minter_fails_closed(&pool, &cord).await;
     scenario_dead_links_never_say_whether_a_username_is_free(&pool, &cord, admin).await;
     scenario_redemptions_never_overshoot_max_uses(&pool, &cord, admin).await;
@@ -243,9 +251,14 @@ async fn newcomer_links_race_removals_and_purges_in_lock_order() {
     scenario_a_purge_a_leave_and_an_accept(&pool, &cord).await;
     scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(&pool).await;
     scenario_a_purge_of_the_newcomer_mid_fallback_accept(&pool, &cord).await;
+    for racer in [LinkUse::Accept, LinkUse::Redeem] {
+        for first in [RaceFirst::Remove, RaceFirst::Use] {
+            scenario_a_remove_of_the_minter_races_a_use(&pool, &cord, admin, racer, first).await;
+        }
+    }
 }
 
-/// The expiry sweep, which skips a link another transaction holds, alone and
+/// The invite sweep, which skips a link another transaction holds, alone and
 /// as the server's upkeep runs it beside the spine's auth cleanup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "pglet: row-granular SKIP LOCKED (pglet skips every row while another transaction holds its one writer lock)"]
@@ -254,10 +267,11 @@ async fn the_expiry_sweep_releases_dead_reservations() {
     let admin = seed_admin(&pool, "admin").await;
     let cord = create_cord(&pool, "the porch", admin).await;
     // links past the grace with nothing waiting, which the sweep releases
-    // nothing from, and a live link closed to newcomers, which it leaves alone
+    // nothing from, and an ended link (the demoted minter's), which the
+    // expiry pass leaves to the end pass
     scenario_accept_within_the_grace(&pool, &cord, admin).await;
     scenario_dead_links_never_say_whether_a_username_is_free(&pool, &cord, admin).await;
-    scenario_a_demoted_minter_closes_the_link(&pool, &cord).await;
+    scenario_a_demoted_minter_ends_the_link(&pool, &cord).await;
     scenario_the_expiry_sweep(&pool, &cord, admin).await;
     scenario_the_upkeep_tasks(&pool, &cord, admin).await;
 }
@@ -726,11 +740,15 @@ async fn scenario_an_older_email_invite_won_the_claim(pool: &Pool, cord: &CordRo
     );
 }
 
-/// A demoted minter closes the link. Returns the minter and the link.
-async fn scenario_a_demoted_minter_closes_the_link(pool: &Pool, cord: &CordRow) -> (Uuid, String) {
-    let demoted = seed_admin(pool, "demoted").await;
+/// A demoted minter ends the link. Returns the minter and the link.
+async fn scenario_a_demoted_minter_ends_the_link(pool: &Pool, cord: &CordRow) -> (Uuid, String) {
+    let demoted = seed_minter(pool, cord.id, "demoted").await;
     let (demoted_link, _) = mint(pool, cord.id, demoted, Some(3600), Some(3), true).await;
     redeem(pool, &demoted_link, "before").await.expect("redeem");
+    redeem(pool, &demoted_link, "pending")
+        .await
+        .expect("redeem");
+    let pending = sign_up(pool, "pending").await;
     {
         let client = pool.get().await.expect("pool.get");
         client
@@ -743,15 +761,18 @@ async fn scenario_a_demoted_minter_closes_the_link(pool: &Pool, cord: &CordRow) 
     }
     assert!(matches!(
         redeem(pool, &demoted_link, "after").await,
-        Err(CordInviteError::NewcomersClosed)
+        Err(CordInviteError::Revoked)
     ));
-    // a closed link still answers a waiting username, whose accept it would take
-    assert!(
-        !redeem(pool, &demoted_link, "before")
-            .await
-            .expect("a waiting username on a closed link")
-            .created
-    );
+    // the link ended with its minter's authority: a waiting username is
+    // refused as any other, and its newcomer's accept as revoked
+    assert!(matches!(
+        redeem(pool, &demoted_link, "before").await,
+        Err(CordInviteError::Revoked)
+    ));
+    assert!(matches!(
+        accept(pool, &demoted_link, pending).await,
+        Err(CordInviteError::Revoked)
+    ));
     (demoted, demoted_link)
 }
 
@@ -783,12 +804,12 @@ async fn scenario_a_scoped_admin_grant_is_no_authority(
     }
     assert!(matches!(
         redeem(pool, demoted_link, "after").await,
-        Err(CordInviteError::NewcomersClosed)
+        Err(CordInviteError::Revoked)
     ));
 }
 
-async fn scenario_a_soft_deleted_minter_closes_the_link(pool: &Pool, cord: &CordRow) {
-    let departed = seed_admin(pool, "departed").await;
+async fn scenario_a_soft_deleted_minter_ends_the_link(pool: &Pool, cord: &CordRow) {
+    let departed = seed_minter(pool, cord.id, "departed").await;
     let (departed_link, _) = mint(pool, cord.id, departed, Some(3600), Some(3), true).await;
     {
         let client = pool.get().await.expect("pool.get");
@@ -803,13 +824,13 @@ async fn scenario_a_soft_deleted_minter_closes_the_link(pool: &Pool, cord: &Cord
     }
     assert!(matches!(
         redeem(pool, &departed_link, "someone").await,
-        Err(CordInviteError::NewcomersClosed)
+        Err(CordInviteError::Revoked)
     ));
 }
 
-/// A tombstoned minter actor closes the link though its account stays live.
-async fn scenario_a_tombstoned_minter_actor_closes_the_link(pool: &Pool, cord: &CordRow) {
-    let retired = seed_admin(pool, "retired").await;
+/// A tombstoned minter actor ends the link though its account stays live.
+async fn scenario_a_tombstoned_minter_actor_ends_the_link(pool: &Pool, cord: &CordRow) {
+    let retired = seed_minter(pool, cord.id, "retired").await;
     let (retired_link, _) = mint(pool, cord.id, retired, Some(3600), Some(3), true).await;
     {
         let client = pool.get().await.expect("pool.get");
@@ -833,13 +854,13 @@ async fn scenario_a_tombstoned_minter_actor_closes_the_link(pool: &Pool, cord: &
     }
     assert!(matches!(
         redeem(pool, &retired_link, "someone").await,
-        Err(CordInviteError::NewcomersClosed)
+        Err(CordInviteError::Revoked)
     ));
 }
 
 /// A purged minter (a null `created_by`) fails closed.
 async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
-    let purged = seed_admin(pool, "purged").await;
+    let purged = seed_minter(pool, cord.id, "purged").await;
     let (purged_link, purged_id) = mint(pool, cord.id, purged, Some(3600), Some(3), true).await;
     redeem(pool, &purged_link, "kept").await.expect("redeem");
     {
@@ -860,14 +881,13 @@ async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
     }
     assert!(matches!(
         redeem(pool, &purged_link, "someone").await,
-        Err(CordInviteError::NewcomersClosed)
+        Err(CordInviteError::Revoked)
     ));
-    assert!(
-        !redeem(pool, &purged_link, "kept")
-            .await
-            .expect("a waiting username outlives its minter")
-            .created
-    );
+    // a waiting username ends with its minter
+    assert!(matches!(
+        redeem(pool, &purged_link, "kept").await,
+        Err(CordInviteError::Revoked)
+    ));
     assert_eq!(use_count(pool, purged_id).await, 1);
 }
 
@@ -891,7 +911,7 @@ enum MinterRemoval {
 
 /// A redemption racing a removal of its minter, on real row locks: the
 /// redemption waits on the minter's account row the removal holds, then is
-/// refused as a closed link, and the two never deadlock.
+/// refused as a revoked link, and the two never deadlock.
 ///
 /// The removal takes the minter's account row first and its `admin` grant
 /// last (the last-admin guard locks account, actor, grant), so the
@@ -912,7 +932,7 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
         MinterRemoval::Revoke => "revoked_mid_redeem",
         MinterRemoval::Purge => "purged_mid_redeem",
     };
-    let minter = seed_admin(pool, username).await;
+    let minter = seed_minter(pool, cord.id, username).await;
     let minter_account = account_of(pool, minter).await;
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
     let grant_id: Uuid = {
@@ -1032,8 +1052,8 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
     removing.await.expect("the removal, no deadlock");
     let redeemed = redeeming.await.expect("the redemption task");
     assert!(
-        matches!(redeemed, Err(CordInviteError::NewcomersClosed)),
-        "{removal:?}: the redemption that waited is refused as a closed link: {redeemed:?}"
+        matches!(redeemed, Err(CordInviteError::Revoked)),
+        "{removal:?}: the redemption that waited is refused as revoked: {redeemed:?}"
     );
     assert_eq!(
         use_count(pool, link_id).await,
@@ -1080,7 +1100,10 @@ enum NewcomerSignup {
 /// `created_by` null, writing the link's row. Accept
 /// key-shares the minter's account row before the link's lock, and the
 /// purge takes that row `FOR UPDATE` before any of those writes, so one waits
-/// for the other and neither is refused: both commit, and the accept joins.
+/// for the other and neither deadlocks: both commit. Held at the cord, the
+/// accept takes the minter's account after the purge commits and finds the
+/// link dead with its minter, refused as revoked; held at the link, it holds
+/// the account already, joins, and the purge then waits it out.
 ///
 /// The replay holds the accept at `stall`, runs the purge until it waits or
 /// finishes, then releases the stall.
@@ -1092,7 +1115,7 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
 ) {
     let label = format!("{stall:?} {signup:?}");
     let suffix = format!("{stall:?}_{signup:?}").to_lowercase();
-    let minter = seed_admin(pool, &format!("purged_{suffix}")).await;
+    let minter = seed_minter(pool, cord.id, &format!("purged_{suffix}")).await;
     let minter_account = account_of(pool, minter).await;
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
     let username = format!("joining_{suffix}");
@@ -1153,8 +1176,16 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
     let purged = purging.await.expect("the purge task");
     let accepted = accepting.await.expect("the accept task");
     assert!(purged.is_ok(), "{label}: the purge commits: {purged:?}");
-    let accepted = accepted.unwrap_or_else(|e| panic!("{label}: the accept joins: {e:?}"));
-    assert!(accepted.role_grant_id.is_some(), "{label}: a new grant");
+    match stall {
+        AcceptStall::Cord => assert!(
+            matches!(accepted, Err(CordInviteError::Revoked)),
+            "{label}: the accept after the purge finds the link dead: {accepted:?}"
+        ),
+        AcceptStall::Link => {
+            let accepted = accepted.unwrap_or_else(|e| panic!("{label}: the accept joins: {e:?}"));
+            assert!(accepted.role_grant_id.is_some(), "{label}: a new grant");
+        }
+    }
     let created_by: Option<Uuid> = {
         let client = pool.get().await.expect("pool.get");
         client
@@ -1178,9 +1209,10 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
 /// then waits on its own account row the purge holds; and an accept of the
 /// link, which waits on the cord's row. Accept takes the cord's row before
 /// its lock on the minter, so it holds nothing the purge waits on: the purge
-/// commits, then the leave, then the accept, its link's minter gone.
+/// commits, then the leave, then the accept, which finds the link dead with
+/// its minter.
 async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
-    let minter = seed_admin(pool, "purged_three_way").await;
+    let minter = seed_minter(pool, cord.id, "purged_three_way").await;
     let minter_account = account_of(pool, minter).await;
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), false).await;
     let leaver = seed_admin(pool, "leaving_three_way").await;
@@ -1225,16 +1257,18 @@ async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
     let accepted = accepting.await.expect("the accept task");
     assert!(purged.is_ok(), "the purge commits: {purged:?}");
     assert!(left.is_ok(), "the leave commits: {left:?}");
-    let accepted = accepted.expect("the accept joins");
-    assert!(accepted.role_grant_id.is_some(), "a new grant");
-    assert_eq!(use_count(pool, link_id).await, 1);
+    assert!(
+        matches!(accepted, Err(CordInviteError::Revoked)),
+        "the accept finds the link dead: {accepted:?}"
+    );
+    assert_eq!(use_count(pool, link_id).await, 0);
 }
 
 /// An accept racing a purge of a link's minter who renamed the link's cord,
 /// on real row locks: the purge holds the minter's account `FOR UPDATE`, and
 /// the accept holds the cord's row while it waits on that account. The
 /// cord's row names no actor, so the purge's cascade never writes it: the
-/// purge commits, then the accept joins, its link's minter gone.
+/// purge commits, then the accept finds the link dead with its minter.
 async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Pool) {
     let minter = seed_admin(pool, "renaming_minter").await;
     let minter_account = account_of(pool, minter).await;
@@ -1282,9 +1316,11 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
     };
     let accepted = accepting.await.expect("the accept task");
     assert!(purged.is_ok(), "the purge commits: {purged:?}");
-    let accepted = accepted.expect("the accept joins");
-    assert!(accepted.role_grant_id.is_some(), "a new grant");
-    assert_eq!(use_count(pool, link_id).await, 1);
+    assert!(
+        matches!(accepted, Err(CordInviteError::Revoked)),
+        "the accept finds the link dead: {accepted:?}"
+    );
+    assert_eq!(use_count(pool, link_id).await, 0);
 }
 
 /// A fallback accept racing a purge of the newcomer accepting, on real row
@@ -1295,7 +1331,7 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
 /// purge commits, and the accept fails on the account the purge removed,
 /// rather than one of the two deadlocking.
 async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(pool: &Pool, cord: &CordRow) {
-    let minter = seed_admin(pool, "minting_for_the_purged").await;
+    let minter = seed_minter(pool, cord.id, "minting_for_the_purged").await;
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
     redeem(pool, &link, "purged_mid_accept_newcomer")
         .await
@@ -1355,7 +1391,7 @@ async fn scenario_dead_links_never_say_whether_a_username_is_free(
     // someone else's waiting reservation, through another link
     let (holding, _) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
     redeem(pool, &holding, "holder").await.expect("redeem");
-    let closer = seed_admin(pool, "closer").await;
+    let closer = seed_minter(pool, cord.id, "closer").await;
     let (closed, _) = mint(pool, cord.id, closer, Some(3600), Some(3), true).await;
     {
         let client = pool.get().await.expect("pool.get");
@@ -1385,9 +1421,9 @@ async fn scenario_dead_links_never_say_whether_a_username_is_free(
         assert!(
             matches!(
                 redeem(pool, &closed, username).await,
-                Err(CordInviteError::NewcomersClosed)
+                Err(CordInviteError::Revoked)
             ),
-            "closed: {username}"
+            "ended: {username}"
         );
         assert!(
             matches!(
@@ -1527,7 +1563,8 @@ async fn scenario_the_expiry_sweep(pool: &Pool, cord: &CordRow, admin: Uuid) {
             "the stock signup refuses the released {username}"
         );
     }
-    // the untouched: within the grace, live (the demoted minter's too), busy
+    // the untouched: within the grace, live, busy, and the demoted minter's
+    // (ended, but the end pass, not this one, releases it)
     for username in ["graced", "waiting", "before", "held"] {
         assert!(signup_admits(pool, username).await, "{username}");
     }
@@ -1606,8 +1643,8 @@ async fn scenario_the_expiry_sweep(pool: &Pool, cord: &CordRow, admin: Uuid) {
     ));
 }
 
-/// The upkeep tasks' startup passes run both sweeps, the invite expiry sweep
-/// and the spine's auth cleanup, through the emitter and the closer they're
+/// The upkeep tasks' startup passes run both sweeps, the invite sweep and
+/// the spine's auth cleanup, through the emitter and the closer they're
 /// handed (the auth cleanup closes the expired session it deletes, and not
 /// the account's live one), and cancelling the token ends them.
 async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
@@ -1713,6 +1750,10 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
         "the auth cleanup closes the expired session it deleted, and only that"
     );
     assert!(!signup_admits(pool, "unkept").await);
+    // each tick runs the end pass before the expiry pass, so the demoted
+    // minter's link (`scenario_a_demoted_minter_ends_the_link`) has ended
+    // and released its waiting reservation by now
+    assert!(!signup_admits(pool, "before").await);
     assert!(tasks.iter().all(|task| !task.is_finished()));
 
     shutdown.cancel();
@@ -1749,4 +1790,146 @@ async fn scenario_a_purge_of_an_accepted_newcomer(pool: &Pool, cord: &CordRow, a
     assert_eq!(redemptions[0].accepted_by, Some(newcomer));
     assert!(redemptions[0].accepted_at.is_some());
     assert_eq!(redemption_counts(pool, cord.id, link_id).await, before);
+}
+
+/// Which use of a link [`scenario_a_remove_of_the_minter_races_a_use`] races.
+#[derive(Debug, Clone, Copy)]
+enum LinkUse {
+    /// An existing account's accept, which locks the cord, then the minter's
+    /// account, then the link.
+    Accept,
+    /// A newcomer's redeem, which locks the minter's account, then the link.
+    Redeem,
+}
+
+/// Which side of [`scenario_a_remove_of_the_minter_races_a_use`] goes first.
+#[derive(Debug, Clone, Copy)]
+enum RaceFirst {
+    /// The remove holds what the use waits on.
+    Remove,
+    /// The use holds what the remove waits on.
+    Use,
+}
+
+/// A remove of a link's minter racing a use of the link, on real row locks.
+/// The remove takes the cord's lock, then the minter's account (its grant
+/// revoke), then the minter's links; accept takes the cord, the minter's
+/// account, then the link, and redeem the minter's account, then the link.
+/// Each pair meets on its first shared lock, so one waits for the other and
+/// neither deadlocks: a use that goes first commits and the remove ends the
+/// link after it (releasing a redemption's reservation), and a remove that
+/// goes first ends the link, so the use is refused as revoked.
+///
+/// The replay holds the side going first at the link's row (a stall), starts
+/// the other, which waits on what the first holds, then releases the stall.
+async fn scenario_a_remove_of_the_minter_races_a_use(
+    pool: &Pool,
+    cord: &CordRow,
+    owner: Uuid,
+    racer: LinkUse,
+    first: RaceFirst,
+) {
+    let label = format!("{racer:?} {first:?}");
+    let suffix = format!("{racer:?}_{first:?}").to_lowercase();
+    let minter = seed_minter(pool, cord.id, &format!("removed_{suffix}")).await;
+    let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
+    let username = format!("racing_{suffix}");
+    let joiner = seed_actor(pool, &format!("joiner_{suffix}")).await;
+
+    let mut stall_client = pool.get().await.expect("pool.get");
+    let stall = stall_client.transaction().await.expect("begin");
+    let stall_pid = backend_pid(&stall).await;
+    stall
+        .execute(
+            "SELECT 1 FROM cord_invite WHERE id = $1 FOR NO KEY UPDATE",
+            &[&link_id],
+        )
+        .await
+        .expect("hold the link");
+
+    let removing = || {
+        let pool = pool.clone();
+        let cord_id = cord.id;
+        tokio::spawn(async move {
+            in_tx!(pool, |tx| query_cord_member_remove(
+                &tx, cord_id, owner, minter
+            ))
+        })
+    };
+    let using = || {
+        let pool = pool.clone();
+        let link = link.clone();
+        let username = username.clone();
+        tokio::spawn(async move {
+            match racer {
+                LinkUse::Accept => accept(&pool, &link, joiner).await.map(|_| ()),
+                LinkUse::Redeem => redeem(&pool, &link, &username).await.map(|_| ()),
+            }
+        })
+    };
+    let (removed, used) = match first {
+        RaceFirst::Remove => {
+            let removed = removing();
+            until_blocked_by(
+                pool,
+                stall_pid,
+                &format!("{label}: the remove waits at the link"),
+            )
+            .await;
+            let used = using();
+            until_lock_waiters(pool, 2, &format!("{label}: the use waits on the remove")).await;
+            (removed, used)
+        }
+        RaceFirst::Use => {
+            let used = using();
+            until_blocked_by(
+                pool,
+                stall_pid,
+                &format!("{label}: the use waits at the link"),
+            )
+            .await;
+            let removed = removing();
+            until_lock_waiters(pool, 2, &format!("{label}: the remove waits on the use")).await;
+            (removed, used)
+        }
+    };
+    stall.commit().await.expect("release the stall");
+    let removed = removed
+        .await
+        .expect("the remove task")
+        .unwrap_or_else(|e| panic!("{label}: the remove commits: {e:?}"));
+    let used = used.await.expect("the use task");
+    let ended: Vec<Uuid> = removed
+        .ended_links
+        .iter()
+        .map(|e| e.invite.invite.id)
+        .collect();
+    assert_eq!(ended, [link_id], "{label}: the remove ends the link");
+    assert_eq!(status_of(pool, &link).await, CordInviteStatus::Revoked);
+    let reserved = count(
+        pool,
+        &format!("SELECT COUNT(*) FROM invite WHERE username = '{username}'"),
+    )
+    .await;
+    match first {
+        RaceFirst::Remove => {
+            assert!(
+                matches!(used, Err(CordInviteError::Revoked)),
+                "{label}: the use after the remove is refused: {used:?}"
+            );
+            assert_eq!(use_count(pool, link_id).await, 0, "{label}: no use spent");
+        }
+        RaceFirst::Use => {
+            assert!(used.is_ok(), "{label}: the use commits first: {used:?}");
+            assert_eq!(use_count(pool, link_id).await, 1, "{label}");
+            if matches!(racer, LinkUse::Redeem) {
+                assert_eq!(
+                    removed.ended_links[0].released_signup_invite_ids.len(),
+                    1,
+                    "{label}: the remove releases the reservation"
+                );
+            }
+        }
+    }
+    assert_eq!(reserved, 0, "{label}: no reservation outlives the link");
 }

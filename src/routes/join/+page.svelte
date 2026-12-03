@@ -67,8 +67,7 @@
 		preview_error_data: join_state.preview.error_data,
 		dead: join_state.dead,
 		newcomer_running: join_state.newcomer_running,
-		redeemed: join_state.redeemed,
-		newcomers_closed: join_state.newcomers_closed
+		redeemed: join_state.redeemed
 	});
 	const view = $derived(to_cord_join_view(view_input));
 	// a failed re-preview keeps the last view (and a form's input) on screen
@@ -195,17 +194,10 @@
 		{/if}
 	{:else}
 		<h1>sign in to join</h1>
-		{#if view.newcomers_closed}
-			<p>
-				This link can't bring new people onto this instance anymore, so it can't make you an
-				account. If you already have an account here, you can still log in and join with it.
-			</p>
-		{:else}
-			<p>
-				This invite is for people who already have an account here. Log in and you'll see which cord
-				it's for.
-			</p>
-		{/if}
+		<p>
+			This invite is for people who already have an account here. Log in and you'll see which cord
+			it's for.
+		</p>
 		<LoginForm username_label="username" redirect_on_login={resolve('/join')} />
 	{/if}
 	{#if recheck_error !== null && view.kind !== 'dead' && view.kind !== 'checking'}

@@ -18,9 +18,10 @@
 //!   too, which releases its reservations ahead of the expiry sweep
 //!   ([`crate::invite::sweep`]).
 //! - `cord_invite_preview`: anyone holding a token, signed in or not. The
-//!   link's status, whether it admits newcomers, and whether it can be
-//!   redeemed right now (`newcomers_open`: active, admitting newcomers, and
-//!   its minter still an instance admin). A signed-in caller also sees the
+//!   link's status (`revoked` once its minter can no longer mint it, stamped
+//!   or not), whether it admits newcomers, and whether it can be redeemed
+//!   right now (`newcomers_open`: active and admitting newcomers, so its
+//!   minter still an instance admin). A signed-in caller also sees the
 //!   cord's name when the link is active or they're already in the cord; an
 //!   anonymous caller sees it only when `newcomers_open`, the one case they
 //!   can use the link. A link that isn't active shows nothing about its
@@ -31,8 +32,8 @@
 //!   through the stock invite-gated signup with that username and accepts
 //!   the link. Redeeming a username already waiting on the link answers
 //!   `created: false` and spends nothing wherever accept would still take
-//!   it (exhausted, expired within the grace, or its minter no longer an
-//!   admin). Audited as `cord_invite_redeem` when it reserves.
+//!   it (exhausted, or expired within the grace). Audited as
+//!   `cord_invite_redeem` when it reserves.
 //! - `cord_invite_accept`: a cookie session only, like the spine's other
 //!   self-service grant paths. Grants `cord_member` on the cord and spends a
 //!   use, or completes the caller's redemption of the link, whose use was
@@ -42,6 +43,15 @@
 //!   audited as `cord_invite_accept` with no grant. When the accept claims
 //!   the redemption's spine invite (the caller's signup claimed none), the
 //!   event names it (`claimed_signup_invite_id`).
+//!
+//! A link lives only while its minter can still mint it: they still manage
+//! the cord, and for a newcomer link still hold a global `admin`. When its
+//! minter is removed, leaves, or is made a plain member, the member verb
+//! revokes the link in the same transaction, audited as `cord_invite_revoke`
+//! with a `reason`. A change Cord doesn't make (an account delete or purge, a
+//! lost global `admin`) ends it at use: accept and redeem refuse it as
+//! revoked, a pending redemption or waiting username included, and preview
+//! shows it revoked; the sweep then stamps it ([`crate::invite::sweep`]).
 //!
 //! The managing verbs answer `cord_not_found` to anyone outside the cord, as
 //! `cord_get` does; what a token's holder learns is below. No audit event
@@ -98,9 +108,8 @@
 //!
 //! The token is the secret, so a real token's refusals name their reason
 //! (`cord_invite_revoked`, `cord_invite_expired`, `cord_invite_exhausted`,
-//! and for redeem `cord_invite_not_for_newcomers` and
-//! `cord_invite_newcomers_closed`, all `conflict`), while any other token in
-//! bounds gets `cord_invite_not_found`. A token out of bounds (empty, or
+//! and for redeem `cord_invite_not_for_newcomers`, all `conflict`), while any
+//! other token in bounds gets `cord_invite_not_found`. A token out of bounds (empty, or
 //! over [`CORD_INVITE_TOKEN_LENGTH_MAX`] UTF-16 code units) is no secret, so
 //! it gets the spec's params refusal instead. A member who can't manage
 //! links gets `cord_invite_forbidden`.
@@ -112,14 +121,14 @@
 //! [`CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS`] times per IP per window.
 //! The rest is bounded:
 //!
-//! - A dead link (revoked, expired past the accept grace, or not for
-//!   newcomers) answers every username alike.
-//! - A link that is exhausted, expired within the grace, or closed (its
-//!   minter no longer an instance admin) refuses every other username with
-//!   that one refusal, checked before the username is, so it says nothing
-//!   about whether a name is free. It still answers a waiting username with
-//!   `created: false` and the cord's name, which only someone who knows a
-//!   waiting username can learn.
+//! - A dead link (revoked, its minter's authority ended included; expired
+//!   past the accept grace; or not for newcomers) answers every username
+//!   alike.
+//! - A link that is exhausted or expired within the grace refuses every
+//!   other username with that one refusal, checked before the username is,
+//!   so it says nothing about whether a name is free. It still answers a
+//!   waiting username with `created: false` and the cord's name, which only
+//!   someone who knows a waiting username can learn.
 //! - A reservation whose username an account took without claiming its
 //!   invite (under open signup, or through an older email invite) isn't
 //!   answered as waiting: its signup could never succeed, so a redeem of the
@@ -129,11 +138,12 @@
 //! A reserved username belongs to whoever signs up with it first: the
 //! spine's username invites carry no secret, and its signup matches a
 //! username-only invite on the username alone. The join page keeps that
-//! window short by running redeem and signup back to back, and a revoke or
-//! the expiry sweep ([`crate::invite::sweep`]) deletes what a link still
-//! reserves. Accept's fallback, which claims a waiting reservation for an
-//! account whose signup claimed none, trusts the username no more than the
-//! spine's own claim would have.
+//! window short by running redeem and signup back to back, and a revoke, the
+//! end of the link with its minter's authority, or the sweep
+//! ([`crate::invite::sweep`]) deletes what a link still reserves. Accept's
+//! fallback, which claims a waiting reservation for an account whose signup
+//! claimed none, trusts the username no more than the spine's own claim
+//! would have.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec};
@@ -161,18 +171,17 @@ use crate::invite::queries::{
     CORD_INVITE_EXPIRES_IN_SECONDS_MAX, CORD_INVITE_EXPIRES_IN_SECONDS_MIN,
     CORD_INVITE_MAX_USES_MAX, CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX,
     CORD_INVITE_TOKEN_LENGTH_MAX, CordInviteError, CordInviteRevoked, CordInviteRow,
-    CordInviteStatus, CordInviteWithCounts, generate_cord_invite_token, hash_cord_invite_token,
-    is_cord_invite_token_in_bounds, query_cord_invite_accept, query_cord_invite_by_token_hash,
-    query_cord_invite_create, query_cord_invite_list, query_cord_invite_revoke,
+    CordInviteStatus, CordInviteWithCounts, MinterAdminRead, generate_cord_invite_token,
+    hash_cord_invite_token, is_cord_invite_token_in_bounds, query_cord_invite_accept,
+    query_cord_invite_by_token_hash, query_cord_invite_create, query_cord_invite_list,
+    query_cord_invite_minter_can_mint, query_cord_invite_revoke,
 };
-use crate::invite::redemption_queries::{
-    query_actor_holds_global_admin, query_actor_holds_global_admin_unlocked,
-    query_cord_invite_redeem,
-};
+use crate::invite::redemption_queries::{query_actor_holds_global_admin, query_cord_invite_redeem};
 
 /// Error reason: no link has that token (or id, on this cord).
 pub const ERROR_CORD_INVITE_NOT_FOUND: &str = "cord_invite_not_found";
-/// Error reason: the link was revoked.
+/// Error reason: the link was revoked, or ended because its minter can no
+/// longer mint it.
 pub const ERROR_CORD_INVITE_REVOKED: &str = "cord_invite_revoked";
 /// Error reason: the link has expired.
 pub const ERROR_CORD_INVITE_EXPIRED: &str = "cord_invite_expired";
@@ -193,9 +202,6 @@ pub const ERROR_CORD_INVITE_NEWCOMER_FORBIDDEN: &str = "cord_invite_newcomer_for
 pub const ERROR_CORD_INVITE_NEWCOMER_UNBOUNDED: &str = "cord_invite_newcomer_unbounded";
 /// Error reason: the link is for people who already have an account.
 pub const ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS: &str = "cord_invite_not_for_newcomers";
-/// Error reason: the link's minter is no longer an instance admin, so it
-/// brings no one new onto the instance.
-pub const ERROR_CORD_INVITE_NEWCOMERS_CLOSED: &str = "cord_invite_newcomers_closed";
 /// Error reason: the username breaks the instance's username rules.
 pub const ERROR_CORD_INVITE_USERNAME_INVALID: &str = "cord_invite_username_invalid";
 /// Error reason: an account has the username, or an invite reserves it.
@@ -352,10 +358,6 @@ fn invite_error(method: &str, e: CordInviteError) -> JsonrpcError {
         CordInviteError::NotForNewcomers => conflict(
             "this invite link is for people who already have an account; sign in to use it",
             Some(ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS),
-        ),
-        CordInviteError::NewcomersClosed => conflict(
-            "this invite link no longer brings new people onto the instance",
-            Some(ERROR_CORD_INVITE_NEWCOMERS_CLOSED),
         ),
         CordInviteError::UsernameUnavailable => conflict(
             "that username is taken",
@@ -660,8 +662,8 @@ async fn handle_cord_invite_preview<C: GenericClient + ?Sized>(
     else {
         return Err(invite_not_found());
     };
-    let status = invite.status();
-    let newcomers_open = newcomers_open(client, &invite).await?;
+    let status = preview_status(client, &invite).await?;
+    let newcomers_open = invite.admits_newcomers && status == CordInviteStatus::Active;
     let role = auth.and_then(|auth| cord_role_in(&auth.role_grants, cord.id));
     let cord_json = preview_shows_cord(status, newcomers_open, auth.is_some(), role)
         .then(|| json!({ "id": cord.id, "name": cord.name }));
@@ -674,22 +676,23 @@ async fn handle_cord_invite_preview<C: GenericClient + ?Sized>(
     }))
 }
 
-/// Whether a redeem of the link could succeed now, for some free username:
-/// it's active, admits newcomers, and its minter still holds a global
-/// `admin`. A non-locking read, since the preview decides nothing.
-async fn newcomers_open<C: GenericClient + ?Sized>(
+/// The link's status as accept and redeem would treat it: `revoked` once
+/// its minter can no longer mint it ([`query_cord_invite_minter_can_mint`]),
+/// whether or not the sweep has stamped it yet. A non-locking read, since the
+/// preview decides nothing.
+async fn preview_status<C: GenericClient + ?Sized>(
     client: &C,
     invite: &CordInviteRow,
-) -> Result<bool, JsonrpcError> {
-    let Some(minted_by) = invite.created_by else {
-        return Ok(false);
-    };
-    if !invite.admits_newcomers || invite.status() != CordInviteStatus::Active {
-        return Ok(false);
+) -> Result<CordInviteStatus, JsonrpcError> {
+    let status = invite.status();
+    if status == CordInviteStatus::Revoked
+        || query_cord_invite_minter_can_mint(client, invite, MinterAdminRead::Unlocked)
+            .await
+            .map_err(|e| internal_error_with_source("cord_invite_preview", &e))?
+    {
+        return Ok(status);
     }
-    query_actor_holds_global_admin_unlocked(client, minted_by)
-        .await
-        .map_err(|e| internal_error_with_source("cord_invite_preview", &e))
+    Ok(CordInviteStatus::Revoked)
 }
 
 /// Whether a preview names the link's cord: to a signed-in caller, when the
@@ -1257,10 +1260,6 @@ mod tests {
             (
                 CordInviteError::NotForNewcomers,
                 ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS,
-            ),
-            (
-                CordInviteError::NewcomersClosed,
-                ERROR_CORD_INVITE_NEWCOMERS_CLOSED,
             ),
             (
                 CordInviteError::UsernameUnavailable,

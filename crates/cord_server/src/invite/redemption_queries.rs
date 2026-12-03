@@ -34,14 +34,17 @@
 //! ([`crate::invite::queries`] has why the two differ): redeem needs the
 //! account's share lock for the issuer rule `query_create_invite` enforces,
 //! and takes no cord lock, so the member verbs' cord-then-account order
-//! never meets it. A new reservation then reads the minter's global `admin` grant
-//! under another share lock, account before grant as the last-admin guard
-//! takes them, so a delete of the minter or a revoke of the grant either
-//! commits first and refuses the redemption, or waits for the redemption to
-//! commit (a delete then deletes its signup invite with the minter's other
-//! unclaimed ones). Redeeming a username already waiting on the link doesn't
-//! read the minter's `admin` grant, as accept doesn't re-read the minter: the
-//! reservation was authorized when it was made.
+//! never meets it. Every redemption then checks the minter can still mint the
+//! link (`query_cord_invite_minter_can_mint`): their cord role, then their
+//! global `admin` grant under another share lock, account before grant as
+//! the last-admin guard takes them, so a delete of the minter or a revoke of
+//! the grant either commits first and refuses the redemption, or waits for
+//! the redemption to commit (a delete then deletes its signup invite with the
+//! minter's other unclaimed ones). A change of the minter's cord role goes
+//! through Cord's member verbs, which take the minter's account before the
+//! link, so it is ordered the same way. Redeeming a username already waiting
+//! on the link is checked too: accept refuses a link whose minter can't mint
+//! it, so its reservations can't lead anyone in.
 //!
 //! Every function takes any `GenericClient`; call the writers inside a
 //! transaction.
@@ -62,8 +65,9 @@ use crate::cord_member_queries::live_role_grant_sql;
 use crate::cord_queries::{CordRow, query_cord_get};
 use crate::invite::queries::{
     CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS, CordInviteError, CordInviteRow, CordInviteStatus,
-    query_cord_invite_by_token_hash, query_cord_invite_expired_beyond,
-    query_cord_invite_lock_by_token_hash, query_cord_invite_spend_use,
+    MinterAdminRead, query_cord_invite_by_token_hash, query_cord_invite_expired_beyond,
+    query_cord_invite_lock_by_token_hash, query_cord_invite_minter_can_mint,
+    query_cord_invite_spend_use,
 };
 
 /// The `cord_invite_redemption` table's columns, in projection order. The
@@ -159,8 +163,8 @@ pub async fn query_actor_holds_global_admin<C: GenericClient + ?Sized>(
         .is_some())
 }
 
-/// [`query_actor_holds_global_admin`] without the lock, for reads that
-/// decide nothing: the preview's `newcomers_open`.
+/// [`query_actor_holds_global_admin`] without the lock, for the minter checks
+/// that take none: accept's, and the preview's.
 ///
 /// # Errors
 ///
@@ -193,26 +197,25 @@ pub struct CordInviteRedeemed {
 /// In order: read the link unlocked and share-lock its minter's account
 /// (the module doc has why); lock the link; refuse it unknown (or its cord
 /// gone), revoked, without `admits_newcomers`, or expired more than
-/// [`CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS`] ago. Then, when this
-/// username's redemption through the link is still waiting (unaccepted, its
-/// signup invite unclaimed, and no account holding the username), return it
-/// unchanged, spending nothing: accept
-/// would still honor that reservation, so a newcomer retrying after a failed
-/// signup can redeem it again. Otherwise the link must be open to a new
-/// reservation: refuse it expired, or closed because its minter's account is
-/// deleted or the minter no longer holds a global `admin`
-/// ([`query_actor_holds_global_admin`]; a purged minter's null `created_by`
-/// refuses too), or exhausted; refuse a username
-/// an account has (live or soft-deleted) or an unclaimed spine invite
-/// reserves; then create the spine username invite in the minter's name,
-/// record the redemption, and spend one use.
+/// [`CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS`] ago; refuse it as revoked
+/// when its minter can no longer mint it (`query_cord_invite_minter_can_mint`:
+/// their account deleted or purged, out of the cord's managers, or no longer
+/// holding a global `admin`). Then, when this username's redemption through
+/// the link is still waiting (unaccepted, its signup invite unclaimed, and no
+/// account holding the username), return it unchanged, spending nothing:
+/// accept would still honor that reservation, so a newcomer retrying after a
+/// failed signup can redeem it again. Otherwise the link must be open to a
+/// new reservation: refuse it expired or exhausted; refuse a username an
+/// account has (live or soft-deleted) or an unclaimed spine invite reserves;
+/// then create the spine username invite in the minter's name, record the
+/// redemption, and spend one use.
 ///
 /// So a waiting username is answered with `created: false` wherever accept
-/// would take it: on an active or exhausted link, on one expired within the
-/// grace, and on one whose minter is no longer an admin (accept doesn't
-/// re-read the minter). A dead link, revoked, expired past the grace, or not
-/// for newcomers, refuses a waiting username as it would any other, so it
-/// tells nobody which usernames are waiting on it.
+/// would take it: on an active or exhausted link, and on one expired within
+/// the grace. A dead link, revoked (its minter's authority ended included),
+/// expired past the grace, or not for newcomers, refuses a waiting username
+/// as it would any other, so it tells nobody which usernames are waiting on
+/// it.
 ///
 /// # Errors
 ///
@@ -254,6 +257,9 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
     {
         return Err(CordInviteError::Expired);
     }
+    // ahead of the waiting check: accept refuses a link whose minter can't
+    // mint it, waiting reservations included
+    let minted_by = require_minting_minter(client, &invite, live_minter).await?;
     // a waiting reservation is answered wherever accept would still honor it
     if let Some(redemption) = query_waiting_redemption(client, invite.id, username).await? {
         return Ok(CordInviteRedeemed {
@@ -263,11 +269,10 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
             created: false,
         });
     }
-    // a new reservation needs a live link and a minter who is still an admin
+    // a new reservation needs a live link
     if status == CordInviteStatus::Expired {
         return Err(CordInviteError::Expired);
     }
-    let minted_by = require_admin_minter(client, &invite, live_minter).await?;
     if status == CordInviteStatus::Exhausted {
         return Err(CordInviteError::Exhausted);
     }
@@ -283,7 +288,7 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
         Ok(signup_invite) => signup_invite,
         // a concurrent reservation of the same username committed first
         Err(InviteCreateError::Duplicate) => return Err(CordInviteError::UsernameUnavailable),
-        Err(InviteCreateError::IssuerNotActive) => return Err(CordInviteError::NewcomersClosed),
+        Err(InviteCreateError::IssuerNotActive) => return Err(CordInviteError::Revoked),
         Err(InviteCreateError::Query(e)) => return Err(CellError::Db(e).into()),
     };
     let sql = format!(
@@ -314,8 +319,8 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
 /// Through the spine's `query_account_lock_live_parties`, which resolves the
 /// actor's account inside the locking statement and reads the actor's
 /// tombstone after the lock. A tombstoned minter on a live account is
-/// refused here, as `require_admin_minter`'s live-actor admin check refused
-/// it before.
+/// refused here, as [`require_minting_minter`]'s live-grant reads would
+/// refuse it.
 ///
 /// Taken before the link's lock, under the share lock `query_create_invite`
 /// takes on its issuer's account. A removal of the minter takes that row
@@ -323,7 +328,7 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
 /// cascade, so the link's lock taken first would hold what the cascade waits
 /// on while waiting on the account the purge holds. Every removal also takes
 /// the row before the minter's `admin` grant (the last-admin guard's order),
-/// which [`require_admin_minter`] reads after it. A removal committed first is
+/// which [`require_minting_minter`] reads after it. A removal committed first is
 /// waited for and closes the link to new reservations; one arriving later
 /// waits for the redemption, and a delete or purge then deletes its signup
 /// invite with the minter's other unclaimed ones.
@@ -338,26 +343,28 @@ async fn query_lock_live_minter<C: GenericClient + ?Sized>(
 }
 
 /// The link's minter, if it is `live_minter` (whose account
-/// [`query_lock_live_minter`] locked live before the link's lock) and still
-/// holds a global `admin`; a null `created_by` fails closed.
+/// [`query_lock_live_minter`] locked live before the link's lock) and can
+/// still mint the link (`query_cord_invite_minter_can_mint`, its `admin`
+/// grant share-locked); a null `created_by` fails closed. A link whose minter
+/// can't mint it has ended, so it is refused as revoked.
 ///
 /// `created_by` is re-read under the link's lock: a purge of the minter
 /// committed between the unlocked read and the account lock has nulled it,
 /// and any other change leaves the account locked for an actor that is no
 /// longer the minter, so both refuse.
-async fn require_admin_minter<C: GenericClient + ?Sized>(
+async fn require_minting_minter<C: GenericClient + ?Sized>(
     client: &C,
     invite: &CordInviteRow,
     live_minter: Option<Uuid>,
 ) -> Result<Uuid, CordInviteError> {
     let Some(minted_by) = invite.created_by else {
-        return Err(CordInviteError::NewcomersClosed);
+        return Err(CordInviteError::Revoked);
     };
     if live_minter != Some(minted_by) {
-        return Err(CordInviteError::NewcomersClosed);
+        return Err(CordInviteError::Revoked);
     }
-    if !query_actor_holds_global_admin(client, minted_by).await? {
-        return Err(CordInviteError::NewcomersClosed);
+    if !query_cord_invite_minter_can_mint(client, invite, MinterAdminRead::Locked).await? {
+        return Err(CordInviteError::Revoked);
     }
     Ok(minted_by)
 }

@@ -44,6 +44,12 @@
 //! the cord's. Nothing in Cord takes the lock exclusive yet, so today this is
 //! the order a teardown will need.
 //!
+//! A change that leaves its member unable to manage the cord (a remove, a
+//! leave, or a role set to plain member) also ends the links they minted on
+//! it ([`query_cord_invite_revoke_by_minter`]), after revoking their grants:
+//! the cord's lock, then the member's account (the spine's grant revoke takes
+//! it), then the links, the order accept and redeem take them.
+//!
 //! Call the change functions inside a transaction; the lock is held until it
 //! ends.
 
@@ -56,6 +62,7 @@ use uuid::Uuid;
 
 use crate::cord_authz::{CordRole, leaves_no_owner};
 use crate::cord_queries::{CORD_CELL_KIND, CordData, CordRow};
+use crate::invite::queries::{CordInviteRevoked, query_cord_invite_revoke_by_minter};
 use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
 
 /// The revoke reason `query_cord_member_role_set` records on the old grant.
@@ -394,6 +401,9 @@ pub struct CordMemberChange {
     /// The grant created (its id and role), for a role change that changed
     /// something.
     pub granted: Option<(Uuid, CordRole)>,
+    /// The links the member minted on the cord that the change ended, since
+    /// it left them unable to manage the cord; empty otherwise.
+    pub ended_links: Vec<CordInviteRevoked>,
 }
 
 impl CordMemberChange {
@@ -464,7 +474,8 @@ async fn revoke_member_grants<C: GenericClient + ?Sized>(
 /// Owners only. Refuses a change that would leave the cord with no owner, so
 /// an owner may step down only while another owner remains. Setting the role
 /// a member already has changes nothing. Otherwise revokes the member's cord
-/// grants and creates the new one, all in the caller's transaction.
+/// grants and creates the new one, all in the caller's transaction; a new role
+/// that can't manage the cord also ends the links the member minted on it.
 ///
 /// # Errors
 ///
@@ -491,6 +502,7 @@ pub async fn query_cord_member_role_set<C: GenericClient + ?Sized>(
             member: target,
             revoked: Vec::new(),
             granted: None,
+            ended_links: Vec::new(),
         });
     }
     if leaves_no_owner(cord_owner_count(&members), target.role, Some(role)) {
@@ -511,10 +523,16 @@ pub async fn query_cord_member_role_set<C: GenericClient + ?Sized>(
         Some(caller_actor_id),
     )
     .await?;
+    let ended_links = if role.can_manage() {
+        Vec::new()
+    } else {
+        query_cord_invite_revoke_by_minter(client, cord_id, target.actor_id).await?
+    };
     Ok(CordMemberChange {
         member: target,
         revoked,
         granted: Some((role_grant_id, role)),
+        ended_links,
     })
 }
 
@@ -523,7 +541,8 @@ pub async fn query_cord_member_role_set<C: GenericClient + ?Sized>(
 /// An owner removes anyone else, an admin removes plain members, and a
 /// member removes no one ([`CordRole::can_remove`]); the last owner can't be
 /// removed. Nobody removes themself, whatever their role: that's
-/// [`query_cord_leave`], so the revoke reason says what happened.
+/// [`query_cord_leave`], so the revoke reason says what happened. Ends the
+/// links the member minted on the cord.
 ///
 /// # Errors
 ///
@@ -555,14 +574,17 @@ pub async fn query_cord_member_remove<C: GenericClient + ?Sized>(
     }
     let revoked =
         revoke_member_grants(client, &target, caller_actor_id, CORD_REVOKE_REASON_REMOVE).await?;
+    let ended_links = query_cord_invite_revoke_by_minter(client, cord_id, target.actor_id).await?;
     Ok(CordMemberChange {
         member: target,
         revoked,
         granted: None,
+        ended_links,
     })
 }
 
-/// Leave the cord. Any member may, except its last owner.
+/// Leave the cord. Any member may, except its last owner. Ends the links
+/// they minted on the cord.
 ///
 /// # Errors
 ///
@@ -580,10 +602,12 @@ pub async fn query_cord_leave<C: GenericClient + ?Sized>(
     }
     let revoked =
         revoke_member_grants(client, &caller, caller_actor_id, CORD_REVOKE_REASON_LEAVE).await?;
+    let ended_links = query_cord_invite_revoke_by_minter(client, cord_id, caller_actor_id).await?;
     Ok(CordMemberChange {
         member: caller,
         revoked,
         granted: None,
+        ended_links,
     })
 }
 
@@ -654,6 +678,7 @@ mod tests {
             member: member.clone(),
             revoked: Vec::new(),
             granted: None,
+            ended_links: Vec::new(),
         };
         assert!(!unchanged.changed());
         let removed = CordMemberChange {
@@ -663,6 +688,7 @@ mod tests {
                 role: CordRole::Member,
             }],
             granted: None,
+            ended_links: Vec::new(),
         };
         assert!(removed.changed());
     }

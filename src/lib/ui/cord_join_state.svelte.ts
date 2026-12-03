@@ -58,7 +58,6 @@ import {
 	CordInviteToken,
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
-	ERROR_CORD_INVITE_NEWCOMERS_CLOSED,
 	ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS,
 	ERROR_CORD_INVITE_NOT_FOUND,
 	ERROR_CORD_INVITE_REVOKED,
@@ -154,11 +153,10 @@ export const load_cord_join = (
 
 /**
  * The refusals that mean a link can't be used: an unknown token, or a real
- * link that's revoked, expired, used up, or not for newcomers. The join
- * page answers all of them alike: ask for a new link. A token no link can
- * have (empty, or over-long) never gets this far; the page refuses it
- * before any request. `cord_invite_newcomers_closed` isn't here: that link
- * still works for existing accounts (see `join_as_newcomer`).
+ * link that's revoked (its minter's authority ended included), expired,
+ * used up, or not for newcomers. The join page answers all of them alike:
+ * ask for a new link. A token no link can have (empty, or over-long) never
+ * gets this far; the page refuses it before any request.
  */
 const DEAD_LINK_REASONS: ReadonlySet<string> = new Set([
 	ERROR_CORD_INVITE_NOT_FOUND,
@@ -193,7 +191,7 @@ export const is_dead_link_error = (e: unknown): boolean => {
  * - `newcomer` — signed out, and the link can bring someone new onto the
  *   instance, or already reserved them a username here
  * - `sign_in` — signed out, and the link is for people who already have an
- *   account; `newcomers_closed` when a newcomer's redeem just found it closed to them
+ *   account
  */
 export type CordJoinView =
 	| { kind: 'checking' }
@@ -202,7 +200,7 @@ export type CordJoinView =
 	| { kind: 'member'; cord: CordInviteCordJson }
 	| { kind: 'join'; cord: CordInviteCordJson }
 	| { kind: 'newcomer'; cord: CordInviteCordJson }
-	| { kind: 'sign_in'; newcomers_closed: boolean };
+	| { kind: 'sign_in' };
 
 /** What the join page decides its view from. */
 export interface CordJoinViewInput {
@@ -235,8 +233,6 @@ export interface CordJoinViewInput {
 	 * as that username.
 	 */
 	redeemed: CordJoinRedeemed | null;
-	/** True once a newcomer's redeem found the link closed to someone new. */
-	newcomers_closed: boolean;
 }
 
 /**
@@ -297,9 +293,7 @@ export const to_cord_join_view = (input: CordJoinViewInput): CordJoinView => {
 	}
 	if (input.signed_in) return { kind: 'dead' };
 	if (preview.newcomers_open && preview.cord) return { kind: 'newcomer', cord: preview.cord };
-	if (preview.status === 'active') {
-		return { kind: 'sign_in', newcomers_closed: input.newcomers_closed };
-	}
+	if (preview.status === 'active') return { kind: 'sign_in' };
 	return { kind: 'dead' };
 };
 
@@ -357,8 +351,6 @@ export const check_cord_newcomer_fields = (
  * - `invalid` — a field failed the local check; nothing was sent
  * - `username` — the server refused the username (taken, reserved, or against its rules)
  * - `dead` — the link can't be used
- * - `newcomers_closed` — the link can't bring someone new anymore, though it
- *   still works for existing accounts; the preview, fetched again, says so
  * - `busy` — the flow is already running; this call did nothing
  * - `redeem_failed` — redeem failed for another reason (the network, a rate limit)
  * - `signup_failed` — signup refused; its reason is on the auth state's `verify_error`
@@ -369,7 +361,6 @@ export type CordNewcomerOutcome =
 	| { kind: 'invalid'; field: CordNewcomerField; message: string }
 	| { kind: 'username'; message: string }
 	| { kind: 'dead' }
-	| { kind: 'newcomers_closed' }
 	| { kind: 'busy' }
 	| { kind: 'redeem_failed'; message: string }
 	| { kind: 'signup_failed' }
@@ -414,8 +405,6 @@ export class CordJoinState {
 	 * with the token so a reload mid-join can still sign up and accept.
 	 */
 	redeemed: CordJoinRedeemed | null = $state.raw(null);
-	/** See `CordJoinViewInput.newcomers_closed`. */
-	newcomers_closed: boolean = $state.raw(false);
 
 	constructor(options: CordJoinStateOptions) {
 		this.#api = options.api;
@@ -447,7 +436,6 @@ export class CordJoinState {
 			this.preview_for = undefined;
 			this.dead = false;
 			this.redeemed = null;
-			this.newcomers_closed = false;
 		}
 		this.token = token;
 		this.token_loaded = true;
@@ -480,7 +468,6 @@ export class CordJoinState {
 	 */
 	forget_on_logout(): void {
 		this.redeemed = null;
-		this.newcomers_closed = false;
 		forget_cord_join(this.#storage);
 	}
 
@@ -529,15 +516,12 @@ export class CordJoinState {
 	 *
 	 * Retrying after a failed signup redeems the same username again, which
 	 * the server answers without spending another use wherever accept would
-	 * still take it: once the link is used up, expired within the accept
-	 * grace, or closed to new usernames. The page's form holds the username
-	 * read-only once reserved, so a retry never spends a second use on a new
-	 * name; a `username` refusal of the reserved name (unavailable or
-	 * invalid) means the reservation is gone, so it drops the redemption and
-	 * the field opens again. A redeem refused as `cord_invite_newcomers_closed`
-	 * drops the redemption and marks `newcomers_closed`: the link still works
-	 * for existing accounts, and the preview (fetched again as the flow ends)
-	 * shows the sign-in view.
+	 * still take it: once the link is used up, or expired within the accept
+	 * grace. The page's form holds the username read-only once reserved, so a
+	 * retry never spends a second use on a new name; a `username` refusal of
+	 * the reserved name (unavailable or invalid) means the reservation is
+	 * gone, so it drops the redemption and the field opens again. A link that
+	 * ended with its minter's authority is refused as revoked, a dead link.
 	 */
 	async join_as_newcomer(
 		username: string,
@@ -570,12 +554,6 @@ export class CordJoinState {
 						save_cord_join(this.#storage, { token, redeemed: null });
 					}
 					return { kind: 'username', message: CORD_ERROR_MESSAGES[reason]! };
-				}
-				if (reason === ERROR_CORD_INVITE_NEWCOMERS_CLOSED) {
-					this.redeemed = null;
-					this.newcomers_closed = true;
-					save_cord_join(this.#storage, { token, redeemed: null });
-					return { kind: 'newcomers_closed' };
 				}
 				if (is_dead_link_error(e)) {
 					this.dead = true;

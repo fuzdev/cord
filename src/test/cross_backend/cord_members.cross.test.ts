@@ -495,7 +495,52 @@ describe('invite links', () => {
 		for (const res of await manage(admin)) {
 			assert_refused(res, ERROR_CORD_NOT_FOUND, JSONRPC_ERROR_CODES.not_found);
 		}
-		assert.deepEqual(await links(), links_before, 'nothing minted or revoked');
+		// nothing minted or revoked by them; the demotion ended their own link
+		assert.deepEqual(
+			await links(),
+			links_before.map(([id, status]) => [id, id === by_admin.invite.id ? 'revoked' : status])
+		);
+	});
+
+	test('removing an admin ends the links they minted on the cord', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const admin = await fixture.create_account({ username: 'cord_admin' });
+		const guest = await fixture.create_account({ username: 'guest' });
+		await join_as(fixture, cord.id, admin, CORD_ADMIN);
+		const by_admin = await mint(fixture, admin, cord.id);
+		const by_owner = await mint(fixture, fixture, cord.id);
+
+		expect_output(
+			await call(fixture, fixture, 'cord_member_remove', {
+				cord_id: cord.id,
+				actor_id: admin.actor.id
+			}),
+			CordMemberRemoveOutput
+		);
+		const statuses = new Map(
+			expect_output(
+				await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
+				CordInviteListOutput
+			).invites.map((i) => [i.id, i.status])
+		);
+		assert.strictEqual(statuses.get(by_admin.invite.id), 'revoked');
+		assert.strictEqual(statuses.get(by_owner.invite.id), 'active');
+		assert_refused(
+			await call(fixture, guest, 'cord_invite_accept', { token: by_admin.token }),
+			ERROR_CORD_INVITE_REVOKED,
+			JSONRPC_ERROR_CODES.conflict
+		);
+		const ended = (await audit_events(fixture, 'cord_invite_revoke')).filter(
+			(e) => (e.metadata as { invite_id?: string }).invite_id === by_admin.invite.id
+		);
+		assert.strictEqual(ended.length, 1);
+		assert.strictEqual(ended[0]!.actor_id, fixture.actor.id);
+		assert.deepInclude(ended[0]!.metadata, { cord_id: cord.id, reason: 'minter_removed' });
+		expect_output(
+			await call(fixture, guest, 'cord_invite_accept', { token: by_owner.token }),
+			CordInviteAcceptOutput
+		);
 	});
 
 	test('limits are bounded', async () => {

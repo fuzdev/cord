@@ -68,7 +68,7 @@ export const ERROR_CORD_UPDATE_FORBIDDEN = 'cord_update_forbidden';
 export const ERROR_CORD_NAME_INVALID = 'cord_name_invalid';
 /** Error reason: no invite link has that token (or id, on this cord). */
 export const ERROR_CORD_INVITE_NOT_FOUND = 'cord_invite_not_found';
-/** Error reason: the invite link was revoked. */
+/** Error reason: the invite link was revoked, or ended because its minter can no longer make it. */
 export const ERROR_CORD_INVITE_REVOKED = 'cord_invite_revoked';
 /** Error reason: the invite link has expired. */
 export const ERROR_CORD_INVITE_EXPIRED = 'cord_invite_expired';
@@ -88,8 +88,6 @@ export const ERROR_CORD_INVITE_NEWCOMER_FORBIDDEN = 'cord_invite_newcomer_forbid
 export const ERROR_CORD_INVITE_NEWCOMER_UNBOUNDED = 'cord_invite_newcomer_unbounded';
 /** Error reason: the link is for people who already have an account. */
 export const ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS = 'cord_invite_not_for_newcomers';
-/** Error reason: the link's minter is no longer an instance admin, so it brings no one new onto the instance. */
-export const ERROR_CORD_INVITE_NEWCOMERS_CLOSED = 'cord_invite_newcomers_closed';
 /** Error reason: the username breaks the instance's username rules. */
 export const ERROR_CORD_INVITE_USERNAME_INVALID = 'cord_invite_username_invalid';
 /** Error reason: an account has the username, or an invite reserves it. */
@@ -493,7 +491,8 @@ export const CordInvitePreviewOutput = object({
 	admits_newcomers: boolean,
 	/**
 	 * Whether the link can be redeemed now: it's active, admits newcomers,
-	 * and its minter is still an instance admin.
+	 * and its minter can still make it (still manages the cord and is an
+	 * instance admin).
 	 */
 	newcomers_open: boolean,
 	/**
@@ -740,7 +739,7 @@ export const cord_invite_preview_action_spec = {
 	async: true,
 	rate_limit: 'ip',
 	description:
-		"An invite link's status, whether it admits newcomers, and whether it can be redeemed now, signed in or not. Names its cord to a signed-in caller when the link is active or they're already in the cord, and to an anonymous caller only when the link can be redeemed now."
+		"An invite link's status, whether it admits newcomers, and whether it can be redeemed now, signed in or not. A link whose minter can no longer make it (they left the cord, were removed or made a plain member, lost their account, or, for a newcomer link, are no longer an instance admin) shows as revoked. Names its cord to a signed-in caller when the link is active or they're already in the cord, and to an anonymous caller only when the link can be redeemed now."
 } satisfies RequestResponseActionSpec;
 
 export const cord_invite_redeem_action_spec = {
@@ -753,7 +752,7 @@ export const cord_invite_redeem_action_spec = {
 	output: CordInviteRedeemOutput,
 	async: true,
 	rate_limit: 'ip',
-	description: `Reserve a username on the instance through a newcomer link, spending one of its uses; the newcomer then signs up with that username and accepts the link. Needs no session, and ignores one. Redeeming the same username through the same link again, before its signup, changes nothing and answers \`created: false\` wherever accept would still take it: once the link is used up, expired within the accept grace, or closed because its minter is no longer an instance admin. A new username needs an active link whose minter is still an instance admin. A dead link (revoked, expired past the grace, or not for newcomers) refuses a waiting username as it would any other. Besides the IP budget the public actions share, each IP gets ${CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS} redeems per ${CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS / 60_000} minutes.`
+	description: `Reserve a username on the instance through a newcomer link, spending one of its uses; the newcomer then signs up with that username and accepts the link. Needs no session, and ignores one. Redeeming the same username through the same link again, before its signup, changes nothing and answers \`created: false\` wherever accept would still take it: once the link is used up, or expired within the accept grace. A new username needs an active link. A dead link (revoked, which includes one whose minter can no longer make it because they no longer manage the cord or are no longer an instance admin; expired past the grace; or not for newcomers) refuses a waiting username as it would any other. Besides the IP budget the public actions share, each IP gets ${CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS} redeems per ${CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS / 60_000} minutes.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_invite_accept_action_spec = {
@@ -766,7 +765,7 @@ export const cord_invite_accept_action_spec = {
 	output: CordInviteAcceptOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `Join a cord through an invite link, as a member. A cookie session only. Someone already in the cord keeps their role and spends no use of the link, and so does a newcomer who redeemed the link before signing up, whose use was spent then; they may accept until ${CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS / 60} minutes after the link expires.`
+	description: `Join a cord through an invite link, as a member. A cookie session only. Someone already in the cord keeps their role and spends no use of the link, and so does a newcomer who redeemed the link before signing up, whose use was spent then; they may accept until ${CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS / 60} minutes after the link expires. A link whose minter can no longer make it (they left the cord, were removed or made a plain member, lost their account, or, for a newcomer link, are no longer an instance admin) is refused as revoked, a newcomer's redemption included.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_member_list_action_spec = {
@@ -792,7 +791,7 @@ export const cord_member_role_set_action_spec = {
 	async: true,
 	rate_limit: 'account',
 	description:
-		"Set a member's role in a cord. The cord's owners only; a cord keeps at least one owner. A cookie session only."
+		"Set a member's role in a cord. The cord's owners only; a cord keeps at least one owner. Making someone a plain member ends the invite links they made to the cord. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_member_remove_action_spec = {
@@ -806,7 +805,7 @@ export const cord_member_remove_action_spec = {
 	async: true,
 	rate_limit: 'account',
 	description:
-		'Remove another member from a cord. An owner removes anyone but the last owner; an admin removes plain members. Nobody removes themself; they leave with `cord_leave`. A cookie session only.'
+		'Remove another member from a cord. An owner removes anyone but the last owner; an admin removes plain members. Nobody removes themself; they leave with `cord_leave`. Ends the invite links the member made to the cord. A cookie session only.'
 } satisfies RequestResponseActionSpec;
 
 export const cord_leave_action_spec = {
@@ -819,7 +818,8 @@ export const cord_leave_action_spec = {
 	output: CordLeaveOutput,
 	async: true,
 	rate_limit: 'account',
-	description: "Leave a cord. Anyone but the cord's last owner."
+	description:
+		"Leave a cord. Anyone but the cord's last owner. Ends the invite links the member made to the cord."
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_list_action_spec = {

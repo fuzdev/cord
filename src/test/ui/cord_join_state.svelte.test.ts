@@ -7,7 +7,6 @@ import {
 	CORD_INVITE_TOKEN_LENGTH_MAX,
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
-	ERROR_CORD_INVITE_NEWCOMERS_CLOSED,
 	ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS,
 	ERROR_CORD_INVITE_NOT_FOUND,
 	ERROR_CORD_INVITE_REVOKED,
@@ -129,8 +128,6 @@ describe('is_dead_link_error', () => {
 		]) {
 			assert.isTrue(is_dead_link_error(rpc_error(reason)), reason);
 		}
-		// the link still works for existing accounts
-		assert.isFalse(is_dead_link_error(rpc_error(ERROR_CORD_INVITE_NEWCOMERS_CLOSED)));
 		// a reasonless invalid-params error is wire drift, not a dead link
 		assert.isFalse(
 			is_dead_link_error(Object.assign(new Error('invalid params'), { code: -32602 }))
@@ -167,7 +164,6 @@ describe('to_cord_join_view', () => {
 		dead: false,
 		newcomer_running: false,
 		redeemed: null,
-		newcomers_closed: false,
 		...overrides
 	});
 
@@ -298,7 +294,7 @@ describe('to_cord_join_view', () => {
 				preview: preview(),
 				preview_error_data: new TypeError('fetch failed')
 			}),
-			{ kind: 'sign_in', newcomers_closed: false }
+			{ kind: 'sign_in' }
 		],
 		[
 			'when a re-preview finds the link dead, whatever the last preview said',
@@ -419,23 +415,13 @@ describe('to_cord_join_view', () => {
 			}),
 			{ kind: 'newcomer', cord: CORD }
 		],
+		['signed out, on an ordinary link', signed_out({ preview: preview() }), { kind: 'sign_in' }],
 		[
-			'signed out, on an ordinary link',
-			signed_out({ preview: preview() }),
-			{ kind: 'sign_in', newcomers_closed: false }
-		],
-		[
-			'signed out, on a newcomer link whose minter is no longer an admin',
-			signed_out({ preview: preview({ admits_newcomers: true, newcomers_open: false }) }),
-			{ kind: 'sign_in', newcomers_closed: false }
-		],
-		[
-			'signed out, after a redeem found the link closed to someone new',
+			'signed out, on a newcomer link whose minter can no longer make it',
 			signed_out({
-				preview: preview({ admits_newcomers: true, newcomers_open: false }),
-				newcomers_closed: true
+				preview: preview({ status: 'revoked', admits_newcomers: true, newcomers_open: false })
 			}),
-			{ kind: 'sign_in', newcomers_closed: true }
+			{ kind: 'dead' }
 		],
 		// signed out after redeeming here (a failed signup, or a reload)
 		[
@@ -490,7 +476,7 @@ describe('to_cord_join_view', () => {
 		[
 			'signed out, while a re-preview loads over an ordinary link',
 			signed_out({ preview_status: 'pending', preview: preview() }),
-			{ kind: 'sign_in', newcomers_closed: false }
+			{ kind: 'sign_in' }
 		],
 		[
 			'signed in, while a re-preview loads over an active link',
@@ -810,8 +796,7 @@ describe('CordJoinState', () => {
 		preview_error_data: state.preview.error_data,
 		dead: state.dead,
 		newcomer_running: state.newcomer_running,
-		redeemed: state.redeemed,
-		newcomers_closed: state.newcomers_closed
+		redeemed: state.redeemed
 	});
 
 	/** The view the page would show for `state`; see `view_input_of`. */
@@ -912,25 +897,22 @@ describe('CordJoinState', () => {
 		assert.deepEqual(view_of(state), { kind: 'dead' });
 	});
 
-	test('a link closed to newcomers sends a newcomer to sign in, keeping the link', async () => {
-		const { storage, stored } = memory_storage({ token: TOKEN, redeemed: REDEEMED });
+	test('a link that ended with its minter refuses a newcomer as a dead link', async () => {
+		const { storage } = memory_storage({ token: TOKEN, redeemed: null });
 		const state = new CordJoinState({
-			api: flow_api([preview_output({ newcomers_open: false, cord: null })], {
-				cord_invite_redeem: () => Promise.reject(rpc_error(ERROR_CORD_INVITE_NEWCOMERS_CLOSED))
+			api: flow_api([preview_output({ newcomers_open: true, cord: CORD })], {
+				cord_invite_redeem: () => Promise.reject(rpc_error(ERROR_CORD_INVITE_REVOKED))
 			}),
 			storage
 		});
 		state.load('');
+		await state.fetch_preview(null);
 		const outcome = await state.join_as_newcomer('newcomer', password, password, () => {
 			throw new Error('no signup expected');
 		});
-		assert.deepEqual(outcome, { kind: 'newcomers_closed' });
-		assert.isFalse(state.dead);
-		assert.isTrue(state.newcomers_closed);
-		assert.isNull(state.redeemed);
-		assert.deepEqual(stored(), { token: TOKEN, redeemed: null });
-		await state.fetch_preview(null);
-		assert.deepEqual(view_of(state), { kind: 'sign_in', newcomers_closed: true });
+		assert.deepEqual(outcome, { kind: 'dead' });
+		assert.isTrue(state.dead);
+		assert.deepEqual(view_of(state), { kind: 'dead' });
 	});
 
 	test('while the newcomer flow runs, a second submit and a preview do nothing', async () => {

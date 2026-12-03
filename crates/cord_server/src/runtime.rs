@@ -77,7 +77,7 @@ pub struct RunAppOptions {
 
 /// The upkeep cord adds beside the spine's own.
 ///
-/// [`run_app`] runs it from the bind until shutdown: the invite expiry sweep
+/// [`run_app`] runs it from the bind until shutdown: the invite sweep
 /// ([`crate::invite::sweep`]), a pass now and then one every
 /// [`CORD_INVITE_SWEEP_INTERVAL`], over the given pool and audit emitter.
 ///

@@ -77,7 +77,6 @@
 				break;
 			case 'joined':
 			case 'dead':
-			case 'newcomers_closed':
 			case 'accept_failed':
 				// the page moves on to another view
 				break;
