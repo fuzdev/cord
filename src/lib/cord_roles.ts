@@ -5,7 +5,7 @@
  * page uses to decide which controls to offer; the server applies them
  * again).
  *
- * Each role is a spine role grant scoped to one cord (`scope_kind: 'cord'`,
+ * Each role is a spine role grant scoped to one cord (`CORD_SCOPE_KIND`,
  * `scope_id` the cord's id), and an actor holds at most one per cord. Only
  * Cord's own actions confer them; the instance admin's role UI and
  * role-grant offers can't.
@@ -23,6 +23,12 @@ export const CORD_STEWARD = 'cord_steward';
 
 /** A cord member. */
 export const CORD_MEMBER = 'cord_member';
+
+/**
+ * The `role_grant.scope_kind` of every cord-scoped grant. The twin of the
+ * server's `CORD_SCOPE_KIND`.
+ */
+export const CORD_SCOPE_KIND = 'cord';
 
 /** A role in one cord, highest authority first. */
 export const CordRole = one_of([CORD_OWNER, CORD_STEWARD, CORD_MEMBER]);

@@ -46,7 +46,13 @@ import {
 	ERROR_CORD_MEMBER_REMOVE_SELF,
 	ERROR_CORD_NOT_FOUND
 } from '#lib/cord_action_specs.ts';
-import { CORD_MEMBER, CORD_OWNER, CORD_STEWARD, type CordRole } from '#lib/cord_roles.ts';
+import {
+	CORD_MEMBER,
+	CORD_OWNER,
+	CORD_SCOPE_KIND,
+	CORD_STEWARD,
+	type CordRole
+} from '#lib/cord_roles.ts';
 
 /**
  * Cord invite links and members end to end against a spawned
@@ -183,7 +189,7 @@ describe('invite links', () => {
 		assert.strictEqual(grants.length, 1);
 		assert.deepInclude(grants[0]!.metadata, {
 			role: CORD_MEMBER,
-			scope_kind: 'cord',
+			scope_kind: CORD_SCOPE_KIND,
 			scope_id: cord.id,
 			source_invite_id: minted.invite.id
 		});

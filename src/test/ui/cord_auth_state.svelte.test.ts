@@ -1,6 +1,7 @@
 import { afterEach, assert, describe, test, vi } from 'vitest';
 
 import { CordAuthState } from '#lib/ui/cord_auth_state.svelte.ts';
+import { CORD_SCOPE_KIND } from '#lib/cord_roles.ts';
 
 const json_response = (status: number, body: unknown): Response =>
 	new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -140,7 +141,7 @@ describe('CordAuthState', () => {
 		const grant = (role: string, scope_id: string | null) => ({
 			id: 'g',
 			role,
-			scope_kind: scope_id ? 'cord' : null,
+			scope_kind: scope_id ? CORD_SCOPE_KIND : null,
 			scope_id,
 			created_at: '2026-01-01T00:00:00Z',
 			expires_at: null,

@@ -32,6 +32,7 @@ export const ActionMethod = one_of([
 	'account_delete',
 	'account_purge',
 	'account_undelete',
+	'account_lockout_clear',
 	'app_settings_get',
 	'app_settings_update',
 	'role_grant_offer_create',
@@ -99,6 +100,7 @@ export const RequestResponseActionMethod = one_of([
 	'account_delete',
 	'account_purge',
 	'account_undelete',
+	'account_lockout_clear',
 	'app_settings_get',
 	'app_settings_update',
 	'role_grant_offer_create',
@@ -175,6 +177,7 @@ export const FrontendActionMethod = one_of([
 	'account_delete',
 	'account_purge',
 	'account_undelete',
+	'account_lockout_clear',
 	'app_settings_get',
 	'app_settings_update',
 	'role_grant_offer_create',
@@ -243,6 +246,7 @@ export const BackendActionMethod = one_of([
 	'account_delete',
 	'account_purge',
 	'account_undelete',
+	'account_lockout_clear',
 	'app_settings_get',
 	'app_settings_update',
 	'role_grant_offer_create',
@@ -308,6 +312,7 @@ export const BackendRequestResponseMethod = one_of([
 	'account_delete',
 	'account_purge',
 	'account_undelete',
+	'account_lockout_clear',
 	'app_settings_get',
 	'app_settings_update',
 	'role_grant_offer_create',
@@ -476,6 +481,12 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['account_undelete'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['account_undelete'] }, { error: JsonrpcErrorObject }>>;
+	account_lockout_clear: (
+		input: ActionCallInputs['account_lockout_clear'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['account_lockout_clear'] }, { error: JsonrpcErrorObject }>
+	>;
 	app_settings_get: (
 		input?: ActionCallInputs['app_settings_get'],
 		options?: RpcClientCallOptions

@@ -287,6 +287,20 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'account_undelete', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
+	account_lockout_clear?: {
+		send_request?: (
+			action_event: TypedActionEvent<'account_lockout_clear', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'account_lockout_clear', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'account_lockout_clear', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'account_lockout_clear', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
 	app_settings_get?: {
 		send_request?: (
 			action_event: TypedActionEvent<'app_settings_get', 'send_request', 'handling'>
