@@ -406,7 +406,7 @@ pub struct CordFormerMember {
 ///
 /// One row per live actor (of a live account) with any cord grant on the
 /// cord, carrying its newest grant's role and end, the order and the role
-/// [`query_cord_member_ever`] reads. An account with an actor still in the
+/// `query_cord_member_ever` reads. An account with an actor still in the
 /// cord is left out (the member list shows it), as is one the cord already
 /// bans (the ban list does); a soft-deleted actor or account is left out
 /// too, as nobody anyone sees. A plain read with no lock.
