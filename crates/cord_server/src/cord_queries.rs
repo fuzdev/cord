@@ -404,7 +404,7 @@ pub async fn query_cord_rename<C: GenericClient + ?Sized>(
     };
     fields.insert("name".to_owned(), Value::String(name.to_owned()));
     Ok(
-        query_cell_update(client, cord_id, Some(&data), None, None, None)
+        query_cell_update(client, cord_id, Some(&data), None, None, None, true)
             .await?
             .as_ref()
             .and_then(CordRow::from_cell),
@@ -609,7 +609,8 @@ mod tests {
             refs: None,
             parent_id: None,
             root_id: None,
-            moderation: None,
+            review_state: None,
+            revision: 0,
             policy: None,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: None,

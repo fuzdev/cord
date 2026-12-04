@@ -333,7 +333,7 @@ pub async fn query_cord_space_rename<C: GenericClient + ?Sized>(
     };
     fields.insert("name".to_owned(), Value::String(name.to_owned()));
     // the row is locked and live, so the update finds it
-    query_cell_update(client, space_id, Some(&data), None, None, None)
+    query_cell_update(client, space_id, Some(&data), None, None, None, true)
         .await?
         .ok_or(CordSpaceError::SpaceNotFound)?;
     Ok(CordSpaceRow {
