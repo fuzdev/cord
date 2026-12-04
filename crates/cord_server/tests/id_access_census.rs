@@ -13,5 +13,5 @@ use fuz_testing::{assert_id_access_census, unreachable_pool};
 fn cord_passes_the_id_access_census() {
     let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
     let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    assert_id_access_census(&cord_server_action_specs(audit, closer));
+    assert_id_access_census(&cord_server_action_specs(audit, closer, None));
 }

@@ -220,6 +220,7 @@ async fn cord_passes_id_seeding() {
             cord_server_action_specs(
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
+                None,
             )
         },
         &IdSeedingOptions {

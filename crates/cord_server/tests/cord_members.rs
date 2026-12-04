@@ -1786,6 +1786,7 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
             cord_server::router::cord_server_action_specs(
                 Arc::clone(&audit),
                 Arc::new(fuz_auth::NoopConnectionCloser),
+                None,
             ),
         )
     };

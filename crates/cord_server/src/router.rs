@@ -239,14 +239,16 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 /// account, instance-admin, and role-grant-offer actions over cord's role
 /// registry and cord's offer gate, then cord's own actions.
 ///
-/// `audit` and `connection_closer` are the backend's
-/// (`AppBackend::audit_emitter`, `AppBackend::connection_closer`); the rate census
+/// `audit`, `connection_closer` and `login_account_rate_limiter` are the
+/// backend's (`AppBackend::audit_emitter`, `AppBackend::connection_closer`,
+/// `AppBackend::login_account_rate_limiter`); the rate census
 /// (`tests/rate_limit_census.rs`) builds the same set over inert ones, and the
 /// pool census (`tests/pool_census.rs`) over a pool of one client.
 #[must_use]
 pub fn cord_server_action_specs(
     audit: Arc<fuz_auth::AuditEmitter>,
     connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
+    login_account_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
 ) -> Vec<fuz_actions::ActionSpec> {
     let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
     specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
@@ -254,6 +256,7 @@ pub fn cord_server_action_specs(
         connection_closer,
         Arc::new(crate::roles::CORD_OFFER_AUTHORIZE),
         Arc::clone(crate::roles::cord_role_registry()),
+        login_account_rate_limiter,
     ));
     specs.extend(crate::cord_actions::cord_action_specs());
     specs
@@ -272,6 +275,7 @@ fn build_action_registry(
     let mut specs = cord_server_action_specs(
         Arc::clone(&app.backend.audit_emitter),
         app.backend.connection_closer(),
+        app.backend.login_account_rate_limiter.clone(),
     );
     // The `testing_cordd` seam for the `_testing_*` actions; production
     // passes no factory, so `fuz_testing` stays out of the `cordd` graph.

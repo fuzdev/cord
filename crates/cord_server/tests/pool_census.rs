@@ -92,6 +92,7 @@ async fn cord_passes_the_pool_census() {
             cord_server_action_specs(
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
+                None,
             )
         },
         &PoolCensusOptions {
