@@ -12,7 +12,10 @@
 
 use std::sync::{Arc, LazyLock};
 
-use fuz_auth::{AdminOfferAuthorize, RoleRegistry, RoleSpec};
+use fuz_auth::{AdminOfferAuthorize, RoleRegistry, RoleSpec, ScopeKindRegistry, ScopeKindSpec};
+use fuz_cell::CellScopeExists;
+
+use crate::cord_queries::CORD_CELL_KIND;
 
 /// The cord's owner: every power over the cord, including handing it on.
 pub const CORD_OWNER: &str = "cord_owner";
@@ -31,13 +34,17 @@ pub const CORD_ROLES: [&str; 3] = [CORD_OWNER, CORD_STEWARD, CORD_MEMBER];
 /// `scope_id`.
 pub const CORD_SCOPE_KIND: &str = "cord";
 
-/// Cord's role registry: the spine builtins plus the three cord roles, none
-/// of them conferrable through a spine grant path.
+/// Cord's role registry: the spine builtins plus the three cord roles.
+///
+/// None of the cord roles is conferrable through a spine grant path; each
+/// applies at the [`CORD_SCOPE_KIND`] kind, whose scopes are live cord cells
+/// ([`CellScopeExists`] over [`CORD_CELL_KIND`]).
 ///
 /// # Panics
 ///
-/// Never in practice: the cord role names are statically valid and distinct
-/// from the builtins, so [`RoleRegistry::new`] can't fail here.
+/// Never in practice: the cord role and kind names are statically valid and
+/// distinct from the builtins, so [`RoleRegistry::with_scope_kinds`] can't
+/// fail here.
 #[must_use]
 pub fn cord_role_registry() -> &'static Arc<RoleRegistry> {
     &CORD_ROLE_REGISTRY
@@ -48,15 +55,23 @@ pub fn cord_role_registry() -> &'static Arc<RoleRegistry> {
 /// share it.
 #[expect(
     clippy::expect_used,
-    reason = "the cord role names are statically valid and builtin-distinct"
+    reason = "the cord role and kind names are statically valid and builtin-distinct"
 )]
 static CORD_ROLE_REGISTRY: LazyLock<Arc<RoleRegistry>> = LazyLock::new(|| {
+    let scope_kinds = ScopeKindRegistry::new(vec![ScopeKindSpec::new(
+        CORD_SCOPE_KIND,
+        CellScopeExists::new(CORD_CELL_KIND),
+    )])
+    .expect("the cord scope kind name is statically valid");
     Arc::new(
-        RoleRegistry::new(
+        RoleRegistry::with_scope_kinds(
             CORD_ROLES
                 .iter()
-                .map(|role| RoleSpec::new(*role, Vec::new()))
+                .map(|role| {
+                    RoleSpec::new(*role, Vec::new()).applicable_scope_kinds([CORD_SCOPE_KIND])
+                })
                 .collect(),
+            scope_kinds,
         )
         .expect("the cord role names are statically valid and builtin-distinct"),
     )
@@ -86,5 +101,12 @@ mod tests {
         }
         // the builtins keep their paths
         assert_eq!(registry.list_admin_grantable(), vec!["admin".to_owned()]);
+        for role in CORD_ROLES {
+            assert!(
+                registry.scope_kind_applies(role, Some(CORD_SCOPE_KIND)),
+                "{role}"
+            );
+        }
+        assert!(!registry.scope_kind_applies("admin", Some(CORD_SCOPE_KIND)));
     }
 }
