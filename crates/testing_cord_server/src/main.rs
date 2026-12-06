@@ -48,6 +48,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use cord_server::invite::sweep::CordInviteSweepSchedule;
 use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint};
 use fuz_actions::FinalActionSpecsFactory;
@@ -66,12 +67,15 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4161);
 
 /// cord's own tables — its invite links, their redemptions, and its bans —
-/// which
-/// `_testing_reset`'s `reset_state` hook empties with the cell tables (cords
-/// live there). The auth tables are then wiped and a fresh keeper seeded, all
-/// in one transaction, so no cord or link outlives the accounts that were in
-/// it.
-const CORD_TABLES: &[&str] = &["cord_ban", "cord_invite_redemption", "cord_invite"];
+/// which `_testing_reset`'s `reset_state` hook empties with the cell tables
+/// (cords live there). The auth tables are then wiped and a fresh keeper
+/// seeded, all in one transaction, so no cord or link outlives the accounts
+/// that were in it.
+///
+/// The links come before their redemptions, the order the invite sweep's
+/// passes read them in: `testing_cordd` runs no sweep, but a reset then
+/// can't deadlock against one.
+const CORD_TABLES: &[&str] = &["cord_ban", "cord_invite", "cord_invite_redemption"];
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -142,6 +146,9 @@ async fn main() -> ExitCode {
         },
         extra_action_specs_factory: Some(extra_action_specs_factory),
         final_action_specs_factory: Some(final_action_specs_factory),
+        // no pass writes beside the suites; the database suites drive the
+        // passes directly
+        invite_sweep: CordInviteSweepSchedule::Off,
     })
     .await
     {

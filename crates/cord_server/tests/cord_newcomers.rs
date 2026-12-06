@@ -62,7 +62,8 @@ use cord_server::invite::redemption_queries::{
 };
 use cord_server::invite::sweep::{
     CORD_INVITE_EXPIRE_AUDIT_EVENT, CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
-    CordInviteExpireReleased, cord_invite_hold_pass, cord_invite_sweep_pass,
+    CORD_INVITE_SWEEP_INTERVAL, CordInviteExpireReleased, CordInviteSweepSchedule,
+    cord_invite_hold_pass, cord_invite_sweep_pass,
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::runtime::extra_upkeep;
@@ -2022,9 +2023,15 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
         .spawn(shutdown.clone()),
     ];
     tasks.extend(
-        extra_upkeep(pool.clone(), Arc::clone(&audit))
-            .into_iter()
-            .map(|task| task(shutdown.clone())),
+        extra_upkeep(
+            pool.clone(),
+            Arc::clone(&audit),
+            CordInviteSweepSchedule::Every {
+                interval: CORD_INVITE_SWEEP_INTERVAL,
+            },
+        )
+        .into_iter()
+        .map(|task| task(shutdown.clone())),
     );
     assert_eq!(tasks.len(), 2, "the auth cleanup and the invite sweep");
 

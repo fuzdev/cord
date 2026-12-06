@@ -121,9 +121,21 @@ export class CordsState {
  */
 export const cords_state_context = create_context<CordsState>();
 
+/** Options for `CordState`. */
+export interface CordStateOptions extends CordsStateOptions {
+	/**
+	 * Called with a renamed cord the server answers after the state has
+	 * moved to another cord and dropped the rename, so a list kept elsewhere
+	 * (the rail's) still learns the new name; a rename of the cord still
+	 * shown arrives through `cord` instead.
+	 */
+	on_renamed?: (cord: CordJson) => void;
+}
+
 /** One cord, as its pages show it, and renaming it. */
 export class CordState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
+	readonly #on_renamed: ((cord: CordJson) => void) | undefined;
 
 	readonly load: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
 	readonly rename: AsyncSlot<CordUpdateOutput> = new AsyncSlot({
@@ -135,8 +147,9 @@ export class CordState {
 	/** The cord once loaded; `null` before that, and when it isn't found. */
 	cord: CordJson | null = $state.raw(null);
 
-	constructor(options: CordsStateOptions) {
+	constructor(options: CordStateOptions) {
 		this.#api = options.api;
+		this.#on_renamed = options.on_renamed;
 	}
 
 	/**
@@ -167,7 +180,14 @@ export class CordState {
 	async rename_cord(name: string): Promise<boolean> {
 		const cord = this.cord;
 		if (!cord) return false;
-		const result = await this.rename.run(() => this.#api.cord_update({ cord_id: cord.id, name }));
+		const result = await this.rename.run(async () => {
+			const output = await this.#api.cord_update({ cord_id: cord.id, name });
+			// a result for the cord still shown reaches lists through its
+			// `cord` (and an older one the slot drops must not overwrite a newer
+			// one there); once the state has moved on, nothing else carries it
+			if (this.cord?.id !== cord.id) this.#on_renamed?.(output.cord);
+			return output;
+		});
 		if (result === undefined) return false;
 		this.cord = result.cord;
 		return true;

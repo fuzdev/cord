@@ -18,7 +18,7 @@ use fuz_auth::AuditEmitter;
 use fuz_db::Pool;
 use fuz_http::{BaseServerEnv, ServerEnvOptions};
 
-use crate::invite::sweep::{CORD_INVITE_SWEEP_INTERVAL, spawn_cord_invite_sweep};
+use crate::invite::sweep::{CordInviteSweepSchedule, spawn_cord_invite_sweep};
 use crate::router::{BuiltRouter, build_router};
 
 /// cord's instantiation of the spine's extra-action-specs factory, over
@@ -73,21 +73,33 @@ pub struct RunAppOptions {
     /// `testing_cordd` seam for `_testing_action_manifest`. Production passes
     /// `None`.
     pub final_action_specs_factory: Option<FinalActionSpecsFactory>,
+    /// The invite sweep's schedule. Production runs it every
+    /// [`crate::invite::sweep::CORD_INVITE_SWEEP_INTERVAL`]; `testing_cordd`
+    /// turns it off.
+    pub invite_sweep: CordInviteSweepSchedule,
 }
 
 /// The upkeep cord adds beside the spine's own.
 ///
 /// [`run_app`] runs it from the bind until shutdown: the invite sweep
-/// ([`crate::invite::sweep`]), a pass now and then one every
-/// [`CORD_INVITE_SWEEP_INTERVAL`], over the given pool and audit emitter.
+/// ([`crate::invite::sweep`]) on its `schedule`, a pass now and then one
+/// every interval, over the given pool and audit emitter; nothing when the
+/// schedule is `Off`.
 ///
 /// The spine's auth cleanup is not here: it rides on the backend's serve
 /// duties, scheduled by the backend options' `auth_cleanup`.
 #[must_use]
-pub fn extra_upkeep(pool: Pool, audit: Arc<AuditEmitter>) -> Vec<UpkeepTask> {
-    vec![Box::new(move |shutdown| {
-        spawn_cord_invite_sweep(pool, audit, CORD_INVITE_SWEEP_INTERVAL, shutdown)
-    })]
+pub fn extra_upkeep(
+    pool: Pool,
+    audit: Arc<AuditEmitter>,
+    schedule: CordInviteSweepSchedule,
+) -> Vec<UpkeepTask> {
+    match schedule {
+        CordInviteSweepSchedule::Every { interval } => vec![Box::new(move |shutdown| {
+            spawn_cord_invite_sweep(pool, audit, interval, shutdown)
+        })],
+        CordInviteSweepSchedule::Off => Vec::new(),
+    }
 }
 
 /// Run the server to completion.
@@ -117,6 +129,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             },
         extra_action_specs_factory,
         final_action_specs_factory,
+        invite_sweep,
     } = options;
 
     let env = BaseServerEnv::from_process(ENV_OPTIONS)?;
@@ -139,6 +152,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
             extra_upkeep(
                 app.backend.pool.clone(),
                 Arc::clone(&app.backend.audit_emitter),
+                invite_sweep,
             ),
         ),
     };

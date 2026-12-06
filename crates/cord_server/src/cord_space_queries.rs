@@ -94,7 +94,7 @@ pub struct CordSpaceData {
 }
 
 /// Validate and normalize a space name: the cord name rules
-/// ([`validate_name_under_cord_rules`]), at most
+/// (`validate_name_under_cord_rules`), at most
 /// [`CORD_SPACE_NAME_LENGTH_MAX`] characters.
 ///
 /// # Errors

@@ -702,8 +702,8 @@ describe('newcomer links and their minter', () => {
 				JSONRPC_ERROR_CODES.conflict
 			);
 		}
-		// the preview reads it as revoked, before the sweep stamps it, and names
-		// no cord
+		// the preview reads it as revoked, unstamped (`testing_cordd` runs no
+		// sweep), and names no cord
 		assert.deepEqual(await preview_anonymous(fixture, token), {
 			status: 'revoked',
 			admits_newcomers: true,

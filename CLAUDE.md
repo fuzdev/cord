@@ -349,7 +349,8 @@ that has shipped); give it a `*_COLUMNS` const and register it in
 `_testing_reset` truncate in `testing_cord_server`'s `main.rs`.
 
 **A test seam**: a `RunAppOptions` field, which `cordd` passes as `None`
-(or `false`).
+(or `false`), or a required choice like `invite_sweep`, the spine's
+schedule shape, where `cordd` names its production value.
 
 **A pushed notification**: the `remote_notification` spec
 (`initiator: 'backend'`) in `all_cord_action_specs`, so a push is parsed
@@ -466,7 +467,8 @@ Routes, prerendered anonymous and filled in client-side:
   and test tone, a recording, a WebRTC call to itself with its stats, and
   what the browser offers; all local, no server
 - `/c/[cord_id]` — a cord's pages, as tabs: the overview (your role, and
-  the cord's spaces, with an add-a-line form for owners and stewards),
+  the cord's spaces; for owners and stewards, the add-a-space form, its
+  kind chosen, open while the cord has none and behind a button after),
   `members` (the members, and leaving; for owners and stewards, banning, the
   former members, banned from there, and the bans list), for owners and stewards `invites` (invite links) and
   `settings` (rename), and the space tabs, each
@@ -510,7 +512,8 @@ points and following the ecosystem's commit conventions.
 ## Server runtime
 
 `cordd` serves no static files: nginx serves the frontend in production,
-and Vite in dev proxies `/api` and `/health` to `cordd` on port 4061. Without
+and Vite in dev (pinned to port 5161, `strictPort`, the one origin the
+dev env allows) proxies `/api` and `/health` to `cordd` on port 4061. Without
 `DATABASE_URL` it runs boot-only (`/health` and `/`, through the same
 stack). `FUZ_ALLOWED_ORIGINS`
 is required always, boot-only included, and validated entry by entry
@@ -636,7 +639,9 @@ origin readers the spine's conformance suites drive),
 the `_testing_*` actions after cord's own, and
 `final_action_specs_factory` (given the assembled spec list) mounts
 `_testing_action_manifest` last, so the manifest reports every method
-mounted above it. It binds `127.0.0.1:4161`. **Every
+mounted above it. Its `invite_sweep` is `Off`, so no sweep pass writes
+beside the suites (the database suites drive the passes directly). It binds
+`127.0.0.1:4161`. **Every
 cord table goes in the `_testing_reset` truncate**, or rows outlive a test. Never ship it: it is the only runtime
 dependent of `fuz_testing`, and `cargo xtask check-release` fails if `cordd`
 reaches `fuz_testing` or `fuz_audit` (the `testing_` prefix exempts

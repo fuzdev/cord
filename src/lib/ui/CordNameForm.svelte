@@ -10,6 +10,7 @@
 	 * @module
 	 */
 
+	import type { Snippet } from 'svelte';
 	import PendingButton from '@fuzdev/fuz_ui/PendingButton.svelte';
 	import { parse, type Schema } from '@fuzdev/fuz_schema/schema.ts';
 
@@ -23,7 +24,9 @@
 		initial_name = '',
 		clear_on_success = false,
 		pending = false,
-		error = null
+		error = null,
+		fields,
+		actions
 	}: {
 		/** Called with the trimmed, valid name; resolves to whether it succeeded. */
 		onsubmit: (name: string) => Promise<boolean>;
@@ -41,6 +44,10 @@
 		pending?: boolean;
 		/** The server's error for the last submit, if any. */
 		error?: string | null;
+		/** More fields, before the name, submitted with it. */
+		fields?: Snippet;
+		/** More buttons, after the submit button. */
+		actions?: Snippet;
 	} = $props();
 
 	// svelte-ignore state_referenced_locally
@@ -70,6 +77,7 @@
 		void submit();
 	}}
 >
+	{@render fields?.()}
 	<label>
 		<div class="title">name</div>
 		<input name="name" type="text" bind:value={name} {placeholder} readonly={pending} />
@@ -78,6 +86,7 @@
 		<PendingButton {pending} disabled={false} aria-disabled={pending} onclick={submit}>
 			{submit_label}
 		</PendingButton>
+		{@render actions?.()}
 	</div>
 	{#if invalid ?? error}
 		<p class="color_c_50 font_size_sm mt_xs mb_0">{invalid ?? error}</p>

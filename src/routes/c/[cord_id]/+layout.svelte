@@ -28,6 +28,7 @@
 	 */
 
 	import { untrack, type Snippet } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
@@ -55,10 +56,22 @@
 		new CordPageState({
 			api,
 			get_cord_id: () => to_uuid_param(page.params.cord_id),
-			get_self_actor_id: () => auth_state.actor?.id ?? null
+			get_self_actor_id: () => auth_state.actor?.id ?? null,
+			// a rename answered after a move to another cord still reaches the rail
+			on_renamed: (cord) => cords_state.put_cord(cord)
 		})
 	);
 	const { cord_state } = cord_page;
+
+	// ids compare lowercase, so an uppercase URL loads the cord, but the rail
+	// and the tabs match hrefs, which the server's lowercase ids build: move
+	// to the lowercase URL in place (every other segment is lowercase already)
+	$effect(() => {
+		const { pathname, search, hash } = page.url;
+		const lower = pathname.toLowerCase();
+		if (lower === pathname || !cord_page.cord_id) return;
+		void goto(lower + search + hash, { replace: true, reset: false });
+	});
 
 	const account_id = $derived(auth_state.signed_in ? auth_state.account?.id : undefined);
 	$effect(() => {

@@ -77,9 +77,9 @@ database.
   ones that welcome someone new to the instance, and the cord's members
   can be given roles, removed, banned and unbanned, or leave, as long as
   the cord keeps an owner
-- spaces: a cord's owners and stewards add lines to it, rename them, and
-  delete them; its members see them in the rail and open them as tabs on
-  the cord's page, a preview tab and the ones they keep (remembered in the
+- spaces: a cord's owners and stewards add spaces to it (lines, so far),
+  rename them, and delete them; its members see them in the rail and open
+  them as tabs on the cord's page, a preview tab and the ones they keep (remembered in the
   browser). The live room inside a line comes next
 - an a/v check page, for anyone: your camera, mic, and output, a
   recording, and a WebRTC call to itself, all local to the browser
@@ -123,7 +123,7 @@ Prerequisites:
 
 ```bash
 npm i
-gro dev    # or `npm run dev`, the frontend dev server
+gro dev    # or `npm run dev`, the frontend dev server on localhost:5161
 gro check  # typecheck, test, gen check, format check
 gro build  # production build of the static frontend
 ```
@@ -173,7 +173,7 @@ cargo run -p cord_server                       # cordd, on 127.0.0.1:4061
 | Variable                           | Purpose                                                                 |
 | ---------------------------------- | ----------------------------------------------------------------------- |
 | `DATABASE_URL`                     | Postgres connection; unset runs a boot-only server (`/health` and `/`)  |
-| `FUZ_ALLOWED_ORIGINS`              | always required: comma-separated origins (`http://localhost:*`)         |
+| `FUZ_ALLOWED_ORIGINS`              | always required: comma-separated origins (`http://localhost:5161`)      |
 | `FUZ_ALLOW_ORIGIN_WILDCARDS`       | `true` lets a wildcard origin boot (refused otherwise); `true`/`false`  |
 | `SECRET_FUZ_COOKIE_KEYS`           | required with a database: cookie-signing keys, 32+ characters each      |
 | `FUZ_BOOTSTRAP_TOKEN_PATH`         | token file that opens first-account bootstrap                           |

@@ -190,7 +190,7 @@ pub(crate) fn has_stray_cord_name_joiner(chars: &[char]) -> bool {
 /// # Errors
 ///
 /// [`CordNameError`] naming the first rule the name breaks.
-pub fn validate_name_under_cord_rules(
+pub(crate) fn validate_name_under_cord_rules(
     name: &str,
     length_max: usize,
 ) -> Result<String, CordNameError> {
@@ -212,7 +212,7 @@ pub fn validate_name_under_cord_rules(
 }
 
 /// Validate and normalize a cord name: the cord name rules
-/// ([`validate_name_under_cord_rules`]), at most [`CORD_NAME_LENGTH_MAX`]
+/// (`validate_name_under_cord_rules`), at most [`CORD_NAME_LENGTH_MAX`]
 /// characters.
 ///
 /// # Errors

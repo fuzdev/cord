@@ -104,6 +104,14 @@ export default defineConfig(({ mode }) => {
 			]
 		},
 		server: {
+			// Cord's own port, pinned: the dev `cordd`'s origin allowlist is exactly
+			// `http://localhost:5161`, and it trusts whatever page is served there. So not
+			// Vite's default port, which any other project's dev server would take over once
+			// this one stops, and `strictPort` so this one fails instead of moving to a port
+			// `cordd` refuses. (Not 5061 beside `cordd`'s 4061: browsers refuse 5060 and 5061,
+			// the SIP ports.)
+			port: 5161,
+			strictPort: true,
 			// Vite watches the whole root, an inotify watch per file, and the Rust `target/`
 			// alone can exhaust the user's `max_user_watches` budget
 			watch: { ignored: ['**/target/**', '**/.gro/**'] },
@@ -115,6 +123,12 @@ export default defineConfig(({ mode }) => {
 				'/api': { target: 'http://localhost:4061', ws: true },
 				'/health': 'http://localhost:4061'
 			}
+		},
+		// `vite preview` serves the build and proxies as `server` does, on its own pinned
+		// port; the dev `cordd` allows it only when `FUZ_ALLOWED_ORIGINS` names it too
+		preview: {
+			port: 5162,
+			strictPort: true
 		},
 		optimizeDeps: { exclude: ['@fuzdev/blake3-wasm'] }
 	};

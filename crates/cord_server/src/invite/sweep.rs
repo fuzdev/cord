@@ -16,7 +16,8 @@
 //! [`crate::runtime::run_app`] runs [`spawn_cord_invite_sweep`] beside the
 //! server, on the spine's periodic task loop
 //! ([`fuz_http::spawn_periodic`]): a pass at startup, after migrations, then
-//! one every [`CORD_INVITE_SWEEP_INTERVAL`], until shutdown. Each tick runs
+//! one every [`CORD_INVITE_SWEEP_INTERVAL`], until shutdown, unless the
+//! server's [`CordInviteSweepSchedule`] is `Off`. Each tick runs
 //! the end pass, then the expiry pass, then the hold pass.
 //!
 //! A link lives only while its minter can still mint it
@@ -132,6 +133,21 @@ pub struct CordInviteExpireReleased {
     pub invite_id: Uuid,
     /// The spine username invites deleted, never empty.
     pub released_signup_invite_ids: Vec<Uuid>,
+}
+
+/// Whether a server runs the invite sweep beside itself, and how often.
+///
+/// A required choice, as the spine's `AuthCleanupSchedule` is: `cordd` runs
+/// it [`Every`](Self::Every) [`CORD_INVITE_SWEEP_INTERVAL`], and
+/// `testing_cordd` turns it [`Off`](Self::Off), so no pass writes beside the
+/// cross-backend suites; the database suites drive the passes directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CordInviteSweepSchedule {
+    /// A pass when the server starts serving, then one per `interval`,
+    /// which must be nonzero.
+    Every { interval: Duration },
+    /// No sweep.
+    Off,
 }
 
 /// Spawn the invite sweep, which runs until `shutdown` is cancelled: a pass

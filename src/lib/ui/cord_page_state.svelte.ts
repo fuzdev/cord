@@ -24,10 +24,13 @@ import { ERROR_CORD_NOT_FOUND, type CordJson } from '../cord_action_specs.ts';
 import { cord_role_can_manage, type CordRole } from '../cord_roles.ts';
 import { rpc_error_reason } from './cord_errors.ts';
 import { CordMembersState } from './cord_members_state.svelte.ts';
-import { CordState, type CordsStateOptions } from './cords_state.svelte.ts';
+import { CordState, type CordStateOptions } from './cords_state.svelte.ts';
 
-/** Options for `CordPageState`: the RPC client, plus readers of its reactive inputs. */
-export interface CordPageStateOptions extends CordsStateOptions {
+/**
+ * Options for `CordPageState`: the RPC client, readers of its reactive
+ * inputs, and `CordState`'s rename hook.
+ */
+export interface CordPageStateOptions extends CordStateOptions {
 	/**
 	 * Reads the id of the cord the route names, `undefined` when the route's
 	 * segment isn't a uuid (and so can't name a cord).

@@ -1,5 +1,4 @@
 import { afterEach, assert, describe, test, vi } from 'vitest';
-import { assert_rejects } from '@fuzdev/fuz_util/testing.ts';
 import {
 	DEFAULT_BACKOFF_FACTOR,
 	DEFAULT_HEARTBEAT_INTERVAL,
@@ -13,8 +12,10 @@ import {
 	CORD_SIGNED_OUT_MESSAGE,
 	CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE,
 	CORD_SOCKET_ACCOUNT_CHANGED_REASON,
+	CORD_SOCKET_CANCELLED_MESSAGE,
 	CORD_SOCKET_LOST_MESSAGE,
 	CORD_SOCKET_LOST_REASON,
+	CORD_SOCKET_NO_SOCKET_MESSAGE,
 	CORD_SOCKET_WAIT_TIMEOUT_MESSAGE,
 	CORD_SOCKET_WAIT_TIMEOUT_REASON
 } from '#lib/ui/cord_errors.ts';
@@ -131,7 +132,12 @@ describe('CordSocket lifecycle', () => {
 		assert.strictEqual(socket.status, 'initial');
 		assert.isFalse(socket.connected);
 		assert.isFalse(socket.will_reconnect);
-		await assert_rejects(() => socket.request('heartbeat', undefined));
+		const { error } = await settled(socket.request('heartbeat', undefined));
+		assert.deepEqual(to_code_and_reason(error), [
+			JSONRPC_ERROR_CODES.service_unavailable,
+			undefined
+		]);
+		assert.strictEqual(to_message(error), CORD_SOCKET_NO_SOCKET_MESSAGE);
 	});
 
 	test('opens nothing while signed out', () => {
@@ -807,6 +813,22 @@ describe('CordSocket requests', () => {
 		assert.strictEqual(fresh.requests[0]!.method, 'cord_list');
 		fresh.requests[0]!.resolve({ cords: [] });
 		assert.deepEqual(await listed, { cords: [] });
+	});
+
+	test('a caller’s abort during the revoke wait drops the request, unsent', async () => {
+		const { socket, clients } = create_socket({ probe: () => new Promise(() => {}) });
+		socket.set_account(ADA);
+		clients[0]!.open();
+		clients[0]!.close(4001);
+		const controller = new AbortController();
+		const listed = settled(socket.request('cord_list', {}, { signal: controller.signal }));
+		await flush();
+		controller.abort();
+		const { error } = await listed;
+		assert.deepEqual(to_code_and_reason(error), [JSONRPC_ERROR_CODES.request_cancelled, undefined]);
+		assert.strictEqual(to_message(error), CORD_SOCKET_CANCELLED_MESSAGE);
+		assert.strictEqual(clients.length, 1, 'nothing reopened for it');
+		assert.strictEqual(clients[0]!.requests.length, 0, 'never sent');
 	});
 
 	test('a request while revoked fails as signed out once the session is found gone', async () => {
