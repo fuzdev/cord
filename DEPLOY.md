@@ -117,7 +117,9 @@ signup invites.
 - **Backups aren't set up yet.** Until a nightly `pg_dump` lands, take
   dumps by hand: `ssh cord@<host> 'pg_dump -Fc cord' > cord.dump`.
 - **Migrations run when `cordd` starts**, and a rollback swaps the release
-  back without undoing them, so every migration has to be additive.
+  back without undoing them, so every migration has to be additive,
+  except `cord_steward_role_rename`: a release older than it can't read
+  the rows it rewrote, so never roll back past it.
 - **Voice and video relay** (a TURN server) arrives with the live room;
   this config doesn't install one yet.
 - **PostgreSQL** is reached over its Unix socket as the `cord` account (peer

@@ -1,6 +1,6 @@
 //! Cord membership over the spine's `role_grant` table: reading a cord's
-//! members, and changing them (role set, remove, leave) in one transaction
-//! each.
+//! members, and changing them (role set, remove, leave, ban, lifting a ban)
+//! in one transaction each.
 //!
 //! A member is an actor holding a live cord-scoped role grant on the cord
 //! ([`crate::roles`]): not revoked, not expired, on a live actor and a live
@@ -20,7 +20,7 @@
 //! ([`crate::invite::queries`]).
 //!
 //! The other managing verbs (renaming the cord, minting and revoking its
-//! links) take no lock: they read the caller's role afresh with a plain
+//! links) take no cord lock: they read the caller's role afresh with a plain
 //! SELECT ([`query_cord_manager_role`]). A demotion that committed before
 //! that read is honored; one that commits while the verb runs is ordered
 //! after it, as if the verb had finished first.

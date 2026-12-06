@@ -125,7 +125,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   mounted. (`cord_queries.rs`)
 - **Membership** is spine role grants (`cord_owner`, `cord_steward`,
   `cord_member`) scoped to the cord (`scope_kind: "cord"`). `roles.rs`
-  registers them with no grant paths, so the spine's role UI,
+  declares that scope kind, whose scopes are live cord cells
+  (`CellScopeExists` over `CORD_CELL_KIND`), applies each role only at
+  it, and registers them with no grant paths, so the spine's role UI,
   `role_grant_assign`, and offers refuse them; only Cord's verbs confer
   them, through `query_cord_role_grant_create`. One role per (actor, cord),
   kept by Cord (the spine's index is per actor, role, and scope): a role
@@ -238,12 +240,13 @@ The load-bearing rules. Each module named holds the full reasoning.
   manages the cord (a live owner or steward grant on it), and for a
   newcomer link still holds a global `admin`
   (`query_cord_invite_minter_can_mint`). An ended link reads and refuses
-  as `revoked`; no other status or reason marks it. Remove, leave, and a
-  role set to plain member end the member's links on the cord in their
-  own transaction, releasing reservations and auditing
+  as `revoked`; no other status or reason marks it. Remove, leave, a ban,
+  and a role set to plain member end the member's links on the cord in
+  their own transaction, releasing reservations and auditing
   `cord_invite_revoke` with a `reason` (`minter_removed`, `minter_left`,
-  `minter_demoted`); an owner stepping down to steward keeps theirs. What
-  Cord doesn't write (an account delete or purge, a lost global `admin`)
+  `minter_banned`, `minter_demoted`); an owner stepping down to steward
+  keeps theirs. What Cord doesn't write (an account delete or purge, a
+  lost global `admin`)
   ends a link at use: accept and redeem refuse it as revoked, a
   newcomer's pending redemption and a waiting username included, and
   preview shows it revoked. The sweep's end pass then stamps it, with
@@ -323,8 +326,9 @@ The load-bearing rules. Each module named holds the full reasoning.
 
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
-`cord_invite_accept`) and the ban verbs take a cookie session only, so a
-leaked API token reaches none of them; a token gets the spine's
+`cord_invite_accept`), the ban verbs (`cord_member_ban`, `cord_ban_list`,
+`cord_ban_delete`), and `cord_former_member_list` take a cookie session
+only, so a leaked API token reaches none of them; a token gets the spine's
 `credential_type_required`.
 The rest take any credential: `cord_invite_revoke` and `cord_leave` confer
 nothing, and `cord_create` is gated on the instance `admin` grant, as the
@@ -396,7 +400,8 @@ keep their in-text links (log in, claim it) but no link lists of their own.
 `/admin` nests its own section list in a `ColumnLayout` beside the rail.
 
 The state classes hold fuz_app `AsyncSlot`s (`KeyedAsyncSlot` for per-row
-writes) over the `api`. The member, invite, space, and join states map
+writes) over the `api`. The member, former-member, ban, invite, space, and
+join states map
 errors through `ui/cord_errors.ts`, and so does every slot in
 `cords_state.svelte.ts` (`map_error: to_cord_error_message`); the socket's
 reasons and words live there too, and its errors carry the words as their
@@ -532,9 +537,12 @@ workspace (paths in the root `Cargo.toml`); they aren't published, so cargo
 resolves only with that checkout and a `pglet/` checkout beside it
 (`fuz_testing` path-depends on pglet's server crate, and cargo loads it for
 any build). GitHub CI's `rust` job checks out fuz and pglet at `main`
-beside this repo and runs fmt, clippy, and `cargo test` on pglet, then the
-PostgreSQL leg on a Postgres service, beside the frontend check. `default-members` is `cord_server` alone, so a bare `cargo build`
-never builds `testing_cordd`. Crates opt into the workspace lints
+beside this repo and runs fmt, clippy, `cargo test` on pglet, the docs,
+and `cargo xtask check-release`, then the PostgreSQL leg on a Postgres
+service, beside the frontend check; a nightly workflow runs the
+cross-backend suites on pglet and on PostgreSQL. `default-members` is
+`cord_server` alone, so a bare `cargo build` never builds `testing_cordd`.
+Crates opt into the workspace lints
 (`[lints] workspace = true`): `unsafe_code` forbidden, clippy
 all/pedantic/nursery/cargo, and `unwrap_used`/`expect_used`/`panic` at warn,
 allowed in tests by `clippy.toml`. The clippy gate denies warnings, so
@@ -570,10 +578,11 @@ What's cord-specific, beyond the stock fuz_app recipes:
   prerendered pages are `<route>.html`, `admin/` has no `index.html` (a
   `$uri/` entry would 403 on `/admin/`), and `spa.html` serves
   `/c/<cord_id>` and its tabs, and the SPA's 404.
-  `/api/admin/audit/stream` gets its own exact-match location, unbuffered
-  with an hour's read timeout, since the `/api` block's 60s timeout would
-  cut the idle stream. `/api/ws` rides the `/api` block, whose upgrade
-  headers carry it; the client's heartbeat, sent once either direction has
+  `/api/admin/audit/stream` rides the `/api` block too: the spine answers
+  it with `X-Accel-Buffering: no`, and its keep-alive comment keeps an
+  idle stream inside the block's 60s read timeout. `/api/ws` rides the
+  `/api` block, whose upgrade headers carry it; the client's heartbeat,
+  sent once either direction has
   been idle for `DEFAULT_HEARTBEAT_INTERVAL` (checked every half interval),
   keeps a frame each way inside its 60s read and send timeouts, and inside
   `cordd`'s own receive timeout (`cord_socket.svelte.test.ts` pins both). The
@@ -673,7 +682,9 @@ callable without an account carries a rate class or a reasoned exemption;
 every id field a spec takes declares how its access is checked;
 `pool_census.rs` the spine's pool census over the same specs, on a pool of
 one client with a silent caller: none waits on a second client before its
-first answer. `transaction_isolation.rs` boots `cordd`'s router on a
+first answer; `id_seeding.rs` the spine's seeded-foreign runner over the
+same specs: each masked id answers another cord's row as it answers a nil
+id. `transaction_isolation.rs` boots `cordd`'s router on a
 database set to `repeatable read` and asserts the refusal comes before any
 migration. `cordd_args.rs` needs no database: the real binary's command line
 and its start-failure exit codes.
@@ -720,7 +731,8 @@ with their reasons, and the rate census over the live manifest, its
 `rate_limit_exemptions` the same table as `rate_limit_census.rs`'s, and the
 id-access census over the declared surface, its tables in
 `cord_id_access_tables.ts` (`src/test/id_access_census.test.ts` runs the same
-census in `gro check`); `auth`
+census in `gro check`), and the seeded-foreign id runner over
+`cord_id_seeders.ts` (`id_seeding.rs`'s twin); `auth`
 covers what those leave out (the one-shot bootstrap, the instance-admin RPC
 and audit stream gates for a member and a bearer token), `cords` the cord
 verbs, `cord_members` invite links and members, `cord_newcomers` newcomer

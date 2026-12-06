@@ -41,17 +41,19 @@
 //! take too, as `forbidden` with `cord_banned`
 //! ([`crate::invite::actions`]).
 //!
-//! Role set, remove, and the ban verbs take a cookie session only: role set
-//! confers a role (up to owner), remove and ban can strip a cord of its
-//! owners, and unban reopens the cord to someone, so a leaked API token must
-//! reach none of them. List and leave, which confer nothing, take any
-//! credential.
+//! Role set, remove, the ban verbs, and the former-member list take a
+//! cookie session only: role set confers a role (up to owner), remove and
+//! ban can strip a cord of its owners, unban reopens the cord to someone,
+//! and the former-member list is who a ban can reach, so a leaked API token
+//! must reach none of them. The member list and leave, which confer
+//! nothing, take any credential.
 //!
 //! Each change is audited as the spine's `role_grant_revoke`, one per
 //! revoked grant with a `reason` naming the verb (`cord_member_role_set`,
 //! `cord_member_remove`, or `cord_leave`), and, for a role change,
 //! `role_grant_create`, with the cord as the scope. The rules apply to
-//! membership read inside the transaction under the cord's row lock
+//! membership read inside the transaction under the cord's scope and row
+//! locks
 //! ([`crate::cord_member_queries`]); the request's role-grant snapshot only
 //! answers `cord_not_found` early to anyone outside the cord.
 //!

@@ -25,7 +25,8 @@
 //!   exact: two creates on one cord run one at a time, so the cord never
 //!   holds more than [`CORD_SPACE_COUNT_MAX`]. It takes the cord lock and no
 //!   other, so it sits beside the membership changes in the lock order
-//!   (link, then cord, then redemption) without adding a step to it. Since
+//!   (the cord, then the minter's account, then the link, then the
+//!   redemption) without adding a step to it. Since
 //!   membership changes take the same lock, a demotion that commits first is
 //!   honored.
 //! - **Rename and delete** take no cord lock. They read the role with a

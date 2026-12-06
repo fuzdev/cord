@@ -20,7 +20,7 @@
 //! ([`CordRole::can_set_member_roles`]), who may remove whom
 //! ([`CordRole::can_remove`]), and the last-owner rule
 //! ([`leaves_no_owner`]). The verbs apply them to membership read under the
-//! cord's row lock, not to the request's snapshot, so a concurrent change
+//! cord's scope and row locks, not to the request's snapshot, so a concurrent change
 //! can't slip past them.
 //!
 //! Instance admins get no implicit access to cords here. They create cords

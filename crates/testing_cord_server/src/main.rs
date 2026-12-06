@@ -12,7 +12,7 @@
 //! 2. `cargo xtask check-release` asserts no production binary reaches
 //!    `fuz_testing` or `fuz_audit` through a runtime dependency; this is a
 //!    separate crate, so `cord_server` takes `fuz_testing` only as a
-//!    dev-dependency for its Postgres suites, an edge that never reaches
+//!    dev-dependency for its database suites, an edge that never reaches
 //!    `cordd`.
 //! 3. `TestingArgon2idHasher::new` logs `WARN: test-mode argon2 hasher active`,
 //!    and the disabled rate limiters print their own banner.
@@ -65,7 +65,8 @@ const DAEMON_TOKEN_DIR_ENV: &str = "CORD_DAEMON_TOKEN_DIR";
 const TESTING_DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4161);
 
-/// cord's own tables — its invite links and their redemptions — which
+/// cord's own tables — its invite links, their redemptions, and its bans —
+/// which
 /// `_testing_reset`'s `reset_state` hook empties with the cell tables (cords
 /// live there). The auth tables are then wiped and a fresh keeper seeded, all
 /// in one transaction, so no cord or link outlives the accounts that were in

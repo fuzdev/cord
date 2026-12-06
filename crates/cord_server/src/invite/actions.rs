@@ -53,7 +53,7 @@
 //!
 //! A link lives only while its minter can still mint it: they still manage
 //! the cord, and for a newcomer link still hold a global `admin`. When its
-//! minter is removed, leaves, or is made a plain member, the member verb
+//! minter is removed, leaves, is banned, or is made a plain member, the verb
 //! revokes the link in the same transaction, audited as `cord_invite_revoke`
 //! with a `reason`. A change Cord doesn't make (an account delete or purge, a
 //! lost global `admin`) ends it at use: accept and redeem refuse it as

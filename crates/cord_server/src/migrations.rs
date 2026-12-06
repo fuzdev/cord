@@ -3,8 +3,9 @@
 //! cord tables reference `actor`, `invite`, and `cell`.
 //!
 //! Forward-only: append new entries and never edit one that has shipped.
-//! Every statement is guarded (`IF NOT EXISTS`), so a partly migrated
-//! database converges.
+//! Every statement is idempotent (`IF NOT EXISTS`, `IF EXISTS`, or an
+//! `UPDATE` that a rerun finds done), so a partly migrated database
+//! converges.
 
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 

@@ -36,9 +36,9 @@
 //!
 //! cord runs the spine's `fuz_auth::AUTH_MIGRATIONS` and
 //! `fuz_cell::CELL_MIGRATIONS` (cords are cells), then its own `cord`
-//! namespace ([`crate::migrations::CORD_MIGRATIONS`], the `cord_invite`
-//! and `cord_invite_redemption` tables, and a data fix clearing actors from
-//! cord cells), via `fuz_db::run_migrations`.
+//! namespace ([`crate::migrations::CORD_MIGRATIONS`]: the `cord_invite`,
+//! `cord_invite_redemption`, and `cord_ban` tables, and the steward
+//! rename), via `fuz_db::run_migrations`.
 
 use std::sync::Arc;
 

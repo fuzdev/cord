@@ -27,7 +27,7 @@
 //! `revoked`, so the managers' list catches up on later passes, and
 //! releases their waiting reservations: it selects the unrevoked links,
 //! not yet expired past the grace, whose minter can't mint them (the oldest
-//! 500 a pass), then ends each in its own transaction. It locks the minter's
+//! first, at most `CORD_INVITE_END_PASS_LIMIT` a pass), then ends each in its own transaction. It locks the minter's
 //! account `FOR SHARE` and then the link, both with `SKIP LOCKED`, the order
 //! accept and redeem take, so a link whose account or row another
 //! transaction holds waits for the next pass. It re-checks

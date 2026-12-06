@@ -75,8 +75,8 @@ database.
   every cord with its member count
 - invites and members: owners and stewards share invite links, including
   ones that welcome someone new to the instance, and the cord's members
-  can be given roles, removed, or leave, as long as the cord keeps an
-  owner
+  can be given roles, removed, banned and unbanned, or leave, as long as
+  the cord keeps an owner
 - spaces: a cord's owners and stewards add lines to it, rename them, and
   delete them; its members see them in the rail and open them as tabs on
   the cord's page, a preview tab and the ones they keep (remembered in the
@@ -124,7 +124,7 @@ Prerequisites:
 ```bash
 npm i
 gro dev    # or `npm run dev`, the frontend dev server
-gro check  # typecheck, test, gen check, lint, format check
+gro check  # typecheck, test, gen check, format check
 gro build  # production build of the static frontend
 ```
 
