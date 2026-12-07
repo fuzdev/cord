@@ -209,8 +209,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   `invite/queries.rs`, `cord_space_queries.rs`)
 - **Live grants.** A member is a live grant on a live actor and account;
   soft-deleted ones keep their grants but aren't listed, targeted, or
-  counted. `live_role_grant_sql` and `live_cord_grant_sql` are the one
-  place that tombstone filter lives; every role read goes through them.
+  counted. `live_role_grant_sql` and `live_cord_grant_sql`, over the
+  spine's `role_grant_live_sql`, are how cord reads them; every role read
+  goes through them.
 - **Bans** are keyed by account (an account's actors are one person) in
   `cord_ban`, naming the actor banned, who banned them, and their role
   then (`banned_as`). Owners and stewards ban a current or former member

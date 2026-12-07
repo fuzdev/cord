@@ -352,7 +352,7 @@ async fn audit_member_change<C: GenericClient + ?Sized>(
             auth,
             AuditEventType::RoleGrantRevoke,
             &grant(revoked.role_grant_id, revoked.role),
-            Some(("reason", json!(reason))),
+            &[("reason", json!(reason))],
         )
         .await?;
         report_superseded_offers(
@@ -371,7 +371,7 @@ async fn audit_member_change<C: GenericClient + ?Sized>(
             auth,
             AuditEventType::RoleGrantCreate,
             &grant(role_grant_id, role),
-            None,
+            &[],
         )
         .await?;
     }
@@ -540,7 +540,7 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
                 role: dormant.revoked.role,
                 role_grant_id: dormant.revoked.role_grant_id,
             },
-            Some(("reason", json!(CORD_REVOKE_REASON_BAN))),
+            &[("reason", json!(CORD_REVOKE_REASON_BAN))],
         )
         .await?;
         report_superseded_offers(

@@ -33,7 +33,8 @@ use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
 use fuz_auth::{
     AuditEventType, AuditLogInput, AuditRouting, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
-    RateLimitClass, RequestActorContext, ResolvedAuthContext,
+    RateLimitClass, RequestActorContext, ResolvedAuthContext, RoleGrantAuditGrant,
+    role_grant_audit_metadata,
 };
 use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error, internal_error_with_source,
@@ -259,7 +260,8 @@ pub(crate) struct CordGrantAudit {
 
 /// Audit a cord-role grant change as the spine's own event
 /// (`role_grant_create` or `role_grant_revoke`), in the caller's name, with
-/// the cord as the grant's scope. `extra` appends one more metadata field
+/// the cord as the grant's scope, in the spine's metadata shape
+/// (`role_grant_audit_metadata`). `extra` appends the site's own metadata fields
 /// (a revoke's `reason`, an accept's `source_invite_id`).
 pub(crate) async fn audit_cord_grant_event<C: GenericClient + ?Sized>(
     client: &C,
@@ -267,17 +269,17 @@ pub(crate) async fn audit_cord_grant_event<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     event: AuditEventType,
     grant: &CordGrantAudit,
-    extra: Option<(&str, Value)>,
+    extra: &[(&str, Value)],
 ) -> Result<(), JsonrpcError> {
-    let mut metadata = json!({
-        "role": grant.role,
-        "role_grant_id": grant.role_grant_id,
-        "scope_kind": CORD_SCOPE_KIND,
-        "scope_id": grant.cord_id,
-    });
-    if let Some((key, value)) = extra {
-        metadata[key] = value;
-    }
+    let metadata = role_grant_audit_metadata(
+        RoleGrantAuditGrant {
+            role: grant.role.as_str(),
+            role_grant_id: Some(grant.role_grant_id),
+            scope_kind: Some(CORD_SCOPE_KIND),
+            scope_id: Some(grant.cord_id),
+        },
+        extra,
+    );
     ctx.audit_emit(
         client,
         AuditLogInput::for_event(event)

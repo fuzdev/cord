@@ -805,7 +805,7 @@ async fn handle_cord_invite_accept<C: GenericClient + ?Sized>(
                 role: accepted.role,
                 role_grant_id,
             },
-            Some(("source_invite_id", json!(accepted.invite_id))),
+            &[("source_invite_id", json!(accepted.invite_id))],
         )
         .await?;
     }

@@ -66,7 +66,7 @@ use fuz_auth::role_grant_offer_queries::{
     RoleGrantOfferError, SupersededOffer, query_revoke_role_grant,
 };
 use fuz_auth::{
-    OfferGrantorCheck, query_create_role_grant, query_scope_lock_shared, role_grant_active_sql,
+    OfferGrantorCheck, query_create_role_grant, query_scope_lock_shared, role_grant_live_sql,
 };
 use fuz_cell::CellError;
 use fuz_db::{ActionDb, iso8601_timestamp_column};
@@ -90,11 +90,11 @@ pub const CORD_REVOKE_REASON_LEAVE: &str = "cord_leave";
 /// The revoke reason `query_cord_member_ban` records.
 pub const CORD_REVOKE_REASON_BAN: &str = "cord_member_ban";
 
-/// A `SELECT {select}` over the **live** role grants matching `conditions`:
-/// not revoked, not expired, and held by a live (not soft-deleted) actor of a
-/// live account.
+/// A `SELECT {select}` over the **live** role grants matching `conditions`
+/// (the spine's `role_grant_live_sql`: not revoked, not expired, and held by a
+/// live actor of a live account).
 ///
-/// This is the one definition of a grant that counts: the membership reads
+/// Every read of a grant that counts goes through it: the membership reads
 /// here, the instance admins' ops list's member counts
 /// ([`crate::cord_queries`]), and the
 /// newcomer links' global-`admin` check
@@ -107,11 +107,11 @@ pub(crate) fn live_role_grant_sql(select: &str, conditions: &str) -> String {
     format!(
         "SELECT {select}
          FROM role_grant rg
-         JOIN actor ac ON ac.id = rg.actor_id AND ac.deleted_at IS NULL
-         JOIN account a ON a.id = ac.account_id AND a.deleted_at IS NULL
-         WHERE {rg_active}
+         JOIN actor ac ON ac.id = rg.actor_id
+         JOIN account a ON a.id = ac.account_id
+         WHERE {rg_live}
            AND {conditions}",
-        rg_active = role_grant_active_sql("rg"),
+        rg_live = role_grant_live_sql("rg", "ac", "a"),
     )
 }
 
@@ -432,17 +432,19 @@ pub async fn query_cord_former_members<C: GenericClient + ?Sized>(
                AND n.role = ANY($2::text[]) AND n.scope_id = $3
                AND (n.created_at > rg.created_at
                     OR (n.created_at = rg.created_at AND n.id > rg.id)))
+           -- `l`'s account is the outer `a`, already live, so the live
+           -- predicate's account check holds trivially there
            AND NOT EXISTS (
              SELECT 1 FROM role_grant l
-             JOIN actor lac ON lac.id = l.actor_id AND lac.deleted_at IS NULL
+             JOIN actor lac ON lac.id = l.actor_id
              WHERE lac.account_id = a.id AND l.scope_kind = $1
-               AND l.role = ANY($2::text[]) AND l.scope_id = $3 AND {l_active})
+               AND l.role = ANY($2::text[]) AND l.scope_id = $3 AND {l_live})
            AND NOT EXISTS (
              SELECT 1 FROM cord_ban b WHERE b.cord_id = $3 AND b.account_id = a.id)
          ORDER BY {ended} DESC, rg.actor_id
          LIMIT $4",
         left_at = iso8601_timestamp_column("", ended),
-        l_active = role_grant_active_sql("l"),
+        l_live = role_grant_live_sql("l", "lac", "a"),
     );
     let rows = client
         .query(
