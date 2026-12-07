@@ -84,7 +84,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{
-    CordGrantAudit, audit_cord_event, audit_cord_grant_event, cord_not_found, require_actor,
+    CordGrantAudit, audit_cord_event, audit_cord_grant_event, cord_not_found,
 };
 use crate::cord_authz::{CordRole, cord_role_in, is_cord_member};
 use crate::cord_ban_queries::{CordBan, query_cord_ban_list};
@@ -658,7 +658,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordMemberListInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_member_list(auth, &input))
                 })
@@ -671,7 +671,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordMemberRoleSetInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_member_role_set(auth, &input))
                 })
@@ -688,7 +688,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordMemberRemoveInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_member_remove(auth, &input))
                 })
@@ -705,7 +705,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordLeaveInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_leave(auth, &input))
                 })
@@ -719,7 +719,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordBanTargetInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_member_ban(auth, &input))
                 })
@@ -736,7 +736,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordBanListInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_ban_list(auth, &input))
                 })
@@ -749,7 +749,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordFormerMemberListInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_former_member_list(auth, &input))
                 })
@@ -762,7 +762,7 @@ pub(crate) fn cord_member_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordBanTargetInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_ban_delete(auth, &input))
                 })

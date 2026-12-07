@@ -97,17 +97,10 @@ async fn the_end_pass_skips_what_another_transaction_holds() {
         let (token, id) = mint(&pool, cord.id, minter, None, None, false).await;
         links.push((minter, token, id));
     }
-    let account_of = async |client: &deadpool_postgres::Client, actor: Uuid| -> Uuid {
-        client
-            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&actor])
-            .await
-            .expect("actor")
-            .get(0)
-    };
     let mut holder_client = pool.get().await.expect("pool.get");
     let mut accounts = Vec::new();
     for (minter, ..) in &links {
-        accounts.push(account_of(&holder_client, *minter).await);
+        accounts.push(account_of(&pool, *minter).await);
     }
     // every minter loses their authority
     holder_client

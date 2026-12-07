@@ -333,7 +333,8 @@ pub async fn query_cord_space_rename<C: GenericClient + ?Sized>(
         return Err(CellError::Decode("space data is not an object".to_owned()).into());
     };
     fields.insert("name".to_owned(), Value::String(name.to_owned()));
-    // the row is locked and live, so the update finds it
+    // the row is locked and live, so the update finds it; `updated_by:
+    // Some(None)` writes `NULL`, as a space names no actor
     query_cell_update(client, space_id, Some(&data), None, None, Some(None), true)
         .await?
         .ok_or(CordSpaceError::SpaceNotFound)?;

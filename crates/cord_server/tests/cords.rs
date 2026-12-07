@@ -16,7 +16,7 @@
 
 mod common;
 
-use common::{DB, seed_actor};
+use common::{DB, account_of, seed_actor};
 use cord_server::cord_queries::{
     CORD_CELL_KIND, CORD_STAMPED_GRANTS, query_cord_admin_list, query_cord_create, query_cord_get,
     query_cord_rename, query_cords_by_ids,
@@ -273,14 +273,7 @@ async fn the_steward_rename_rewrites_stored_roles() {
         cord_server::cord_authz::CordRole::Steward,
     )
     .await;
-    let (account,): (Uuid,) = {
-        let client = pool.get().await.expect("pool.get");
-        let row = client
-            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&steward])
-            .await
-            .expect("actor");
-        (row.get(0),)
-    };
+    let account = account_of(&pool, steward).await;
     let client = pool.get().await.expect("pool.get");
     // the rows as a database migrated before the rename held them
     client

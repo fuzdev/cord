@@ -32,7 +32,7 @@
 
 mod common;
 
-use common::{DB, Remover, add_member, assert_refused, create_cord, mint, seed_actor};
+use common::{DB, Remover, account_of, add_member, assert_refused, create_cord, mint, seed_actor};
 use cord_server::cord_authz::{CordRole, cord_role_in};
 use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
 use cord_server::cord_member_queries::cord_offer_check;
@@ -343,14 +343,7 @@ async fn scenario_a_ban_racing_an_accept(pool: &Pool, ban_first: bool) {
     ))
     .expect("leave");
     let (link, link_id) = mint(pool, cord.id, owner, None, None, false).await;
-    let target_account: Uuid = {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&target])
-            .await
-            .expect("actor")
-            .get(0)
-    };
+    let target_account = account_of(pool, target).await;
 
     let mut stall_client = pool.get().await.expect("pool.get");
     let stall = stall_client.transaction().await.expect("begin");
@@ -1104,14 +1097,7 @@ async fn scenario_a_purge_of_a_renamer_mid_remove(pool: &Pool) {
     ))
     .expect("rename")
     .expect("the cord exists");
-    let renamer_account: Uuid = {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&renamer])
-            .await
-            .expect("the actor")
-            .get(0)
-    };
+    let renamer_account = account_of(pool, renamer).await;
 
     // the purge's locks, the target's account row among them, held open
     let remover = Remover::seed(pool).await;
@@ -1185,14 +1171,7 @@ async fn scenario_the_scope_lock_comes_first(pool: &Pool) {
     let cord = create_cord(pool, "the scope lock", host).await;
     add_member(pool, cord.id, target, CordRole::Member).await;
     let (token, invite_id) = mint(pool, cord.id, host, None, None, false).await;
-    let host_account: Uuid = {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&host])
-            .await
-            .expect("the actor")
-            .get(0)
-    };
+    let host_account = account_of(pool, host).await;
     // the teardown's first statement, held open
     let mut teardown_client = pool.get().await.expect("pool.get");
     let teardown = teardown_client.transaction().await.expect("begin");

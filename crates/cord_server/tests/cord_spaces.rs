@@ -23,7 +23,7 @@
 
 mod common;
 
-use common::{DB, Remover, add_member, assert_refused, create_cord, seed_actor};
+use common::{DB, Remover, account_of, add_member, assert_refused, create_cord, seed_actor};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_queries::{CORD_STAMPED_GRANTS, CordRow};
@@ -664,14 +664,7 @@ async fn scenario_a_purge_of_the_writer_mid_write(pool: &Pool, den: &Den, write:
     let space = create(pool, den.cord.id, den.owner, &format!("to {suffix}"))
         .await
         .expect("create");
-    let writer_account: Uuid = {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one("SELECT account_id FROM actor WHERE id = $1", &[&writer])
-            .await
-            .expect("the actor")
-            .get(0)
-    };
+    let writer_account = account_of(pool, writer).await;
 
     // the hold: the writer's grant, which the purge's cascade deletes after
     // their actor row

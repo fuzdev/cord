@@ -29,7 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param, require_actor};
+use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
 use crate::cord_member_actions::require_member;
 use crate::cord_space_queries::{
     CordSpaceError, CordSpaceKind, CordSpaceRow, query_cord_space_create, query_cord_space_delete,
@@ -293,7 +293,7 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordSpaceListInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_space_list(auth, &input))
                 })
@@ -306,7 +306,7 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_create_params(&params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_space_create(auth, &input))
                 })
@@ -320,7 +320,7 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_update_params(&params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_space_update(auth, &input))
                 })
@@ -337,7 +337,7 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordSpaceDeleteInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_space_delete(auth, &input))
                 })

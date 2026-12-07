@@ -29,12 +29,11 @@ use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{
     AuditEventType, AuditLogInput, AuditRouting, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
-    RateLimitClass, RequestActorContext, ResolvedAuthContext, RoleGrantAuditGrant,
-    role_grant_audit_metadata,
+    RateLimitClass, RequestActorContext, RoleGrantAuditGrant, role_grant_audit_metadata,
 };
 use fuz_http::{
-    InputShape, JsonrpcError, forbidden, internal_error, internal_error_with_source,
-    invalid_input_params, not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
+    InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
+    not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -139,15 +138,6 @@ fn to_cord_admin_json(row: &CordAdminRow) -> Value {
         "member_count": row.member_count,
         "created_at": row.cord.created_at,
     })
-}
-
-/// The acting actor. Every cord spec requires one, so the dispatcher has
-/// already resolved it; `None` here is a wiring bug.
-pub(crate) fn require_actor(
-    auth: ResolvedAuthContext<'_>,
-) -> Result<&RequestActorContext, JsonrpcError> {
-    auth.actor()
-        .ok_or_else(|| internal_error("unreachable: a cord action ran without an acting actor"))
 }
 
 /// Whether the caller is an instance admin: a **global** `admin` grant. A
@@ -454,7 +444,7 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_create_params(&params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_create(auth, &input))
                 })
@@ -467,7 +457,7 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let _input: CordListInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_list(auth))
                 })
@@ -479,7 +469,7 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input: CordGetInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_get(auth, &input))
                 })
@@ -492,7 +482,7 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_update_params(&params)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_update(auth, &input))
                 })
@@ -506,7 +496,7 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
-                    let auth = require_actor(ctx.auth)?;
+                    let auth = ctx.auth.require_actor()?;
                     let _input: CordAdminListInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_admin_list(auth))
                 })

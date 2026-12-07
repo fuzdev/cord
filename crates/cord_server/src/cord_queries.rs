@@ -403,6 +403,8 @@ pub async fn query_cord_rename<C: GenericClient + ?Sized>(
         return Err(CellError::Decode("cord data is not an object".to_owned()));
     };
     fields.insert("name".to_owned(), Value::String(name.to_owned()));
+    // `updated_by: Some(None)` writes `NULL`, not "leave as is": a cord names
+    // no actor (the audit events are the record), so no purge reaches its row
     Ok(
         query_cell_update(client, cord_id, Some(&data), None, None, Some(None), true)
             .await?
