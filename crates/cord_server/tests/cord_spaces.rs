@@ -23,7 +23,7 @@
 
 mod common;
 
-use common::{DB, add_member, assert_refused, create_cord, purge_account_steps, seed_actor};
+use common::{DB, Purger, add_member, assert_refused, create_cord, seed_actor};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_queries::{CORD_STAMPED_GRANTS, CordRow};
@@ -32,10 +32,7 @@ use cord_server::cord_space_queries::{
     query_cord_space_create, query_cord_space_delete, query_cord_space_rename, query_cord_spaces,
 };
 use fuz_auth::ROLE_ADMIN;
-use fuz_auth::account_queries::query_account_purge_advisory_lock;
-use fuz_auth::actor_queries::{
-    query_count_active_accounts_with_global_role_locked, query_role_grant_find_active_for_actor,
-};
+use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::{CellListParams, query_cell_get, query_cell_list};
 use fuz_cell::cell_view_sql::CellViewer;
@@ -688,16 +685,10 @@ async fn scenario_a_purge_of_the_writer_mid_write(pool: &Pool, den: &Den, write:
     .await
     .expect("hold the writer's grant");
 
+    let purger = Purger::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
-        async move {
-            let mut client = pool.get().await.expect("pool.get");
-            let tx = client.transaction().await?;
-            query_account_purge_advisory_lock(&tx).await?;
-            query_count_active_accounts_with_global_role_locked(&tx, ROLE_ADMIN, None).await?;
-            purge_account_steps(&tx, writer, writer_account).await?;
-            tx.commit().await
-        }
+        async move { purger.purge(&pool, writer_account).await }
     });
     until_blocked_by(
         pool,

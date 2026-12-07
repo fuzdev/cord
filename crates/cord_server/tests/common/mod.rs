@@ -31,8 +31,6 @@ use cord_server::invite::redemption_queries::{
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::router::cord_migration_namespaces;
-use fuz_auth::account_queries::{query_account_lock_for_purge, query_purge_account};
-use fuz_auth::invite_queries::query_invite_delete_unclaimed_by_creators;
 use fuz_db::{Pool, col, iso8601_timestamp_expr, qualify_columns};
 use fuz_testing::{TestEngine, TestingDbOptions, grant_scoped_role, in_tx, seed_account_actor};
 use uuid::Uuid;
@@ -182,18 +180,70 @@ pub async fn redemption_list(pool: &Pool, cord_invite_id: Uuid) -> Vec<CordInvit
         .collect()
 }
 
-/// The steps of the spine's `account_purge` that reach the purged actor's
-/// rows, after its advisory lock and last-admin guard (the caller's): the
-/// account's `FOR UPDATE`, the invite void, then the delete, whose cascade
-/// deletes the actor and nulls every `ON DELETE SET NULL` column naming it
-/// (a link's `created_by`).
-pub async fn purge_account_steps(
-    tx: &deadpool_postgres::Transaction<'_>,
-    actor: Uuid,
-    account: Uuid,
-) -> Result<(), fuz_db::tokio_postgres::Error> {
-    query_account_lock_for_purge(tx, &account).await?;
-    query_invite_delete_unclaimed_by_creators(tx, &[actor]).await?;
-    query_purge_account(tx, &account).await?;
-    Ok(())
+/// An instance admin running the spine's own `account_purge`, in two phases
+/// ([`fuz_auth::account_purge_lock`], [`fuz_auth::account_purge_cascade`]) a
+/// race test holds a transaction open between, so the scenarios race the
+/// spine's purge rather than a copy of its steps.
+///
+/// A purger of its own, so the last-admin guard never refuses a target that
+/// is an instance admin: the purger is another.
+pub struct Purger {
+    auth: fuz_auth::RequestActorContext,
+    audit: std::sync::Arc<fuz_auth::AuditEmitter>,
+}
+
+impl Purger {
+    /// Seed an instance admin to purge as, under a fresh username.
+    pub async fn seed(pool: &Pool) -> Self {
+        let username = format!("purger_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let actor = seed_actor(pool, &username).await;
+        fuz_testing::grant_role(pool, actor, fuz_auth::ROLE_ADMIN).await;
+        let client = pool.get().await.expect("pool.get");
+        Self {
+            auth: fuz_testing::request_actor_context(&client, actor).await,
+            audit: std::sync::Arc::new(fuz_auth::AuditEmitter::new(
+                pool.clone(),
+                std::sync::Arc::default(),
+            )),
+        }
+    }
+
+    /// The purge's first phase in `tx`: its advisory lock, the keeper and
+    /// last-admin guards (the last locking every admin's account row), and
+    /// `account`'s row `FOR UPDATE`, then the guards again.
+    pub async fn lock(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        account: Uuid,
+    ) -> Result<(), String> {
+        let ctx = fuz_testing::handler_context(&self.auth, &self.audit);
+        fuz_auth::account_purge_lock(&ctx, tx, account)
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The purge's second phase in `tx`, after [`Self::lock`]: the account's
+    /// offers ended, its actors' unclaimed invites voided, its credentials
+    /// revoked, and its row deleted, whose cascade deletes its actors and
+    /// grants and nulls every `ON DELETE SET NULL` column naming them (a
+    /// link's `created_by`).
+    pub async fn cascade(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        account: Uuid,
+    ) -> Result<(), String> {
+        let ctx = fuz_testing::handler_context(&self.auth, &self.audit);
+        fuz_auth::account_purge_cascade(&ctx, tx, account)
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// Both phases in a transaction of its own, committed.
+    pub async fn purge(&self, pool: &Pool, account: Uuid) -> Result<(), String> {
+        let mut client = pool.get().await.map_err(|e| e.to_string())?;
+        let tx = client.transaction().await.map_err(|e| e.to_string())?;
+        self.lock(&tx, account).await?;
+        self.cascade(&tx, account).await?;
+        tx.commit().await.map_err(|e| e.to_string())
+    }
 }

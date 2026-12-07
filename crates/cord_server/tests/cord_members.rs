@@ -32,7 +32,7 @@
 
 mod common;
 
-use common::{DB, add_member, assert_refused, create_cord, mint, purge_account_steps, seed_actor};
+use common::{DB, Purger, add_member, assert_refused, create_cord, mint, seed_actor};
 use cord_server::cord_authz::{CordRole, cord_role_in};
 use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
 use cord_server::cord_member_queries::cord_offer_check;
@@ -47,7 +47,6 @@ use cord_server::invite::queries::{
     CordInviteError, hash_cord_invite_token, query_cord_invite_accept,
 };
 use cord_server::roles::{CORD_MEMBER, CORD_SCOPE_KIND};
-use fuz_auth::account_queries::{query_account_lock_for_purge, query_account_purge_advisory_lock};
 use fuz_auth::query_scope_lock_exclusive;
 use fuz_db::{ActionDb, Pool};
 use fuz_testing::{backend_pid, in_tx, until_blocked_by, until_lock_waiters};
@@ -1114,18 +1113,15 @@ async fn scenario_a_purge_of_a_renamer_mid_remove(pool: &Pool) {
             .get(0)
     };
 
-    // the purge's lock and the target's account row, held open
+    // the purge's locks, the target's account row among them, held open
+    let purger = Purger::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    query_account_purge_advisory_lock(&purge)
+    purger
+        .lock(&purge, renamer_account)
         .await
-        .expect("the purge lock");
-    assert!(
-        query_account_lock_for_purge(&purge, &renamer_account)
-            .await
-            .expect("lock the target for purge")
-    );
+        .expect("the purge's locks");
 
     let removing = tokio::spawn({
         let pool = pool.clone();
@@ -1147,8 +1143,8 @@ async fn scenario_a_purge_of_a_renamer_mid_remove(pool: &Pool) {
     )
     .await;
 
-    let purged = match purge_account_steps(&purge, renamer, renamer_account).await {
-        Ok(()) => purge.commit().await,
+    let purged = match purger.cascade(&purge, renamer_account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
     let removed = removing.await.expect("the remove task");
@@ -1605,17 +1601,14 @@ async fn scenario_a_ban_waits_out_a_purge_of_its_target(pool: &Pool) {
     let cord = create_cord(pool, "purge race", owner).await;
     add_member(pool, cord.id, target, CordRole::Member).await;
 
+    let purger = Purger::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    query_account_purge_advisory_lock(&purge)
+    purger
+        .lock(&purge, account)
         .await
-        .expect("the purge lock");
-    assert!(
-        query_account_lock_for_purge(&purge, &account)
-            .await
-            .expect("lock for purge")
-    );
+        .expect("the purge's locks");
     let banning = tokio::spawn({
         let pool = pool.clone();
         let cord_id = cord.id;
@@ -1630,8 +1623,8 @@ async fn scenario_a_ban_waits_out_a_purge_of_its_target(pool: &Pool) {
         }
     });
     until_blocked_by(pool, purge_pid, "the ban waits on the target's account").await;
-    let purged = match purge_account_steps(&purge, target, account).await {
-        Ok(()) => purge.commit().await,
+    let purged = match purger.cascade(&purge, account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
     assert!(purged.is_ok(), "the purge commits: {purged:?}");
@@ -1680,15 +1673,10 @@ async fn scenario_a_purge_waits_out_a_ban_of_its_target(pool: &Pool) {
         "the ban waits at the link, holding the account",
     )
     .await;
+    let purger = Purger::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
-        async move {
-            let mut client = pool.get().await.expect("pool.get");
-            let tx = client.transaction().await?;
-            query_account_purge_advisory_lock(&tx).await?;
-            purge_account_steps(&tx, target, account).await?;
-            tx.commit().await
-        }
+        async move { purger.purge(&pool, account).await }
     });
     until_lock_waiters(pool, 2, "the purge waits on the ban").await;
     stall.rollback().await.expect("release the stall");

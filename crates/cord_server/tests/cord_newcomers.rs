@@ -44,8 +44,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    DB, accept, add_member, create_cord, mint, purge_account_steps, redeem, redemption_list,
-    seed_actor, status_of,
+    DB, Purger, accept, add_member, create_cord, mint, redeem, redemption_list, seed_actor,
+    status_of,
 };
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
@@ -67,10 +67,7 @@ use cord_server::invite::sweep::{
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::runtime::extra_upkeep;
-use fuz_auth::account_queries::{
-    query_account_lock_for_purge, query_account_lock_for_revoke, query_account_purge_advisory_lock,
-    query_account_soft_delete, query_purge_account,
-};
+use fuz_auth::account_queries::{query_account_lock_for_revoke, query_account_soft_delete};
 use fuz_auth::actor_queries::{
     query_actor_soft_delete, query_count_active_accounts_with_global_role_locked,
 };
@@ -472,23 +469,14 @@ async fn scenario_a_revoke_waits_out_a_purge_of_the_minter(pool: &Pool, cord: &C
         .await
         .expect("redeem");
 
+    let purger = Purger::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    query_account_purge_advisory_lock(&purge)
+    purger
+        .lock(&purge, minter_account)
         .await
-        .expect("the purge lock");
-    query_count_active_accounts_with_global_role_locked(&purge, ROLE_ADMIN, None)
-        .await
-        .expect("the last-admin guard");
-    assert!(
-        query_account_lock_for_purge(&purge, &minter_account)
-            .await
-            .expect("lock for purge")
-    );
-    query_invite_delete_unclaimed_by_creators(&purge, &[minter])
-        .await
-        .expect("the invite void");
+        .expect("the purge's locks");
 
     let revoking = tokio::spawn({
         let pool = pool.clone();
@@ -496,8 +484,8 @@ async fn scenario_a_revoke_waits_out_a_purge_of_the_minter(pool: &Pool, cord: &C
         async move { in_tx!(pool, |tx| query_cord_invite_revoke(&tx, cord_id, link_id)) }
     });
     until_blocked_by(pool, purge_pid, "the revoke waits on the minter's account").await;
-    let purged = match query_purge_account(&purge, &minter_account).await {
-        Ok(_) => purge.commit().await,
+    let purged = match purger.cascade(&purge, minter_account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
     let revoked = revoking.await.expect("the revoke task");
@@ -525,13 +513,13 @@ async fn scenario_the_expiry_pass_skips_a_minter_being_purged(pool: &Pool, cord:
         .expect("redeem");
     backdate(pool, link_id, grace + 1).await;
 
+    let purger = Purger::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
-    assert!(
-        query_account_lock_for_purge(&purge, &minter_account)
-            .await
-            .expect("lock for purge")
-    );
+    purger
+        .lock(&purge, minter_account)
+        .await
+        .expect("the purge's locks");
     let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
     let released = tokio::time::timeout(
         Duration::from_secs(10),
@@ -1241,6 +1229,7 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
             .get(0)
     };
 
+    let purger = Purger::seed(pool).await;
     // the stall: the guard locks the minter's actor row after its account row
     let mut stall_client = pool.get().await.expect("pool.get");
     let stall = stall_client.transaction().await.expect("begin");
@@ -1261,10 +1250,16 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
             let exclude = match removal {
                 MinterRemoval::Delete => None,
                 MinterRemoval::Purge => {
-                    query_account_purge_advisory_lock(&tx)
+                    purger
+                        .lock(&tx, minter_account)
                         .await
-                        .expect("the purge lock");
-                    None
+                        .expect("the purge's locks");
+                    purger
+                        .cascade(&tx, minter_account)
+                        .await
+                        .expect("the purge's cascade");
+                    tx.commit().await.expect("commit the purge");
+                    return;
                 }
                 MinterRemoval::Revoke => {
                     query_account_lock_for_revoke(&tx, &minter)
@@ -1304,20 +1299,7 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
                     .expect("revoke")
                     .expect("a live grant");
                 }
-                MinterRemoval::Purge => {
-                    assert!(
-                        query_account_lock_for_purge(&tx, &minter_account)
-                            .await
-                            .expect("lock for purge")
-                    );
-                    query_invite_delete_unclaimed_by_creators(&tx, &[minter])
-                        .await
-                        .expect("the invite void");
-                    query_purge_account(&tx, &minter_account)
-                        .await
-                        .expect("purge the account")
-                        .expect("an account");
-                }
+                MinterRemoval::Purge => unreachable!("the purge ran whole above"),
             }
             tx.commit().await.expect("commit the removal");
         }
@@ -1452,16 +1434,10 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
     )
     .await;
 
+    let purger = Purger::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
-        async move {
-            let mut client = pool.get().await.expect("pool.get");
-            let tx = client.transaction().await?;
-            query_account_purge_advisory_lock(&tx).await?;
-            query_count_active_accounts_with_global_role_locked(&tx, ROLE_ADMIN, None).await?;
-            purge_account_steps(&tx, minter, minter_account).await?;
-            tx.commit().await
-        }
+        async move { purger.purge(&pool, minter_account).await }
     });
     // the accept is one waiter; a purge that waits is the second
     until_lock_waiters_or(
@@ -1519,16 +1495,15 @@ async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
     add_member(pool, cord.id, leaver, CordRole::Member).await;
     let joiner = seed_actor(pool, "joining_three_way").await;
 
-    // the purge's lock and guard, held open
+    // the purge's locks, held open
+    let purger = Purger::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    query_account_purge_advisory_lock(&purge)
+    purger
+        .lock(&purge, minter_account)
         .await
-        .expect("the purge lock");
-    query_count_active_accounts_with_global_role_locked(&purge, ROLE_ADMIN, None)
-        .await
-        .expect("the last-admin guard");
+        .expect("the purge's locks");
 
     let leaving = tokio::spawn({
         let pool = pool.clone();
@@ -1555,9 +1530,8 @@ async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
     // the leave is one waiter; the accept, on the leave, the second
     until_lock_waiters(pool, 2, "the accept waits").await;
 
-    let purged = purge_account_steps(&purge, minter, minter_account).await;
-    let purged = match purged {
-        Ok(()) => purge.commit().await,
+    let purged = match purger.cascade(&purge, minter_account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
     let left = leaving.await.expect("the leave task");
@@ -1590,21 +1564,15 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), false).await;
     let joiner = seed_actor(pool, "joining_renamed").await;
 
-    // the purge's locks up to the minter's account, held open
+    // the purge's locks, the minter's account among them, held open
+    let purger = Purger::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    query_account_purge_advisory_lock(&purge)
+    purger
+        .lock(&purge, minter_account)
         .await
-        .expect("the purge lock");
-    query_count_active_accounts_with_global_role_locked(&purge, ROLE_ADMIN, None)
-        .await
-        .expect("the last-admin guard");
-    assert!(
-        query_account_lock_for_purge(&purge, &minter_account)
-            .await
-            .expect("lock for purge")
-    );
+        .expect("the purge's locks");
 
     let accepting = tokio::spawn({
         let pool = pool.clone();
@@ -1617,8 +1585,8 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
     )
     .await;
 
-    let purged = match purge_account_steps(&purge, minter, minter_account).await {
-        Ok(()) => purge.commit().await,
+    let purged = match purger.cascade(&purge, minter_account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
     let accepted = accepting.await.expect("the accept task");
@@ -1647,18 +1615,15 @@ async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(pool: &Pool, cord:
     let newcomer = seed_actor(pool, "purged_mid_accept_newcomer").await;
     let newcomer_account = account_of(pool, newcomer).await;
 
-    // the purge's locks up to the newcomer's account, held open
+    // the purge's locks, the newcomer's account among them, held open
+    let purger = Purger::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    query_account_purge_advisory_lock(&purge)
+    purger
+        .lock(&purge, newcomer_account)
         .await
-        .expect("the purge lock");
-    assert!(
-        query_account_lock_for_purge(&purge, &newcomer_account)
-            .await
-            .expect("lock for purge")
-    );
+        .expect("the purge's locks");
 
     let accepting = tokio::spawn({
         let pool = pool.clone();
@@ -1671,8 +1636,8 @@ async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(pool: &Pool, cord:
     )
     .await;
 
-    let purged = match purge_account_steps(&purge, newcomer, newcomer_account).await {
-        Ok(()) => purge.commit().await,
+    let purged = match purger.cascade(&purge, newcomer_account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
     let accepted = accepting.await.expect("the accept task");
@@ -2090,14 +2055,7 @@ async fn scenario_a_purge_of_an_accepted_newcomer(pool: &Pool, cord: &CordRow, a
     accept(pool, &link, newcomer).await.expect("accept");
     let before = redemption_counts(pool, cord.id, link_id).await;
     let account = account_of(pool, newcomer).await;
-    let purged: Result<(), fuz_db::tokio_postgres::Error> = async {
-        let mut client = pool.get().await.expect("pool.get");
-        let tx = client.transaction().await?;
-        query_account_purge_advisory_lock(&tx).await?;
-        purge_account_steps(&tx, newcomer, account).await?;
-        tx.commit().await
-    }
-    .await;
+    let purged = Purger::seed(pool).await.purge(pool, account).await;
     assert!(purged.is_ok(), "the purge commits: {purged:?}");
     let redemptions = redemption_list(pool, link_id).await;
     assert_eq!(redemptions[0].accepted_by, Some(newcomer));
