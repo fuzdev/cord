@@ -205,8 +205,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   takes the cord lock alone, then reads the role and counts live spaces
   against `CORD_SPACE_COUNT_MAX`, so the cap is exact; space rename and
   delete take no cord lock, read the role afresh, and lock only the space's
-  row. The read-only verbs trust the snapshot. (`cord_member_queries.rs`,
-  `invite/queries.rs`, `cord_space_queries.rs`)
+  row. The read-only verbs trust the snapshot. What the account-row locks
+  rest on (each spine writer's lock on the row, and a purge's order) is the
+  spine's contract in `fuz_auth::account_queries`' module doc.
+  (`cord_member_queries.rs`, `invite/queries.rs`, `cord_space_queries.rs`)
 - **Live grants.** A member is a live grant on a live actor and account;
   soft-deleted ones keep their grants but aren't listed, targeted, or
   counted. `live_role_grant_sql` and `live_cord_grant_sql`, over the
@@ -678,7 +680,9 @@ through `build_router`'s assembled router: its auth spec, its params, and
 per family an admitted caller and the IDOR mask), sharing `tests/common/`
 (the fresh database, the actor and grant seeding, `in_tx!`, the lock-wait
 observers, the recording closer, and the `columns.rs` assertion come from
-the spine's `fuz_testing`); each module doc lists what it covers.
+the spine's `fuz_testing`, and `Purger` runs the spine's own purge in its
+two phases, `fuz_auth::account_purge_lock` and `account_purge_cascade`, so
+a race test holds it between them); each module doc lists what it covers.
 `request_reads_census.rs` holds `clippy.toml`'s disallows of axum's lenient
 query and path readers in place (the spine's shared census), and
 `rate_limit_census.rs` the spine's rate census over the specs `cordd` mounts
