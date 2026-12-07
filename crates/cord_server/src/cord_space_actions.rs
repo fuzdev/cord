@@ -19,7 +19,7 @@
 //! Instance admins get no implicit access.
 
 use deadpool_postgres::GenericClient;
-use fuz_actions::{ActionContext, ActionSpec};
+use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
@@ -29,10 +29,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cord_actions::{
-    audit_cord_event, cord_not_found, dispatch_db, dispatch_db_ctx, handler, parse_name_param,
-    require_actor,
-};
+use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param, require_actor};
 use crate::cord_member_actions::require_member;
 use crate::cord_space_queries::{
     CordSpaceError, CordSpaceKind, CordSpaceRow, query_cord_space_create, query_cord_space_delete,
@@ -294,11 +291,11 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             "cord_space_list",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input: CordSpaceListInput = parse_strict_params(params)?;
-                    dispatch_db!(ctx, handle_cord_space_list(auth, &input))
+                    fuz_db::action_db_call!(ctx, handle_cord_space_list(auth, &input))
                 })
             }),
         )
@@ -307,11 +304,11 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             "cord_space_create",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input = parse_cord_space_create_params(&params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_space_create(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_create(auth, &input))
                 })
             }),
         )
@@ -321,11 +318,11 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             "cord_space_update",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input = parse_cord_space_update_params(&params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_space_update(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_update(auth, &input))
                 })
             }),
         )
@@ -338,11 +335,11 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             "cord_space_delete",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input: CordSpaceDeleteInput = parse_strict_params(params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_space_delete(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_delete(auth, &input))
                 })
             }),
         )

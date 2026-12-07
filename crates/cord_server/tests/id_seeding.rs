@@ -17,15 +17,14 @@
 )]
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use cord_server::roles::{CORD_OWNER, CORD_STEWARD};
 use cord_server::router::{CORD_BACKEND_SPEC, cord_server_action_specs};
 use fuz_testing::{
-    IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions,
-    TestAppBackendOptions, TestEngine, TestingDbOptions,
+    IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions, TestEngine,
+    TestingDbOptions,
 };
 use serde_json::{Value, json};
 
@@ -203,17 +202,7 @@ async fn cord_passes_id_seeding() {
     }
     .open()
     .await;
-    let backend = fuz_testing::test_app_backend(
-        &CORD_BACKEND_SPEC,
-        TestAppBackendOptions {
-            database_url: db.url(),
-            pool_max_size: NonZeroUsize::MIN,
-            ..TestAppBackendOptions::inert(
-                fuz_http::AllowedOrigins::parse("http://localhost")
-                    .expect("the test allowlist parses"),
-            )
-        },
-    );
+    let backend = fuz_testing::census_app_backend(&CORD_BACKEND_SPEC, &db);
     fuz_testing::assert_id_seeding(
         &backend,
         |backend| {

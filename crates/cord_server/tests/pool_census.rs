@@ -5,11 +5,10 @@
 //! before its first answer. The spine's specs take
 //! `fuz_testing::SPINE_POOL_CENSUS_INPUTS`, cord's the `inputs` below.
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use cord_server::router::{CORD_BACKEND_SPEC, cord_server_action_specs};
-use fuz_testing::{PoolCensusOptions, TestAppBackendOptions, TestEngine, TestingDbOptions};
+use fuz_testing::{PoolCensusOptions, TestEngine, TestingDbOptions};
 
 /// Cord's own specs that wait on the pool's one client, `(method, reason)`.
 /// Empty: every one answers.
@@ -74,17 +73,7 @@ async fn cord_passes_the_pool_census() {
     }
     .open()
     .await;
-    let backend = fuz_testing::test_app_backend(
-        &CORD_BACKEND_SPEC,
-        TestAppBackendOptions {
-            database_url: db.url(),
-            pool_max_size: NonZeroUsize::MIN,
-            ..TestAppBackendOptions::inert(
-                fuz_http::AllowedOrigins::parse("http://localhost")
-                    .expect("the test allowlist parses"),
-            )
-        },
-    );
+    let backend = fuz_testing::census_app_backend(&CORD_BACKEND_SPEC, &db);
     let inputs = inputs();
     fuz_testing::assert_pool_census(
         &backend,

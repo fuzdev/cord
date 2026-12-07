@@ -25,12 +25,8 @@
 //! grant: the dispatcher's role gate admits only a global grant, and the
 //! handlers check it again with `has_scoped_role(ROLE_ADMIN, None)`.
 
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Arc;
-
 use deadpool_postgres::GenericClient;
-use fuz_actions::{ActionContext, ActionHandler, ActionSpec};
+use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{
     AuditEventType, AuditLogInput, AuditRouting, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
     RateLimitClass, RequestActorContext, ResolvedAuthContext, RoleGrantAuditGrant,
@@ -143,38 +139,6 @@ fn to_cord_admin_json(row: &CordAdminRow) -> Value {
         "member_count": row.member_count,
         "created_at": row.cord.created_at,
     })
-}
-
-// -- Dispatch -----------------------------------------------------------------
-
-/// Run a handler `(client, …)` over whichever `ActionDb` variant is live: the
-/// pooled client for reads, the transaction for side-effecting actions.
-macro_rules! dispatch_db {
-    ($ctx:expr, $handler:ident ( $($arg:expr),* $(,)? )) => {
-        fuz_db::action_db_dispatch!($ctx.db, client => $handler(client, $($arg),*).await)
-    };
-}
-
-/// Like `dispatch_db!`, also passing `&ctx` so a mutation can audit on the
-/// same transaction.
-macro_rules! dispatch_db_ctx {
-    ($ctx:expr, $handler:ident ( $($arg:expr),* $(,)? )) => {
-        fuz_db::action_db_dispatch!($ctx.db, client => $handler(client, &$ctx, $($arg),*).await)
-    };
-}
-
-pub(crate) use {dispatch_db, dispatch_db_ctx};
-
-pub(crate) type HandlerFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Value, JsonrpcError>> + Send + 'a>>;
-
-/// Erase a handler closure into an [`ActionHandler`], giving the closure its
-/// higher-ranked signature so `Box::pin(async move { … })` coerces.
-pub(crate) fn handler<F>(f: F) -> ActionHandler
-where
-    F: for<'a> Fn(Value, ActionContext<'a>) -> HandlerFuture<'a> + Send + Sync + 'static,
-{
-    Arc::new(f)
 }
 
 /// The acting actor. Every cord spec requires one, so the dispatcher has
@@ -488,11 +452,11 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             // `role_grant_assign` stays open to tokens
             AuthSpec::authenticated_gated(CredentialGate::Any, INSTANCE_ADMIN_ROLES),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input = parse_cord_create_params(&params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_create(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_create(auth, &input))
                 })
             }),
         )
@@ -501,11 +465,11 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             "cord_list",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let _input: CordListInput = parse_strict_params(params)?;
-                    dispatch_db!(ctx, handle_cord_list(auth))
+                    fuz_db::action_db_call!(ctx, handle_cord_list(auth))
                 })
             }),
         ),
@@ -513,11 +477,11 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             "cord_get",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input: CordGetInput = parse_strict_params(params)?;
-                    dispatch_db!(ctx, handle_cord_get(auth, &input))
+                    fuz_db::action_db_call!(ctx, handle_cord_get(auth, &input))
                 })
             }),
         )
@@ -526,11 +490,11 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             "cord_update",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input = parse_cord_update_params(&params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_update(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_update(auth, &input))
                 })
             }),
         )
@@ -540,11 +504,11 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
             "cord_admin_list",
             AuthSpec::authenticated_gated(CredentialGate::Any, INSTANCE_ADMIN_ROLES),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let _input: CordAdminListInput = parse_strict_params(params)?;
-                    dispatch_db!(ctx, handle_cord_admin_list(auth))
+                    fuz_db::action_db_call!(ctx, handle_cord_admin_list(auth))
                 })
             }),
         ),

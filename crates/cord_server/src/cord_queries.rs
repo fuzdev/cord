@@ -404,7 +404,7 @@ pub async fn query_cord_rename<C: GenericClient + ?Sized>(
     };
     fields.insert("name".to_owned(), Value::String(name.to_owned()));
     Ok(
-        query_cell_update(client, cord_id, Some(&data), None, None, None, true)
+        query_cell_update(client, cord_id, Some(&data), None, None, Some(None), true)
             .await?
             .as_ref()
             .and_then(CordRow::from_cell),

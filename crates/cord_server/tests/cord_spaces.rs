@@ -23,7 +23,7 @@
 
 mod common;
 
-use common::{DB, Purger, add_member, assert_refused, create_cord, seed_actor};
+use common::{DB, Remover, add_member, assert_refused, create_cord, seed_actor};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_queries::{CORD_STAMPED_GRANTS, CordRow};
@@ -685,10 +685,10 @@ async fn scenario_a_purge_of_the_writer_mid_write(pool: &Pool, den: &Den, write:
     .await
     .expect("hold the writer's grant");
 
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
-        async move { purger.purge(&pool, writer_account).await }
+        async move { remover.purge(&pool, writer_account).await }
     });
     until_blocked_by(
         pool,

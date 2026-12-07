@@ -44,8 +44,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use fuz_actions::server::{
-    AppBackendSpec, BootedAppBackend, SpineBackendOptions, StartupError, boot_only,
-    compile_action_registry, create_app_backend, fallback_group, probe_router,
+    AppBackendSpec, BootedAppBackend, SpineBackendOptions, StartupError, assemble_action_registry,
+    boot_only, create_app_backend, fallback_group, probe_router,
 };
 use fuz_actions::{
     ActionRateLimits, ActionRegistry, FinalActionSpecsFactory, PROTOCOL_ACTION_SPECS,
@@ -267,33 +267,25 @@ pub fn cord_server_action_specs(
 /// builtins plus the cord roles, which no spine grant path confers) and
 /// cord's offer gate, cord's own actions, then any extra specs from
 /// `testing_cordd`, and last any it builds over that assembled list.
+/// Production passes neither factory, so `fuz_testing` stays out of the
+/// `cordd` graph.
 fn build_action_registry(
     app: &CordApp,
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
     final_action_specs_factory: Option<FinalActionSpecsFactory>,
 ) -> Result<Arc<ActionRegistry>, StartupError> {
-    let mut specs = cord_server_action_specs(
+    let specs = cord_server_action_specs(
         Arc::clone(&app.backend.audit_emitter),
         app.backend.connection_closer(),
         app.backend.login_account_rate_limiter.clone(),
     );
-    // The `testing_cordd` seam for the `_testing_*` actions; production
-    // passes no factory, so `fuz_testing` stays out of the `cordd` graph.
-    if let Some(factory) = extra_action_specs_factory {
-        specs.extend(factory(
-            Arc::new(app.clone()),
-            app.backend.extra_action_specs_runtime(),
-        )?);
-    }
-    // Last, so what it builds sees every spec above (the manifest
-    // `testing_cordd` serves); production passes none.
-    if let Some(factory) = final_action_specs_factory {
-        let final_specs = factory(&specs);
-        specs.extend(final_specs);
-    }
-    // Fail loud: booting with an empty registry would answer
-    // `method_not_found` to everything.
-    compile_action_registry(specs)
+    assemble_action_registry(
+        specs,
+        &app.backend,
+        || Arc::new(app.clone()),
+        extra_action_specs_factory,
+        final_action_specs_factory,
+    )
 }
 
 #[cfg(test)]

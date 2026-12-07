@@ -44,8 +44,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    DB, Purger, accept, add_member, create_cord, mint, redeem, redemption_list, seed_actor,
-    status_of,
+    DB, Remover, accept, account_of, add_member, create_cord, mint, redeem, redemption_list,
+    seed_actor, status_of,
 };
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
@@ -67,15 +67,9 @@ use cord_server::invite::sweep::{
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::runtime::extra_upkeep;
-use fuz_auth::account_queries::{query_account_lock_for_revoke, query_account_soft_delete};
-use fuz_auth::actor_queries::{
-    query_actor_soft_delete, query_count_active_accounts_with_global_role_locked,
-};
 use fuz_auth::invite_queries::{
-    query_create_invite, query_invite_claim_unscoped, query_invite_delete_unclaimed_by_creators,
-    query_invite_find_unclaimed_match_for_update,
+    query_create_invite, query_invite_claim_unscoped, query_invite_find_unclaimed_match_for_update,
 };
-use fuz_auth::role_grant_offer_queries::query_revoke_role_grant;
 use fuz_auth::{
     AuditEmitter, AuditLogEvent, ConnectionCloseTarget, ConnectionCloser,
     CreateRoleGrantOfferInput, ROLE_ADMIN, query_role_grant_offer_create,
@@ -191,15 +185,6 @@ async fn claimed_by(pool: &Pool, invite_id: Uuid) -> Option<Uuid> {
         .query_one("SELECT claimed_by FROM invite WHERE id = $1", &[&invite_id])
         .await
         .expect("the invite")
-        .get(0)
-}
-
-async fn account_of(pool: &Pool, actor_id: Uuid) -> Uuid {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one("SELECT account_id FROM actor WHERE id = $1", &[&actor_id])
-        .await
-        .expect("the actor")
         .get(0)
 }
 
@@ -469,11 +454,11 @@ async fn scenario_a_revoke_waits_out_a_purge_of_the_minter(pool: &Pool, cord: &C
         .await
         .expect("redeem");
 
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    purger
+    remover
         .lock(&purge, minter_account)
         .await
         .expect("the purge's locks");
@@ -484,7 +469,7 @@ async fn scenario_a_revoke_waits_out_a_purge_of_the_minter(pool: &Pool, cord: &C
         async move { in_tx!(pool, |tx| query_cord_invite_revoke(&tx, cord_id, link_id)) }
     });
     until_blocked_by(pool, purge_pid, "the revoke waits on the minter's account").await;
-    let purged = match purger.cascade(&purge, minter_account).await {
+    let purged = match remover.cascade(&purge, minter_account).await {
         Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
@@ -513,10 +498,10 @@ async fn scenario_the_expiry_pass_skips_a_minter_being_purged(pool: &Pool, cord:
         .expect("redeem");
     backdate(pool, link_id, grace + 1).await;
 
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
-    purger
+    remover
         .lock(&purge, minter_account)
         .await
         .expect("the purge's locks");
@@ -1144,12 +1129,13 @@ async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
     let purged = seed_minter(pool, cord.id, "purged").await;
     let (purged_link, purged_id) = mint(pool, cord.id, purged, Some(3600), Some(3), true).await;
     redeem(pool, &purged_link, "kept").await.expect("redeem");
+    Remover::seed(pool)
+        .await
+        .purge(pool, account_of(pool, purged).await)
+        .await
+        .expect("purge the minter");
     {
         let client = pool.get().await.expect("pool.get");
-        client
-            .execute("DELETE FROM actor WHERE id = $1", &[&purged])
-            .await
-            .expect("purge the minter");
         let created_by: Option<Uuid> = client
             .query_one(
                 "SELECT created_by FROM cord_invite WHERE id = $1",
@@ -1176,17 +1162,17 @@ async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
 /// [`scenario_a_removal_of_the_minter_mid_redeem`].
 #[derive(Debug, Clone, Copy)]
 enum MinterRemoval {
-    /// An account delete: the last-admin guard, then the tombstones and the
-    /// invite cascade, as the spine's `account_delete` writes them.
+    /// The spine's `account_delete`: the last-admin guard (every admin's
+    /// account, actor, and grant rows), the account's row, then the
+    /// tombstones and the invite cascade.
     Delete,
-    /// A revoke of the minter's global `admin`: the revokee's account lock,
-    /// the last-admin guard, then the revoke, as the spine's
-    /// `role_grant_revoke` writes them.
+    /// The spine's `role_grant_revoke` of the minter's global `admin`: the
+    /// last-admin guard, then the revoke, which takes the revokee's account
+    /// row (held by the guard already).
     Revoke,
-    /// A purge: the purge lock, the last-admin guard (every admin's account row), the
+    /// The spine's `account_purge`: the purge lock, the last-admin guard, the
     /// account's `FOR UPDATE`, the invite void, then the delete, whose
-    /// cascade sets the link's `created_by` null: the steps of the spine's
-    /// `account_purge` that reach the minter and the link.
+    /// cascade sets the link's `created_by` null.
     Purge,
 }
 
@@ -1229,7 +1215,7 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
             .get(0)
     };
 
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     // the stall: the guard locks the minter's actor row after its account row
     let mut stall_client = pool.get().await.expect("pool.get");
     let stall = stall_client.transaction().await.expect("begin");
@@ -1247,60 +1233,18 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
         async move {
             let mut client = pool.get().await.expect("pool.get");
             let tx = client.transaction().await.expect("begin");
-            let exclude = match removal {
-                MinterRemoval::Delete => None,
+            match removal {
+                MinterRemoval::Delete => remover.delete(&tx, minter_account).await,
+                MinterRemoval::Revoke => remover.revoke(&tx, grant_id, minter).await,
                 MinterRemoval::Purge => {
-                    purger
+                    remover
                         .lock(&tx, minter_account)
                         .await
                         .expect("the purge's locks");
-                    purger
-                        .cascade(&tx, minter_account)
-                        .await
-                        .expect("the purge's cascade");
-                    tx.commit().await.expect("commit the purge");
-                    return;
+                    remover.cascade(&tx, minter_account).await
                 }
-                MinterRemoval::Revoke => {
-                    query_account_lock_for_revoke(&tx, &minter)
-                        .await
-                        .expect("lock for revoke");
-                    Some(grant_id)
-                }
-            };
-            query_count_active_accounts_with_global_role_locked(&tx, ROLE_ADMIN, exclude.as_ref())
-                .await
-                .expect("the last-admin guard");
-            match removal {
-                MinterRemoval::Delete => {
-                    query_account_soft_delete(&tx, &minter_account, None)
-                        .await
-                        .expect("soft-delete the account")
-                        .expect("a live account");
-                    assert!(
-                        query_actor_soft_delete(&tx, &minter, None)
-                            .await
-                            .expect("soft-delete the actor")
-                    );
-                    query_invite_delete_unclaimed_by_creators(&tx, &[minter])
-                        .await
-                        .expect("the invite cascade");
-                }
-                MinterRemoval::Revoke => {
-                    query_revoke_role_grant(
-                        &tx,
-                        &cord_offer_check(&ActionDb::Tx(&tx)),
-                        grant_id,
-                        minter,
-                        None,
-                        None,
-                    )
-                    .await
-                    .expect("revoke")
-                    .expect("a live grant");
-                }
-                MinterRemoval::Purge => unreachable!("the purge ran whole above"),
             }
+            .unwrap_or_else(|e| panic!("{removal:?}: the removal: {e}"));
             tx.commit().await.expect("commit the removal");
         }
     });
@@ -1434,10 +1378,10 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
     )
     .await;
 
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
-        async move { purger.purge(&pool, minter_account).await }
+        async move { remover.purge(&pool, minter_account).await }
     });
     // the accept is one waiter; a purge that waits is the second
     until_lock_waiters_or(
@@ -1496,11 +1440,11 @@ async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
     let joiner = seed_actor(pool, "joining_three_way").await;
 
     // the purge's locks, held open
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    purger
+    remover
         .lock(&purge, minter_account)
         .await
         .expect("the purge's locks");
@@ -1530,7 +1474,7 @@ async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
     // the leave is one waiter; the accept, on the leave, the second
     until_lock_waiters(pool, 2, "the accept waits").await;
 
-    let purged = match purger.cascade(&purge, minter_account).await {
+    let purged = match remover.cascade(&purge, minter_account).await {
         Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
@@ -1565,11 +1509,11 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
     let joiner = seed_actor(pool, "joining_renamed").await;
 
     // the purge's locks, the minter's account among them, held open
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    purger
+    remover
         .lock(&purge, minter_account)
         .await
         .expect("the purge's locks");
@@ -1585,7 +1529,7 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
     )
     .await;
 
-    let purged = match purger.cascade(&purge, minter_account).await {
+    let purged = match remover.cascade(&purge, minter_account).await {
         Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
@@ -1616,11 +1560,11 @@ async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(pool: &Pool, cord:
     let newcomer_account = account_of(pool, newcomer).await;
 
     // the purge's locks, the newcomer's account among them, held open
-    let purger = Purger::seed(pool).await;
+    let remover = Remover::seed(pool).await;
     let mut purge_client = pool.get().await.expect("pool.get");
     let purge = purge_client.transaction().await.expect("begin");
     let purge_pid = backend_pid(&purge).await;
-    purger
+    remover
         .lock(&purge, newcomer_account)
         .await
         .expect("the purge's locks");
@@ -1636,7 +1580,7 @@ async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(pool: &Pool, cord:
     )
     .await;
 
-    let purged = match purger.cascade(&purge, newcomer_account).await {
+    let purged = match remover.cascade(&purge, newcomer_account).await {
         Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
         Err(e) => Err(e),
     };
@@ -2055,7 +1999,7 @@ async fn scenario_a_purge_of_an_accepted_newcomer(pool: &Pool, cord: &CordRow, a
     accept(pool, &link, newcomer).await.expect("accept");
     let before = redemption_counts(pool, cord.id, link_id).await;
     let account = account_of(pool, newcomer).await;
-    let purged = Purger::seed(pool).await.purge(pool, account).await;
+    let purged = Remover::seed(pool).await.purge(pool, account).await;
     assert!(purged.is_ok(), "the purge commits: {purged:?}");
     let redemptions = redemption_list(pool, link_id).await;
     assert_eq!(redemptions[0].accepted_by, Some(newcomer));

@@ -6,21 +6,14 @@
 //!   second into the past, so the cross-backend suites can see an expired
 //!   link without waiting out the shortest real expiry.
 
-use std::sync::Arc;
-
-use fuz_actions::{ActionHandler, ActionSpec};
-use fuz_auth::{AuthSpec, CredentialGate, CredentialType};
+use fuz_actions::{ActionSpec, action_handler};
 use fuz_http::{InputShape, internal_error_with_source, not_found};
-
-/// The spine's `_testing_*` auth axis: keeper-only via the daemon token, no
-/// acting actor.
-const TESTING_ACTION_AUTH: AuthSpec =
-    AuthSpec::account_grain(CredentialGate::Only(&[CredentialType::DaemonToken]));
+use fuz_testing::TESTING_ACTION_AUTH;
 
 /// Build the `_testing_cord_invite_expire` action spec: input
 /// `{invite_id}`, output `{}`.
 pub fn create_testing_cord_invite_expire_action_spec() -> ActionSpec {
-    let handler: ActionHandler = Arc::new(|params, ctx| {
+    let handler = action_handler(|params, ctx| {
         Box::pin(async move {
             fuz_http::reject_unknown_keys(&params, &["invite_id"])?;
             let invite_id = fuz_http::parse_uuid_param(&params, "invite_id")?;

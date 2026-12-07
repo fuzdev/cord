@@ -680,9 +680,12 @@ through `build_router`'s assembled router: its auth spec, its params, and
 per family an admitted caller and the IDOR mask), sharing `tests/common/`
 (the fresh database, the actor and grant seeding, `in_tx!`, the lock-wait
 observers, the recording closer, and the `columns.rs` assertion come from
-the spine's `fuz_testing`, and `Purger` runs the spine's own purge in its
-two phases, `fuz_auth::account_purge_lock` and `account_purge_cascade`, so
-a race test holds it between them); each module doc lists what it covers.
+the spine's `fuz_testing`, and `Remover` runs the spine's own removals,
+the purge, the soft delete, and the grant revoke, through their exported
+phases (`fuz_auth::account_purge_lock` and `account_purge_cascade`, and
+their delete and revoke twins), so a race test races the spine's own lock
+order and can hold a purge between its phases); each module doc lists what
+it covers.
 `request_reads_census.rs` holds `clippy.toml`'s disallows of axum's lenient
 query and path readers in place (the spine's shared census), and
 `rate_limit_census.rs` the spine's rate census over the specs `cordd` mounts

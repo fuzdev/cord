@@ -154,7 +154,7 @@
 //! would have.
 
 use deadpool_postgres::GenericClient;
-use fuz_actions::{ActionContext, ActionSpec};
+use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::primitive_schemas::{USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN};
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, DEFAULT_RATE_LIMITER_MAX_KEYS, IdAccess,
@@ -170,8 +170,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{
-    CordGrantAudit, audit_cord_event, audit_cord_grant_event, cord_not_found, dispatch_db,
-    dispatch_db_ctx, handler, require_actor, require_cord_manager_fresh, to_cord_json,
+    CordGrantAudit, audit_cord_event, audit_cord_grant_event, cord_not_found, require_actor,
+    require_cord_manager_fresh, to_cord_json,
 };
 use crate::cord_authz::{CordRole, cord_role_in};
 use crate::cord_queries::query_cord_get;
@@ -846,11 +846,11 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
             // a link is a membership credential: no API token mints one
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input = parse_cord_invite_create_params(params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_invite_create(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_invite_create(auth, &input))
                 })
             }),
         )
@@ -860,11 +860,11 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
             "cord_invite_list",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input: CordInviteListInput = parse_strict_params(params)?;
-                    dispatch_db!(ctx, handle_cord_invite_list(auth, &input))
+                    fuz_db::action_db_call!(ctx, handle_cord_invite_list(auth, &input))
                 })
             }),
         )
@@ -873,11 +873,11 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
             "cord_invite_revoke",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input: CordInviteRevokeInput = parse_strict_params(params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_invite_revoke(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_invite_revoke(auth, &input))
                 })
             }),
         )
@@ -890,11 +890,11 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
             "cord_invite_preview",
             AuthSpec::optional_identity(CredentialGate::Any),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.actor();
                     let input = parse_cord_invite_token_params(params)?;
-                    dispatch_db!(ctx, handle_cord_invite_preview(auth, &input))
+                    fuz_db::action_db_call!(ctx, handle_cord_invite_preview(auth, &input))
                 })
             }),
         )
@@ -903,10 +903,10 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
             "cord_invite_redeem",
             AuthSpec::public(),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let input = parse_cord_invite_redeem_params(&params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_invite_redeem(&input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_invite_redeem(&input))
                 })
             }),
         )
@@ -915,11 +915,11 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
             "cord_invite_accept",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            handler(|params, ctx| {
+            action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = require_actor(ctx.auth)?;
                     let input = parse_cord_invite_token_params(params)?;
-                    dispatch_db_ctx!(ctx, handle_cord_invite_accept(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_invite_accept(auth, &input))
                 })
             }),
         )

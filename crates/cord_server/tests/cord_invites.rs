@@ -25,7 +25,9 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{DB, accept, add_member, create_cord, mint, seed_actor, status_of};
+use common::{
+    DB, Remover, accept, account_of, add_member, create_cord, mint, seed_actor, status_of,
+};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{
@@ -400,16 +402,13 @@ async fn scenario_a_purged_minters_link_is_dead(pool: &Pool) {
     let joiner = seed_actor(pool, "joiner").await;
     let kept = create_cord(pool, "the yard", minter).await;
     let (kept_token, kept_id) = mint(pool, kept.id, minter, None, None, false).await;
+    Remover::seed(pool)
+        .await
+        .purge(pool, account_of(pool, minter).await)
+        .await
+        .expect("purge the minter");
     {
         let client = pool.get().await.expect("pool.get");
-        client
-            .execute("DELETE FROM role_grant WHERE actor_id = $1", &[&minter])
-            .await
-            .expect("drop the minter's grants");
-        client
-            .execute("DELETE FROM actor WHERE id = $1", &[&minter])
-            .await
-            .expect("purge the minter");
         let created_by: Option<Uuid> = client
             .query_one(
                 "SELECT created_by FROM cord_invite WHERE id = $1",

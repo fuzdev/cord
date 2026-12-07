@@ -180,22 +180,33 @@ pub async fn redemption_list(pool: &Pool, cord_invite_id: Uuid) -> Vec<CordInvit
         .collect()
 }
 
-/// An instance admin running the spine's own `account_purge`, in two phases
-/// ([`fuz_auth::account_purge_lock`], [`fuz_auth::account_purge_cascade`]) a
-/// race test holds a transaction open between, so the scenarios race the
-/// spine's purge rather than a copy of its steps.
+/// The account `actor_id` belongs to.
+pub async fn account_of(pool: &Pool, actor_id: Uuid) -> Uuid {
+    let client = pool.get().await.expect("pool.get");
+    client
+        .query_one("SELECT account_id FROM actor WHERE id = $1", &[&actor_id])
+        .await
+        .expect("the actor")
+        .get(0)
+}
+
+/// An instance admin running the spine's own removals through their exported
+/// phases: `account_purge` in two ([`fuz_auth::account_purge_lock`],
+/// [`fuz_auth::account_purge_cascade`]) a race test holds a transaction open
+/// between, `account_delete`, and `role_grant_revoke`, so the scenarios race
+/// the spine's removals, in its lock order, rather than a copy of their steps.
 ///
-/// A purger of its own, so the last-admin guard never refuses a target that
-/// is an instance admin: the purger is another.
-pub struct Purger {
+/// An admin of its own, so the last-admin guard never refuses a target that
+/// is an instance admin: the remover is another.
+pub struct Remover {
     auth: fuz_auth::RequestActorContext,
     audit: std::sync::Arc<fuz_auth::AuditEmitter>,
 }
 
-impl Purger {
+impl Remover {
     /// Seed an instance admin to purge as, under a fresh username.
     pub async fn seed(pool: &Pool) -> Self {
-        let username = format!("purger_{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let username = format!("remover_{}", &Uuid::new_v4().simple().to_string()[..12]);
         let actor = seed_actor(pool, &username).await;
         fuz_testing::grant_role(pool, actor, fuz_auth::ROLE_ADMIN).await;
         let client = pool.get().await.expect("pool.get");
@@ -238,7 +249,45 @@ impl Purger {
             .map_err(|e| format!("{e:?}"))
     }
 
-    /// Both phases in a transaction of its own, committed.
+    /// The spine's `account_delete` of `account` in `tx`, both phases
+    /// ([`fuz_auth::account_delete_lock`], [`fuz_auth::account_delete_apply`]):
+    /// the guards and the account's row, then the tombstones, the offer and
+    /// invite cascades, and the credential revokes.
+    pub async fn delete(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        account: Uuid,
+    ) -> Result<(), String> {
+        let ctx = fuz_testing::handler_context(&self.auth, &self.audit);
+        fuz_auth::account_delete_lock(&ctx, tx, account)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        fuz_auth::account_delete_apply(&ctx, tx, account)
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The spine's `role_grant_revoke` of `actor`'s grant `role_grant_id` in
+    /// `tx`, both phases ([`fuz_auth::role_grant_revoke_lock`],
+    /// [`fuz_auth::role_grant_revoke_apply`]) under cord's grantor check.
+    pub async fn revoke(
+        &self,
+        tx: &deadpool_postgres::Transaction<'_>,
+        role_grant_id: Uuid,
+        actor: Uuid,
+    ) -> Result<(), String> {
+        let ctx = fuz_testing::handler_context(&self.auth, &self.audit);
+        let db = fuz_db::ActionDb::Tx(tx);
+        let check = cord_server::cord_member_queries::cord_offer_check(&db);
+        let locked = fuz_auth::role_grant_revoke_lock(&ctx, tx, &check, role_grant_id, actor)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        fuz_auth::role_grant_revoke_apply(&ctx, tx, &check, &locked, None)
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// Both purge phases in a transaction of its own, committed.
     pub async fn purge(&self, pool: &Pool, account: Uuid) -> Result<(), String> {
         let mut client = pool.get().await.map_err(|e| e.to_string())?;
         let tx = client.transaction().await.map_err(|e| e.to_string())?;
