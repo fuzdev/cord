@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_space_queries::CordKindMounts;
-use cord_server::router::{CORD_BACKEND_SPEC, cord_server_action_specs};
+use cord_server::router::{cord_backend_spec, cord_server_action_specs};
 use fuz_testing::{PoolCensusOptions, TestEngine, TestingDbOptions};
 
 /// Cord's own specs that wait on the pool's one client, `(method, reason)`.
@@ -72,15 +72,16 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
 
 #[tokio::test]
 async fn cord_passes_the_pool_census() {
+    let spec = cord_backend_spec(&CordKindMounts::ALL.schemas()).expect("the spec builds");
     let db = TestingDbOptions {
         suite: "cord_pool_census",
-        migrations: CORD_BACKEND_SPEC.migration_namespaces,
+        migrations: spec.migration_namespaces,
         setup_sql: None,
         engine: TestEngine::Any,
     }
     .open()
     .await;
-    let backend = fuz_testing::census_app_backend(&CORD_BACKEND_SPEC, &db);
+    let backend = fuz_testing::census_app_backend(&spec, &db);
     let inputs = inputs();
     fuz_testing::assert_pool_census(
         &backend,

@@ -39,7 +39,11 @@
 //! `fuz_cell::CELL_MIGRATIONS` (cords are cells), then its own `cord`
 //! namespace ([`crate::migrations::CORD_MIGRATIONS`]: the `cord_invite`,
 //! `cord_invite_redemption`, and `cord_ban` tables, and the steward
-//! rename), via `fuz_db::run_migrations`.
+//! rename), via `fuz_db::run_migrations`; then the namespace of each mounted
+//! space kind with tables of its own, and only those
+//! ([`crate::migrations`] §Kind namespaces). `/ready` expects the same set:
+//! the base fixture merged with each mounted kind's fragment
+//! ([`cord_backend_spec`]).
 
 use std::sync::Arc;
 
@@ -60,6 +64,7 @@ use fuz_http::{
 use crate::app::CordApp;
 use crate::cord_kinds::CordKinds;
 use crate::cord_space_queries::CordKindMounts;
+use crate::migrations::CordKindSchema;
 use crate::runtime::{ExtraActionSpecsFactory, SERVER_NAME};
 
 /// Session cookie name for cord.
@@ -68,12 +73,12 @@ use crate::runtime::{ExtraActionSpecsFactory, SERVER_NAME};
 /// domain with another fuz app keeps its own session.
 pub const CORD_SESSION_COOKIE_NAME: &str = "__Host-cord_session";
 
-/// The migration chain cord applies, in order.
+/// The chain cord always runs, in order: the base every mount set shares.
 ///
-/// Shared by [`build_router`]'s migration run, the `cordd db-status`
-/// subcommand, and the schema fixture tests, so they can't drift.
+/// The test suites' database runs it; [`cord_migration_namespaces`] appends
+/// the mounted kinds' namespaces to it.
 #[must_use]
-pub const fn cord_migration_namespaces() -> [fuz_db::MigrationNamespace; 3] {
+pub const fn cord_base_migration_namespaces() -> [fuz_db::MigrationNamespace; 3] {
     // auth first: the cell tables reference `actor`; cord's tables reference
     // both `actor` and `cell`
     [
@@ -83,18 +88,69 @@ pub const fn cord_migration_namespaces() -> [fuz_db::MigrationNamespace; 3] {
     ]
 }
 
-/// What cord's server is.
+/// The migration chain cord applies over `kinds`, the mounted kinds' own
+/// tables ([`CordKindMounts::schemas`]), in order: the base chain, then each
+/// kind's namespace.
 ///
-/// Its cookie, its chain, the committed `expected_schema.json` (the column
-/// map of cord's full chain, regenerated and drift-guarded by
-/// `tests/schema_ready.rs`) `/ready` embeds, and the admin audit stream.
-pub const CORD_BACKEND_SPEC: AppBackendSpec = AppBackendSpec {
-    session_cookie_name: CORD_SESSION_COOKIE_NAME,
-    migration_namespaces: &cord_migration_namespaces(),
-    expected_schema_json: Some(include_str!("../expected_schema.json")),
-    audit_sse: Some(fuz_actions::server::AuditSseSpec::DEFAULT),
-    browser_gates: fuz_actions::server::BrowserGateSpec::DEFAULT,
-};
+/// Shared by [`build_router`]'s migration run (through
+/// [`cord_backend_spec`]) and the `cordd db-status` subcommand, so they can't
+/// drift.
+#[must_use]
+pub fn cord_migration_namespaces(kinds: &[CordKindSchema]) -> Vec<fuz_db::MigrationNamespace> {
+    cord_base_migration_namespaces()
+        .into_iter()
+        .chain(kinds.iter().map(|kind| kind.namespace))
+        .collect()
+}
+
+/// The committed column map of the base chain
+/// ([`cord_base_migration_namespaces`]), regenerated and drift-guarded by
+/// `tests/schema_ready.rs`, which also guards each kind's fragment.
+pub const CORD_BASE_EXPECTED_SCHEMA_JSON: &str = include_str!("../expected_schema.json");
+
+/// What cord's server is over `kinds`, the mounted kinds' own tables
+/// ([`CordKindMounts::schemas`]).
+///
+/// Its cookie, its chain ([`cord_migration_namespaces`]), what `/ready`
+/// expects (the base fixture merged with each kind's fragment, so exactly the
+/// tables of the namespaces that run), and the admin audit stream.
+///
+/// The spec takes its chain and its fixture as `&'static`; both are fixed
+/// for the life of the process, so their one allocation each is leaked.
+///
+/// # Errors
+///
+/// [`StartupError::ExpectedSchema`] when an embedded fixture or fragment
+/// isn't a column map (a build defect), its cause naming the file.
+pub fn cord_backend_spec(kinds: &[CordKindSchema]) -> Result<AppBackendSpec, StartupError> {
+    let fragments = std::iter::once((
+        "expected_schema.json".to_owned(),
+        CORD_BASE_EXPECTED_SCHEMA_JSON,
+    ))
+    .chain(kinds.iter().map(|kind| {
+        (
+            format!("expected_schema.{}.json", kind.namespace.name),
+            kind.expected_schema_json,
+        )
+    }))
+    .map(|(file, json)| {
+        // serde_json re-reads the trailing "at line L column C", so the
+        // position survives; the category becomes Data
+        serde_json::from_str::<fuz_db::ExpectedSchema>(json).map_err(|error| {
+            StartupError::ExpectedSchema(serde::de::Error::custom(format!("{file}: {error}")))
+        })
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+    let expected = serde_json::to_string(&fuz_db::merge_expected_schemas(fragments))
+        .map_err(StartupError::ExpectedSchema)?;
+    Ok(AppBackendSpec {
+        session_cookie_name: CORD_SESSION_COOKIE_NAME,
+        migration_namespaces: cord_migration_namespaces(kinds).leak(),
+        expected_schema_json: Some(expected.leak()),
+        audit_sse: Some(fuz_actions::server::AuditSseSpec::DEFAULT),
+        browser_gates: fuz_actions::server::BrowserGateSpec::DEFAULT,
+    })
+}
 
 /// What [`build_router`] builds: the boot-only router, or the full one with
 /// the composition root behind it, for the work [`crate::runtime::run_app`]
@@ -121,12 +177,13 @@ pub enum BuiltRouter {
 /// revocation listeners (sockets and admin audit streams), the audit-row
 /// fan-out to those streams, and `/ready` — then composes cord over it.
 ///
-/// It mounts the space kinds in `kinds` ([`crate::cord_kinds`]); the
-/// lines' joins answer `ice`'s servers ([`crate::cord_lines`]).
+/// It mounts the space kinds in `kinds` ([`crate::cord_kinds`]), migrating
+/// and expecting their own tables ([`cord_backend_spec`]); the lines' joins
+/// answer `ice`'s servers ([`crate::cord_lines`]).
 ///
 /// Falls back to a boot-only router (`/health` and `/` only) when
 /// `DATABASE_URL` is absent, so the binary can be smoke-tested without a live
-/// Postgres; it mounts no kinds, so `kinds` and `ice` go unused there.
+/// Postgres; it mounts no kinds, so `ice` goes unused there.
 ///
 /// # Errors
 ///
@@ -140,16 +197,12 @@ pub async fn build_router(
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
     final_action_specs_factory: Option<FinalActionSpecsFactory>,
 ) -> Result<BuiltRouter, StartupError> {
+    let spec = cord_backend_spec(&kinds.schemas())?;
     if env.database_url.is_none() {
-        return Ok(BuiltRouter::BootOnly(boot_only(
-            env,
-            &CORD_BACKEND_SPEC,
-            SERVER_NAME,
-        )?));
+        return Ok(BuiltRouter::BootOnly(boot_only(env, &spec, SERVER_NAME)?));
     }
 
-    let BootedAppBackend { backend, ready } =
-        create_app_backend(env, &CORD_BACKEND_SPEC, backend).await?;
+    let BootedAppBackend { backend, ready } = create_app_backend(env, &spec, backend).await?;
     // the spec embeds a fixture, so the boot built `/ready`
     let ready = ready.unwrap_or_default();
     if backend
@@ -390,7 +443,7 @@ mod tests {
             allow_origin_wildcards: true,
             ..test_env(None)
         };
-        boot_only(&env, &CORD_BACKEND_SPEC, SERVER_NAME).expect("the boot-only router builds")
+        boot_only(&env, &cord_spec(), SERVER_NAME).expect("the boot-only router builds")
     }
 
     /// The spine core built without booting (its pool is lazy), over
@@ -398,7 +451,7 @@ mod tests {
     fn lazy_app_over(database_url: &str, rate_limiters: RateLimiterMode) -> CordApp {
         CordApp::new(
             fuz_testing::test_app_backend(
-                &CORD_BACKEND_SPEC,
+                &cord_spec(),
                 fuz_testing::TestAppBackendOptions {
                     database_url,
                     rate_limiters,
@@ -424,11 +477,111 @@ mod tests {
 
     fn expected_ready_schema() -> fuz_db::ExpectedSchema {
         fuz_actions::server::parse_expected_schema(
-            CORD_BACKEND_SPEC
+            cord_spec()
                 .expected_schema_json
                 .expect("the spec embeds a fixture"),
         )
         .expect("committed fixture parses")
+    }
+
+    /// The spec `cordd` boots, over every kind's own tables.
+    fn cord_spec() -> AppBackendSpec {
+        cord_backend_spec(&CordKindMounts::ALL.schemas()).expect("the spec builds")
+    }
+
+    const TESTING_KIND_NAMESPACE: fuz_db::MigrationNamespace = fuz_db::MigrationNamespace::new(
+        "cord_testing_kind",
+        &[fuz_db::Migration {
+            name: "cord_testing_kind_probe",
+            sql: "CREATE TABLE cord_testing_kind_probe (id UUID PRIMARY KEY)",
+        }],
+    );
+
+    /// A kind's own tables, for the spec over a kind that has them; its
+    /// fragment also names a base table's column, so the merge's union is
+    /// under test (only the spec is built here, so the namespace needn't add
+    /// it).
+    const TESTING_KIND: CordKindSchema = CordKindSchema {
+        namespace: TESTING_KIND_NAMESPACE,
+        expected_schema_json: r#"{"cord_testing_kind_probe": ["id"], "cell": ["note"]}"#,
+    };
+
+    /// No kind has tables yet, so every mount set runs the base chain and
+    /// expects the base fixture.
+    #[test]
+    fn every_mount_set_runs_the_base_chain_while_no_kind_has_tables() {
+        let base = fuz_actions::server::parse_expected_schema(CORD_BASE_EXPECTED_SCHEMA_JSON)
+            .expect("the base fixture parses");
+        for mounts in [CordKindMounts::ALL, CordKindMounts { line: false }] {
+            assert!(mounts.schemas().is_empty());
+            let spec = cord_backend_spec(&mounts.schemas()).expect("the spec builds");
+            assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
+            let expected = fuz_actions::server::parse_expected_schema(
+                spec.expected_schema_json.expect("a fixture"),
+            )
+            .expect("parses");
+            assert_eq!(expected, base);
+        }
+    }
+
+    /// A kind's namespace runs after the base chain, and `/ready` expects the
+    /// base fixture merged with its fragment.
+    #[test]
+    fn a_kind_with_tables_appends_its_namespace_and_its_fragment() {
+        let spec = cord_backend_spec(&[TESTING_KIND]).expect("the spec builds");
+        let names: Vec<&str> = spec.migration_namespaces.iter().map(|ns| ns.name).collect();
+        assert_eq!(names, ["fuz_auth", "fuz_cell", "cord", "cord_testing_kind"]);
+        let expected = fuz_actions::server::parse_expected_schema(
+            spec.expected_schema_json.expect("a fixture"),
+        )
+        .expect("parses");
+        let base = fuz_actions::server::parse_expected_schema(CORD_BASE_EXPECTED_SCHEMA_JSON)
+            .expect("the base fixture parses");
+        assert_eq!(expected["cord_testing_kind_probe"], ["id"]);
+        let mut cell = base["cell"].clone();
+        cell.push("note".to_owned());
+        cell.sort_unstable();
+        assert_eq!(expected["cell"], cell);
+        assert_eq!(expected.len(), base.len() + 1);
+    }
+
+    /// A malformed fragment refuses the spec, as a malformed fixture does.
+    #[test]
+    fn a_malformed_fragment_refuses_the_spec() {
+        let malformed = CordKindSchema {
+            expected_schema_json: "[]",
+            ..TESTING_KIND
+        };
+        let error = cord_backend_spec(&[malformed]).expect_err("refused");
+        assert!(matches!(error, StartupError::ExpectedSchema(_)), "{error}");
+        let cause = std::error::Error::source(&error)
+            .expect("the parse error is the cause")
+            .to_string();
+        assert!(
+            cause.starts_with("expected_schema.cord_testing_kind.json: "),
+            "{cause}"
+        );
+        assert_eq!(error.exit_code(), 1);
+    }
+
+    /// Each kind's namespace is its own, under `cord_`: a duplicate would
+    /// boot silently, running its chain once, and one named `cord` would
+    /// boot to a misleading `binary-older-than-db` against the base's rows.
+    #[test]
+    fn each_kind_namespace_is_its_own_under_cord() {
+        let names: Vec<&str> = CordKindMounts::ALL
+            .schemas()
+            .iter()
+            .map(|kind| kind.namespace.name)
+            .collect();
+        let mut unique = names.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), names.len(), "a namespace twice: {names:?}");
+        for name in names {
+            // `cord_` rules out the base namespace, `cord`, too
+            assert!(name.starts_with("cord_"), "{name}");
+        }
     }
 
     /// The boot-only branch refuses a wildcard allowlist without the opt-in,

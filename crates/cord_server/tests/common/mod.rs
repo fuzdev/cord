@@ -34,20 +34,37 @@ use cord_server::invite::redemption_queries::{
     query_cord_invite_redeem,
 };
 use cord_server::roles::CORD_SCOPE_KIND;
-use cord_server::router::cord_migration_namespaces;
+use cord_server::router::{cord_base_migration_namespaces, cord_migration_namespaces};
 use fuz_actions::room::IceEnv;
 use fuz_db::{Pool, col, iso8601_timestamp_expr, qualify_columns};
 use fuz_realtime::ConnectionRegistry;
-use fuz_testing::{TestEngine, TestingDbOptions, grant_scoped_role, in_tx, seed_account_actor};
+use fuz_testing::{
+    TestDb, TestEngine, TestingDbOptions, grant_scoped_role, in_tx, seed_account_actor,
+};
 use uuid::Uuid;
 
-/// The suites' database: the chain `build_router` runs, no scratch DDL.
+/// The suites' database: the base chain every mount set runs, no scratch
+/// DDL. It is the whole chain `cordd` runs while no space kind has tables of
+/// its own.
 pub const DB: TestingDbOptions<'static> = TestingDbOptions {
     suite: "cord_server",
-    migrations: &cord_migration_namespaces(),
+    migrations: &cord_base_migration_namespaces(),
     setup_sql: None,
     engine: TestEngine::Any,
 };
+
+/// A database over the full chain `cordd` runs, every kind mounted: the
+/// base chain and each kind's own namespace ([`DB`] is the base alone), for
+/// a suite that reads a kind's tables or guards every table.
+pub async fn full_chain_db() -> TestDb {
+    let namespaces = cord_migration_namespaces(&CordKindMounts::ALL.schemas());
+    TestingDbOptions {
+        migrations: &namespaces,
+        ..DB
+    }
+    .open()
+    .await
+}
 
 /// Assert `result` was refused with an error matching `pattern` (a variant).
 // `allow`, not `expect`: as for `dead_code` above.

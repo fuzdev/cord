@@ -1,11 +1,35 @@
-//! Cord's own migration namespace (`cord`), chained after the spine's auth
-//! and cell namespaces in [`crate::router::cord_migration_namespaces`]: the
-//! cord tables reference `actor`, `invite`, and `cell`.
+//! Cord's own migration namespace (`cord`), and the shape of a space kind's.
+//!
+//! The `cord` namespace is chained after the spine's auth and cell
+//! namespaces in [`crate::router::cord_base_migration_namespaces`]: the cord
+//! tables reference `actor`, `invite`, and `cell`. A space kind with tables
+//! of its own brings a namespace of its own ([`CordKindSchema`]), which runs
+//! only while the binary mounts the kind.
 //!
 //! Forward-only: append new entries and never edit one that has shipped.
 //! Every statement is idempotent (`IF NOT EXISTS`, `IF EXISTS`, or an
 //! `UPDATE` that a rerun finds done), so a partly migrated database
 //! converges.
+//!
+//! ## Kind namespaces
+//!
+//! The base chain (auth, cell, `cord`) always runs; a kind's namespace runs
+//! after it, and only while the kind is mounted
+//! ([`crate::cord_space_queries::CordKindMounts::schemas`]). So:
+//!
+//! - a kind's namespace may reference the base chain's tables, never another
+//!   kind's, since either may run without the other;
+//! - the `cord` chain never references a kind's tables;
+//! - a kind's namespace creates only its own tables and never alters the
+//!   base chain's, so the kind's expected-schema fragment is exactly its
+//!   tables (`tests/schema_ready.rs` holds it); its foreign keys into the
+//!   base chain's tables cascade or set null on delete, as `cord`'s do, so
+//!   an unmounted kind's leftovers never block what the base code deletes;
+//! - a table several kinds share (reactions, read state) goes in the base
+//!   `cord` namespace;
+//! - unmounting a kind leaves its tables and its `schema_version` rows in
+//!   place (`/ready` ignores tables it doesn't expect), and mounting it again
+//!   resumes its chain where it stopped.
 
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
@@ -160,6 +184,21 @@ const MIGRATIONS: &[Migration] = &[
 /// `fuz_cell::CELL_MIGRATIONS`.
 pub const CORD_MIGRATIONS: MigrationNamespace =
     MigrationNamespace::new(CORD_MIGRATIONS_NAMESPACE, MIGRATIONS);
+
+/// A space kind's own tables, which migrate and which `/ready` expects only
+/// while the kind is mounted.
+///
+/// Its migration namespace runs after the base chain, and its
+/// expected-schema fragment is the columns the namespace adds to the base
+/// chain's map (§Kind namespaces).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CordKindSchema {
+    /// The kind's namespace, named for the kind (`cord_<kind>`).
+    pub namespace: MigrationNamespace,
+    /// The committed fragment beside the base fixture,
+    /// `expected_schema.<namespace>.json`, embedded with `include_str!`.
+    pub expected_schema_json: &'static str,
+}
 
 /// The `cord` chain's columns registry, composed with the spine's by the
 /// column-projection guard (`tests/columns.rs`).

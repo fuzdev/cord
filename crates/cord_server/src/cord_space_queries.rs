@@ -63,6 +63,7 @@ use crate::cord_member_queries::{live_cord_grant_sql, query_cord_lock, query_cor
 use crate::cord_queries::{
     CORD_CELL_KIND, CordNameError, query_cord_cell_grants_stamp, validate_name_under_cord_rules,
 };
+use crate::migrations::CordKindSchema;
 use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
 
 /// The `cell.kind` of a space.
@@ -116,6 +117,16 @@ impl CordKindMounts {
         match kind {
             CordSpaceKind::Line => self.line,
         }
+    }
+
+    /// The mounted kinds' own tables, which migrate and which `/ready`
+    /// expects only while their kind is mounted
+    /// ([`crate::migrations`] §Kind namespaces). Lines have none: their
+    /// rooms live in memory.
+    #[must_use]
+    pub const fn schemas(self) -> Vec<CordKindSchema> {
+        let Self { line: _ } = self;
+        Vec::new()
     }
 }
 

@@ -234,7 +234,8 @@ The server's routes:
 
 - `GET /health`: liveness
 - `GET /ready`: readiness; checks the database schema against
-  `crates/cord_server/expected_schema.json`
+  `crates/cord_server/expected_schema.json`, merged with the fragment of
+  each mounted space kind with tables of its own
 - `/api/account/{status,login,logout,password}`: sessions and the account
 - `POST /api/account/bootstrap`: first-account creation, token-gated
 - `POST /api/account/signup`: invite-gated signup

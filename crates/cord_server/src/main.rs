@@ -25,6 +25,10 @@ use cord_server::invite::sweep::{CORD_INVITE_SWEEP_INTERVAL, CordInviteSweepSche
 use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{DEFAULT_ADDR, RunAppOptions, run_app, startup_hint};
 
+/// The space kinds this binary mounts, so its `db-status` reports the chain
+/// `run_app` migrates.
+const KINDS: CordKindMounts = CordKindMounts::ALL;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let invocation = match server_invocation("cordd", StartCommand::Implicit) {
@@ -37,7 +41,8 @@ async fn main() -> ExitCode {
     let _log_guard = fuz_sys::logging::init_non_blocking_stdout("info,cord_server=info");
 
     if invocation == ServerInvocation::DbStatus {
-        return fuz_db::status::run_db_status_cli(&cord_migration_namespaces()).await;
+        return fuz_db::status::run_db_status_cli(&cord_migration_namespaces(&KINDS.schemas()))
+            .await;
     }
 
     let password_hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2idHasher::new());
@@ -56,7 +61,7 @@ async fn main() -> ExitCode {
         invite_sweep: CordInviteSweepSchedule::Every {
             interval: CORD_INVITE_SWEEP_INTERVAL,
         },
-        kinds: CordKindMounts::ALL,
+        kinds: KINDS,
     })
     .await
     {

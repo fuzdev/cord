@@ -101,8 +101,8 @@ pub struct RunAppOptions {
     pub invite_sweep: CordInviteSweepSchedule,
     /// The space kinds mounted ([`crate::cord_kinds`]). `cordd` and
     /// `testing_cordd` mount every kind ([`CordKindMounts::ALL`]); a binary
-    /// that leaves one out mounts none of its verbs, and its spaces read as
-    /// none.
+    /// that leaves one out mounts none of its verbs, nor migrates its tables,
+    /// and its spaces read as none.
     pub kinds: CordKindMounts,
 }
 

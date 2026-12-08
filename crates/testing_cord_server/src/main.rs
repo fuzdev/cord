@@ -83,6 +83,10 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
 /// can't deadlock against one.
 const CORD_TABLES: &[&str] = &["cord_ban", "cord_invite", "cord_invite_redemption"];
 
+/// The space kinds this binary mounts, so its `db-status` reports the chain
+/// `run_app` migrates.
+const KINDS: CordKindMounts = CordKindMounts::ALL;
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let invocation = match server_invocation("testing_cordd", StartCommand::Implicit) {
@@ -95,7 +99,8 @@ async fn main() -> ExitCode {
     );
 
     if invocation == ServerInvocation::DbStatus {
-        return fuz_db::status::run_db_status_cli(&cord_migration_namespaces()).await;
+        return fuz_db::status::run_db_status_cli(&cord_migration_namespaces(&KINDS.schemas()))
+            .await;
     }
 
     // Always-visible sentinel, whatever the log filter.
@@ -164,7 +169,7 @@ async fn main() -> ExitCode {
         // no pass writes beside the suites; the database suites drive the
         // passes directly
         invite_sweep: CordInviteSweepSchedule::Off,
-        kinds: CordKindMounts::ALL,
+        kinds: KINDS,
     })
     .await
     {

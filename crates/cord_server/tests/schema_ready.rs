@@ -1,14 +1,17 @@
-//! Schema-readiness fixture and drift check for `cord_server`.
+//! Schema-readiness fixtures and drift checks for `cord_server`.
 //!
-//! Generates and guards the committed `expected_schema.json` that the `/ready`
-//! probe embeds (`router.rs` `include_str!`s it). Bootstraps cord's migration
-//! chain via `cord_migration_namespaces()` (the exact chain `build_router`
-//! runs) on a fresh database, then the spine's shared
-//! `fuz_testing::assert_expected_schema_fixture` either rewrites the fixture
-//! (`UPDATE_SCHEMA_READY=1`) or asserts the committed copy still matches a
+//! Generates and guards what the `/ready` probe embeds
+//! (`router::cord_backend_spec` merges them): the committed
+//! `expected_schema.json`, the column map of the base chain every mount set
+//! runs (`cord_base_migration_namespaces()`), and per space kind with tables
+//! of its own, `expected_schema.<namespace>.json`, the columns its namespace
+//! adds to that base. Each is bootstrapped on a fresh database, then the
+//! spine's shared `fuz_testing::assert_expected_schema_fixture` and
+//! `assert_expected_schema_fragment` either rewrite the file
+//! (`UPDATE_SCHEMA_READY=1`) or assert the committed copy still matches a
 //! fresh bootstrap.
 //!
-//! It runs in plain `cargo test` over a database of its own
+//! It runs in plain `cargo test` over databases of its own
 //! (`common::DB`: pglet by default, PostgreSQL under
 //! `FUZ_TEST_POSTGRES_URL`); the column map is the same on either engine.
 //!
@@ -23,15 +26,50 @@ mod common;
 use std::path::PathBuf;
 
 use common::DB;
-use fuz_testing::assert_expected_schema_fixture;
+use cord_server::cord_space_queries::CordKindMounts;
+use cord_server::router::cord_migration_namespaces;
+use fuz_testing::{
+    TestingDbOptions, assert_expected_schema_fixture, assert_expected_schema_fragment,
+};
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(name)
+}
 
 #[tokio::test]
 async fn committed_expected_schema_matches_fresh_bootstrap() {
-    // the exact chain `build_router` runs, on a freshly reset schema
+    // the base chain every mount set runs, on a freshly reset schema
     let pool = DB.open().await;
-    assert_expected_schema_fixture(
-        &pool,
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("expected_schema.json"),
-    )
-    .await;
+    assert_expected_schema_fixture(&pool, &fixture_path("expected_schema.json")).await;
+}
+
+#[tokio::test]
+async fn each_kind_fragment_matches_what_its_namespace_adds() {
+    let base = DB.open().await;
+    for kind in CordKindMounts::ALL.schemas() {
+        let namespaces = cord_migration_namespaces(&[kind]);
+        let with_kind = TestingDbOptions {
+            migrations: &namespaces,
+            ..DB
+        }
+        .open()
+        .await;
+        let path = fixture_path(&format!("expected_schema.{}.json", kind.namespace.name));
+        assert_expected_schema_fragment(&base, &with_kind, &path).await;
+        // the spec embeds the same file the guard checks; a regenerating run
+        // skips it, as its embed is the old file until the next build
+        if std::env::var(fuz_testing::UPDATE_SCHEMA_READY).as_deref() == Ok("1") {
+            continue;
+        }
+        let committed = std::fs::read_to_string(&path).expect("read the fragment");
+        assert_eq!(
+            serde_json::from_str::<fuz_db::ExpectedSchema>(kind.expected_schema_json)
+                .expect("the embedded fragment parses"),
+            serde_json::from_str::<fuz_db::ExpectedSchema>(&committed)
+                .expect("the committed fragment parses"),
+            "{} embeds a fragment other than {}",
+            kind.namespace.name,
+            path.display()
+        );
+    }
 }

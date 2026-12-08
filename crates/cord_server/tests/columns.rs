@@ -8,11 +8,13 @@
 //! fails here until it's registered there. The assertion over them is the
 //! spine's shared `fuz_testing::assert_column_projections`.
 //!
-//! It runs over a database of its own (`common::DB`).
+//! It runs over a database of its own, over the full chain `cordd` runs,
+//! every kind mounted (`common::full_chain_db`), so a kind's table is guarded
+//! too.
 
 mod common;
 
-use common::DB;
+use common::full_chain_db;
 use cord_server::migrations::CORD_COLUMN_PROJECTIONS;
 use fuz_auth::AUTH_COLUMN_PROJECTIONS;
 use fuz_cell::CELL_COLUMN_PROJECTIONS;
@@ -21,7 +23,7 @@ use fuz_testing::assert_column_projections;
 
 #[tokio::test]
 async fn columns_match_live_schema() {
-    let pool = DB.open().await;
+    let pool = full_chain_db().await;
     assert_column_projections(
         &pool,
         &[
