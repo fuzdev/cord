@@ -118,7 +118,8 @@ Skill(fuz-stack).
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap
 - `cord_lines.rs` — the lines as the spine's rooms: `CordLines` (the room
-  registry and limiter, on `CordApp`), the authorizer, and the evictions
+  registry and limiter, on `CordApp`), the room verbs with join and watch
+  restated session-only, the authorizer, and the evictions
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
   redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
 - `migrations.rs` — the `cord` namespace and its column projections
@@ -181,7 +182,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   under the cord as the room scope, reading the database inside the
   registry's reserve window, never the request's grants; anything else is
   `room_not_found`, as a missing room is (the IDOR mask). It checks the
-  cord's own liveness, which the space verbs don't. Seats and watches are
+  cord's own liveness, which the space verbs don't. Join and watch take a
+  cookie session only (§Verbs). Seats and watches are
   evicted after commit, from each verb's `post_commit_effects`: remove,
   leave, and ban (every actor of the account it takes out) evict the
   actor's seats, joins in flight, and watches under the cord's scope, and
@@ -365,13 +367,17 @@ The load-bearing rules. Each module named holds the full reasoning.
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
 `cord_invite_accept`), the ban verbs (`cord_member_ban`, `cord_ban_list`,
-`cord_ban_delete`), and `cord_former_member_list` take a cookie session
-only, so a leaked API token reaches none of them; a token gets the spine's
-`credential_type_required`.
+`cord_ban_delete`), `cord_former_member_list`, and the room verbs that
+seat or watch (`room_join`, `room_watch`: a seat hears a line live and a
+watch sees who is on it, and a token can open `/api/ws`; `cord_lines.rs`
+restates the spine's gate on them, and `cord_action_specs.ts` its twin)
+take a cookie session only, so a leaked API token reaches none of them;
+a token gets the spine's `credential_type_required`.
 The rest take any credential: `cord_invite_revoke` and `cord_leave` confer
 nothing, `cord_create` is gated on the instance `admin` grant, as the
-spine's admin-gated `role_grant_assign` is, and the room verbs confer
-nothing and run only on a socket. `room_join` and `room_watch` draw on the
+spine's admin-gated `role_grant_assign` is, and the other room verbs run
+only on a seat or watch their own connection holds, which only join and
+watch grant. `room_join` and `room_watch` draw on the
 spine's per-account budget (they read the database), and join, send, and
 state set on the spine's per-connection room limiter, at its default.
 
@@ -821,7 +827,7 @@ covers what those leave out (the one-shot bootstrap, the instance-admin RPC
 and audit stream gates for a member and a bearer token), `cords` the cord
 verbs, `cord_members` invite links and members, `cord_newcomers` newcomer
 links, `cord_spaces` the space verbs, `cord_lines` the room verbs over a
-cord's lines (joining, the mask, the cap, and eviction), and
+cord's lines (joining, a token refused, the mask, the cap, and eviction), and
 `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds

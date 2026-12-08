@@ -252,8 +252,8 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 ///
 /// # Errors
 ///
-/// [`StartupError::Internal`] when the room verbs' limiter can't cover what
-/// the lines' registry admits (a build defect).
+/// [`StartupError::Internal`] when the room verbs don't build
+/// ([`crate::cord_lines::CordLineSpecsError`], a build defect).
 pub fn cord_server_action_specs(
     audit: Arc<fuz_auth::AuditEmitter>,
     connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,

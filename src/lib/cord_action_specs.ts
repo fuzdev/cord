@@ -52,6 +52,11 @@ import type {
 	ActionSpecUnion,
 	RequestResponseActionSpec
 } from '@fuzdev/fuz_app/actions/action_spec.ts';
+import {
+	all_room_action_specs,
+	room_join_action_spec as spine_room_join_action_spec,
+	room_watch_action_spec as spine_room_watch_action_spec
+} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import { CordRole } from './cord_roles.ts';
 
@@ -1063,6 +1068,41 @@ export const cord_space_delete_action_spec = {
 	rate_limit: 'mutation',
 	description: "Delete a space. The cord's owner or stewards only."
 } satisfies RequestResponseActionSpec;
+
+/**
+ * `room_join` over a cord's lines: the spine's spec, taking a cookie session
+ * only, as `cord_lines.rs` restates it. A seat hears the line live, which a
+ * leaked API token mustn't reach.
+ */
+export const room_join_action_spec = {
+	...spine_room_join_action_spec,
+	auth: { ...spine_room_join_action_spec.auth, credential_types: ['session'] },
+	description: `${spine_room_join_action_spec.description} A cookie session only.`
+} satisfies RequestResponseActionSpec;
+
+/**
+ * `room_watch` over a cord's lines: the spine's spec, taking a cookie session
+ * only, as `cord_lines.rs` restates it, since a watch sees who is on the
+ * line live.
+ */
+export const room_watch_action_spec = {
+	...spine_room_watch_action_spec,
+	auth: { ...spine_room_watch_action_spec.auth, credential_types: ['session'] },
+	description: `${spine_room_watch_action_spec.description} A cookie session only.`
+} satisfies RequestResponseActionSpec;
+
+/**
+ * The room verbs over a cord's lines, in the spine's order: its specs, with
+ * join and watch restated to take a cookie session only. Leave, send, state
+ * set, and unwatch act only on a seat or watch their own connection holds.
+ */
+export const cord_room_action_specs: Array<ActionSpecUnion> = all_room_action_specs.map((spec) =>
+	spec.method === room_join_action_spec.method
+		? room_join_action_spec
+		: spec.method === room_watch_action_spec.method
+			? room_watch_action_spec
+			: spec
+);
 
 /** The cord actions, in the order the server registers them. */
 export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [

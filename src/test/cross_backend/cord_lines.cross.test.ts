@@ -4,11 +4,15 @@ import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
+import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
 import {
 	is_notification_with,
 	is_response_for
 } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
-import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
+import {
+	create_admitted_ws_transport,
+	type WsTransportClient
+} from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 import {
 	ERROR_ROOM_FULL,
 	ERROR_ROOM_NOT_FOUND,
@@ -35,9 +39,11 @@ import { call, create_cord, mint, setup_test, type Fixture } from './cord_cross_
  * line by anything but its space id, is refused `room_not_found`, as for a
  * room that doesn't exist; a line seats `CORD_LINE_MEMBER_MAX`; and a
  * member's removal or the line's delete ends their seats and watches, each
- * told why. The verbs themselves (relay, state, exclusivity, the limiter)
- * are the spine's rooms suite's, run against its own test authorizer. Each
- * test starts from a fresh keeper and no cords (`_testing_reset`, which drops
+ * told why. Joining and watching take a cookie session: a member's API
+ * token opens a socket but is refused both.
+ * The verbs themselves (relay, state, exclusivity, the limiter) are the
+ * spine's rooms suite's, run against its own test authorizer. Each test
+ * starts from a fresh keeper and no cords (`_testing_reset`, which drops
  * every room too).
  */
 
@@ -81,6 +87,19 @@ const create_line = async (
 /** Open `account`'s session socket, admitted, so pushes reach it. */
 const open = (account: Fixture | TestAccount): Promise<WsTransportClient> =>
 	open_session_ws(target, account, { admitted: true, default_timeout_ms: WAIT_MS });
+
+/**
+ * Open a socket on `account`'s API token, outside a browser context (no
+ * `Origin`, no cookie), as a CLI client's would.
+ */
+const open_bearer = (account: TestAccount): Promise<WsTransportClient> =>
+	create_admitted_ws_transport({
+		...target,
+		cookies: [],
+		origin: null,
+		headers: { Authorization: `Bearer ${account.api_token}` },
+		default_timeout_ms: WAIT_MS
+	});
 
 /** Join `room_id` over `socket`, failing on a refusal. */
 const join = async (socket: WsTransportClient, room_id: string): Promise<RoomJoinOutput> =>
@@ -201,6 +220,37 @@ describe('a cord line over the WebSocket', () => {
 			}
 			// and the line itself answers the member
 			await join(ada_socket, line.id);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test("a member's API token can't join or watch a line; their session can", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const line = await create_line(fixture, cord.id, 'the den');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const sockets = [await open_bearer(ada), await open(ada)];
+		const [token_socket, session_socket] = sockets as [WsTransportClient, WsTransportClient];
+		try {
+			for (const method of ['room_join', 'room_watch']) {
+				await assert_room_refused(
+					token_socket,
+					method,
+					{ room_id: line.id },
+					ERROR_CREDENTIAL_TYPE_REQUIRED
+				);
+			}
+			parse_or_throw(
+				RoomOccupancy,
+				await session_socket.request('watch', 'room_watch', { room_id: line.id }, WAIT_MS)
+			);
+			const joined = await join(session_socket, line.id);
+			assert.deepEqual(
+				joined.members.map((m) => m.actor_id),
+				[ada.actor.id]
+			);
 		} finally {
 			await close_all(sockets);
 		}

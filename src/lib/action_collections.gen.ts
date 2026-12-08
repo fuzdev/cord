@@ -19,8 +19,18 @@ import {
 	room_notification_action_specs
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
-import { all_cord_domain_action_specs } from './cord_action_specs.ts';
+import {
+	all_cord_domain_action_specs,
+	room_join_action_spec,
+	room_watch_action_spec
+} from './cord_action_specs.ts';
 import { role_grant_offer_notification_action_specs } from './action_specs.ts';
+
+/** The room verbs cord restates, from `cord_action_specs.ts`. */
+const CORD_ROOM_SPECS: ReadonlyArray<ActionSpecUnion> = [
+	room_join_action_spec,
+	room_watch_action_spec
+];
 
 /**
  * The notification specs, each with its module and the namespace the
@@ -97,12 +107,15 @@ export const gen: Gen = ({ origin_path }) => {
 			{
 				ns: 'cord_specs',
 				module: './cord_action_specs.ts',
-				specs: all_cord_domain_action_specs
+				// cord restates join and watch to take a cookie session only
+				specs: [...all_cord_domain_action_specs, ...CORD_ROOM_SPECS]
 			},
 			{
 				ns: 'room_specs',
 				module: '@fuzdev/fuz_app/actions/room_action_specs.ts',
-				specs: all_room_action_specs
+				specs: all_room_action_specs.filter(
+					(spec) => !CORD_ROOM_SPECS.some((cord_spec) => cord_spec.method === spec.method)
+				)
 			}
 		],
 		imports

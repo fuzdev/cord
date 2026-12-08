@@ -3,6 +3,7 @@ import { assert, describe, test } from 'vitest';
 import { is, parse, parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import { get_meta } from '@fuzdev/fuz_schema/meta.ts';
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
+import { all_room_action_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import {
 	resolve_issues_invalid_reason,
 	schema_has_sensitive_field
@@ -18,6 +19,7 @@ import {
 	all_cord_domain_action_specs,
 	cord_admin_list_action_spec,
 	cord_create_action_spec,
+	cord_room_action_specs,
 	CORD_INVITE_EXPIRES_IN_SECONDS_MAX,
 	CORD_INVITE_EXPIRES_IN_SECONDS_MIN,
 	CORD_INVITE_MAX_USES_MAX,
@@ -253,6 +255,26 @@ describe('cord action specs', () => {
 				session_only ? ['session'] : undefined,
 				spec.method
 			);
+		}
+	});
+
+	test("take a line's join and watch over a cookie session only, and keep the rest of the spine's room verbs", () => {
+		assert.deepEqual(
+			cord_room_action_specs.map((spec) => spec.method),
+			all_room_action_specs.map((spec) => spec.method)
+		);
+		for (const [i, spec] of cord_room_action_specs.entries()) {
+			assert.include(all_cord_action_specs, spec, spec.method);
+			const spine_spec = all_room_action_specs[i]!;
+			if (spec.method === 'room_join' || spec.method === 'room_watch') {
+				const { auth, description, ...rest } = spec;
+				const { auth: spine_auth, description: _, ...spine_rest } = spine_spec;
+				assert.deepEqual(auth, { ...spine_auth, credential_types: ['session'] }, spec.method);
+				assert.deepEqual(rest, spine_rest, spec.method);
+				assert.ok(description, spec.method);
+			} else {
+				assert.strictEqual(spec, spine_spec, spec.method);
+			}
 		}
 	});
 

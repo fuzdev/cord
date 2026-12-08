@@ -15,6 +15,16 @@
 //! reserve window ([`crate::cord_space_queries::query_cord_line_cord_for_member`]),
 //! never from the request's role grants.
 //!
+//! **Credentials.** Join and watch take a cookie session only
+//! ([`CredentialGate::SESSION_ONLY`]): a seat hears the line live and a
+//! watch sees who is on it, which a leaked API token mustn't reach, though
+//! a token can open `/api/ws`. The spine builds them for any credential, so
+//! [`CordLines::action_specs`] restates their gate, the rest of their auth
+//! as the spine set it. A token gets the spine's `credential_type_required`.
+//! Leave, send, state set, and unwatch keep any credential: each acts only
+//! on a seat or watch its own connection holds, which only join and watch
+//! grant.
+//!
 //! The registry is exclusive (a member sits on one line across the
 //! instance, the newest join winning; the seat it displaces is told where
 //! the member went) and seats at most [`CORD_LINE_MEMBER_MAX`] per line, the
@@ -38,10 +48,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use fuz_actions::room::{
-    DEFAULT_ROOM_RATE_LIMIT, RoomAuthorize, RoomAuthorizeInput, RoomRateLimiter, RoomSpecSetError,
-    RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
+    DEFAULT_ROOM_RATE_LIMIT, ROOM_JOIN_METHOD, ROOM_WATCH_METHOD, RoomAuthorize,
+    RoomAuthorizeInput, RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions, RoomVerdict,
+    build_room_spec_set,
 };
 use fuz_actions::{ActionSpec, PostCommitEffects};
+use fuz_auth::CredentialGate;
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, internal_error_with_source};
 use fuz_realtime::{
@@ -118,20 +130,46 @@ impl CordLines {
     }
 
     /// The spine's room verbs over these lines, decided by
-    /// [`CordLineAuthorize`].
+    /// [`CordLineAuthorize`], with join and watch restated as
+    /// [`CORD_LINE_SESSION_ONLY_METHODS`] (module doc).
     ///
     /// # Errors
     ///
-    /// [`RoomSpecSetError`] when the limiter can't cover a request the
-    /// registry's bounds admit (a build defect).
-    pub fn action_specs(&self) -> Result<Vec<ActionSpec>, RoomSpecSetError> {
-        build_room_spec_set(RoomSpecSetOptions {
+    /// [`CordLineSpecsError`] when the limiter can't cover a request the
+    /// registry's bounds admit, or when the spine's set lacks a verb the
+    /// restatement names (build defects).
+    pub fn action_specs(&self) -> Result<Vec<ActionSpec>, CordLineSpecsError> {
+        let mut specs = build_room_spec_set(RoomSpecSetOptions {
             registry: Arc::clone(&self.registry),
             authorizer: Arc::new(CordLineAuthorize),
             limiter: Some(Arc::clone(&self.limiter)),
             join_extra: None,
-        })
+        })?;
+        for method in CORD_LINE_SESSION_ONLY_METHODS {
+            let spec = specs
+                .iter_mut()
+                .find(|spec| spec.method == method)
+                .ok_or(CordLineSpecsError::MissingVerb(method))?;
+            spec.auth.credentials = CredentialGate::SESSION_ONLY;
+        }
+        Ok(specs)
     }
+}
+
+/// The room verbs that take a cookie session only: those that seat or
+/// watch, so a leaked API token never hears a line or sees who is on it
+/// (module doc).
+pub const CORD_LINE_SESSION_ONLY_METHODS: [&str; 2] = [ROOM_JOIN_METHOD, ROOM_WATCH_METHOD];
+
+/// Why the lines' room verbs didn't build.
+#[derive(Debug, thiserror::Error)]
+pub enum CordLineSpecsError {
+    /// The spine refused the registry and limiter.
+    #[error(transparent)]
+    RoomSpecSet(#[from] RoomSpecSetError),
+    /// The spine's set has no verb of this name to restate.
+    #[error("the spine's room verbs have no {0}")]
+    MissingVerb(&'static str),
 }
 
 /// Evict each of `actor_ids` from the cord `cord_id`'s lines once the
@@ -209,6 +247,8 @@ impl RoomAuthorize for CordLineAuthorize {
 
 #[cfg(test)]
 mod tests {
+    use fuz_auth::AuthSpec;
+
     use super::*;
 
     #[test]
@@ -249,5 +289,18 @@ mod tests {
             ]
         );
         assert!(specs.iter().all(|spec| spec.ws_only));
+    }
+
+    #[test]
+    fn join_and_watch_take_a_cookie_session_only() {
+        let lines = CordLines::new(Arc::new(ConnectionRegistry::new()));
+        for spec in lines.action_specs().expect("the room verbs build") {
+            let gate = if CORD_LINE_SESSION_ONLY_METHODS.contains(&spec.method) {
+                CredentialGate::SESSION_ONLY
+            } else {
+                CredentialGate::Any
+            };
+            assert_eq!(spec.auth, AuthSpec::authenticated(gate), "{}", spec.method);
+        }
     }
 }
