@@ -58,7 +58,8 @@ use fuz_http::{
 };
 
 use crate::app::CordApp;
-use crate::cord_lines::CordLines;
+use crate::cord_kinds::CordKinds;
+use crate::cord_space_queries::CordKindMounts;
 use crate::runtime::{ExtraActionSpecsFactory, SERVER_NAME};
 
 /// Session cookie name for cord.
@@ -120,11 +121,12 @@ pub enum BuiltRouter {
 /// revocation listeners (sockets and admin audit streams), the audit-row
 /// fan-out to those streams, and `/ready` — then composes cord over it.
 ///
-/// The lines' joins answer `ice`'s servers ([`crate::cord_lines`]).
+/// It mounts the space kinds in `kinds` ([`crate::cord_kinds`]); the
+/// lines' joins answer `ice`'s servers ([`crate::cord_lines`]).
 ///
 /// Falls back to a boot-only router (`/health` and `/` only) when
 /// `DATABASE_URL` is absent, so the binary can be smoke-tested without a live
-/// Postgres; it mounts no rooms, so `ice` goes unused there.
+/// Postgres; it mounts no kinds, so `kinds` and `ice` go unused there.
 ///
 /// # Errors
 ///
@@ -132,6 +134,7 @@ pub enum BuiltRouter {
 /// isolation, migrations) or the action registry doesn't compile.
 pub async fn build_router(
     env: &BaseServerEnv,
+    kinds: CordKindMounts,
     ice: IceEnv,
     backend: SpineBackendOptions,
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
@@ -155,7 +158,7 @@ pub async fn build_router(
     {
         tracing::info!("bootstrap is open: POST /api/account/bootstrap creates the first account");
     }
-    let app = CordApp::new(backend, ice);
+    let app = CordApp::new(backend, kinds, ice);
 
     let router = compose_full_router(
         &app,
@@ -245,8 +248,9 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 ///
 /// The spine's protocol actions, its account, instance-admin, and
 /// role-grant-offer actions over cord's role registry and cord's offer gate,
-/// then cord's own actions, then the room verbs over `lines`
-/// (WebSocket-only, [`crate::cord_lines`]).
+/// then cord's own actions over the mounted `kinds`, then each mounted
+/// kind's own verbs ([`crate::cord_kinds`]): the room verbs when lines are
+/// mounted (WebSocket-only, [`crate::cord_lines`]).
 ///
 /// `audit`, `connection_closer` and `login_account_rate_limiter` are the
 /// backend's (`AppBackend::audit_emitter`, `AppBackend::connection_closer`,
@@ -256,13 +260,13 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 ///
 /// # Errors
 ///
-/// [`StartupError::Internal`] when the room verbs don't build
-/// ([`crate::cord_lines::CordLineSpecsError`], a build defect).
+/// [`StartupError::Internal`] when a kind's verbs don't build
+/// ([`crate::cord_kinds::CordKindSpecsError`], a build defect).
 pub fn cord_server_action_specs(
     audit: Arc<fuz_auth::AuditEmitter>,
     connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
     login_account_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
-    lines: &CordLines,
+    kinds: &CordKinds,
 ) -> Result<Vec<fuz_actions::ActionSpec>, StartupError> {
     let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
     specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
@@ -272,9 +276,9 @@ pub fn cord_server_action_specs(
         Arc::clone(crate::roles::cord_role_registry()),
         login_account_rate_limiter,
     ));
-    specs.extend(crate::cord_actions::cord_action_specs(&lines.registry));
+    specs.extend(crate::cord_actions::cord_action_specs(kinds));
     specs.extend(
-        lines
+        kinds
             .action_specs()
             .map_err(|e| StartupError::Internal(format!("room verbs: {e}")))?,
     );
@@ -297,7 +301,7 @@ fn build_action_registry(
         Arc::clone(&app.backend.audit_emitter),
         app.backend.connection_closer(),
         app.backend.login_account_rate_limiter.clone(),
-        &app.lines,
+        &app.kinds,
     )?;
     assemble_action_registry(
         specs,
@@ -401,6 +405,7 @@ mod tests {
                     ..fuz_testing::TestAppBackendOptions::inert(test_env(None).allowed_origins)
                 },
             ),
+            CordKindMounts::ALL,
             IceEnv::default(),
         )
     }
@@ -437,12 +442,20 @@ mod tests {
             )
         };
         // `test_env`'s allowlist is `http://localhost:*`, with no opt-in
-        let message =
-            match build_router(&test_env(None), IceEnv::default(), options(), None, None).await {
-                Err(StartupError::Config(message)) => message,
-                Err(other) => other.to_string(),
-                Ok(_) => String::new(),
-            };
+        let message = match build_router(
+            &test_env(None),
+            CordKindMounts::ALL,
+            IceEnv::default(),
+            options(),
+            None,
+            None,
+        )
+        .await
+        {
+            Err(StartupError::Config(message)) => message,
+            Err(other) => other.to_string(),
+            Ok(_) => String::new(),
+        };
         assert!(
             message.starts_with("FUZ_ALLOWED_ORIGINS holds a wildcard entry"),
             "{message:?}"
@@ -451,7 +464,15 @@ mod tests {
             allow_origin_wildcards: true,
             ..test_env(None)
         };
-        let built = build_router(&opted_in, IceEnv::default(), options(), None, None).await;
+        let built = build_router(
+            &opted_in,
+            CordKindMounts::ALL,
+            IceEnv::default(),
+            options(),
+            None,
+            None,
+        )
+        .await;
         assert!(matches!(built, Ok(BuiltRouter::BootOnly(_))));
     }
 
@@ -668,7 +689,7 @@ mod tests {
             assert!(registry.get(method).is_some(), "missing action {method}");
         }
         // every cord spec, however the list grows
-        for spec in crate::cord_actions::cord_action_specs(&lazy_app().lines.registry) {
+        for spec in crate::cord_actions::cord_action_specs(&lazy_app().kinds) {
             assert!(
                 registry.get(spec.method).is_some(),
                 "missing action {}",

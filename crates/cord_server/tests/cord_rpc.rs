@@ -207,6 +207,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     };
     let built = build_router(
         &env,
+        cord_server::cord_space_queries::CordKindMounts::ALL,
         fuz_actions::room::IceEnv::default(),
         options,
         None,
@@ -384,8 +385,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         }
     }
     // every mounted cord verb has its row
-    let lines = common::detached_lines();
-    for spec in cord_action_specs(&lines.registry) {
+    for spec in cord_action_specs(&common::detached_kinds()) {
         let Some((_, admits, ..)) = verbs.iter().find(|(m, ..)| *m == spec.method) else {
             failures.push(format!("{} has no row", spec.method));
             continue;

@@ -19,6 +19,7 @@ use fuz_auth::AuditEmitter;
 use fuz_db::Pool;
 use fuz_http::{BaseServerEnv, EnvLookup, ServerEnvError, ServerEnvOptions};
 
+use crate::cord_space_queries::CordKindMounts;
 use crate::invite::sweep::{CordInviteSweepSchedule, spawn_cord_invite_sweep};
 use crate::router::{BuiltRouter, build_router};
 
@@ -98,6 +99,11 @@ pub struct RunAppOptions {
     /// [`crate::invite::sweep::CORD_INVITE_SWEEP_INTERVAL`]; `testing_cordd`
     /// turns it off.
     pub invite_sweep: CordInviteSweepSchedule,
+    /// The space kinds mounted ([`crate::cord_kinds`]). `cordd` and
+    /// `testing_cordd` mount every kind ([`CordKindMounts::ALL`]); a binary
+    /// that leaves one out mounts none of its verbs, and its spaces read as
+    /// none.
+    pub kinds: CordKindMounts,
 }
 
 /// The upkeep cord adds beside the spine's own.
@@ -152,6 +158,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         extra_action_specs_factory,
         final_action_specs_factory,
         invite_sweep,
+        kinds,
     } = options;
 
     let (env, ice) = EnvLookup::read_process(|get| read_env(&get))?;
@@ -160,6 +167,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
 
     let built = build_router(
         &env,
+        kinds,
         ice,
         backend,
         extra_action_specs_factory,

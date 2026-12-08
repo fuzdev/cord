@@ -11,7 +11,8 @@ use std::sync::Arc;
 use fuz_actions::room::IceEnv;
 use fuz_actions::server::AppBackend;
 
-use crate::cord_lines::CordLines;
+use crate::cord_kinds::CordKinds;
+use crate::cord_space_queries::CordKindMounts;
 
 /// Long-lived state composed once at startup.
 ///
@@ -26,18 +27,19 @@ pub struct CordApp {
     /// `GET /api/admin/audit/stream`. Its [`AppBackend::connection_closer`]
     /// closes both.
     pub backend: AppBackend,
-    /// The lines' rooms ([`crate::cord_lines`]), over the backend's WebSocket
-    /// registry: the room verbs run on them, their joins answering the ICE
-    /// servers, and the member and space verbs evict from them.
-    pub lines: CordLines,
+    /// The mounted space kinds' state ([`crate::cord_kinds`]): the lines'
+    /// rooms over the backend's WebSocket registry, when lines are mounted,
+    /// which the room verbs run on and the member and space verbs evict
+    /// from.
+    pub kinds: CordKinds,
 }
 
 impl CordApp {
-    /// Compose cord's state over a spine core, the lines' joins answering
-    /// `ice`'s servers.
+    /// Compose cord's state over a spine core, mounting the kinds in
+    /// `mounts`, the lines' joins answering `ice`'s servers.
     #[must_use]
-    pub fn new(backend: AppBackend, ice: IceEnv) -> Self {
-        let lines = CordLines::new(Arc::clone(&backend.realtime), ice);
-        Self { backend, lines }
+    pub fn new(backend: AppBackend, mounts: CordKindMounts, ice: IceEnv) -> Self {
+        let kinds = CordKinds::new(mounts, Arc::clone(&backend.realtime), ice);
+        Self { backend, kinds }
     }
 }

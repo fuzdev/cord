@@ -37,12 +37,12 @@ use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
     not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
 };
-use fuz_realtime::RoomRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_authz::{CordRole, cord_memberships, cord_role_in};
+use crate::cord_kinds::CordKinds;
 use crate::cord_member_queries::{CordMemberError, query_cord_manager_role};
 use crate::cord_queries::{
     CordAdminRow, CordCreated, CordNameError, CordRow, query_cord_admin_list, query_cord_create,
@@ -425,14 +425,17 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 /// Cord's action specs, folded into the registry beside the spine's.
 ///
 /// The cord verbs, then the invite verbs, then the member verbs, then the
-/// space verbs. The member and space verbs that end someone's place in a
-/// line evict from `lines` after they commit ([`crate::cord_lines`]).
+/// space verbs, over the mounted `kinds`: the space verbs follow their
+/// mounts, and the member and space verbs tell them what they changed after
+/// they commit ([`crate::cord_kinds`]). A kind's own verbs aren't here
+/// ([`crate::cord_kinds::CordKinds::action_specs`]).
 #[must_use]
-pub fn cord_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSpec> {
+pub fn cord_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
+    let kinds = Arc::new(kinds.clone());
     let mut specs = cord_domain_action_specs();
     specs.extend(crate::invite::actions::cord_invite_action_specs());
-    specs.extend(crate::cord_member_actions::cord_member_action_specs(lines));
-    specs.extend(crate::cord_space_actions::cord_space_action_specs(lines));
+    specs.extend(crate::cord_member_actions::cord_member_action_specs(&kinds));
+    specs.extend(crate::cord_space_actions::cord_space_action_specs(&kinds));
     specs
 }
 

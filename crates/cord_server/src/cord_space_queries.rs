@@ -43,7 +43,9 @@
 //! A space is addressed with its cord's id. One that isn't a live space
 //! under that cord reads as missing ([`CordSpaceError::SpaceNotFound`]), but
 //! only for someone in the cord: anyone outside it gets
-//! [`CordSpaceError::CordNotFound`] first, before any space is looked up.
+//! [`CordSpaceError::CordNotFound`] first, before any space is looked up. A
+//! space of a kind the binary doesn't mount ([`CordKindMounts`]) reads as
+//! missing too, wherever it's listed or named.
 //!
 //! Call the write functions inside a transaction; their locks are held until
 //! it ends.
@@ -85,6 +87,36 @@ const CORD_SPACE_CELL_COLUMNS: [&str; 4] = ["id", "parent_id", "data", "created_
 pub enum CordSpaceKind {
     /// A live room: voice, video, screenshare, and text that isn't kept.
     Line,
+}
+
+/// Which space kinds a binary mounts: one field per [`CordSpaceKind`], so a
+/// new kind is a new field that every binary spelling out its mounts must
+/// name.
+///
+/// On the wire an unmounted kind is a kind that doesn't exist:
+/// `cord_space_create` refuses it as unknown, and a space of it
+/// reads as no space at all, left out of a list and `cord_space_not_found`
+/// to a verb that names it, as a kind this build doesn't know reads
+/// (`decode_space_row`). Its rows stay, and count toward the cord's
+/// [`CORD_SPACE_COUNT_MAX`]: the cap bounds what the cord holds, so
+/// mounting the kind again never finds a cord over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CordKindMounts {
+    /// Lines, and the room verbs they run on.
+    pub line: bool,
+}
+
+impl CordKindMounts {
+    /// Every kind, as `cordd` mounts them.
+    pub const ALL: Self = Self { line: true };
+
+    /// Whether `kind` is mounted.
+    #[must_use]
+    pub const fn is_mounted(self, kind: CordSpaceKind) -> bool {
+        match kind {
+            CordSpaceKind::Line => self.line,
+        }
+    }
 }
 
 /// The space's fields in its cell's `data`.
@@ -186,8 +218,9 @@ fn decode_space_row(row: &Row) -> Result<Option<CordSpaceRow>, CellError> {
 const LIVE_SPACES_OF_CORD: &str = "c.root_id = $1 AND c.parent_id = $1 AND c.kind = $2
            AND c.deleted_at IS NULL";
 
-/// The cord's live spaces, oldest first (`created_at`, then id). Reads no
-/// membership: the caller has already checked the reader is in the cord.
+/// The cord's live spaces of a kind in `mounts`, oldest first
+/// (`created_at`, then id). Reads no membership: the caller has already
+/// checked the reader is in the cord.
 ///
 /// # Errors
 ///
@@ -195,6 +228,7 @@ const LIVE_SPACES_OF_CORD: &str = "c.root_id = $1 AND c.parent_id = $1 AND c.kin
 pub async fn query_cord_spaces<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
+    mounts: CordKindMounts,
 ) -> Result<Vec<CordSpaceRow>, CellError> {
     let sql = format!(
         "SELECT {cols} FROM cell c
@@ -207,14 +241,17 @@ pub async fn query_cord_spaces<C: GenericClient + ?Sized>(
         .await?;
     let mut spaces = Vec::with_capacity(rows.len());
     for row in &rows {
-        if let Some(space) = decode_space_row(row)? {
+        if let Some(space) = decode_space_row(row)?
+            && mounts.is_mounted(space.kind)
+        {
             spaces.push(space);
         }
     }
     Ok(spaces)
 }
 
-/// How many live spaces the cord holds, whatever their kind.
+/// How many live spaces the cord holds, whatever their kind, mounted or not
+/// ([`CordKindMounts`]).
 async fn query_cord_space_count<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
@@ -283,11 +320,13 @@ pub async fn query_cord_line_cord_for_member<C: GenericClient + ?Sized>(
 }
 
 /// Lock the live space `space_id` under the cord `cord_id` until the
-/// transaction ends, returning it; `None` when there's no such space.
+/// transaction ends, returning it; `None` when there's no such space, or
+/// it's of a kind not in `mounts`.
 async fn query_cord_space_lock<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     space_id: Uuid,
+    mounts: CordKindMounts,
 ) -> Result<Option<(CordSpaceRow, Value)>, CellError> {
     let sql = format!(
         "SELECT {cols} FROM cell c
@@ -301,7 +340,7 @@ async fn query_cord_space_lock<C: GenericClient + ?Sized>(
     else {
         return Ok(None);
     };
-    let Some(space) = decode_space_row(&row)? else {
+    let Some(space) = decode_space_row(&row)?.filter(|space| mounts.is_mounted(space.kind)) else {
         return Ok(None);
     };
     let data: String = row.get(col!(CORD_SPACE_CELL_COLUMNS, "data"));
@@ -367,10 +406,10 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
 /// Rename the space `space_id` in the cord `cord_id` as the caller, keeping
 /// the rest of its `data`.
 ///
-/// The cord's owner or stewards only, by the role read afresh. `name` must
-/// already be validated ([`validate_cord_space_name`]). The cell's
-/// `updated_by` stays `NULL`; the caller records the renamer in an audit
-/// event.
+/// The cord's owner or stewards only, by the role read afresh. A space of
+/// a kind not in `mounts` is no space. `name` must already be validated
+/// ([`validate_cord_space_name`]). The cell's `updated_by` stays `NULL`;
+/// the caller records the renamer in an audit event.
 ///
 /// # Errors
 ///
@@ -381,9 +420,11 @@ pub async fn query_cord_space_rename<C: GenericClient + ?Sized>(
     space_id: Uuid,
     caller_actor_id: Uuid,
     name: &str,
+    mounts: CordKindMounts,
 ) -> Result<CordSpaceRow, CordSpaceError> {
     require_space_manager(client, cord_id, caller_actor_id).await?;
-    let Some((space, mut data)) = query_cord_space_lock(client, cord_id, space_id).await? else {
+    let Some((space, mut data)) = query_cord_space_lock(client, cord_id, space_id, mounts).await?
+    else {
         return Err(CordSpaceError::SpaceNotFound);
     };
     let Value::Object(fields) = &mut data else {
@@ -405,9 +446,9 @@ pub async fn query_cord_space_rename<C: GenericClient + ?Sized>(
 /// delete, so its cell and grants stay but nothing lists or finds it.
 /// Returns the space as it was.
 ///
-/// The cord's owner or stewards only, by the role read afresh. The cell's
-/// `updated_by` stays `NULL`; the caller records who deleted it in an audit
-/// event.
+/// The cord's owner or stewards only, by the role read afresh. A space of
+/// a kind not in `mounts` is no space. The cell's `updated_by` stays
+/// `NULL`; the caller records who deleted it in an audit event.
 ///
 /// # Errors
 ///
@@ -417,9 +458,10 @@ pub async fn query_cord_space_delete<C: GenericClient + ?Sized>(
     cord_id: Uuid,
     space_id: Uuid,
     caller_actor_id: Uuid,
+    mounts: CordKindMounts,
 ) -> Result<CordSpaceRow, CordSpaceError> {
     require_space_manager(client, cord_id, caller_actor_id).await?;
-    let Some((space, _)) = query_cord_space_lock(client, cord_id, space_id).await? else {
+    let Some((space, _)) = query_cord_space_lock(client, cord_id, space_id, mounts).await? else {
         return Err(CordSpaceError::SpaceNotFound);
     };
     if !query_cell_delete(client, space_id, None).await? {

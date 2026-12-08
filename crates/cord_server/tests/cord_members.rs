@@ -1754,7 +1754,7 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
                 Arc::clone(&audit),
                 Arc::new(fuz_auth::NoopConnectionCloser),
                 None,
-                &common::detached_lines(),
+                &common::detached_kinds(),
             )
             .expect("the specs build"),
         )

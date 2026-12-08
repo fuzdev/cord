@@ -28,8 +28,9 @@ use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_queries::{CORD_STAMPED_GRANTS, CordRow};
 use cord_server::cord_space_queries::{
-    CORD_SPACE_CELL_KIND, CORD_SPACE_COUNT_MAX, CordSpaceError, CordSpaceKind, CordSpaceRow,
-    query_cord_space_create, query_cord_space_delete, query_cord_space_rename, query_cord_spaces,
+    CORD_SPACE_CELL_KIND, CORD_SPACE_COUNT_MAX, CordKindMounts, CordSpaceError, CordSpaceKind,
+    CordSpaceRow, query_cord_space_create, query_cord_space_delete, query_cord_space_rename,
+    query_cord_spaces,
 };
 use fuz_auth::ROLE_ADMIN;
 use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
@@ -64,7 +65,12 @@ async fn rename(
     name: &str,
 ) -> Result<CordSpaceRow, CordSpaceError> {
     in_tx!(pool, |tx| query_cord_space_rename(
-        &tx, cord_id, space_id, caller, name
+        &tx,
+        cord_id,
+        space_id,
+        caller,
+        name,
+        CordKindMounts::ALL
     ))
 }
 
@@ -75,13 +81,19 @@ async fn delete(
     caller: Uuid,
 ) -> Result<CordSpaceRow, CordSpaceError> {
     in_tx!(pool, |tx| query_cord_space_delete(
-        &tx, cord_id, space_id, caller
+        &tx,
+        cord_id,
+        space_id,
+        caller,
+        CordKindMounts::ALL
     ))
 }
 
 async fn list(pool: &Pool, cord_id: Uuid) -> Vec<CordSpaceRow> {
     let client = pool.get().await.expect("pool.get");
-    query_cord_spaces(&client, cord_id).await.expect("list")
+    query_cord_spaces(&client, cord_id, CordKindMounts::ALL)
+        .await
+        .expect("list")
 }
 
 async fn names(pool: &Pool, cord_id: Uuid) -> Vec<String> {

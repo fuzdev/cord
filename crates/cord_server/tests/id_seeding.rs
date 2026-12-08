@@ -20,7 +20,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use cord_server::cord_lines::CordLines;
+use cord_server::cord_kinds::CordKinds;
+use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::roles::{CORD_OWNER, CORD_STEWARD};
 use cord_server::router::{CORD_BACKEND_SPEC, cord_server_action_specs};
 use fuz_testing::{
@@ -211,7 +212,8 @@ async fn cord_passes_id_seeding() {
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
                 None,
-                &CordLines::new(
+                &CordKinds::new(
+                    CordKindMounts::ALL,
                     Arc::clone(&backend.realtime),
                     fuz_actions::room::IceEnv::default(),
                 ),

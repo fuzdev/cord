@@ -20,6 +20,7 @@ use fuz_auth::{
     PasswordHasher,
 };
 
+use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::sweep::{CORD_INVITE_SWEEP_INTERVAL, CordInviteSweepSchedule};
 use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{DEFAULT_ADDR, RunAppOptions, run_app, startup_hint};
@@ -55,6 +56,7 @@ async fn main() -> ExitCode {
         invite_sweep: CordInviteSweepSchedule::Every {
             interval: CORD_INVITE_SWEEP_INTERVAL,
         },
+        kinds: CordKindMounts::ALL,
     })
     .await
     {

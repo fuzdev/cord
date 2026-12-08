@@ -21,8 +21,9 @@
 use std::sync::Arc;
 
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_lines::CordLines;
+use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_queries::{CordRow, query_cord_create};
+use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::queries::{
     CordInviteAccepted, CordInviteError, CordInviteStatus, generate_cord_invite_token,
     hash_cord_invite_token, query_cord_invite_accept, query_cord_invite_by_token_hash,
@@ -70,10 +71,15 @@ macro_rules! assert_refused {
 )]
 pub(crate) use assert_refused;
 
-/// Lines over a registry no socket serves, answering no ICE servers: for a
-/// suite that needs only the specs or the registry.
-pub fn detached_lines() -> CordLines {
-    CordLines::new(Arc::new(ConnectionRegistry::new()), IceEnv::default())
+/// Every kind mounted, the lines over a registry no socket serves,
+/// answering no ICE servers: for a suite that needs only the specs or the
+/// registry.
+pub fn detached_kinds() -> CordKinds {
+    CordKinds::new(
+        CordKindMounts::ALL,
+        Arc::new(ConnectionRegistry::new()),
+        IceEnv::default(),
+    )
 }
 
 /// Create a cord owned by `owner`.

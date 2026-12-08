@@ -53,6 +53,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::sweep::CordInviteSweepSchedule;
 use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint};
@@ -112,9 +113,15 @@ async fn main() -> ExitCode {
         // the reset drops every line's seats and watches too, telling no one,
         // so none outlives its test
         let truncate = truncate_reset_state(&[fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat());
-        let lines = Arc::clone(&app.lines.registry);
+        let lines = app
+            .kinds
+            .line
+            .as_ref()
+            .map(|lines| Arc::clone(&lines.registry));
         let reset_state: ResetStateFn = Arc::new(move |db| {
-            lines.clear();
+            if let Some(lines) = &lines {
+                lines.clear();
+            }
             truncate(db)
         });
         let mut specs = testing_reset_specs(&runtime, Some(reset_state))?;
@@ -157,6 +164,7 @@ async fn main() -> ExitCode {
         // no pass writes beside the suites; the database suites drive the
         // passes directly
         invite_sweep: CordInviteSweepSchedule::Off,
+        kinds: CordKindMounts::ALL,
     })
     .await
     {

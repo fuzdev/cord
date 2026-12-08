@@ -102,9 +102,9 @@ Skill(fuz-stack).
 `cord_server`'s modules (each module doc holds the detail):
 
 - `main.rs` (`cordd`, `cordd db-status`; the strict command line — anything
-  else exits `2`), `runtime.rs` (`run_app`, `RunAppOptions`, the env —
-  the spine's `BaseServerEnv` with `CORD_TRUSTED_PROXIES` — and
-  `extra_upkeep`: the invite sweep, run with the spine's auth cleanup
+  else exits `2`), `runtime.rs` (`run_app`, `RunAppOptions` with the space
+  kinds mounted, the env — the spine's `BaseServerEnv` with
+  `CORD_TRUSTED_PROXIES` — and `extra_upkeep`: the invite sweep, run with the spine's auth cleanup
   beside the server and joined on shutdown; the auth cleanup closes the
   sockets and audit streams of each expired session it deletes), over the
   spine's server toolkit (`fuz_actions::server`: signals, the READ COMMITTED
@@ -124,11 +124,14 @@ Skill(fuz-stack).
   live-grant SQL builders, the cord lock, and the ban verbs
 - `cord_ban_queries.rs` — the `cord_ban` table
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
-  their cap
+  their cap, and the kinds' mount set (`CordKindMounts`)
+- `cord_kinds.rs` — `CordKinds`, the mounted kinds' state on `CordApp`,
+  their own verbs, and the hooks the member and space verbs call after
+  commit
 - `cord_lines.rs` — the lines as the spine's rooms: `CordLines` (the room
-  registry and limiter, on `CordApp`, and the ICE servers its joins
-  answer), the room verbs with join and watch restated session-only, the
-  authorizer, and the evictions
+  registry and limiter, on `CordKinds` when lines are mounted, and the ICE
+  servers its joins answer), the room verbs with join and watch restated
+  session-only, the authorizer, and the evictions
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
   redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
 - `migrations.rs` — the `cord` namespace and its column projections
@@ -180,8 +183,21 @@ The load-bearing rules. Each module named holds the full reasoning.
   that isn't a live space of that cord is `cord_space_not_found`, but only
   after the IDOR mask. Space names share the cord name rules and
   validator, with their own length. (`cord_space_queries.rs`)
-- **Lines are rooms.** `cordd` mounts the spine's room verbs
-  (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
+- **Kinds mount at runtime.** A binary names the space kinds it mounts
+  (`RunAppOptions.kinds`, a `CordKindMounts` with a field per kind;
+  `cordd` and `testing_cordd` mount every kind), and `CordApp` holds each
+  mounted kind's state in `CordKinds`, none for a kind left out. A kind's
+  own verbs mount with it. The member and space verbs name no kind: after
+  commit they call `CordKinds`' hooks (members left a cord, a space
+  deleted), which reach only the mounted kinds. On the wire an
+  unmounted kind is a kind that doesn't exist: create refuses it as
+  unknown, and a space of it is left out of the list and is
+  `cord_space_not_found` to the verbs that name it, after the IDOR mask.
+  Its rows stay, and still count toward `CORD_SPACE_COUNT_MAX`, so
+  mounting it again never finds a cord over the cap. (`cord_kinds.rs`,
+  `cord_space_queries.rs`)
+- **Lines are rooms.** A binary that mounts lines mounts the spine's room
+  verbs (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
   member sits on one line across the instance, the newest join winning,
   and a line seats at most `CORD_LINE_MEMBER_MAX`, the voice mesh's size. A
   line's room key is its space id in the wire's lowercase hyphenated form
@@ -193,8 +209,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   `room_not_found`, as a missing room is (the IDOR mask). It checks the
   cord's own liveness, which the space verbs don't. Join and watch take a
   cookie session only (§Verbs). Seats and watches are
-  evicted after commit, from each verb's `post_commit_effects`: remove,
-  leave, and ban (every actor of the account it takes out) evict the
+  evicted after commit, from each verb's `post_commit_effects` through
+  the kinds' hooks: remove, leave, and ban (every actor of the account it takes out) evict the
   actor's seats, joins in flight, and watches under the cord's scope, and
   a space delete closes the space's room; a role change evicts no one.
   Rooms live in memory, so a restart empties every line. Every admitted
@@ -413,6 +429,13 @@ that has shipped); give it a `*_COLUMNS` const and register it in
 **A test seam**: a `RunAppOptions` field, which `cordd` passes as `None`
 (or `false`), or a required choice like `invite_sweep`, the spine's
 schedule shape, where `cordd` names its production value.
+
+**A space kind**: a `CordSpaceKind` variant and a `CordKindMounts` field
+(`ALL` mounts it, and every binary that names its mounts says whether it
+does); its state as an `Option` on `CordKinds`, built in `CordKinds::new`;
+its verbs in `CordKinds::action_specs`; and its arms in the hooks, for
+whatever it holds of a member or a space. The TS twin's `CordSpaceKind`
+gains it too.
 
 **A pushed notification**: the `remote_notification` spec
 (`initiator: 'backend'`) in `all_cord_action_specs`, so a push is parsed
@@ -835,7 +858,9 @@ dispatcher over a bare database. The suites in `crates/cord_server/tests/`
 are `schema_ready.rs` (the fixture's drift guard), `columns.rs` (the column
 projections), `cords.rs`, `cord_members.rs`, `cord_invites.rs`,
 `cord_newcomers.rs`, `cord_spaces.rs`, `cord_lines.rs` (the line
-authorizer, and the evictions through the dispatcher), and `cord_rpc.rs`
+authorizer, and the evictions through the dispatcher), `cord_kinds.rs`
+(lines unmounted: no room verbs, a line reading as no space, the member
+verbs still committing), and `cord_rpc.rs`
 (every cord verb
 through `build_router`'s assembled router: its auth spec, its params, and
 per family an admitted caller and the IDOR mask), sharing `tests/common/`

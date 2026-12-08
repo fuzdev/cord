@@ -57,9 +57,10 @@
 //! ([`crate::cord_member_queries`]); the request's role-grant snapshot only
 //! answers `cord_not_found` early to anyone outside the cord.
 //!
-//! Remove, leave, and ban also evict each actor they take out of the cord
-//! from its lines, seats and watches alike, once the change commits
-//! ([`crate::cord_lines`]); a role set evicts no one.
+//! Remove, leave, and ban also tell the mounted kinds whom they took out of
+//! the cord, once the change commits ([`crate::cord_kinds`]): the lines
+//! evict each actor's seats and watches ([`crate::cord_lines`]); a role set
+//! evicts no one.
 //!
 //! A change that leaves its member unable to manage the cord (remove, leave,
 //! or a role set to plain member) ends the links they minted on it, in the
@@ -85,7 +86,6 @@ use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source, invalid_params,
     not_found, parse_strict_params,
 };
-use fuz_realtime::RoomRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -95,7 +95,7 @@ use crate::cord_actions::{
 };
 use crate::cord_authz::{CordRole, cord_role_in, is_cord_member};
 use crate::cord_ban_queries::{CordBan, query_cord_ban_list};
-use crate::cord_lines::{cord_lines_handler, queue_cord_line_evictions};
+use crate::cord_kinds::{CordKinds, cord_kinds_handler};
 use crate::cord_member_queries::{
     CORD_FORMER_MEMBER_LIST_MAX, CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE,
     CORD_REVOKE_REASON_REMOVE, CORD_REVOKE_REASON_ROLE_SET, CordFormerMember, CordMember,
@@ -453,7 +453,7 @@ async fn handle_cord_member_remove<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordMemberRemoveInput,
-    lines: &Arc<RoomRegistry>,
+    kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let change = query_cord_member_remove(
@@ -475,11 +475,10 @@ async fn handle_cord_member_remove<C: GenericClient + ?Sized>(
         CORD_INVITE_END_REASON_MINTER_REMOVED,
     )
     .await?;
-    queue_cord_line_evictions(
+    kinds.queue_members_left(
         ctx.post_commit_effects,
-        lines,
         input.cord_id,
-        vec![change.member.actor_id],
+        &[change.member.actor_id],
     );
     Ok(json!({ "ok": true }))
 }
@@ -489,7 +488,7 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordLeaveInput,
-    lines: &Arc<RoomRegistry>,
+    kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let change = query_cord_leave(
@@ -510,11 +509,10 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
         CORD_INVITE_END_REASON_MINTER_LEFT,
     )
     .await?;
-    queue_cord_line_evictions(
+    kinds.queue_members_left(
         ctx.post_commit_effects,
-        lines,
         input.cord_id,
-        vec![change.member.actor_id],
+        &[change.member.actor_id],
     );
     Ok(json!({ "ok": true }))
 }
@@ -524,7 +522,7 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordBanTargetInput,
-    lines: &Arc<RoomRegistry>,
+    kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let banned = query_cord_member_ban(
@@ -607,17 +605,13 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
     }
     // every actor of the account the ban took out of the cord, the dormant
     // ones too, though a soft-deleted actor's sockets are already closed
-    queue_cord_line_evictions(
-        ctx.post_commit_effects,
-        lines,
-        input.cord_id,
-        banned
-            .removed
-            .iter()
-            .map(|change| change.member.actor_id)
-            .chain(banned.dormant.iter().map(|dormant| dormant.actor_id))
-            .collect(),
-    );
+    let left: Vec<Uuid> = banned
+        .removed
+        .iter()
+        .map(|change| change.member.actor_id)
+        .chain(banned.dormant.iter().map(|dormant| dormant.actor_id))
+        .collect();
+    kinds.queue_members_left(ctx.post_commit_effects, input.cord_id, &left);
     Ok(json!({ "ban": to_cord_ban_json(&banned.ban) }))
 }
 
@@ -685,9 +679,9 @@ async fn handle_cord_ban_delete<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
-/// The member action specs; remove, leave, and ban evict from `lines` after
-/// they commit.
-pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSpec> {
+/// The member action specs; remove, leave, and ban tell `kinds` whom they
+/// took out of the cord after they commit.
+pub(crate) fn cord_member_action_specs(kinds: &Arc<CordKinds>) -> Vec<ActionSpec> {
     vec![
         ActionSpec::read_only(
             "cord_member_list",
@@ -723,13 +717,13 @@ pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionS
             "cord_member_remove",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            cord_lines_handler(lines, |params, ctx, lines| {
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordMemberRemoveInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_member_remove(auth, &input, &lines)
+                        handle_cord_member_remove(auth, &input, &kinds)
                     )
                 })
             }),
@@ -743,11 +737,11 @@ pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionS
             "cord_leave",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            cord_lines_handler(lines, |params, ctx, lines| {
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordLeaveInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_leave(auth, &input, &lines))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_leave(auth, &input, &kinds))
                 })
             }),
         )
@@ -757,11 +751,11 @@ pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionS
             "cord_member_ban",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            cord_lines_handler(lines, |params, ctx, lines| {
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordBanTargetInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_member_ban(auth, &input, &lines))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_member_ban(auth, &input, &kinds))
                 })
             }),
         )
@@ -820,13 +814,17 @@ pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionS
 mod tests {
     use super::*;
 
-    fn test_lines() -> Arc<RoomRegistry> {
-        crate::cord_lines::CordLines::detached().registry
+    fn test_kinds() -> Arc<CordKinds> {
+        Arc::new(CordKinds::new(
+            crate::cord_space_queries::CordKindMounts::ALL,
+            Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            fuz_actions::room::IceEnv::default(),
+        ))
     }
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let specs = cord_member_action_specs(&test_lines());
+        let specs = cord_member_action_specs(&test_kinds());
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
             assert!(spec.auth.needs_actor(), "{}", spec.method);

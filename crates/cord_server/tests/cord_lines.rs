@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use common::{DB, Remover, account_of, add_member, create_cord};
 use cord_server::cord_authz::CordRole;
+use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_lines::{CordLineAuthorize, CordLines, cord_line_room_id, cord_line_scope};
 use cord_server::cord_queries::CordRow;
 use cord_server::cord_space_queries::{CordSpaceKind, CordSpaceRow, query_cord_space_create};
@@ -69,7 +70,9 @@ impl World {
                 Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
                 Arc::new(fuz_auth::NoopConnectionCloser),
                 None,
-                &lines,
+                &CordKinds {
+                    line: Some(lines.clone()),
+                },
             )
             .expect("the specs build"),
         );

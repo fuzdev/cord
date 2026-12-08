@@ -8,8 +8,9 @@
 //! - `cord_space_update`: the cord's owner or stewards. Renames a space, then
 //!   audits `cord_space_update`.
 //! - `cord_space_delete`: the cord's owner or stewards. Deletes a space, then
-//!   audits `cord_space_delete`; once that commits, the space's line closes
-//!   for everyone on it ([`crate::cord_lines`]).
+//!   audits `cord_space_delete`; once that commits, the space's kind is told
+//!   ([`crate::cord_kinds`]), so a line closes for everyone on it
+//!   ([`crate::cord_lines`]).
 //!
 //! Every verb names the cord, and a space by its cord and its id. Anyone
 //! outside the cord gets `cord_not_found`, as for a cord that doesn't exist,
@@ -18,6 +19,11 @@
 //! snapshot answers `cord_not_found` early; the managing verbs then read the
 //! caller's role afresh in their transaction ([`crate::cord_space_queries`]).
 //! Instance admins get no implicit access.
+//!
+//! The verbs follow the binary's mounts ([`CordKindMounts`]): create refuses
+//! an unmounted kind at params validation as it refuses one that doesn't
+//! exist, and a space of an unmounted kind is left out of the list and is
+//! `cord_space_not_found` to the verbs that name it.
 
 use std::sync::Arc;
 
@@ -28,17 +34,16 @@ use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
     invalid_input_params, not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
 };
-use fuz_realtime::RoomRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
-use crate::cord_lines::{cord_lines_handler, queue_cord_line_close};
+use crate::cord_kinds::{CordKinds, cord_kinds_handler};
 use crate::cord_member_actions::require_member;
 use crate::cord_space_queries::{
-    CordSpaceError, CordSpaceKind, CordSpaceRow, query_cord_space_create, query_cord_space_delete,
-    query_cord_space_rename, query_cord_spaces, validate_cord_space_name,
+    CordKindMounts, CordSpaceError, CordSpaceKind, CordSpaceRow, query_cord_space_create,
+    query_cord_space_delete, query_cord_space_rename, query_cord_spaces, validate_cord_space_name,
 };
 
 /// Error reason: no live space under the cord has that id.
@@ -153,13 +158,19 @@ const CORD_SPACE_CREATE_KEYS: &[&str] = &["cord_id", "kind", "name", "acting"];
 /// The keys of `CordSpaceUpdateInput`'s TS twin.
 const CORD_SPACE_UPDATE_KEYS: &[&str] = &["cord_id", "space_id", "name", "acting"];
 
-fn parse_cord_space_create_params(params: &Value) -> Result<CordSpaceCreateInput, JsonrpcError> {
+/// Decode `cord_space_create`'s params; a kind not in `mounts` is refused
+/// as one that doesn't exist.
+fn parse_cord_space_create_params(
+    params: &Value,
+    mounts: CordKindMounts,
+) -> Result<CordSpaceCreateInput, JsonrpcError> {
     reject_unknown_keys(params, CORD_SPACE_CREATE_KEYS)?;
     let cord_id = parse_uuid_param(params, "cord_id")?;
     let kind = params
         .get("kind")
         .cloned()
         .and_then(|kind| serde_json::from_value::<CordSpaceKind>(kind).ok())
+        .filter(|kind| mounts.is_mounted(*kind))
         .ok_or_else(|| invalid_input_params("'kind' is not a space kind", None))?;
     let name = parse_cord_space_name_param(params)?;
     Ok(CordSpaceCreateInput {
@@ -197,9 +208,10 @@ async fn handle_cord_space_list<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     input: &CordSpaceListInput,
+    mounts: CordKindMounts,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let spaces = query_cord_spaces(client, input.cord_id)
+    let spaces = query_cord_spaces(client, input.cord_id, mounts)
         .await
         .map_err(|e| internal_error_with_source("cord_space_list", &e))?;
     let spaces: Vec<Value> = spaces.iter().map(to_cord_space_json).collect();
@@ -244,6 +256,7 @@ async fn handle_cord_space_update<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordSpaceUpdateInput,
+    mounts: CordKindMounts,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let space = query_cord_space_rename(
@@ -252,6 +265,7 @@ async fn handle_cord_space_update<C: GenericClient + ?Sized>(
         input.space_id,
         auth.actor.id,
         &input.name,
+        mounts,
     )
     .await
     .map_err(|e| space_error("cord_space_update", e))?;
@@ -271,12 +285,18 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordSpaceDeleteInput,
-    lines: &Arc<RoomRegistry>,
+    kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let space = query_cord_space_delete(client, input.cord_id, input.space_id, auth.actor.id)
-        .await
-        .map_err(|e| space_error("cord_space_delete", e))?;
+    let space = query_cord_space_delete(
+        client,
+        input.cord_id,
+        input.space_id,
+        auth.actor.id,
+        kinds.mounts(),
+    )
+    .await
+    .map_err(|e| space_error("cord_space_delete", e))?;
     audit_cord_event(
         client,
         ctx,
@@ -285,25 +305,26 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
         json!({ "cord_id": space.cord_id, "space_id": space.id, "name": space.name }),
     )
     .await?;
-    queue_cord_line_close(ctx.post_commit_effects, lines, space.id);
+    kinds.queue_space_deleted(ctx.post_commit_effects, &space);
     Ok(json!({ "ok": true }))
 }
 
 // -- Specs --------------------------------------------------------------------
 
-/// The space action specs; delete closes the space's line in `lines` after
-/// it commits.
-pub(crate) fn cord_space_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSpec> {
+/// The space action specs over the mounted `kinds`; delete tells the
+/// space's kind after it commits.
+pub(crate) fn cord_space_action_specs(kinds: &Arc<CordKinds>) -> Vec<ActionSpec> {
+    let mounts = kinds.mounts();
     vec![
         ActionSpec::read_only(
             "cord_space_list",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            action_handler(|params, ctx| {
+            action_handler(move |params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordSpaceListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_space_list(auth, &input))
+                    fuz_db::action_db_call!(ctx, handle_cord_space_list(auth, &input, mounts))
                 })
             }),
         )
@@ -312,10 +333,10 @@ pub(crate) fn cord_space_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSp
             "cord_space_create",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            action_handler(|params, ctx| {
+            action_handler(move |params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input = parse_cord_space_create_params(&params)?;
+                    let input = parse_cord_space_create_params(&params, mounts)?;
                     fuz_db::action_db_call_ctx!(ctx, handle_cord_space_create(auth, &input))
                 })
             }),
@@ -326,11 +347,11 @@ pub(crate) fn cord_space_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSp
             "cord_space_update",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            action_handler(|params, ctx| {
+            action_handler(move |params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_update_params(&params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_update(auth, &input))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_update(auth, &input, mounts))
                 })
             }),
         )
@@ -343,11 +364,11 @@ pub(crate) fn cord_space_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSp
             "cord_space_delete",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            cord_lines_handler(lines, |params, ctx, lines| {
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordSpaceDeleteInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_delete(auth, &input, &lines))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_delete(auth, &input, &kinds))
                 })
             }),
         )
@@ -370,8 +391,12 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let lines = crate::cord_lines::CordLines::detached();
-        let specs = cord_space_action_specs(&lines.registry);
+        let kinds = Arc::new(CordKinds::new(
+            CordKindMounts::ALL,
+            Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            fuz_actions::room::IceEnv::default(),
+        ));
+        let specs = cord_space_action_specs(&kinds);
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
             assert!(spec.auth.needs_actor(), "{}", spec.method);
@@ -434,19 +459,26 @@ mod tests {
                 update["name"] = name;
             }
             let reason = Some(ERROR_CORD_SPACE_NAME_INVALID);
-            assert_refused(parse_cord_space_create_params(&create), reason, case);
+            assert_refused(
+                parse_cord_space_create_params(&create, CordKindMounts::ALL),
+                reason,
+                case,
+            );
             assert_refused(parse_cord_space_update_params(&update), reason, case);
         }
     }
 
     #[test]
     fn a_valid_input_parses_trimmed() {
-        let parsed = parse_cord_space_create_params(&json!({
-            "cord_id": CORD_ID,
-            "kind": "line",
-            "name": "  the den  ",
-            "acting": "22222222-2222-4222-9222-222222222222",
-        }))
+        let parsed = parse_cord_space_create_params(
+            &json!({
+                "cord_id": CORD_ID,
+                "kind": "line",
+                "name": "  the den  ",
+                "acting": "22222222-2222-4222-9222-222222222222",
+            }),
+            CordKindMounts::ALL,
+        )
         .expect("parses");
         assert_eq!(parsed.kind, CordSpaceKind::Line);
         assert_eq!(parsed.name, "the den");
@@ -482,7 +514,7 @@ mod tests {
             json!({ "cord_id": CORD_ID, "kind": 1, "name": "x" }),
         ] {
             assert_refused(
-                parse_cord_space_create_params(&params),
+                parse_cord_space_create_params(&params, CordKindMounts::ALL),
                 None,
                 &params.to_string(),
             );
@@ -541,6 +573,22 @@ mod tests {
         assert_eq!(
             reason(CordSpaceError::LimitReached),
             Some(json!(ERROR_CORD_SPACE_LIMIT_REACHED))
+        );
+    }
+
+    /// An unmounted kind is refused as one that doesn't exist: the same
+    /// error, message, and absent reason.
+    #[test]
+    fn an_unmounted_kind_refuses_as_an_unknown_one() {
+        let unmounted = CordKindMounts { line: false };
+        let line = json!({ "cord_id": CORD_ID, "kind": "line", "name": "x" });
+        let unknown = json!({ "cord_id": CORD_ID, "kind": "nope", "name": "x" });
+        let refusal = parse_cord_space_create_params(&line, unmounted).expect_err("unmounted");
+        let unknown =
+            parse_cord_space_create_params(&unknown, CordKindMounts::ALL).expect_err("unknown");
+        assert_eq!(
+            (refusal.code, refusal.message, refusal.data),
+            (unknown.code, unknown.message, unknown.data)
         );
     }
 

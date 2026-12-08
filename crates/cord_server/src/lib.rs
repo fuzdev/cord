@@ -18,7 +18,8 @@
 //!   instance admins over a cookie session
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
-//! `fuz_actions::server::AppBackend` and the lines' room registry; [`router`]
+//! `fuz_actions::server::AppBackend` and the mounted space kinds' state (the
+//! lines' room registry); [`router`]
 //! carves narrow route states out of it; [`runtime::run_app`] owns the process
 //! lifecycle, over the spine's server toolkit (`fuz_actions::server`, whose
 //! boot refuses a database not at READ COMMITTED, which the membership
@@ -32,13 +33,15 @@
 //! in [`cord_space_queries`] and [`cord_space_actions`]; invite links, in
 //! [`invite`], over cord's own `cord_invite` and `cord_invite_redemption`
 //! tables ([`migrations`]); bans, in [`cord_ban_queries`] over `cord_ban`,
-//! with their verbs in [`cord_member_actions`]; a cord's lines as the
-//! spine's rooms, in [`cord_lines`].
+//! with their verbs in [`cord_member_actions`]; the space kinds a binary
+//! mounts, in [`cord_kinds`]; a cord's lines as the spine's rooms, in
+//! [`cord_lines`].
 
 pub mod app;
 pub mod cord_actions;
 pub mod cord_authz;
 pub mod cord_ban_queries;
+pub mod cord_kinds;
 pub mod cord_lines;
 pub mod cord_member_actions;
 pub mod cord_member_queries;

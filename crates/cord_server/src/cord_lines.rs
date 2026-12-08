@@ -1,8 +1,10 @@
 //! A cord's lines as the spine's rooms.
 //!
-//! The room registry `cordd` mounts the room verbs over, the authorizer that
-//! decides each join and watch, and the evictions the member and space verbs
-//! queue after they commit.
+//! The room registry the room verbs run over, the authorizer that decides
+//! each join and watch, and the evictions the member and space verbs queue
+//! after they commit. Lines are a space kind a binary mounts
+//! ([`crate::cord_kinds`]); the room verbs mount only with them, and the
+//! member and space verbs reach the evictions through the kinds' hooks.
 //!
 //! A line's room key is its space's id, in the wire's lowercase hyphenated
 //! form and no other, so one space is one room and an eviction by room
@@ -32,7 +34,8 @@
 //! spine's default, in every mode.
 //!
 //! **Eviction.** Each verb that ends someone's place in a line queues the
-//! eviction on its `post_commit_effects`, so it runs only once the change
+//! eviction on its `post_commit_effects` (through
+//! [`crate::cord_kinds::CordKinds`]'s hooks), so it runs only once the change
 //! has committed: remove, leave, and ban evict each actor they took out of
 //! the cord from the cord's scope (seats, joins in flight, and watches); a
 //! space delete closes the space's room. A role change evicts no one: every
@@ -59,10 +62,7 @@ use fuz_actions::room::{
     RoomAuthorizeInput, RoomJoinExtra, RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions,
     RoomVerdict, build_room_spec_set,
 };
-use fuz_actions::{
-    ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec, PostCommitEffects,
-    action_handler,
-};
+use fuz_actions::{ActionSpec, PostCommitEffects};
 use fuz_auth::CredentialGate;
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, internal_error_with_source};
@@ -70,7 +70,6 @@ use fuz_realtime::{
     ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry,
     RoomRegistryOptions, RoomScope,
 };
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cord_space_queries::query_cord_line_cord_for_member;
@@ -112,7 +111,8 @@ fn space_id_of(room_id: &RoomId) -> Option<Uuid> {
 }
 
 /// The lines' room state, built once over the WebSocket endpoint's
-/// connection registry and held by [`crate::app::CordApp`].
+/// connection registry and held by [`crate::cord_kinds::CordKinds`] when
+/// lines are mounted.
 ///
 /// Every field is an `Arc`, so `Clone` is cheap; the ICE servers, and the
 /// TURN secret among them, live only in the join extra built from them.
@@ -206,19 +206,6 @@ pub enum CordLineSpecsError {
     /// The spine's set has no verb of this name to restate.
     #[error("the spine's room verbs have no {0}")]
     MissingVerb(&'static str),
-}
-
-/// An action handler that takes the lines' registry beside its params and
-/// context, for the verbs that queue an eviction or a close on it.
-pub(crate) fn cord_lines_handler<F>(registry: &Arc<RoomRegistry>, handle: F) -> ActionHandler
-where
-    F: for<'a> Fn(Value, ActionContext<'a>, Arc<RoomRegistry>) -> ActionHandlerFuture<'a>
-        + Send
-        + Sync
-        + 'static,
-{
-    let registry = Arc::clone(registry);
-    action_handler(move |params, ctx| handle(params, ctx, Arc::clone(&registry)))
 }
 
 /// Evict each of `actor_ids` from the cord `cord_id`'s lines once the
