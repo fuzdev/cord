@@ -10,12 +10,13 @@ SvelteKit static frontend over `cordd`, an API-only Rust server on the fuz
 spine, with accounts, cords, their members, and invite links (including ones
 that bring someone new onto the instance), and a cord's spaces (each a line,
 by kind), which its owners and stewards add, rename, and delete, shown in the
-rail and as tabs. Voice on a line works: members join a line from its page
-and talk, browser to browser over WebRTC (a full mesh, over the STUN and
+rail and as tabs. Voice and camera on a line work: members join a line from
+its page, talk, and turn their cameras on (each a tile on the line's page),
+browser to browser over WebRTC (a full mesh, over the STUN and
 TURN servers the operator configures; with none, browsers connect only
 where they reach each other directly, as on one network); the rail shows
 how many are on each line of the cord you're on, and a call bar keeps the
-call as you move around. No camera, screenshare, or line text yet. Don't
+call as you move around. No screenshare or line text yet. Don't
 describe planned features as working.
 
 ## Vocabulary and voice
@@ -64,20 +65,19 @@ Skill(fuz-stack).
   `rpc.ts`, `cord_socket.svelte.ts` (the signed-in account's WebSocket),
   `cord_call_state.svelte.ts` (the call state: the line you're on and the
   lines watched), `cord_line_wire.ts` (what a call reads and writes on the
-  wire: the member state and a join's ICE servers, and the mesh over them),
-  `cord_errors.ts` (refusal reasons to words, the socket's and the room
-  verbs' included, and a call's or a watch's end),
-  `route_params.ts`, `double_click.ts`, the `*_state.svelte.ts` classes,
-  and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a
-  cord's space tabs among them, which `CordSpaceTabStrip` renders;
-  `CordNameForm`, for cord and space names;
-  `CordMembers`, `CordFormerMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
-  `CordNewcomerForm`; `CordCallControls`, the mic and leave buttons the
-  call bar and the line's page share, and `CordLineMember`, a row of the
-  line's page; `MediaCheck` and its `Media*` parts, the a/v check,
-  over fuz_ui's browser media: `LocalMedia` for the mic, camera, and
-  screen, `MediaDevicesState`, and `create_audio_output` for the chosen
-  output)
+  wire: the slots, the member state, and a join's ICE servers, and the mesh
+  over them), `cord_errors.ts` (refusal reasons to words, the socket's and the
+  room verbs' included, and a call's or a watch's end), `route_params.ts`,
+  `double_click.ts`, the `*_state.svelte.ts` classes, and the components
+  (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a cord's space tabs
+  among them, which `CordSpaceTabStrip` renders; `CordNameForm`, for cord and
+  space names; `CordMembers`, `CordFormerMembers`, `CordBans`, `CordInvites`,
+  `CordInviteForm`, `CordNewcomerForm`; `CordCallControls`, the mic, camera,
+  and leave buttons the call bar and the line's page share, `CordLineMember`,
+  a row of the line's page, and `CordLineTile`, a camera on it; `MediaCheck`
+  and its `Media*` parts, the a/v check, over fuz_ui's browser media:
+  `LocalMedia` for the mic, camera, and screen, `MediaDevicesState`, and
+  `create_audio_output` for the chosen output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
 - `crates/cord_server/` — the server library and `cordd`, plus the
   `expected_schema.json` fixture; `tests/` holds the database suites
@@ -429,23 +429,33 @@ so a call survives navigation; and it checks the session on mount.
 
 The call state (`ui/cord_call_state.svelte.ts`, whose module doc has the
 detail) holds one fuz_app `RoomClient` over the socket (a fresh one per
-account), one fuz_ui `RemoteAudio`, the mic (a fuz_ui `LocalMedia`), and
-the call: the line you're on, its `RoomState`, and its `RtcMesh`, made in
-the Join click, never in an effect. The root layout passes
+account), one fuz_ui `RemoteAudio`, the mic and the camera (each a fuz_ui
+`LocalMedia`), and the call: the line you're on, its `RoomState`, and its
+`RtcMesh`, made in the Join click, never in an effect. The root layout passes
 `create_cord_room_handlers` to `create_cord_rpc`, so the room notifications
-reach the current room client. Join unlocks the call's audio in the click
-and seats you with the mic off; the mic reads starting from the press until
-its first sound, the member state says it's on only then, and off releases
-the device. A seat lost to a dropped connection rejoins, naming the seat it
-held; one moved to a newer join (another tab or device), evicted (out of
-the cord), or closed (the line deleted) ends the call, and `ended` says
-why, in the rail and on the line's page, naming the line a move went to
-when the tab knows it. Its `phase` says where the call stands (the seat,
-then the mic), which the rail and the line's page each put in their own
-words. Watches are counted, so the rail and a line's page
-share one, and a released watch lingers before it goes, so moving between
-pages doesn't re-watch the lines in view. While a call is wanted, the call
-state reopens a socket closed as superseded on its own.
+reach the current room client. Join unlocks the call's audio in the click and
+seats you with the mic off; the mic reads starting from the press until its
+first sound, the member state says it's on only then, and off releases the
+device. The call's mesh carries `CORD_LINE_SLOTS` (mic, camera, screen, screen
+audio, only ever appended, so an older tab still talks with a newer one; an
+older tab still receives, and drops, the newer one's video). The camera turns
+on only from the line's page, where you see yourself (the call bar offers only
+to turn it off); the member state says it's on while its track is live and not
+muted, it sends at a size that shrinks as the line fills
+(`cord_line_camera_size`, applied to the live track), and it can't turn on
+while `CORD_LINE_VIDEO_MAX` others are on, a client-side, advisory cap. The
+line's page shows a tile for each camera on (`camera_tiles`): a member's whose
+state says so once its track has arrived and the connection to them is up, and
+your own, mirrored. A seat lost to a dropped connection rejoins, naming the
+seat it held; one moved to a newer join (another tab or device), evicted (out
+of the cord), or closed (the line deleted) ends the call, and `ended` says
+why, in the rail and on the line's page, naming the line a move went to when
+the tab knows it. Its `phase` says where the call stands (the seat, then the
+mic), and `camera_live` whether the camera is on, which the rail and the
+line's page each put in their own words. Watches are counted, so the rail and
+a line's page share one, and a released watch lingers before it goes, so
+moving between pages doesn't re-watch the lines in view. While a call is
+wanted, the call state reopens a socket closed as superseded on its own.
 
 Signed in, every request goes over the account's WebSocket on `/api/ws`;
 signed out (an invite link's preview and redemption), over HTTP on
@@ -557,11 +567,11 @@ Routes, prerendered anonymous and filled in client-side:
   `settings` (rename), and the space tabs, each
   `/c/[cord_id]/s/[space_id]` (a line's page: who's on it, from a watch,
   before you join; join (disabled while the line is full), and once on
-  it, the call's status, the mic, leave,
-  and who's speaking; renaming and deleting it for owners and stewards; an
-  id the loaded list lacks shows the not-found view); the one section not
-  prerendered, so the web server must fall back to the build's `spa.html`
-  for all of it
+  it, the call's status, the mic, the camera, leave, a tile for each
+  camera on, and who's speaking; renaming and deleting it for owners and
+  stewards; an id the loaded list lacks shows the not-found view); the one
+  section not prerendered, so the web server must fall back to the build's
+  `spa.html` for all of it
 - `/join` — where an invite link lands (`/join#<token>`)
 - `/login`, `/signup` — fuz_app's forms; signup is invite-gated by default
 - `/account` — your account and sessions

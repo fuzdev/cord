@@ -16,10 +16,14 @@ import { LocalMedia, type LocalMediaDeps } from '@fuzdev/fuz_ui/local_media.svel
 import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { jsonrpc_error_messages } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import type { Logger } from '@fuzdev/fuz_util/log.ts';
 
 import {
+	CORD_LINE_VIDEO_MAX,
 	CORD_LINE_WATCH_LINGER,
 	CordCallState,
+	cord_line_camera_size,
+	to_cord_line_camera_constraints,
 	create_cord_mic_level_probe,
 	create_cord_room_handlers,
 	type CordCallMesh,
@@ -98,7 +102,10 @@ class FakeMesh implements CordCallMesh {
 	> = new Map();
 	error: string | null = null;
 	closed = false;
+	/** The mic's tracks as sent, in order. */
 	readonly tracks: Array<MediaStreamTrack | null> = [];
+	/** Every track sent, with its slot, in order. */
+	readonly sent: Array<[string, MediaStreamTrack | null]> = [];
 
 	readonly room: RtcMeshRoom;
 
@@ -106,8 +113,9 @@ class FakeMesh implements CordCallMesh {
 		this.room = room;
 	}
 
-	set_track = (_slot: string, track: MediaStreamTrack | null): Promise<void> => {
-		this.tracks.push(track);
+	set_track = (slot: string, track: MediaStreamTrack | null): Promise<void> => {
+		if (slot === 'mic') this.tracks.push(track);
+		this.sent.push([slot, track]);
 		return Promise.resolve();
 	};
 
@@ -161,6 +169,55 @@ const create_fake_mic = () => {
 	};
 };
 
+/** A camera whose device answers at once, its track recording the sizes asked of it. */
+const create_fake_camera = (track_constraints: () => MediaTrackConstraints) => {
+	const acquired: Array<MediaStreamConstraints> = [];
+	const applied: Array<MediaTrackConstraints> = [];
+	const listeners: Map<string, () => void> = new Map();
+	let refuse_apply = false;
+	const track = {
+		id: 'camera',
+		kind: 'video',
+		stop: vi.fn(),
+		getSettings: () => ({ deviceId: 'camera-1' }),
+		muted: false,
+		applyConstraints: vi.fn((constraints: MediaTrackConstraints) => {
+			applied.push(constraints);
+			return refuse_apply ? Promise.reject(new Error('OverconstrainedError')) : Promise.resolve();
+		}),
+		addEventListener: (type: string, listener: () => void) => void listeners.set(type, listener),
+		removeEventListener: (type: string) => void listeners.delete(type)
+	} as unknown as MediaStreamTrack;
+	const stream = {
+		getAudioTracks: () => [],
+		getVideoTracks: () => [track],
+		getTracks: () => [track],
+		addEventListener: () => {},
+		removeEventListener: () => {}
+	} as unknown as MediaStream;
+	const deps: LocalMediaDeps = {
+		get_user_media: (constraints) => {
+			acquired.push(constraints);
+			return Promise.resolve(stream);
+		},
+		get_display_media: null,
+		create_level_probe: null,
+		repeat: () => () => {},
+		timeout: () => () => {}
+	};
+	return {
+		camera: new LocalMedia({ kind: 'camera', deps, track_constraints }),
+		track,
+		acquired,
+		applied,
+		/** The browser mutes or unmutes the track at its source. */
+		fire: (type: 'mute' | 'unmute') => listeners.get(type)?.(),
+		refuse_apply: () => {
+			refuse_apply = true;
+		}
+	};
+};
+
 const create_fake_audio_context = () => {
 	const context = {
 		state: 'suspended',
@@ -188,7 +245,7 @@ const join_answer = (
 	value: { room_id: PORCH, member_id, seq, members, topology: 'mesh', extra: { ice_servers: [] } }
 });
 
-const create_call_state = (options: { superseded?: boolean } = {}) => {
+const create_call_state = (options: { superseded?: boolean; log?: Logger } = {}) => {
 	const rpcs: Array<FakeRoomRpc> = [];
 	const meshes: Array<FakeMesh> = [];
 	const contexts: Array<ReturnType<typeof create_fake_audio_context>> = [];
@@ -222,6 +279,7 @@ const create_call_state = (options: { superseded?: boolean } = {}) => {
 	vi.spyOn(remote_audio, 'add').mockImplementation((id) => void added.push(id));
 	vi.spyOn(remote_audio, 'remove').mockImplementation((id) => void removed.push(id));
 	const fake_mic = create_fake_mic();
+	let fake_camera: ReturnType<typeof create_fake_camera> | null = null;
 	const call_state = new CordCallState({
 		socket,
 		create_room_rpc: (_socket: RoomRpcSocket) => {
@@ -236,8 +294,13 @@ const create_call_state = (options: { superseded?: boolean } = {}) => {
 		},
 		remote_audio,
 		create_mic: () => fake_mic.mic,
+		create_camera: (track_constraints) => {
+			fake_camera = create_fake_camera(track_constraints);
+			return fake_camera.camera;
+		},
 		create_stream: (track) => fake_stream(track),
-		timers
+		timers,
+		log: options.log
 	});
 	return {
 		call_state,
@@ -253,7 +316,8 @@ const create_call_state = (options: { superseded?: boolean } = {}) => {
 		reopened,
 		added,
 		removed,
-		hear: fake_mic.hear
+		hear: fake_mic.hear,
+		fake_camera: fake_camera!
 	};
 };
 
@@ -264,7 +328,11 @@ const join_porch = async (h: ReturnType<typeof create_call_state>): Promise<void
 	h.rpc.last('room_join').resolve(
 		join_answer(SEAT_1, [
 			{ member_id: PEER, actor_id: BEA, state: null },
-			{ member_id: SEAT_1, actor_id: ADA, state: encode_cord_line_member_state({ mic: false }) }
+			{
+				member_id: SEAT_1,
+				actor_id: ADA,
+				state: encode_cord_line_member_state({ mic: false, camera: false })
+			}
 		])
 	);
 	await flush();
@@ -282,7 +350,10 @@ describe('CordCallState join and leave', () => {
 		await flush();
 		const join = h.rpc.last('room_join');
 		assert.strictEqual(join.input.room_id, PORCH);
-		assert.deepEqual(parse_cord_line_member_state(join.input.state as string), { mic: false });
+		assert.deepEqual(parse_cord_line_member_state(join.input.state as string), {
+			mic: false,
+			camera: false
+		});
 		assert.strictEqual(h.call_state.call!.room.seat_status, 'joining');
 		join.resolve(join_answer(SEAT_1, [{ member_id: SEAT_1, actor_id: ADA, state: null }]));
 		await flush();
@@ -520,7 +591,10 @@ describe('CordCallState sync', () => {
 		h.call_state.sync();
 		await flush();
 		const set = h.rpc.last('room_state_set');
-		assert.deepEqual(parse_cord_line_member_state(set.input.state as string), { mic: true });
+		assert.deepEqual(parse_cord_line_member_state(set.input.state as string), {
+			mic: true,
+			camera: false
+		});
 		set.resolve({ ok: true, value: { seq: 2 } });
 		await flush();
 		h.call_state.toggle_mic();
@@ -529,7 +603,7 @@ describe('CordCallState sync', () => {
 		assert.isNull(mesh.tracks.at(-1), 'off sends nothing');
 		assert.deepEqual(
 			parse_cord_line_member_state(h.rpc.last('room_state_set').input.state as string),
-			{ mic: false }
+			{ mic: false, camera: false }
 		);
 	});
 
@@ -562,6 +636,365 @@ describe('CordCallState sync', () => {
 		h.call_state.leave();
 		h.call_state.sync();
 		assert.strictEqual(h.reopened.count, 1);
+	});
+});
+
+/** Seat more members on the porch beside Ada and Bea, each in `state`. */
+const seat_others = (
+	h: ReturnType<typeof create_call_state>,
+	count: number,
+	state: string | null = null
+): Array<MemberId> => {
+	const room = h.call_state.call!.room;
+	const ids: Array<MemberId> = [];
+	for (let i = 0; i < count; i++) {
+		const n = room.members.length;
+		const member_id = `f0000000-0000-4000-8000-0000000002${String(n).padStart(2, '0')}` as MemberId;
+		ids.push(member_id);
+		h.call_state.rooms.receive('room_member_joined', {
+			room_id: PORCH,
+			seq: 100 + n,
+			member: {
+				member_id,
+				actor_id: `a0000000-0000-4000-8000-0000000002${String(n).padStart(2, '0')}` as Uuid,
+				state
+			}
+		});
+	}
+	return ids;
+};
+
+const CAMERA_ON = encode_cord_line_member_state({ mic: false, camera: true });
+
+describe('CordCallState camera', () => {
+	test('toggling the camera without a call does nothing', async () => {
+		const h = create_call_state();
+		h.call_state.toggle_camera();
+		await flush();
+		assert.strictEqual(h.call_state.camera.status, 'off');
+		assert.deepEqual(h.fake_camera.acquired, []);
+	});
+
+	test('the camera’s track goes out in its slot, its state says on, and off releases it', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const mesh = h.meshes[0]!;
+		h.call_state.sync();
+		assert.deepEqual(mesh.sent, [], 'nothing on, nothing sent');
+		h.call_state.toggle_camera();
+		await flush();
+		assert.strictEqual(h.call_state.camera.status, 'live');
+		assert.isTrue(h.call_state.camera_live);
+		h.call_state.sync();
+		await flush();
+		assert.deepEqual(mesh.sent, [['camera', h.fake_camera.track]]);
+		assert.deepEqual(mesh.tracks, [], 'the mic slot is untouched');
+		const set = h.rpc.last('room_state_set');
+		assert.deepEqual(parse_cord_line_member_state(set.input.state as string), {
+			mic: false,
+			camera: true
+		});
+		set.resolve({ ok: true, value: { seq: 2 } });
+		await flush();
+		h.call_state.toggle_camera();
+		assert.strictEqual(h.call_state.camera.status, 'off');
+		assert.strictEqual(
+			(h.fake_camera.track.stop as ReturnType<typeof vi.fn>).mock.calls.length,
+			1,
+			'off releases the device'
+		);
+		h.call_state.sync();
+		await flush();
+		assert.deepEqual(mesh.sent.at(-1), ['camera', null]);
+		assert.deepEqual(
+			parse_cord_line_member_state(h.rpc.last('room_state_set').input.state as string),
+			{ mic: false, camera: false }
+		);
+	});
+
+	test('the mic and the camera share one member state', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.toggle_mic();
+		h.call_state.toggle_camera();
+		await flush();
+		h.hear();
+		h.call_state.sync();
+		await flush();
+		assert.deepEqual(
+			parse_cord_line_member_state(h.rpc.last('room_state_set').input.state as string),
+			{ mic: true, camera: true }
+		);
+	});
+
+	test('a camera muted at its source reads off in the state, and on again once unmuted', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.toggle_camera();
+		await flush();
+		h.call_state.sync();
+		await flush();
+		h.rpc.last('room_state_set').resolve({ ok: true, value: { seq: 2 } });
+		await flush();
+		h.fake_camera.fire('mute');
+		assert.isFalse(h.call_state.camera_live);
+		h.call_state.sync();
+		await flush();
+		const muted = h.rpc.last('room_state_set');
+		assert.isFalse(parse_cord_line_member_state(muted.input.state as string).camera);
+		assert.deepEqual(h.meshes[0]!.sent, [['camera', h.fake_camera.track]], 'the track stays');
+		muted.resolve({ ok: true, value: { seq: 3 } });
+		await flush();
+		h.fake_camera.fire('unmute');
+		assert.isTrue(h.call_state.camera_live);
+		h.call_state.sync();
+		await flush();
+		assert.isTrue(
+			parse_cord_line_member_state(h.rpc.last('room_state_set').input.state as string).camera
+		);
+	});
+
+	test('the camera’s size follows the seat count, a refusal logged and not fatal', async () => {
+		const warn = vi.fn();
+		const h = create_call_state({ log: { warn } as unknown as Logger });
+		await join_porch(h);
+		h.call_state.toggle_camera();
+		await flush();
+		const size_720 = to_cord_line_camera_constraints(cord_line_camera_size(2));
+		assert.deepEqual(h.fake_camera.acquired, [{ video: size_720 }], 'it starts sized');
+		h.call_state.sync();
+		h.call_state.sync();
+		assert.deepEqual(
+			h.fake_camera.applied,
+			[],
+			'a new track opened at its size is not asked again'
+		);
+		seat_others(h, 1);
+		h.call_state.sync();
+		assert.deepEqual(h.fake_camera.applied, [], 'three seated is still 720p');
+		seat_others(h, 1);
+		h.call_state.sync();
+		assert.deepEqual(h.fake_camera.applied.at(-1), {
+			width: { ideal: 960 },
+			height: { ideal: 540 }
+		});
+		seat_others(h, 2);
+		h.call_state.sync();
+		assert.deepEqual(h.fake_camera.applied.at(-1), {
+			width: { ideal: 640 },
+			height: { ideal: 360 }
+		});
+		h.fake_camera.refuse_apply();
+		h.call_state.rooms.receive('room_member_left', {
+			room_id: PORCH,
+			seq: 200,
+			member_id: h.call_state.call!.room.members.at(-1)!.member_id,
+			reason: 'left'
+		});
+		h.call_state.rooms.receive('room_member_left', {
+			room_id: PORCH,
+			seq: 201,
+			member_id: h.call_state.call!.room.members.at(-1)!.member_id,
+			reason: 'left'
+		});
+		h.call_state.sync();
+		await flush();
+		assert.deepEqual(h.fake_camera.applied.at(-1), {
+			width: { ideal: 960 },
+			height: { ideal: 540 }
+		});
+		assert.strictEqual(warn.mock.calls.length, 1, 'the refusal is logged');
+		assert.strictEqual(h.call_state.camera.status, 'live', 'and the camera carries on');
+	});
+
+	test('the camera starts at the size for the seats taken when it starts', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		seat_others(h, 2);
+		h.call_state.toggle_camera();
+		await flush();
+		const size_540 = { width: { ideal: 960 }, height: { ideal: 540 } };
+		assert.deepEqual(h.fake_camera.acquired, [{ video: size_540 }], 'four seated is 540p');
+		h.call_state.sync();
+		assert.deepEqual(h.fake_camera.applied, [], 'and it isn’t asked again');
+		seat_others(h, 2);
+		h.call_state.sync();
+		assert.deepEqual(h.fake_camera.applied, [{ width: { ideal: 640 }, height: { ideal: 360 } }]);
+	});
+
+	test('a camera turned on while joining isn’t resized until seated', async () => {
+		const h = create_call_state();
+		// the page's watch shows who's on before the seat does
+		h.call_state.watch(PORCH);
+		await flush();
+		h.rpc.last('room_watch').resolve({
+			ok: true,
+			value: { room_id: PORCH, seq: 1, members: [{ member_id: PEER, actor_id: BEA, state: null }] }
+		});
+		await flush();
+		h.call_state.join(porch);
+		h.call_state.toggle_camera();
+		await flush();
+		assert.strictEqual(h.call_state.camera.status, 'live');
+		const others = Array.from({ length: 5 }, (_, i) => ({
+			member_id: `f0000000-0000-4000-8000-00000000030${i}` as MemberId,
+			actor_id: `a0000000-0000-4000-8000-00000000030${i}` as Uuid,
+			state: null
+		}));
+		others.forEach((member, i) =>
+			h.call_state.rooms.receive('room_member_joined', { room_id: PORCH, seq: 2 + i, member })
+		);
+		assert.strictEqual(h.call_state.call!.room.members.length, 6, 'the watch sees six');
+		h.call_state.sync();
+		assert.deepEqual(h.fake_camera.applied, [], 'no seat, no resize');
+		h.rpc
+			.last('room_join')
+			.resolve(
+				join_answer(
+					SEAT_1,
+					[
+						{ member_id: PEER, actor_id: BEA, state: null },
+						...others,
+						{ member_id: SEAT_1, actor_id: ADA, state: null }
+					],
+					10
+				)
+			);
+		await flush();
+		h.call_state.sync();
+		assert.deepEqual(h.fake_camera.applied, [{ width: { ideal: 640 }, height: { ideal: 360 } }]);
+	});
+
+	test('the camera’s size steps by seat count', () => {
+		const heights = [1, 2, 3, 4, 5, 6, 7, CORD_LINE_MEMBER_MAX].map(
+			(seated) => cord_line_camera_size(seated).height
+		);
+		assert.deepEqual(heights.slice(0, 7), [720, 720, 720, 540, 540, 360, 360]);
+		assert.strictEqual(heights.at(-1), 360);
+	});
+
+	test('the camera can’t turn on while the cap’s worth of others are on', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.rooms.receive('room_member_state', {
+			room_id: PORCH,
+			seq: 2,
+			member_id: PEER,
+			state: CAMERA_ON
+		});
+		seat_others(h, 1, encode_cord_line_member_state({ mic: true, camera: false }));
+		seat_others(h, CORD_LINE_VIDEO_MAX - 2, CAMERA_ON);
+		assert.strictEqual(h.call_state.cameras_on, CORD_LINE_VIDEO_MAX - 1);
+		assert.isFalse(h.call_state.camera_capped);
+		seat_others(h, 1, CAMERA_ON);
+		assert.strictEqual(h.call_state.cameras_on, CORD_LINE_VIDEO_MAX);
+		assert.isTrue(h.call_state.camera_capped);
+		h.call_state.toggle_camera();
+		await flush();
+		assert.strictEqual(h.call_state.camera.status, 'off', 'capped, it stays off');
+		assert.deepEqual(h.fake_camera.acquired, []);
+		h.call_state.rooms.receive('room_member_state', {
+			room_id: PORCH,
+			seq: 300,
+			member_id: PEER,
+			state: null
+		});
+		assert.isFalse(h.call_state.camera_capped, 'one went off');
+		h.call_state.toggle_camera();
+		await flush();
+		assert.strictEqual(h.call_state.camera.status, 'live');
+		seat_others(h, 1, CAMERA_ON);
+		assert.isFalse(h.call_state.camera_capped, 'a camera already on keeps going');
+		h.call_state.toggle_camera();
+		assert.strictEqual(h.call_state.camera.status, 'off', 'and turns off');
+	});
+
+	test('a tile for each camera on: a peer’s once its track is here and the connection is up', async () => {
+		const h = create_call_state();
+		assert.deepEqual(h.call_state.camera_tiles, [], 'no call');
+		await join_porch(h);
+		const mesh = h.meshes[0]!;
+		const bea_camera = fake_track('bea-camera');
+		mesh.peers.set(PEER, {
+			connection_state: 'connecting',
+			remote_tracks: { mic: null, camera: bea_camera }
+		});
+		assert.deepEqual(h.call_state.camera_tiles, [], 'her state says off');
+		h.call_state.rooms.receive('room_member_state', {
+			room_id: PORCH,
+			seq: 2,
+			member_id: PEER,
+			state: CAMERA_ON
+		});
+		assert.deepEqual(h.call_state.camera_tiles, [], 'not connected yet');
+		for (const state of ['failed', 'disconnected'] as const) {
+			mesh.peers.set(PEER, { connection_state: state, remote_tracks: { camera: bea_camera } });
+			assert.deepEqual(h.call_state.camera_tiles, [], state);
+		}
+		mesh.peers.set(PEER, { connection_state: 'connected', remote_tracks: { camera: null } });
+		assert.deepEqual(h.call_state.camera_tiles, [], 'no track yet');
+		mesh.peers.set(PEER, { connection_state: 'connected', remote_tracks: { camera: bea_camera } });
+		assert.deepEqual(
+			h.call_state.camera_tiles.map((t) => [t.member.member_id, t.track, t.self]),
+			[[PEER, bea_camera, false]]
+		);
+		h.call_state.toggle_camera();
+		await flush();
+		assert.deepEqual(
+			h.call_state.camera_tiles.map((t) => [t.member.member_id, t.track, t.self]),
+			[
+				[PEER, bea_camera, false],
+				[SEAT_1, h.fake_camera.track, true]
+			],
+			'your own, in the room’s order'
+		);
+		h.fake_camera.fire('mute');
+		assert.deepEqual(
+			h.call_state.camera_tiles.map((t) => t.self),
+			[false],
+			'your own goes while it’s muted'
+		);
+	});
+
+	test('your own seat’s state doesn’t count toward the cap', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.rooms.receive('room_member_state', {
+			room_id: PORCH,
+			seq: 2,
+			member_id: SEAT_1,
+			state: CAMERA_ON
+		});
+		assert.strictEqual(h.call_state.cameras_on, 0);
+	});
+
+	test('leaving, a seat the server ends, and a reset each release the camera', async () => {
+		const end_by = {
+			leave: (h: ReturnType<typeof create_call_state>) => h.call_state.leave(),
+			evicted: (h: ReturnType<typeof create_call_state>) =>
+				h.call_state.rooms.receive('room_seat_lost', {
+					room_id: PORCH,
+					member_id: SEAT_1,
+					reason: 'evicted',
+					moved_to: null
+				}),
+			reset: (h: ReturnType<typeof create_call_state>) => h.call_state.reset()
+		};
+		for (const [how, end] of Object.entries(end_by)) {
+			const h = create_call_state();
+			await join_porch(h);
+			h.call_state.toggle_camera();
+			await flush();
+			assert.strictEqual(h.call_state.camera.status, 'live', how);
+			end(h);
+			assert.strictEqual(h.call_state.camera.status, 'off', how);
+			assert.isFalse(h.call_state.camera_live, how);
+			assert.strictEqual(
+				(h.fake_camera.track.stop as ReturnType<typeof vi.fn>).mock.calls.length,
+				1,
+				how
+			);
+		}
 	});
 });
 

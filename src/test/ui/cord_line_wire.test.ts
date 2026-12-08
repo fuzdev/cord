@@ -2,10 +2,13 @@ import { assert, describe, test } from 'vitest';
 import type { RoomSeat } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
 import type { MemberId } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
-import type { RtcPeerDeps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
+import { RTC_VOICE_SLOTS, type RtcPeerDeps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
+import { boolean, loose_object, optional, parse } from '@fuzdev/fuz_schema/schema.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
+	CORD_LINE_MEMBER_STATE_OFF,
+	CORD_LINE_SLOTS,
 	create_cord_call_mesh,
 	encode_cord_line_member_state,
 	parse_cord_ice_servers,
@@ -19,18 +22,61 @@ const SEAT_1 = 'e0000000-0000-4000-8000-000000000001' as MemberId;
 const PEER = 'f0000000-0000-4000-8000-000000000001' as MemberId;
 
 describe('the member state', () => {
-	test('reads leniently: unknown or missing reads as mic off, newer fields are ignored', () => {
-		assert.deepEqual(parse_cord_line_member_state(null), { mic: false });
-		assert.deepEqual(parse_cord_line_member_state('not json'), { mic: false });
-		assert.deepEqual(parse_cord_line_member_state('{"mic":"yes"}'), { mic: false });
+	const OFF = { mic: false, camera: false };
+
+	test('reads leniently: unknown or missing reads as off, newer fields are ignored', () => {
+		assert.deepEqual(parse_cord_line_member_state(null), OFF);
+		assert.deepEqual(parse_cord_line_member_state('not json'), OFF);
+		assert.deepEqual(parse_cord_line_member_state('{"mic":"yes"}'), OFF);
 		for (const state of ['', 'null', 'true', '[]', '[true]', '{}', '{"mic":null}', '{"mic":1}']) {
-			assert.deepEqual(parse_cord_line_member_state(state), { mic: false }, state);
+			assert.deepEqual(parse_cord_line_member_state(state), OFF, state);
 		}
-		assert.deepEqual(parse_cord_line_member_state('{"mic":false}'), { mic: false });
-		assert.deepEqual(parse_cord_line_member_state('{"mic":true,"camera":true}'), { mic: true });
-		assert.deepEqual(parse_cord_line_member_state(encode_cord_line_member_state({ mic: true })), {
-			mic: true
+		assert.deepEqual(parse_cord_line_member_state('{"mic":false}'), OFF);
+		assert.deepEqual(parse_cord_line_member_state('{"camera":1}'), OFF);
+		assert.deepEqual(parse_cord_line_member_state('{"mic":true,"camera":true,"screen":true}'), {
+			mic: true,
+			camera: true
 		});
+		for (const state of [OFF, { mic: true, camera: false }, { mic: false, camera: true }]) {
+			assert.deepEqual(
+				parse_cord_line_member_state(encode_cord_line_member_state(state)),
+				state,
+				JSON.stringify(state)
+			);
+		}
+		assert.deepEqual(
+			parse_cord_line_member_state(encode_cord_line_member_state(CORD_LINE_MEMBER_STATE_OFF)),
+			OFF
+		);
+	});
+
+	test("an older client's mic-only state reads with the camera off", () => {
+		assert.deepEqual(parse_cord_line_member_state('{"mic":true}'), { mic: true, camera: false });
+	});
+
+	test('a mic-only reader still reads the mic from a state with the camera', () => {
+		// the reader before the camera: a loose object over the mic alone
+		const OldJson = loose_object({ mic: optional(boolean) });
+		for (const mic of [true, false]) {
+			const parsed = parse(
+				OldJson,
+				JSON.parse(encode_cord_line_member_state({ mic, camera: true }))
+			);
+			assert.ok(parsed.ok);
+			assert.strictEqual(parsed.value.mic, mic);
+		}
+	});
+});
+
+describe('CORD_LINE_SLOTS', () => {
+	test('appends after the voice slots, so a voice-only end still talks', () => {
+		assert.deepEqual(CORD_LINE_SLOTS.slice(0, RTC_VOICE_SLOTS.length), [...RTC_VOICE_SLOTS]);
+		assert.deepEqual(CORD_LINE_SLOTS, [
+			{ name: 'mic', kind: 'audio' },
+			{ name: 'camera', kind: 'video' },
+			{ name: 'screen', kind: 'video' },
+			{ name: 'screen_audio', kind: 'audio' }
+		]);
 	});
 });
 
@@ -99,13 +145,22 @@ describe('create_cord_call_mesh', () => {
 		};
 	};
 
-	/** Peer deps whose connections record the configuration they were made with. */
-	const recording_deps = (configurations: Array<RTCConfiguration>): RtcPeerDeps => ({
+	/**
+	 * Peer deps whose connections record the configuration they were made
+	 * with, and the transceivers made on them.
+	 */
+	const recording_deps = (
+		configurations: Array<RTCConfiguration>,
+		transceivers: Array<string> = []
+	): RtcPeerDeps => ({
 		create_peer_connection: (configuration) => {
 			configurations.push(configuration);
 			return {
 				addEventListener: () => undefined,
-				addTransceiver: () => ({}),
+				addTransceiver: (kind: string) => {
+					transceivers.push(kind);
+					return { sender: { replaceTrack: () => Promise.resolve() } };
+				},
 				close: () => undefined
 			} as unknown as RTCPeerConnection;
 		},
@@ -120,6 +175,37 @@ describe('create_cord_call_mesh', () => {
 			assert.isNull(mesh.error);
 			assert.strictEqual(configurations.length, 1, 'one peer, for the other member');
 			assert.deepEqual(configurations[0]!.iceServers, ICE_EXTRA.ice_servers);
+		} finally {
+			mesh.close();
+		}
+	});
+
+	test("the mesh carries the line's slots, the impolite end making them in order", () => {
+		// a member id above the peer's is the impolite end, which makes the transceivers
+		const room = seated_room(ICE_EXTRA);
+		const impolite: RtcMeshRoom = {
+			...room,
+			seat: { ...room.seat!, member_id: 'f1000000-0000-4000-8000-000000000001' as MemberId },
+			members: [
+				{
+					member_id: 'f1000000-0000-4000-8000-000000000001' as MemberId,
+					actor_id: ADA,
+					state: null
+				},
+				{ member_id: PEER, actor_id: BEA, state: null }
+			]
+		};
+		const transceivers: Array<string> = [];
+		const mesh = create_cord_call_mesh(impolite, recording_deps([], transceivers));
+		try {
+			assert.strictEqual(mesh.slots, CORD_LINE_SLOTS);
+			const peer = mesh.peers.get(PEER);
+			assert.ok(peer);
+			assert.strictEqual(peer.slots, CORD_LINE_SLOTS);
+			assert.deepEqual(
+				transceivers,
+				CORD_LINE_SLOTS.map((slot) => slot.kind)
+			);
 		} finally {
 			mesh.close();
 		}

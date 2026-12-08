@@ -25,14 +25,24 @@
  * `connect_failed` says so in the call's controls, and the mesh's own
  * detail goes to the log.
  *
- * **The mic** is one fuz_ui `LocalMedia`, off until `toggle_mic`, released
- * when turned off or when the call ends. Its level probe runs on the call's
- * context. `sync`, which an effect the state owns calls whenever what it
- * reads changes, sends the mic's track to every peer, keeps the member state
- * saying whether the mic is live (heard, not just starting), plays each
- * peer's mic through `RemoteAudio`, and reopens a socket closed as superseded
- * while a call is wanted (`ui/cord_socket.svelte.ts` tells why only then).
- * On the server the effect is a no-op, and tests call `sync` themselves.
+ * **The mic and the camera** are each one fuz_ui `LocalMedia`, off until
+ * `toggle_mic` or `toggle_camera`, released when turned off or when the call
+ * ends. The mic's level probe runs on the call's context. `sync`, which an
+ * effect the state owns calls whenever what it reads changes, sends each
+ * one's track to every peer in its slot (`CORD_LINE_SLOTS`), keeps the member
+ * state saying whether the mic is live (heard, not just starting) and whether
+ * the camera is (`camera_live`), plays each peer's mic through `RemoteAudio`,
+ * and reopens a socket closed as superseded while a call is wanted
+ * (`ui/cord_socket.svelte.ts` tells why only then). On the server the effect
+ * is a no-op, and tests call `sync` themselves. A peer's camera is theirs to
+ * show: the line's page reads it from the mesh.
+ *
+ * **Video is budgeted**, since every camera goes to every peer: the camera
+ * sends at a size that shrinks as the line fills (`cord_line_camera_size`,
+ * applied to the live track as the seat count changes), and a camera can't
+ * turn on while `CORD_LINE_VIDEO_MAX` others are on (`camera_capped`). Both
+ * are this client's own choices: media goes browser to browser, so nothing
+ * on the server holds them.
  *
  * **How a call ends.** Leaving ends it here at once. A seat lost to a
  * dropped connection isn't an end: the room client rejoins it on the next
@@ -76,7 +86,12 @@ import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 import { CORD_LINE_MEMBER_MAX } from '../cord_action_specs.ts';
-import { create_cord_call_mesh, encode_cord_line_member_state } from './cord_line_wire.ts';
+import {
+	CORD_LINE_MEMBER_STATE_OFF,
+	create_cord_call_mesh,
+	encode_cord_line_member_state,
+	parse_cord_line_member_state
+} from './cord_line_wire.ts';
 
 /**
  * How long a watch nobody holds any more stays up, in ms, so a page that
@@ -84,6 +99,42 @@ import { create_cord_call_mesh, encode_cord_line_member_state } from './cord_lin
  * re-watch it.
  */
 export const CORD_LINE_WATCH_LINGER = 30_000;
+
+/**
+ * The most cameras a line shows at once: while this many others are on, a
+ * camera that's off stays off (`CordCallState.camera_capped`). Every camera
+ * goes to every peer, so each one adds an upload to every member's link and a
+ * decode to every member's device. Advisory: each client counts for itself.
+ */
+export const CORD_LINE_VIDEO_MAX = 5;
+
+/** The size a camera sends at, in pixels; the camera picks its nearest mode. */
+export interface CordLineCameraSize {
+	width: number;
+	height: number;
+}
+
+/**
+ * The size a camera sends at on a line with `seated` members, the sender
+ * included: 720p for up to three, 540p for four or five, and 360p from six,
+ * so a fuller line asks less of every member's upload.
+ *
+ * @param seated - the members on the line, the sender included
+ */
+export const cord_line_camera_size = (seated: number): CordLineCameraSize =>
+	seated <= 3
+		? { width: 1280, height: 720 }
+		: seated <= 5
+			? { width: 960, height: 540 }
+			: { width: 640, height: 360 };
+
+/** A camera size as track constraints: ideals, so a camera without the mode still starts. */
+export const to_cord_line_camera_constraints = (
+	size: CordLineCameraSize
+): MediaTrackConstraints => ({
+	width: { ideal: size.width },
+	height: { ideal: size.height }
+});
 
 /** A line, with the names the call bar shows until the loaded lists know better. */
 export interface CordLine {
@@ -131,6 +182,14 @@ export interface CordCallMesh {
  */
 export type CordCallPhase = 'joining' | 'reconnecting' | 'mic_off' | 'mic_starting' | 'mic_live';
 
+/** A camera the line's page shows. */
+export interface CordCameraTile {
+	member: RoomMember;
+	track: MediaStreamTrack;
+	/** Whether it's this tab's own camera. */
+	self: boolean;
+}
+
 /** The line this tab is on. */
 export interface CordCall {
 	readonly line: CordLine;
@@ -162,6 +221,11 @@ export interface CordCallStateOptions {
 	remote_audio?: RemoteAudio;
 	/** Builds the mic; defaults to a `LocalMedia` probing on the call's context. */
 	create_mic?: (get_context: () => AudioContext | null) => LocalMedia;
+	/**
+	 * Builds the camera; defaults to a `LocalMedia` asking for
+	 * `track_constraints`, which size it for the line at each start.
+	 */
+	create_camera?: (track_constraints: () => MediaTrackConstraints) => LocalMedia;
 	/** Wraps a remote track for `RemoteAudio`; defaults to `new MediaStream([track])`. */
 	create_stream?: (track: MediaStreamTrack) => MediaStream;
 	/** Defaults to the global timers. */
@@ -179,7 +243,11 @@ interface CordLineWatch {
 /** What a call has sent and played, which `sync` compares against. */
 interface CordCallSynced {
 	mic_track: MediaStreamTrack | null;
-	mic_live: boolean | null;
+	camera_track: MediaStreamTrack | null;
+	/** The member state last sent, the join's at first. */
+	state: string;
+	/** The camera track last sized, and the height it was asked for. */
+	camera_sized: { track: MediaStreamTrack; height: number } | null;
 	/** Each peer's mic track playing through `RemoteAudio`, by member id. */
 	playing: Map<MemberId, MediaStreamTrack>;
 }
@@ -225,6 +293,10 @@ const create_default_mic = (get_context: () => AudioContext | null): LocalMedia 
 	});
 };
 
+/** A camera asking for `track_constraints` at each start. */
+const create_default_camera = (track_constraints: () => MediaTrackConstraints): LocalMedia =>
+	new LocalMedia({ kind: 'camera', track_constraints });
+
 /** The line this tab is on, the lines it watches, and the call's media. See the module doc. */
 export class CordCallState {
 	/** The room client; a fresh one after each `reset`. */
@@ -233,6 +305,8 @@ export class CordCallState {
 	readonly remote_audio: RemoteAudio;
 	/** The mic, off unless a call has it on. */
 	readonly mic: LocalMedia;
+	/** The camera, off unless a call has it on. */
+	readonly camera: LocalMedia;
 	/** The line this tab is on, or `null`. */
 	call: CordCall | null = $state.raw(null);
 	/** Why the last call ended, when the server ended or refused it; cleared by the next `join` and by `dismiss_ended`. */
@@ -244,6 +318,8 @@ export class CordCallState {
 	readonly #create_stream: (track: MediaStreamTrack) => MediaStream;
 	readonly #timers: CordCallTimers;
 	readonly #log: Logger | null;
+	/** The height the camera's last start asked for, so its new track isn't asked again. */
+	#camera_start_height: number | null = null;
 
 	readonly #watches: Map<string, CordLineWatch> = new Map();
 	/** What `sync` last did for the call it was for. */
@@ -261,6 +337,11 @@ export class CordCallState {
 		this.#log = options.log ?? null;
 		this.remote_audio = options.remote_audio ?? new RemoteAudio();
 		this.mic = (options.create_mic ?? create_default_mic)(() => this.remote_audio.context);
+		this.camera = (options.create_camera ?? create_default_camera)(() => {
+			const size = cord_line_camera_size(untrack(() => this.call?.room.members.length) || 1);
+			this.#camera_start_height = size.height;
+			return to_cord_line_camera_constraints(size);
+		});
 		this.rooms = $state.raw(this.#new_rooms());
 		// keeps the call's media and member state in step; on the server the
 		// compiler makes this a no-op, and the root layout's state lives as long
@@ -298,6 +379,65 @@ export class CordCallState {
 			default:
 				return 'joining';
 		}
+	}
+
+	/**
+	 * Whether this tab's camera is on as its peers see it: on a call, its
+	 * track live and not muted at its source (a phone mutes the camera while
+	 * the page is in the background). The member state says the same.
+	 */
+	get camera_live(): boolean {
+		return this.call !== null && this.camera.status === 'live' && !this.camera.track_muted;
+	}
+
+	/**
+	 * How many others on this tab's call have their camera on, as their member
+	 * state says; `0` with no call.
+	 */
+	get cameras_on(): number {
+		const { call } = this;
+		if (!call) return 0;
+		const own = call.room.seat?.member_id;
+		let count = 0;
+		for (const member of call.room.members) {
+			if (member.member_id !== own && parse_cord_line_member_state(member.state).camera) count++;
+		}
+		return count;
+	}
+
+	/**
+	 * The cameras to show on this tab's call: each other member's whose state
+	 * says it's on, once its track has arrived and the connection to them is
+	 * up (one that never connects would otherwise wait on its first frame for
+	 * good), and this tab's own while `camera_live`; in the room's order.
+	 * Empty with no seat.
+	 */
+	get camera_tiles(): Array<CordCameraTile> {
+		const { call } = this;
+		const seat = call?.room.seat;
+		if (!call || !seat) return [];
+		const tiles: Array<CordCameraTile> = [];
+		for (const member of call.room.members) {
+			if (member.member_id === seat.member_id) {
+				const { track } = this.camera;
+				if (this.camera_live && track) tiles.push({ member, track, self: true });
+			} else if (parse_cord_line_member_state(member.state).camera) {
+				const peer = call.mesh.peers.get(member.member_id);
+				const track = peer?.remote_tracks.camera;
+				if (track && peer.connection_state === 'connected') {
+					tiles.push({ member, track, self: false });
+				}
+			}
+		}
+		return tiles;
+	}
+
+	/**
+	 * Whether this tab's camera, off, stays off because `CORD_LINE_VIDEO_MAX`
+	 * others are on; a camera already on keeps going.
+	 */
+	get camera_capped(): boolean {
+		return this.camera.status === 'off' && this.cameras_on >= CORD_LINE_VIDEO_MAX;
 	}
 
 	/**
@@ -360,12 +500,12 @@ export class CordCallState {
 				unseated: () => this.#check_ended(call)
 			});
 			void room
-				.join({ state: encode_cord_line_member_state({ mic: false }) })
+				.join({ state: encode_cord_line_member_state(CORD_LINE_MEMBER_STATE_OFF) })
 				.then(() => this.#check_ended(call));
 		});
 	}
 
-	/** Leave the line this tab is on, releasing the mic. */
+	/** Leave the line this tab is on, releasing the mic and the camera. */
 	leave(): void {
 		untrack(() => {
 			const call = this.call;
@@ -380,6 +520,19 @@ export class CordCallState {
 			// a click, so it may also resume the call's sound where the browser paused it
 			void this.remote_audio.resume();
 			void this.mic.toggle();
+		});
+	}
+
+	/**
+	 * Turn the camera on or off. Call it from a click: the browser asks for the
+	 * camera then. Turns it on only on a call and while `camera_capped` is false.
+	 */
+	toggle_camera(): void {
+		untrack(() => {
+			if (!this.call) return;
+			if (this.camera_capped) return;
+			void this.remote_audio.resume();
+			void this.camera.toggle();
 		});
 	}
 
@@ -454,11 +607,12 @@ export class CordCallState {
 	}
 
 	/**
-	 * Keep the call in step with what it reads: the mic's track to every peer,
-	 * the member state saying whether the mic is live, each peer's mic playing,
-	 * a superseded socket reopened while a call is wanted, and a call the
-	 * server ended or refused while rejoining ended here. The state's own
-	 * effect calls it; tests call it directly.
+	 * Keep the call in step with what it reads: the mic's and the camera's
+	 * tracks to every peer, the camera sized for the seat count, the member
+	 * state saying whether each is live, each peer's mic playing, a superseded
+	 * socket reopened while a call is wanted, and a call the server ended or
+	 * refused while rejoining ended here. The state's own effect calls it;
+	 * tests call it directly.
 	 */
 	sync(): void {
 		const call = this.call;
@@ -469,36 +623,55 @@ export class CordCallState {
 		}
 		if (this.#socket.superseded) this.#socket.reopen();
 		const mic_track = this.mic.track;
-		const mic_live = this.mic.status === 'live';
+		const camera_track = this.camera.track;
+		const state = encode_cord_line_member_state({
+			mic: this.mic.status === 'live',
+			camera: this.camera_live
+		});
+		// only a seat knows who's on: before one, the camera keeps its size
+		const seated = call.room.seat ? call.room.members.length : null;
 		const tracks: Array<[MemberId, MediaStreamTrack]> = [];
 		for (const [member_id, peer] of call.mesh.peers) {
 			const track = peer.remote_tracks.mic;
 			if (track) tracks.push([member_id, track]);
 		}
-		untrack(() => this.#apply_sync(call, mic_track, mic_live, tracks));
+		untrack(() => this.#apply_sync(call, mic_track, camera_track, state, seated, tracks));
 	}
 
 	#apply_sync(
 		call: CordCall,
 		mic_track: MediaStreamTrack | null,
-		mic_live: boolean,
+		camera_track: MediaStreamTrack | null,
+		state: string,
+		seated: number | null,
 		tracks: Array<[MemberId, MediaStreamTrack]>
 	): void {
 		if (this.#synced?.call !== call) {
-			this.#synced = { call, state: { mic_track: null, mic_live: null, playing: new Map() } };
+			this.#synced = {
+				call,
+				state: {
+					mic_track: null,
+					camera_track: null,
+					// the join sent everything off, so a first read of off has nothing to send
+					state: encode_cord_line_member_state(CORD_LINE_MEMBER_STATE_OFF),
+					camera_sized: null,
+					playing: new Map()
+				}
+			};
 		}
 		const synced = this.#synced.state;
 		if (synced.mic_track !== mic_track) {
 			synced.mic_track = mic_track;
 			void call.mesh.set_track('mic', mic_track);
 		}
-		if (synced.mic_live !== mic_live) {
-			// the join sent mic off, so a first read of off has nothing to send
-			const first = synced.mic_live === null;
-			synced.mic_live = mic_live;
-			if (mic_live || !first) {
-				void call.room.set_state(encode_cord_line_member_state({ mic: mic_live }));
-			}
+		if (synced.camera_track !== camera_track) {
+			synced.camera_track = camera_track;
+			void call.mesh.set_track('camera', camera_track);
+		}
+		if (camera_track && seated !== null) this.#size_camera(synced, camera_track, seated);
+		if (synced.state !== state) {
+			synced.state = state;
+			void call.room.set_state(state);
 		}
 		const seen: Set<MemberId> = new Set();
 		for (const [member_id, track] of tracks) {
@@ -512,6 +685,23 @@ export class CordCallState {
 			synced.playing.delete(member_id);
 			this.remote_audio.remove(member_id);
 		}
+	}
+
+	/**
+	 * Ask `track` for the size `seated` members call for, unless it was last
+	 * asked for that. A camera that can't change size keeps sending as it is.
+	 */
+	#size_camera(synced: CordCallSynced, track: MediaStreamTrack, seated: number): void {
+		const size = cord_line_camera_size(seated);
+		// a new track opened at the size its start asked for
+		if (synced.camera_sized?.track !== track && this.#camera_start_height !== null) {
+			synced.camera_sized = { track, height: this.#camera_start_height };
+		}
+		if (synced.camera_sized?.track === track && synced.camera_sized.height === size.height) return;
+		synced.camera_sized = { track, height: size.height };
+		track.applyConstraints(to_cord_line_camera_constraints(size)).catch((error: unknown) => {
+			this.#log?.warn('[cord_call] the camera could not change its size:', error);
+		});
 	}
 
 	#new_rooms(): RoomClient {
@@ -557,6 +747,7 @@ export class CordCallState {
 		this.#remove_room_listener = null;
 		call.mesh.close();
 		this.mic.stop();
+		this.camera.stop();
 		if (this.#synced?.call === call) this.#synced = null;
 		this.remote_audio.clear();
 	}

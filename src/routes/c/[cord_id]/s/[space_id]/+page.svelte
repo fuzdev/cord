@@ -5,8 +5,11 @@
 	 * A line's page is where you join it: who's on it (from a watch the page
 	 * holds, so it shows before you join), Join, which turns nothing on,
 	 * disabled while the line's watch sees it full, and once you're on it, the
-	 * call's controls. Joining another line from here leaves the one you're
-	 * on. A call the server ended on this line says why.
+	 * call's controls, the camera's on button among them (only here, so you
+	 * see yourself as it starts), and a tile for each camera that's on
+	 * (`CordCallState.camera_tiles`).
+	 * Joining another line from here leaves the one you're on. A call the
+	 * server ended on this line says why.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
 	 * shows the not-found view; a space deleted from its own page shows a
 	 * quiet line instead until the move to the overview lands.
@@ -31,6 +34,7 @@
 	import { to_cord_call_ended_message, to_cord_watch_ended_message } from '#lib/ui/cord_errors.ts';
 	import CordCallControls from '#lib/ui/CordCallControls.svelte';
 	import CordLineMember from '#lib/ui/CordLineMember.svelte';
+	import CordLineTile from '#lib/ui/CordLineTile.svelte';
 
 	// the layout mounts this page only for a loaded cord and the viewer's role
 	// in it, and loads the cord's spaces
@@ -92,6 +96,13 @@
 		const { phase } = call_state;
 		return phase ? line_status_words[phase] : null;
 	});
+	const camera_status = $derived(
+		call_state.camera_live
+			? "Your camera is on: everyone on this line who's connected to you sees you."
+			: null
+	);
+	// a tile for each camera that's on, while this tab is on the line
+	const tiles = $derived(call ? call_state.camera_tiles : []);
 	const member_name = (actor_id: Uuid): string => {
 		const member = cord_page.members_state.get_member(actor_id);
 		return member ? (member.display_name ?? member.username) : 'someone';
@@ -148,8 +159,12 @@
 	<section>
 		<h2 bind:this={heading} tabindex="-1">{space.name}</h2>
 		{#if call}
-			<p role="status">{line_status}</p>
-			<CordCallControls />
+			<p role="status">
+				{line_status}{#if camera_status}
+					{' '}{camera_status}
+				{/if}
+			</p>
+			<CordCallControls offer_camera />
 		{:else}
 			{#if ended}
 				<Alert status={ended.reason === 'refused' ? 'error' : 'inform'}>
@@ -157,8 +172,9 @@
 				</Alert>
 			{/if}
 			<p>
-				A line is a live room for voice. Joining turns nothing on: you hear whoever's talking, and
-				your mic stays off until you turn it on.
+				A line is a live room for voice and video. Joining turns nothing on: you hear whoever's
+				talking and see whoever has their camera on, and your mic and camera stay off until you turn
+				them on.
 			</p>
 			{#if other_call}
 				<p class="text_50">
@@ -169,6 +185,17 @@
 			{#if full}
 				<p class="text_50">This line is full: {CORD_LINE_MEMBER_MAX} people are on it.</p>
 			{/if}
+		{/if}
+		{#if tiles.length}
+			<div class="tiles">
+				{#each tiles as tile (tile.member.member_id)}
+					<CordLineTile
+						track={tile.track}
+						name={member_name(tile.member.actor_id)}
+						self={tile.self}
+					/>
+				{/each}
+			</div>
 		{/if}
 		<h3>on the line</h3>
 		{#if members === null}
@@ -237,3 +264,14 @@
 		</section>
 	{/if}
 {/if}
+
+<style>
+	/* side by side while there's room, one column at phone width; the tiles
+	   share the width, so one camera on shows large */
+	.tiles {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+		gap: var(--space_md);
+		margin: var(--space_lg) 0;
+	}
+</style>

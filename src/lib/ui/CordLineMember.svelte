@@ -1,9 +1,9 @@
 <script lang="ts">
 	/**
-	 * One member on a line, as the line's page lists them: their name,
-	 * whether their mic is on, and while this tab is on the line with them,
-	 * whether they're speaking and how the connection to them stands. Your
-	 * own row reads your mic directly, so it shows "starting" too.
+	 * One member on a line, as the line's page lists them: their name, whether
+	 * their mic is on, whether their camera is, and while this tab is on the line
+	 * with them, whether they're speaking and how the connection to them stands.
+	 * Your own row reads your mic and camera directly, so it shows "starting" too.
 	 *
 	 * @module
 	 */
@@ -29,8 +29,9 @@
 	} = $props();
 
 	const call_state = cord_call_state_context.get();
-	const { mic, remote_audio } = call_state;
+	const { mic, camera, remote_audio } = call_state;
 
+	const member_state = $derived(parse_cord_line_member_state(member.state));
 	const mic_text = $derived(
 		self
 			? mic.status === 'live'
@@ -38,9 +39,21 @@
 				: mic.status === 'starting'
 					? 'mic starting…'
 					: 'mic off'
-			: parse_cord_line_member_state(member.state).mic
+			: member_state.mic
 				? 'mic on'
 				: 'mic off'
+	);
+	// only a camera that's on is worth a word
+	const camera_text = $derived(
+		self
+			? call_state.camera_live
+				? 'camera on'
+				: camera.status === 'starting'
+					? 'camera starting…'
+					: null
+			: member_state.camera
+				? 'camera on'
+				: null
 	);
 
 	const peer = $derived(
@@ -83,6 +96,9 @@
 	<span class="ellipsis min-width:0">{name}</span>
 	{#if self}<span class="text_50">(you)</span>{/if}
 	<span class="text_50 font_size_sm">{mic_text}</span>
+	{#if camera_text}
+		<span class="text_50 font_size_sm">{camera_text}</span>
+	{/if}
 	{#if connection_text}
 		<span class="text_50 font_size_sm">{connection_text}</span>
 	{/if}

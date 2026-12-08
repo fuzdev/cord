@@ -81,15 +81,17 @@ database.
   rename them, and delete them; its members see them in the rail and open
   them as tabs on the cord's page, a preview tab and the ones they keep (remembered in the
   browser)
-- voice on a line: a line's page shows who's on it; joining turns nothing
-  on, and your mic stays off until you turn it on; the sound goes from
-  browser to browser, and the server only passes along how each can reach
+- voice and video on a line: a line's page shows who's on it; joining
+  turns nothing on, and your mic and camera stay off until you turn them
+  on; whoever has their camera on shows in a tile above the list; the
+  sound and video go from browser to browser, and the server only passes along how each can reach
   the others; the rail shows how many are on each line of the cord you're
   on, and a call bar keeps the call going as you move around. A call can
   cross networks through the STUN and TURN servers the operator
   configures; with none, it connects only where browsers can reach each
-  other directly, as on one network. Camera, screenshare, and the line's
-  text come later
+  other directly, as on one network. A camera sends smaller as a line
+  fills, and while `CORD_LINE_VIDEO_MAX` cameras are on, another waits for
+  one to go off. Screenshare and the line's text come later
 - an a/v check page, for anyone: your camera, mic, screen share, and
   output, a recording, and a WebRTC call to itself, all local to the
   browser
