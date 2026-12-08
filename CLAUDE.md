@@ -660,8 +660,20 @@ What's cord-specific, beyond the stock fuz_app recipes:
   once claimed.
 - **The env file** is `fuz_app_env_base` plus hand-written
   `FUZ_ALLOWED_ORIGINS`, `CORD_TRUSTED_PROXIES=127.0.0.1` (zap's
-  trusted-proxies recipe only writes `FUZ_<infix>_TRUSTED_PROXIES`), and
-  `NO_COLOR=1`.
+  trusted-proxies recipe only writes `FUZ_<infix>_TRUSTED_PROXIES`),
+  `NO_COLOR=1`, and `FUZ_ICE_URLS=stun:<domain>:3478`.
+- **coturn**, hand-written (zap has no recipe): cord's own
+  `/etc/turnserver.cord.conf` (`stun-only` on 3478/udp over every IPv4
+  and IPv6 address; no TCP, TLS, DTLS, or CLI; root's, 644, holding no
+  secret) and a unit drop-in, `coturn.service.d/cord.conf`, pointing the
+  package's unit at it, both written before the package so its postinst
+  never starts the stock config (an anonymous TURN relay), which stays
+  untouched; the unit enabled and restarted when either changes (Debian
+  13's native unit ignores `/etc/default/coturn`); and 3478/udp through
+  `debian_web_firewall`'s `allow_extra`. It relays nothing, so no TURN
+  secret; what a relay instance needs (the shared secret, TLS on 5349, a
+  relay port range zap's firewall rule can't express yet, `denied-peer-ip`)
+  is `DEPLOY.md`'s.
 - **nginx** falls back with `$uri $uri.html $uri/index.html /spa.html`:
   prerendered pages are `<route>.html`, `admin/` has no `index.html` (a
   `$uri/` entry would 403 on `/admin/`), and `spa.html` serves

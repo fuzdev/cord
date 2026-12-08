@@ -3,7 +3,8 @@
 A Cord instance runs on one dedicated Debian 13 host, provisioned and
 deployed by [zap](https://zap.fuz.dev/) from [`zap.ts`](zap.ts): nginx
 serves the static frontend and proxies `/api`, `/health`, and `/ready` to
-`cordd`, which runs as a hardened systemd service over a local PostgreSQL.
+`cordd`, which runs as a hardened systemd service over a local PostgreSQL,
+and coturn answers STUN for calls.
 
 zap is dry-run by default: each command below previews its plan, and
 `-- --wetrun` carries it out (without the `--`, npm consumes the flag and zap
@@ -59,12 +60,13 @@ npm run apply                      # as cord from here on: preview the rest
 npm run apply -- --wetrun          # converge it (a wetrun runs only a previewed plan)
 ```
 
-The bootstrap run installs nginx, PostgreSQL 18, certbot, fail2ban, and
-ufw, creates the `cord` user and database, issues the TLS certificate,
-writes the systemd unit and the env file, mints the one-time bootstrap
-token, and last of all hardens SSH. After it, root can't log in, and every
-run connects as `cord`. A bootstrap run that stops partway is safe to rerun
-with `--bootstrap`, since only its last step locks root out.
+The bootstrap run installs nginx, PostgreSQL 18, certbot, fail2ban, ufw,
+and coturn (STUN only, on 3478/udp), creates the `cord` user and
+database, issues the TLS certificate, writes the systemd unit and the env
+file, mints the one-time bootstrap token, and last of all hardens SSH.
+After it, root can't log in, and every run connects as `cord`. A
+bootstrap run that stops partway is safe to rerun with `--bootstrap`,
+since only its last step locks root out.
 
 ## 4. Deploy
 
@@ -111,6 +113,25 @@ signup invites.
   "stream", leave it idle for more than a minute, and it still reads
   "connected"; a login elsewhere then shows up live
 - `journalctl -u cordd` on the host reads as plain text
+- STUN answers: in a browser's devtools console on any page, run
+
+  ```js
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:<domain>:3478' }] });
+  pc.createDataChannel('probe');
+  pc.onicecandidate = (e) => e.candidate && console.log(e.candidate.candidate);
+  await pc.setLocalDescription(await pc.createOffer());
+  ```
+
+  and a candidate with `typ srflx`, naming your public address, means
+  coturn answered; with only `typ host` lines, it didn't (a machine with
+  a public address and no NAT shows no `srflx` either; try from a home
+  network), so check `systemctl status coturn` and `sudo ufw status` on
+  the host
+- `sudo ss -lun 'sport = 3478'` on the host lists both `0.0.0.0` and `*`
+  (or `[::]`): coturn listens on both families, and on a host that can't
+  bind IPv6 at all it never finishes starting
+- a call on a line between two networks (a phone off Wi-Fi and a laptop)
+  connects, unless either side's NAT needs a relay (below)
 
 ## Operating notes
 
@@ -120,8 +141,44 @@ signup invites.
   back without undoing them, so every migration has to be additive,
   except `cord_steward_role_rename`: a release older than it can't read
   the rows it rewrote, so never roll back past it.
-- **Voice and video relay** (a TURN server) arrives with the live room;
-  this config doesn't install one yet.
+- **Calls use STUN only.** coturn runs `stun-only` from
+  `/etc/turnserver.cord.conf` (root's, 644, with no secret), which a unit
+  drop-in, `/etc/systemd/system/coturn.service.d/cord.conf`, points it at
+  in place of the package's untouched `/etc/turnserver.conf`; both land
+  before the package, so coturn never starts on the stock config, an
+  anonymous TURN relay. Logs are `journalctl -u coturn`, and `cordd`
+  hands each line join `FUZ_ICE_URLS=stun:<domain>:3478`. It relays
+  nothing, so it holds no secret, but a call whose two sides sit behind
+  NATs that need a relay (some mobile carriers, strict corporate
+  networks) won't connect.
+- **A TURN relay isn't configured.** An instance that runs one needs, beyond
+  this config:
+  - one secret on both sides: coturn's `use-auth-secret` with
+    `static-auth-secret=<secret>`, and the same value as `cordd`'s
+    `SECRET_FUZ_TURN_SECRET` (32+ bytes), with the `turn:` and `turns:`
+    URLs added to `FUZ_ICE_URLS`; `stun-only` comes out, and the config,
+    now holding the secret, goes `root:turnserver` 640 (the package
+    creates that group)
+  - TLS on 5349 for `turns:` (`tls-listening-port`, `cert`, `pkey`, and
+    `no-tls` out), with a certificate coturn can read: certbot's
+    `privkey.pem` is root-only and coturn runs as `turnserver`, so a certbot
+    deploy hook copies the certificate and key somewhere `turnserver` reads
+    and restarts coturn
+  - 5349/tcp open in ufw, and a relay port range (`min-port`, `max-port`)
+    open for UDP; zap's firewall rule takes a single port, with no ranges
+    yet, so the range needs zap to grow one or lives outside zap
+  - `denied-peer-ip` over loopback and the private ranges
+    (`0.0.0.0-0.255.255.255`, `10.0.0.0-10.255.255.255`,
+    `100.64.0.0-100.127.255.255`, `127.0.0.0-127.255.255.255`,
+    `169.254.0.0-169.254.255.255`, `172.16.0.0-172.31.255.255`,
+    `192.168.0.0-192.168.255.255`, `::1`,
+    `fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
+    `fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff`,
+    `::ffff:0.0.0.0-::ffff:255.255.255.255`, and the host's own public
+    addresses, whose traffic arrives over loopback past ufw) with
+    `no-multicast-peers`, so the relay can't reach `cordd`, PostgreSQL, or
+    anything else local; coturn already denies loopback peers unless
+    `allow-loopback-peers` is set, so listing them is defence in depth
 - **PostgreSQL** is reached over its Unix socket as the `cord` account (peer
   auth), so no password is involved.
 - **nginx**: zap runs `nginx -t` on every config write and on every plan.

@@ -1,9 +1,10 @@
 /**
  * zap configuration for a Cord instance on a dedicated Debian 13 host.
  *
- * One host runs nginx, PostgreSQL, and the `cordd` systemd service. nginx
- * terminates TLS, serves the prerendered frontend from `build/`, and proxies
- * `/api`, `/health`, and `/ready` to `cordd` on loopback. The domain and the
+ * One host runs nginx, PostgreSQL, the `cordd` systemd service, and coturn as
+ * a STUN-only server for calls. nginx terminates TLS, serves the prerendered
+ * frontend from `build/`, and proxies `/api`, `/health`, and `/ready` to
+ * `cordd` on loopback. The domain and the
  * rest of the operator-side values are `zap.env('VAR')` references resolved from the
  * operator's env file at apply time; see `.env.production.example` and
  * `DEPLOY.md`.
@@ -17,7 +18,8 @@
  * - a hardened systemd unit (`ProtectSystem=strict`, `ProtectHome=read-only`,
  *   the kernel and namespace restrictions; the one writable path is the
  *   config dir, since `cordd` deletes the bootstrap token once it's claimed)
- * - fail2ban and ufw
+ * - fail2ban and ufw (SSH, HTTP, HTTPS, and STUN's 3478/udp in)
+ * - coturn as STUN only: it relays nothing, so it holds no secret
  * - PostgreSQL over the Unix socket as the service account (peer auth)
  *
  * ## SSH lockout prevention
@@ -75,6 +77,8 @@ const DATABASE_NAME = 'cord';
 const SERVICE_NAME = 'cordd';
 /** `cordd`'s loopback port, where nginx proxies. */
 const PORT = '4061';
+/** coturn's STUN port, UDP only; `FUZ_ICE_URLS` names it. */
+const STUN_PORT = 3478;
 
 const HOME_DIR = `/home/${DEPLOY_USER}`;
 /** Holds the one-shot bootstrap token; mode 700. */
@@ -109,6 +113,57 @@ CORD_TRUSTED_PROXIES=127.0.0.1
 
 # Plain-text logs for journald (cordd colors its logs unless NO_COLOR is set)
 NO_COLOR=1
+
+# The ICE servers each line join answers: the host's STUN-only coturn, so a
+# call's browsers learn their public addresses and connect across networks.
+# No TURN URL, so no SECRET_FUZ_TURN_SECRET; see DEPLOY.md for a relay.
+FUZ_ICE_URLS=stun:{{domain}}:${STUN_PORT}
+`;
+
+// coturn as a STUN server only: it answers binding requests (a browser's
+// public address) and ignores every TURN request, so it relays nothing and
+// needs no secret. UDP only (browsers send STUN over UDP), and no TLS, DTLS,
+// or admin CLI. RFC 5780's NAT discovery stays off with the old STUN forms and
+// the software attribute, which keeps each answer small (a smaller
+// amplification gain for a spoofed request). The realm matters only with
+// credentials, so it's a placeholder for a relay. Logs go to syslog, so
+// `journalctl -u coturn` reads them. It listens on every IPv4 and IPv6
+// address, named so coturn doesn't enumerate the interfaces. A relay instance
+// needs more than this file; DEPLOY.md lists it.
+const TURNSERVER_CONF_PATH = '/etc/turnserver.cord.conf';
+const TURNSERVER_CONF = `# Written by zap from cord's zap.ts; edits here are overwritten.
+stun-only
+listening-ip=0.0.0.0
+listening-ip=::
+listening-port=${STUN_PORT}
+no-tcp
+no-tls
+no-dtls
+no-cli
+no-rfc5780
+no-stun-backward-compatibility
+response-origin-only-with-rfc5780
+no-software-attribute
+no-multicast-peers
+fingerprint
+realm={{domain}}
+syslog
+`;
+
+// A drop-in on the package's unit pointing coturn at cord's config in place of
+// the stock `/etc/turnserver.conf`, which stays untouched (so no conffile
+// prompt or held upgrade). The stock unit's `ExecStart` has its `-c` swapped
+// and keeps `--pidfile=` (no pidfile; the unit runs as `turnserver`, which
+// can't write the default one). The network-online ordering lets the
+// `listening-ip` binds find their addresses at boot.
+const COTURN_DROP_IN = `# Written by zap from cord's zap.ts; edits here are overwritten.
+[Unit]
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/turnserver -c ${TURNSERVER_CONF_PATH} --pidfile=
 `;
 
 // Content-Security-Policy for the prerendered SPA: the recipe's baseline, with
@@ -238,11 +293,61 @@ export default (zap: ZapBuilder): void => {
 		depends_on: ['fail2ban-config']
 	});
 
-	// SSH, HTTP, and HTTPS in; everything else denied
+	// coturn's config and the unit drop-in land before the package: its postinst
+	// reloads systemd and starts the unit, so the first start already runs the
+	// STUN-only config, never the stock one (an anonymous TURN relay). The
+	// config holds no secret and is root's, 644, since the `turnserver` user it
+	// must be readable by doesn't exist before the install. zap makes the
+	// drop-in's directory. Debian 13's native unit ignores
+	// `/etc/default/coturn`'s `TURNSERVER_ENABLED`, which only the sysvinit
+	// script reads; postinst enables the unit.
+	zap.file({
+		id: 'coturn-config',
+		name: 'coturn STUN-only config',
+		path: TURNSERVER_CONF_PATH,
+		content: {
+			type: 'template',
+			template: TURNSERVER_CONF,
+			vars: { domain: zap.env('DEPLOY_DOMAIN') },
+			kinds: { domain: 'hostname' }
+		},
+		mode: '644',
+		owner: 'root',
+		group: 'root'
+	});
+
+	zap.file({
+		id: 'coturn-drop-in',
+		name: 'coturn unit drop-in for the cord config',
+		path: '/etc/systemd/system/coturn.service.d/cord.conf',
+		content: { type: 'inline', content: COTURN_DROP_IN },
+		mode: '644',
+		owner: 'root',
+		group: 'root'
+	});
+
+	zap.pkg({
+		id: 'coturn',
+		name: 'coturn STUN server',
+		from: { apt: 'coturn' },
+		depends_on: ['coturn-config', 'coturn-drop-in']
+	});
+
+	zap.service({
+		id: 'coturn-service',
+		name: 'coturn service',
+		service: 'coturn',
+		enabled: true,
+		running: true,
+		restart_on: ['coturn-config', 'coturn-drop-in'],
+		depends_on: ['coturn']
+	});
+
+	// SSH, HTTP, HTTPS, and STUN in; everything else denied
 	zap.firewall({
 		id: 'ufw-firewall',
 		name: 'Configure ufw firewall',
-		...debian_web_firewall(),
+		...debian_web_firewall({ allow_extra: [{ port: STUN_PORT, proto: 'udp' }] }),
 		depends_on: ['nginx', 'ufw']
 	});
 
