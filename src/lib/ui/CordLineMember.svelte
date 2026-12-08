@@ -1,9 +1,10 @@
 <script lang="ts">
 	/**
 	 * One member on a line, as the line's page lists them: their name, whether
-	 * their mic is on, whether their camera is, and while this tab is on the line
-	 * with them, whether they're speaking and how the connection to them stands.
-	 * Your own row reads your mic and camera directly, so it shows "starting" too.
+	 * their mic is on, whether their camera is, whether they share a screen, and
+	 * while this tab is on the line with them, whether they're speaking and how
+	 * the connection to them stands. Your own row reads your mic, camera, and
+	 * screen directly, so the mic and camera show "starting" too.
 	 *
 	 * @module
 	 */
@@ -55,6 +56,9 @@
 				? 'camera on'
 				: null
 	);
+	const screen_text = $derived(
+		(self ? call_state.screen_live : member_state.screen) ? 'sharing a screen' : null
+	);
 
 	const peer = $derived(
 		in_call && !self ? call_state.call?.mesh.peers.get(member.member_id) : null
@@ -98,6 +102,9 @@
 	<span class="text_50 font_size_sm">{mic_text}</span>
 	{#if camera_text}
 		<span class="text_50 font_size_sm">{camera_text}</span>
+	{/if}
+	{#if screen_text}
+		<span class="text_50 font_size_sm">{screen_text}</span>
 	{/if}
 	{#if connection_text}
 		<span class="text_50 font_size_sm">{connection_text}</span>

@@ -22,7 +22,7 @@ const SEAT_1 = 'e0000000-0000-4000-8000-000000000001' as MemberId;
 const PEER = 'f0000000-0000-4000-8000-000000000001' as MemberId;
 
 describe('the member state', () => {
-	const OFF = { mic: false, camera: false };
+	const OFF = { mic: false, camera: false, screen: false };
 
 	test('reads leniently: unknown or missing reads as off, newer fields are ignored', () => {
 		assert.deepEqual(parse_cord_line_member_state(null), OFF);
@@ -33,11 +33,18 @@ describe('the member state', () => {
 		}
 		assert.deepEqual(parse_cord_line_member_state('{"mic":false}'), OFF);
 		assert.deepEqual(parse_cord_line_member_state('{"camera":1}'), OFF);
-		assert.deepEqual(parse_cord_line_member_state('{"mic":true,"camera":true,"screen":true}'), {
-			mic: true,
-			camera: true
-		});
-		for (const state of [OFF, { mic: true, camera: false }, { mic: false, camera: true }]) {
+		assert.deepEqual(parse_cord_line_member_state('{"screen":"yes"}'), OFF);
+		assert.deepEqual(
+			parse_cord_line_member_state('{"mic":true,"camera":true,"screen":true,"hand":true}'),
+			{ mic: true, camera: true, screen: true }
+		);
+		for (const state of [
+			OFF,
+			{ mic: true, camera: false, screen: false },
+			{ mic: false, camera: true, screen: false },
+			{ mic: false, camera: false, screen: true },
+			{ mic: true, camera: true, screen: true }
+		]) {
 			assert.deepEqual(
 				parse_cord_line_member_state(encode_cord_line_member_state(state)),
 				state,
@@ -50,20 +57,34 @@ describe('the member state', () => {
 		);
 	});
 
-	test("an older client's mic-only state reads with the camera off", () => {
-		assert.deepEqual(parse_cord_line_member_state('{"mic":true}'), { mic: true, camera: false });
+	test("an older client's state reads with what it lacks off", () => {
+		assert.deepEqual(parse_cord_line_member_state('{"mic":true}'), {
+			mic: true,
+			camera: false,
+			screen: false
+		});
+		assert.deepEqual(parse_cord_line_member_state('{"mic":true,"camera":true}'), {
+			mic: true,
+			camera: true,
+			screen: false
+		});
 	});
 
-	test('a mic-only reader still reads the mic from a state with the camera', () => {
-		// the reader before the camera: a loose object over the mic alone
-		const OldJson = loose_object({ mic: optional(boolean) });
-		for (const mic of [true, false]) {
-			const parsed = parse(
-				OldJson,
-				JSON.parse(encode_cord_line_member_state({ mic, camera: true }))
+	test('an older reader still reads what it knows from a state with the screen', () => {
+		// the readers before the camera and before the screen: loose objects over what they knew
+		const MicJson = loose_object({ mic: optional(boolean) });
+		const CameraJson = loose_object({ mic: optional(boolean), camera: optional(boolean) });
+		for (const on of [true, false]) {
+			const encoded = JSON.parse(
+				encode_cord_line_member_state({ mic: on, camera: on, screen: true })
 			);
-			assert.ok(parsed.ok);
-			assert.strictEqual(parsed.value.mic, mic);
+			const mic_only = parse(MicJson, encoded);
+			assert.ok(mic_only.ok);
+			assert.strictEqual(mic_only.value.mic, on);
+			const with_camera = parse(CameraJson, encoded);
+			assert.ok(with_camera.ok);
+			assert.strictEqual(with_camera.value.mic, on);
+			assert.strictEqual(with_camera.value.camera, on);
 		}
 	});
 });

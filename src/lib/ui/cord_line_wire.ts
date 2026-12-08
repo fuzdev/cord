@@ -1,9 +1,9 @@
 /**
  * What a line's call reads and writes on the wire: the media slots every peer
  * carries, the member state each seat relays (whether its mic and camera are
- * live), and the ICE servers a line join answers in its `extra`, with the
- * call's mesh made over them. `ui/cord_call_state.svelte.ts` holds the call
- * itself.
+ * live, and whether it shares a screen), and the ICE servers a line join
+ * answers in its `extra`, with the call's mesh made over them.
+ * `ui/cord_call_state.svelte.ts` holds the call itself.
  *
  * @module
  */
@@ -46,34 +46,38 @@ export const CORD_LINE_SLOTS: ReadonlyArray<RtcSlot> = [
 
 /**
  * A member's state on a line, as the room relays it: whether their mic is
- * live, and whether their camera is. Encoded as JSON in the room's member
- * state string.
+ * live, whether their camera is, and whether they share a screen. Encoded as
+ * JSON in the room's member state string.
  */
 export interface CordLineMemberState {
 	mic: boolean;
 	camera: boolean;
+	/** Whether they share a screen, sent with any sound it has. */
+	screen: boolean;
 }
 
 /** A member state with everything off, as a join sends it. */
 export const CORD_LINE_MEMBER_STATE_OFF: Readonly<CordLineMemberState> = Object.freeze({
 	mic: false,
-	camera: false
+	camera: false,
+	screen: false
 });
 
 /**
  * The JSON in a member state string, as this client reads it: keys a newer
  * client adds are ignored, and a missing key reads as off, so an older
- * client's `{mic}` reads with its camera off.
+ * client's `{mic}` reads with its camera and screen off.
  */
 export const CordLineMemberStateJson = loose_object({
 	mic: optional(boolean),
-	camera: optional(boolean)
+	camera: optional(boolean),
+	screen: optional(boolean)
 });
 export type CordLineMemberStateJson = Infer<typeof CordLineMemberStateJson>;
 
 /** Encode a member state for the room. */
 export const encode_cord_line_member_state = (state: CordLineMemberState): string =>
-	JSON.stringify({ mic: state.mic, camera: state.camera });
+	JSON.stringify({ mic: state.mic, camera: state.camera, screen: state.screen });
 
 /**
  * Read a member's state, leniently: a member that set none, or one this
@@ -90,7 +94,11 @@ export const parse_cord_line_member_state = (state: string | null): CordLineMemb
 	}
 	const parsed = parse(CordLineMemberStateJson, json);
 	if (!parsed.ok) return { ...CORD_LINE_MEMBER_STATE_OFF };
-	return { mic: parsed.value.mic === true, camera: parsed.value.camera === true };
+	return {
+		mic: parsed.value.mic === true,
+		camera: parsed.value.camera === true,
+		screen: parsed.value.screen === true
+	};
 };
 
 /**

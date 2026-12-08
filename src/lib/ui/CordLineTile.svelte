@@ -1,9 +1,9 @@
 <script lang="ts">
 	/**
-	 * One camera on a line's page: the video, a placeholder until its first
-	 * frame, and whose it is. Your own is mirrored, as a self view reads
-	 * naturally, and says "(you)". The video is muted: a call's sound plays
-	 * through its `RemoteAudio`.
+	 * One video on a line's page, a camera or a shared screen: the video, a
+	 * placeholder until its first frame, and whose it is. Your own camera is
+	 * mirrored, as a self view reads naturally, and says "(you)". The video is
+	 * muted: a call's sound plays through its `RemoteAudio`.
 	 *
 	 * @module
 	 */
@@ -13,10 +13,10 @@
 		name,
 		self
 	}: {
-		/** The camera's video track. */
+		/** The camera's or the screen's video track. */
 		track: MediaStreamTrack;
 		name: string;
-		/** Whether this is this tab's own camera. */
+		/** Whether this is this tab's own camera, shown mirrored. */
 		self: boolean;
 	} = $props();
 

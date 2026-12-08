@@ -18,14 +18,15 @@
 	 * line says the tab is paused, with a button that reopens it; a call
 	 * reopens it on its own.
 	 *
-	 * While this tab is on a line, the call bar sits under the home link: the line
-	 * and its cord, where the call stands (the camera included), and its controls,
-	 * so the call carries on as you move around; a camera turns on only on the
-	 * line's page, so the bar offers only to turn it off. A call the server ended
-	 * says why there until dismissed, whatever page you're on. The lines nested
-	 * under the cord you're on show how many are on each, from a watch the rail
-	 * holds while the line shows (`CordCallState.watch`); a line deleted meanwhile
-	 * ends its watch, and the cord's spaces load again.
+	 * While this tab is on a line, the call bar sits under the home link: the
+	 * line and its cord, where the call stands (the camera and a shared screen
+	 * included), and its controls, so the call carries on as you move around; a
+	 * camera or screen turns on only on the line's page, so the bar offers only
+	 * to turn it off. A call the server ended says why there until dismissed,
+	 * whatever page you're on. The lines nested under the cord you're on show
+	 * how many are on each, from a watch the rail holds while the line shows
+	 * (`CordCallState.watch`); a line deleted meanwhile ends its watch, and the
+	 * cord's spaces load again.
 	 *
 	 * @module
 	 */
@@ -132,7 +133,10 @@
 		const { phase } = call_state;
 		if (!phase) return '';
 		const words = call_status_words[phase];
-		return phase.startsWith('mic_') && call_state.camera_live ? `${words}, camera on` : words;
+		if (!phase.startsWith('mic_')) return words;
+		const camera = call_state.camera_live ? ', camera on' : '';
+		const screen = call_state.screen_live ? ', sharing your screen' : '';
+		return words + camera + screen;
 	});
 	// a line by its name in whichever cord's list is loaded; a seat is
 	// instance-wide, so a move may go to another cord's line

@@ -25,24 +25,35 @@
  * `connect_failed` says so in the call's controls, and the mesh's own
  * detail goes to the log.
  *
- * **The mic and the camera** are each one fuz_ui `LocalMedia`, off until
- * `toggle_mic` or `toggle_camera`, released when turned off or when the call
- * ends. The mic's level probe runs on the call's context. `sync`, which an
- * effect the state owns calls whenever what it reads changes, sends each
- * one's track to every peer in its slot (`CORD_LINE_SLOTS`), keeps the member
- * state saying whether the mic is live (heard, not just starting) and whether
- * the camera is (`camera_live`), plays each peer's mic through `RemoteAudio`,
- * and reopens a socket closed as superseded while a call is wanted
- * (`ui/cord_socket.svelte.ts` tells why only then). On the server the effect
- * is a no-op, and tests call `sync` themselves. A peer's camera is theirs to
- * show: the line's page reads it from the mesh.
+ * **The mic, the camera, and the screen** are each one fuz_ui `LocalMedia`,
+ * off until `toggle_mic`, `toggle_camera`, or `toggle_screen`, released when
+ * turned off or when the call ends; the browser's own "stop sharing" turns the
+ * screen off the same way. The mic's level probe runs on the call's context.
+ * `sync`, which an effect the state owns calls whenever what it reads
+ * changes, sends each one's track to every peer in its slot
+ * (`CORD_LINE_SLOTS`; the screen's sound, when it has any, in
+ * `screen_audio`), keeps the member state saying whether the mic is live
+ * (heard, not just starting), whether the camera is (`camera_live`), and
+ * whether the screen is (`screen_live`), plays each peer's mic through
+ * `RemoteAudio`, and each sharing peer's screen sound beside it under its own
+ * id (`to_cord_screen_audio_id`), and reopens a socket closed as superseded
+ * while a call is wanted (`ui/cord_socket.svelte.ts` tells why only then). On
+ * the server the effect is a no-op, and tests call `sync` themselves. A
+ * peer's camera and screen are theirs to show: the line's page reads them
+ * from the mesh (`camera_tiles`, `screen_shares`).
  *
- * **Video is budgeted**, since every camera goes to every peer: the camera
- * sends at a size that shrinks as the line fills (`cord_line_camera_size`,
- * applied to the live track as the seat count changes), and a camera can't
- * turn on while `CORD_LINE_VIDEO_MAX` others are on (`camera_capped`). Both
- * are this client's own choices: media goes browser to browser, so nothing
- * on the server holds them.
+ * **The stage** shows one peer's screen at a time: the newest share, as this
+ * tab saw each one start (`sync` keeps the order), unless this tab pinned
+ * another (`pin_screen`), until that one ends. Your own screen isn't on it.
+ *
+ * **Video is budgeted**, since every camera and screen goes to every peer:
+ * the camera sends at a size that shrinks as the line fills
+ * (`cord_line_camera_size`, applied to the live track as the seat count
+ * changes), the screen at a low frame rate (`CORD_LINE_SCREEN_OPTIONS`), and
+ * a camera or screen that's off can't turn on while `CORD_LINE_VIDEO_MAX`
+ * are on, yours included (`video_capped`). These are this client's own
+ * choices: media goes browser to browser, so nothing on the server holds
+ * them.
  *
  * **How a call ends.** Leaving ends it here at once. A seat lost to a
  * dropped connection isn't an end: the room client rejoins it on the next
@@ -101,12 +112,52 @@ import {
 export const CORD_LINE_WATCH_LINGER = 30_000;
 
 /**
- * The most cameras a line shows at once: while this many others are on, a
- * camera that's off stays off (`CordCallState.camera_capped`). Every camera
- * goes to every peer, so each one adds an upload to every member's link and a
- * decode to every member's device. Advisory: each client counts for itself.
+ * The most videos a line shows at once, each camera and each shared screen
+ * counting as one: while this many are on, yours included, a camera or screen
+ * that's off stays off (`CordCallState.video_capped`). Every video goes to
+ * every peer, so each one adds an upload to every member's link and a decode
+ * to every member's device. Advisory: each client counts for itself.
  */
 export const CORD_LINE_VIDEO_MAX = 5;
+
+/**
+ * The frame rate a shared screen sends at, at most: text and slides read as
+ * well at a few frames a second, for a fraction of a camera's upload.
+ */
+export const CORD_LINE_SCREEN_FRAME_RATE = 5;
+
+/**
+ * `DisplayMediaStreamOptions` with Chromium's `selfBrowserSurface` and
+ * `systemAudio`, which the DOM types don't have yet.
+ */
+export interface CordDisplayMediaOptions extends DisplayMediaStreamOptions {
+	/** `exclude` keeps this tab out of the picker, so nobody shares the call into itself. */
+	selfBrowserSurface?: 'include' | 'exclude';
+	/**
+	 * `exclude` keeps the system's sound out of a share, since it would carry
+	 * the call's own sound back to its peers.
+	 */
+	systemAudio?: 'include' | 'exclude';
+}
+
+/**
+ * What a screen share asks the browser for: video at
+ * `CORD_LINE_SCREEN_FRAME_RATE`, a tab's sound where the browser offers it
+ * (Chromium does), never the system's, and never this tab.
+ */
+export const CORD_LINE_SCREEN_OPTIONS: Readonly<CordDisplayMediaOptions> = Object.freeze({
+	video: { frameRate: { ideal: CORD_LINE_SCREEN_FRAME_RATE, max: CORD_LINE_SCREEN_FRAME_RATE } },
+	audio: true,
+	selfBrowserSurface: 'exclude',
+	systemAudio: 'exclude'
+});
+
+/**
+ * The `RemoteAudio` id a peer's screen sound plays under, beside their mic's
+ * (their member id), so each has its own volume and the speaking dot hears
+ * only the mic.
+ */
+export const to_cord_screen_audio_id = (member_id: MemberId): string => `${member_id}/screen`;
 
 /** The size a camera sends at, in pixels; the camera picks its nearest mode. */
 export interface CordLineCameraSize {
@@ -190,6 +241,14 @@ export interface CordCameraTile {
 	self: boolean;
 }
 
+/** A peer's shared screen the line's page can show. */
+export interface CordScreenShare {
+	member: RoomMember;
+	track: MediaStreamTrack;
+	/** When this tab saw the share start, as an order: a later share's is larger. */
+	since: number;
+}
+
 /** The line this tab is on. */
 export interface CordCall {
 	readonly line: CordLine;
@@ -226,6 +285,8 @@ export interface CordCallStateOptions {
 	 * `track_constraints`, which size it for the line at each start.
 	 */
 	create_camera?: (track_constraints: () => MediaTrackConstraints) => LocalMedia;
+	/** Builds the screen; defaults to a `LocalMedia` asking for `display_options`. */
+	create_screen?: (display_options: () => DisplayMediaStreamOptions) => LocalMedia;
 	/** Wraps a remote track for `RemoteAudio`; defaults to `new MediaStream([track])`. */
 	create_stream?: (track: MediaStreamTrack) => MediaStream;
 	/** Defaults to the global timers. */
@@ -244,12 +305,32 @@ interface CordLineWatch {
 interface CordCallSynced {
 	mic_track: MediaStreamTrack | null;
 	camera_track: MediaStreamTrack | null;
+	screen_track: MediaStreamTrack | null;
+	screen_audio_track: MediaStreamTrack | null;
 	/** The member state last sent, the join's at first. */
 	state: string;
 	/** The camera track last sized, and the height it was asked for. */
 	camera_sized: { track: MediaStreamTrack; height: number } | null;
-	/** Each peer's mic track playing through `RemoteAudio`, by member id. */
-	playing: Map<MemberId, MediaStreamTrack>;
+	/**
+	 * Each track playing through `RemoteAudio`, by its id there: a peer's mic
+	 * under their member id, their screen's sound under `to_cord_screen_audio_id`.
+	 */
+	playing: Map<string, MediaStreamTrack>;
+}
+
+/** What `sync` read, for `#apply_sync` to act on untracked. */
+interface CordCallSyncRead {
+	mic_track: MediaStreamTrack | null;
+	camera_track: MediaStreamTrack | null;
+	screen_track: MediaStreamTrack | null;
+	screen_audio_track: MediaStreamTrack | null;
+	state: string;
+	/** The seat count, `null` before a seat. */
+	seated: number | null;
+	/** The remote tracks to play, by their `RemoteAudio` id. */
+	playing: Array<[string, MediaStreamTrack]>;
+	/** The other members sharing a screen, by their state, in the room's order. */
+	sharing: Array<MemberId>;
 }
 
 const default_timers: CordCallTimers = {
@@ -297,6 +378,10 @@ const create_default_mic = (get_context: () => AudioContext | null): LocalMedia 
 const create_default_camera = (track_constraints: () => MediaTrackConstraints): LocalMedia =>
 	new LocalMedia({ kind: 'camera', track_constraints });
 
+/** A screen asking for `display_options` at each start. */
+const create_default_screen = (display_options: () => DisplayMediaStreamOptions): LocalMedia =>
+	new LocalMedia({ kind: 'screen', display_options });
+
 /** The line this tab is on, the lines it watches, and the call's media. See the module doc. */
 export class CordCallState {
 	/** The room client; a fresh one after each `reset`. */
@@ -307,6 +392,10 @@ export class CordCallState {
 	readonly mic: LocalMedia;
 	/** The camera, off unless a call has it on. */
 	readonly camera: LocalMedia;
+	/** The screen, off unless a call shares it. */
+	readonly screen: LocalMedia;
+	/** The peer whose screen this tab pinned to the stage, until their share ends. */
+	stage_pin: MemberId | null = $state.raw(null);
 	/** The line this tab is on, or `null`. */
 	call: CordCall | null = $state.raw(null);
 	/** Why the last call ended, when the server ended or refused it; cleared by the next `join` and by `dismiss_ended`. */
@@ -320,6 +409,9 @@ export class CordCallState {
 	readonly #log: Logger | null;
 	/** The height the camera's last start asked for, so its new track isn't asked again. */
 	#camera_start_height: number | null = null;
+	/** When this tab saw each sharing peer's share start (`CordScreenShare.since`). */
+	#screen_order: ReadonlyMap<MemberId, number> = $state.raw(new Map());
+	#screens_seen = 0;
 
 	readonly #watches: Map<string, CordLineWatch> = new Map();
 	/** What `sync` last did for the call it was for. */
@@ -342,6 +434,9 @@ export class CordCallState {
 			this.#camera_start_height = size.height;
 			return to_cord_line_camera_constraints(size);
 		});
+		this.screen = (options.create_screen ?? create_default_screen)(() => ({
+			...CORD_LINE_SCREEN_OPTIONS
+		}));
 		this.rooms = $state.raw(this.#new_rooms());
 		// keeps the call's media and member state in step; on the server the
 		// compiler makes this a no-op, and the root layout's state lives as long
@@ -390,19 +485,49 @@ export class CordCallState {
 		return this.call !== null && this.camera.status === 'live' && !this.camera.track_muted;
 	}
 
+	/** Whether this tab shares its screen as its peers see it: on a call, its track live. */
+	get screen_live(): boolean {
+		return this.call !== null && this.screen.status === 'live';
+	}
+
+	/** Whether this tab's shared screen carries sound, as a tab's can. */
+	get screen_has_sound(): boolean {
+		return this.screen_live && (this.screen.stream?.getAudioTracks().length ?? 0) > 0;
+	}
+
 	/**
-	 * How many others on this tab's call have their camera on, as their member
-	 * state says; `0` with no call.
+	 * Whether this browser can share a screen at all; phones can't, and the
+	 * share button hides there.
 	 */
-	get cameras_on(): number {
+	get can_share_screen(): boolean {
+		return this.screen.deps.get_display_media !== null;
+	}
+
+	/**
+	 * How many videos are on this tab's call, each camera and each screen
+	 * counting as one: the others' as their member state says, and this tab's
+	 * own while on or starting; `0` with no call.
+	 */
+	get video_on(): number {
 		const { call } = this;
 		if (!call) return 0;
 		const own = call.room.seat?.member_id;
-		let count = 0;
+		let count = (this.camera.status === 'off' ? 0 : 1) + (this.screen.status === 'off' ? 0 : 1);
 		for (const member of call.room.members) {
-			if (member.member_id !== own && parse_cord_line_member_state(member.state).camera) count++;
+			if (member.member_id === own) continue;
+			const state = parse_cord_line_member_state(member.state);
+			if (state.camera) count++;
+			if (state.screen) count++;
 		}
 		return count;
+	}
+
+	/**
+	 * Whether `CORD_LINE_VIDEO_MAX` videos are on, yours included, so this
+	 * tab's camera or screen, if off, stays off; one already on keeps going.
+	 */
+	get video_capped(): boolean {
+		return this.video_on >= CORD_LINE_VIDEO_MAX;
 	}
 
 	/**
@@ -433,11 +558,35 @@ export class CordCallState {
 	}
 
 	/**
-	 * Whether this tab's camera, off, stays off because `CORD_LINE_VIDEO_MAX`
-	 * others are on; a camera already on keeps going.
+	 * The peers' screens to show on this tab's call, newest first: each other
+	 * member's whose state says they share, once its track has arrived and the
+	 * connection to them is up, as `camera_tiles` gates a camera. Empty with no
+	 * seat; your own isn't here.
 	 */
-	get camera_capped(): boolean {
-		return this.camera.status === 'off' && this.cameras_on >= CORD_LINE_VIDEO_MAX;
+	get screen_shares(): Array<CordScreenShare> {
+		const { call } = this;
+		const seat = call?.room.seat;
+		if (!call || !seat) return [];
+		const order = this.#screen_order;
+		const shares: Array<CordScreenShare> = [];
+		for (const member of call.room.members) {
+			if (member.member_id === seat.member_id) continue;
+			if (!parse_cord_line_member_state(member.state).screen) continue;
+			const peer = call.mesh.peers.get(member.member_id);
+			const track = peer?.remote_tracks.screen;
+			if (!track || peer.connection_state !== 'connected') continue;
+			// a share `sync` hasn't ordered yet is the newest
+			shares.push({ member, track, since: order.get(member.member_id) ?? Infinity });
+		}
+		return shares.sort((a, b) => b.since - a.since);
+	}
+
+	/** The screen the stage shows: the pinned one while it's shown, else the newest. */
+	get stage_share(): CordScreenShare | null {
+		const shares = this.screen_shares;
+		const pin = this.stage_pin;
+		const pinned = pin === null ? undefined : shares.find((s) => s.member.member_id === pin);
+		return pinned ?? shares[0] ?? null;
 	}
 
 	/**
@@ -505,7 +654,7 @@ export class CordCallState {
 		});
 	}
 
-	/** Leave the line this tab is on, releasing the mic and the camera. */
+	/** Leave the line this tab is on, releasing the mic, the camera, and the screen. */
 	leave(): void {
 		untrack(() => {
 			const call = this.call;
@@ -525,15 +674,37 @@ export class CordCallState {
 
 	/**
 	 * Turn the camera on or off. Call it from a click: the browser asks for the
-	 * camera then. Turns it on only on a call and while `camera_capped` is false.
+	 * camera then. Turns it on only on a call and while `video_capped` is false.
 	 */
 	toggle_camera(): void {
 		untrack(() => {
 			if (!this.call) return;
-			if (this.camera_capped) return;
+			if (this.camera.status === 'off' && this.video_capped) return;
 			void this.remote_audio.resume();
 			void this.camera.toggle();
 		});
+	}
+
+	/**
+	 * Share the screen, or stop. Call it from a click: the browser opens its
+	 * picker only then. Turns it on only on a call and while `video_capped` is
+	 * false.
+	 */
+	toggle_screen(): void {
+		untrack(() => {
+			if (!this.call) return;
+			if (this.screen.status === 'off' && this.video_capped) return;
+			void this.remote_audio.resume();
+			void this.screen.toggle();
+		});
+	}
+
+	/**
+	 * Pin `member_id`'s screen to the stage, here only, until their share ends;
+	 * `null` goes back to the newest.
+	 */
+	pin_screen(member_id: MemberId | null): void {
+		this.stage_pin = member_id;
 	}
 
 	/** Forget why the last call ended. */
@@ -607,12 +778,13 @@ export class CordCallState {
 	}
 
 	/**
-	 * Keep the call in step with what it reads: the mic's and the camera's
-	 * tracks to every peer, the camera sized for the seat count, the member
-	 * state saying whether each is live, each peer's mic playing, a superseded
-	 * socket reopened while a call is wanted, and a call the server ended or
-	 * refused while rejoining ended here. The state's own effect calls it;
-	 * tests call it directly.
+	 * Keep the call in step with what it reads: the mic's, the camera's, and
+	 * the screen's tracks to every peer, the camera sized for the seat count,
+	 * the member state saying whether each is live, each peer's mic playing and
+	 * each sharing peer's screen sound, the order the shares started in, a
+	 * superseded socket reopened while a call is wanted, and a call the server
+	 * ended or refused while rejoining ended here. The state's own effect calls
+	 * it; tests call it directly.
 	 */
 	sync(): void {
 		const call = this.call;
@@ -622,36 +794,51 @@ export class CordCallState {
 			return;
 		}
 		if (this.#socket.superseded) this.#socket.reopen();
-		const mic_track = this.mic.track;
-		const camera_track = this.camera.track;
-		const state = encode_cord_line_member_state({
-			mic: this.mic.status === 'live',
-			camera: this.camera_live
-		});
-		// only a seat knows who's on: before one, the camera keeps its size
-		const seated = call.room.seat ? call.room.members.length : null;
-		const tracks: Array<[MemberId, MediaStreamTrack]> = [];
-		for (const [member_id, peer] of call.mesh.peers) {
-			const track = peer.remote_tracks.mic;
-			if (track) tracks.push([member_id, track]);
+		const own = call.room.seat?.member_id;
+		const sharing: Array<MemberId> = [];
+		for (const member of call.room.members) {
+			if (member.member_id !== own && parse_cord_line_member_state(member.state).screen) {
+				sharing.push(member.member_id);
+			}
 		}
-		untrack(() => this.#apply_sync(call, mic_track, camera_track, state, seated, tracks));
+		const playing: Array<[string, MediaStreamTrack]> = [];
+		for (const [member_id, peer] of call.mesh.peers) {
+			const mic = peer.remote_tracks.mic;
+			if (mic) playing.push([member_id, mic]);
+			const screen_audio = peer.remote_tracks.screen_audio;
+			// played only while their state says they share: the slot's track
+			// is there, silent, from the connection's start
+			if (screen_audio && sharing.includes(member_id)) {
+				playing.push([to_cord_screen_audio_id(member_id), screen_audio]);
+			}
+		}
+		const read: CordCallSyncRead = {
+			mic_track: this.mic.track,
+			camera_track: this.camera.track,
+			screen_track: this.screen.track,
+			screen_audio_track: this.screen.stream?.getAudioTracks()[0] ?? null,
+			state: encode_cord_line_member_state({
+				mic: this.mic.status === 'live',
+				camera: this.camera_live,
+				screen: this.screen_live
+			}),
+			// only a seat knows who's on: before one, the camera keeps its size
+			seated: call.room.seat ? call.room.members.length : null,
+			playing,
+			sharing
+		};
+		untrack(() => this.#apply_sync(call, read));
 	}
 
-	#apply_sync(
-		call: CordCall,
-		mic_track: MediaStreamTrack | null,
-		camera_track: MediaStreamTrack | null,
-		state: string,
-		seated: number | null,
-		tracks: Array<[MemberId, MediaStreamTrack]>
-	): void {
+	#apply_sync(call: CordCall, read: CordCallSyncRead): void {
 		if (this.#synced?.call !== call) {
 			this.#synced = {
 				call,
 				state: {
 					mic_track: null,
 					camera_track: null,
+					screen_track: null,
+					screen_audio_track: null,
 					// the join sent everything off, so a first read of off has nothing to send
 					state: encode_cord_line_member_state(CORD_LINE_MEMBER_STATE_OFF),
 					camera_sized: null,
@@ -660,31 +847,62 @@ export class CordCallState {
 			};
 		}
 		const synced = this.#synced.state;
-		if (synced.mic_track !== mic_track) {
-			synced.mic_track = mic_track;
-			void call.mesh.set_track('mic', mic_track);
+		if (synced.mic_track !== read.mic_track) {
+			synced.mic_track = read.mic_track;
+			void call.mesh.set_track('mic', read.mic_track);
 		}
-		if (synced.camera_track !== camera_track) {
-			synced.camera_track = camera_track;
-			void call.mesh.set_track('camera', camera_track);
+		if (synced.camera_track !== read.camera_track) {
+			synced.camera_track = read.camera_track;
+			void call.mesh.set_track('camera', read.camera_track);
 		}
-		if (camera_track && seated !== null) this.#size_camera(synced, camera_track, seated);
-		if (synced.state !== state) {
-			synced.state = state;
-			void call.room.set_state(state);
+		if (read.camera_track && read.seated !== null) {
+			this.#size_camera(synced, read.camera_track, read.seated);
 		}
-		const seen: Set<MemberId> = new Set();
-		for (const [member_id, track] of tracks) {
-			seen.add(member_id);
-			if (synced.playing.get(member_id) === track) continue;
-			synced.playing.set(member_id, track);
-			this.remote_audio.add(member_id, this.#create_stream(track));
+		if (synced.screen_track !== read.screen_track) {
+			synced.screen_track = read.screen_track;
+			// the encoder keeps text sharp over smooth motion
+			if (read.screen_track) read.screen_track.contentHint = 'detail';
+			void call.mesh.set_track('screen', read.screen_track);
 		}
-		for (const member_id of [...synced.playing.keys()]) {
-			if (seen.has(member_id)) continue;
-			synced.playing.delete(member_id);
-			this.remote_audio.remove(member_id);
+		if (synced.screen_audio_track !== read.screen_audio_track) {
+			synced.screen_audio_track = read.screen_audio_track;
+			void call.mesh.set_track('screen_audio', read.screen_audio_track);
 		}
+		if (synced.state !== read.state) {
+			synced.state = read.state;
+			void call.room.set_state(read.state);
+		}
+		this.#order_screens(read.sharing);
+		const seen: Set<string> = new Set();
+		for (const [id, track] of read.playing) {
+			seen.add(id);
+			if (synced.playing.get(id) === track) continue;
+			synced.playing.set(id, track);
+			this.remote_audio.add(id, this.#create_stream(track));
+		}
+		for (const id of [...synced.playing.keys()]) {
+			if (seen.has(id)) continue;
+			synced.playing.delete(id);
+			this.remote_audio.remove(id);
+		}
+	}
+
+	/**
+	 * Keep when each share started, as this tab saw it: a share new since the
+	 * last read is the newest (several at once in the room's order), one that
+	 * ended is forgotten, and a pin on it goes.
+	 */
+	#order_screens(sharing: Array<MemberId>): void {
+		const order = this.#screen_order;
+		const changed =
+			sharing.length !== order.size || sharing.some((member_id) => !order.has(member_id));
+		if (!changed) return;
+		const next: Map<MemberId, number> = new Map();
+		for (const member_id of sharing) {
+			next.set(member_id, order.get(member_id) ?? ++this.#screens_seen);
+		}
+		this.#screen_order = next;
+		if (this.stage_pin && !next.has(this.stage_pin)) this.stage_pin = null;
 	}
 
 	/**
@@ -748,6 +966,13 @@ export class CordCallState {
 		call.mesh.close();
 		this.mic.stop();
 		this.camera.stop();
+		this.screen.stop();
+		// a failure belongs to the call it happened in, not the next one's controls
+		this.mic.error = null;
+		this.camera.error = null;
+		this.screen.error = null;
+		this.#screen_order = new Map();
+		this.stage_pin = null;
 		if (this.#synced?.call === call) this.#synced = null;
 		this.remote_audio.clear();
 	}

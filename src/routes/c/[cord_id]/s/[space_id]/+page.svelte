@@ -5,9 +5,10 @@
 	 * A line's page is where you join it: who's on it (from a watch the page
 	 * holds, so it shows before you join), Join, which turns nothing on,
 	 * disabled while the line's watch sees it full, and once you're on it, the
-	 * call's controls, the camera's on button among them (only here, so you
-	 * see yourself as it starts), and a tile for each camera that's on
-	 * (`CordCallState.camera_tiles`).
+	 * call's controls, the camera's and the screen's on buttons among them
+	 * (only here, so you see yourself as the camera starts), the stage while a
+	 * peer shares a screen (`CordLineStage`), and a tile for each camera that's
+	 * on (`CordCallState.camera_tiles`).
 	 * Joining another line from here leaves the one you're on. A call the
 	 * server ended on this line says why.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
@@ -35,6 +36,7 @@
 	import CordCallControls from '#lib/ui/CordCallControls.svelte';
 	import CordLineMember from '#lib/ui/CordLineMember.svelte';
 	import CordLineTile from '#lib/ui/CordLineTile.svelte';
+	import CordLineStage from '#lib/ui/CordLineStage.svelte';
 
 	// the layout mounts this page only for a loaded cord and the viewer's role
 	// in it, and loads the cord's spaces
@@ -101,8 +103,17 @@
 			? "Your camera is on: everyone on this line who's connected to you sees you."
 			: null
 	);
-	// a tile for each camera that's on, while this tab is on the line
+	const screen_status = $derived(
+		call_state.screen_has_sound
+			? "You're sharing your screen and its sound: everyone on this line who's connected to you sees it and hears it."
+			: call_state.screen_live
+				? "You're sharing your screen: everyone on this line who's connected to you sees it."
+				: null
+	);
+	// a tile for each camera that's on, and the stage while a peer shares, while
+	// this tab is on the line
 	const tiles = $derived(call ? call_state.camera_tiles : []);
+	const stage_share = $derived(call ? call_state.stage_share : null);
 	const member_name = (actor_id: Uuid): string => {
 		const member = cord_page.members_state.get_member(actor_id);
 		return member ? (member.display_name ?? member.username) : 'someone';
@@ -162,9 +173,11 @@
 			<p role="status">
 				{line_status}{#if camera_status}
 					{' '}{camera_status}
+				{/if}{#if screen_status}
+					{' '}{screen_status}
 				{/if}
 			</p>
-			<CordCallControls offer_camera />
+			<CordCallControls offer_video />
 		{:else}
 			{#if ended}
 				<Alert status={ended.reason === 'refused' ? 'error' : 'inform'}>
@@ -172,9 +185,9 @@
 				</Alert>
 			{/if}
 			<p>
-				A line is a live room for voice and video. Joining turns nothing on: you hear whoever's
-				talking and see whoever has their camera on, and your mic and camera stay off until you turn
-				them on.
+				A line is a live room for voice, video, and shared screens. Joining turns nothing on: you
+				hear whoever's talking and see whoever has their camera on or shares a screen, and your mic,
+				camera, and screen stay off until you turn them on.
 			</p>
 			{#if other_call}
 				<p class="text_50">
@@ -185,6 +198,9 @@
 			{#if full}
 				<p class="text_50">This line is full: {CORD_LINE_MEMBER_MAX} people are on it.</p>
 			{/if}
+		{/if}
+		{#if stage_share}
+			<CordLineStage main={stage_share} shares={call_state.screen_shares} {member_name} />
 		{/if}
 		{#if tiles.length}
 			<div class="tiles">
