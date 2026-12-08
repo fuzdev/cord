@@ -56,10 +56,13 @@ use std::sync::Arc;
 
 use fuz_actions::room::{
     DEFAULT_ROOM_RATE_LIMIT, IceEnv, ROOM_JOIN_METHOD, ROOM_WATCH_METHOD, RoomAuthorize,
-    RoomAuthorizeInput, RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions, RoomVerdict,
-    build_room_spec_set,
+    RoomAuthorizeInput, RoomJoinExtra, RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions,
+    RoomVerdict, build_room_spec_set,
 };
-use fuz_actions::{ActionSpec, PostCommitEffects};
+use fuz_actions::{
+    ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec, PostCommitEffects,
+    action_handler,
+};
 use fuz_auth::CredentialGate;
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, internal_error_with_source};
@@ -67,6 +70,7 @@ use fuz_realtime::{
     ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry,
     RoomRegistryOptions, RoomScope,
 };
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cord_space_queries::query_cord_line_cord_for_member;
@@ -109,15 +113,28 @@ fn space_id_of(room_id: &RoomId) -> Option<Uuid> {
 
 /// The lines' room state, built once over the WebSocket endpoint's
 /// connection registry and held by [`crate::app::CordApp`].
-#[derive(Debug, Clone)]
+///
+/// Every field is an `Arc`, so `Clone` is cheap; the ICE servers, and the
+/// TURN secret among them, live only in the join extra built from them.
+#[derive(Clone)]
 pub struct CordLines {
     /// Every line's seats and watches; exclusive, at most
     /// [`CORD_LINE_MEMBER_MAX`] a line.
     pub registry: Arc<RoomRegistry>,
     /// The per-connection room limiter, at the spine's default.
-    pub limiter: Arc<RoomRateLimiter>,
-    /// The ICE servers each join answers (module doc).
-    pub ice: IceEnv,
+    limiter: Arc<RoomRateLimiter>,
+    /// What each admitted join answers as its `extra`: the ICE servers
+    /// (module doc).
+    join_extra: RoomJoinExtra,
+}
+
+impl std::fmt::Debug for CordLines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CordLines")
+            .field("registry", &self.registry)
+            .field("limiter", &self.limiter)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CordLines {
@@ -136,8 +153,15 @@ impl CordLines {
                 },
             )),
             limiter: Arc::new(RoomRateLimiter::new(DEFAULT_ROOM_RATE_LIMIT)),
-            ice,
+            join_extra: ice.join_extra(),
         }
+    }
+
+    /// Lines over a registry no socket serves, answering no ICE servers:
+    /// for unit tests that need only the specs or the registry.
+    #[cfg(test)]
+    pub(crate) fn detached() -> Self {
+        Self::new(Arc::new(ConnectionRegistry::new()), IceEnv::default())
     }
 
     /// The spine's room verbs over these lines, decided by
@@ -155,7 +179,7 @@ impl CordLines {
             registry: Arc::clone(&self.registry),
             authorizer: Arc::new(CordLineAuthorize),
             limiter: Some(Arc::clone(&self.limiter)),
-            join_extra: Some(self.ice.clone().join_extra()),
+            join_extra: Some(Arc::clone(&self.join_extra)),
         })?;
         for method in CORD_LINE_SESSION_ONLY_METHODS {
             let spec = specs
@@ -182,6 +206,19 @@ pub enum CordLineSpecsError {
     /// The spine's set has no verb of this name to restate.
     #[error("the spine's room verbs have no {0}")]
     MissingVerb(&'static str),
+}
+
+/// An action handler that takes the lines' registry beside its params and
+/// context, for the verbs that queue an eviction or a close on it.
+pub(crate) fn cord_lines_handler<F>(registry: &Arc<RoomRegistry>, handle: F) -> ActionHandler
+where
+    F: for<'a> Fn(Value, ActionContext<'a>, Arc<RoomRegistry>) -> ActionHandlerFuture<'a>
+        + Send
+        + Sync
+        + 'static,
+{
+    let registry = Arc::clone(registry);
+    action_handler(move |params, ctx| handle(params, ctx, Arc::clone(&registry)))
 }
 
 /// Evict each of `actor_ids` from the cord `cord_id`'s lines once the
@@ -283,7 +320,7 @@ mod tests {
 
     #[test]
     fn the_registry_is_exclusive_and_seats_a_voice_mesh() {
-        let lines = CordLines::new(Arc::new(ConnectionRegistry::new()), IceEnv::default());
+        let lines = CordLines::detached();
         let options = lines.registry.options();
         assert!(options.exclusive);
         assert_eq!(options.max_members_per_room.get(), CORD_LINE_MEMBER_MAX);
@@ -305,7 +342,7 @@ mod tests {
 
     #[test]
     fn join_and_watch_take_a_cookie_session_only() {
-        let lines = CordLines::new(Arc::new(ConnectionRegistry::new()), IceEnv::default());
+        let lines = CordLines::detached();
         for spec in lines.action_specs().expect("the room verbs build") {
             let gate = if CORD_LINE_SESSION_ONLY_METHODS.contains(&spec.method) {
                 CredentialGate::SESSION_ONLY

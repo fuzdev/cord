@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
-use crate::cord_lines::queue_cord_line_close;
+use crate::cord_lines::{cord_lines_handler, queue_cord_line_close};
 use crate::cord_member_actions::require_member;
 use crate::cord_space_queries::{
     CordSpaceError, CordSpaceKind, CordSpaceRow, query_cord_space_create, query_cord_space_delete,
@@ -343,20 +343,13 @@ pub(crate) fn cord_space_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSp
             "cord_space_delete",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            {
-                let lines = Arc::clone(lines);
-                action_handler(move |params, ctx| {
-                    let lines = Arc::clone(&lines);
-                    Box::pin(async move {
-                        let auth = ctx.auth.require_actor()?;
-                        let input: CordSpaceDeleteInput = parse_strict_params(params)?;
-                        fuz_db::action_db_call_ctx!(
-                            ctx,
-                            handle_cord_space_delete(auth, &input, &lines)
-                        )
-                    })
+            cord_lines_handler(lines, |params, ctx, lines| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordSpaceDeleteInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_delete(auth, &input, &lines))
                 })
-            },
+            }),
         )
         .with_id_access(&[
             ("cord_id", IdAccess::Manage),
@@ -377,10 +370,7 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let lines = crate::cord_lines::CordLines::new(
-            Arc::new(fuz_realtime::ConnectionRegistry::new()),
-            fuz_actions::room::IceEnv::default(),
-        );
+        let lines = crate::cord_lines::CordLines::detached();
         let specs = cord_space_action_specs(&lines.registry);
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);

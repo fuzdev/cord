@@ -4,12 +4,12 @@
 //! The cross-backend call runs the same census over `testing_cordd`'s live
 //! manifest, with the same exemptions.
 
+mod common;
+
 use std::sync::Arc;
 
-use cord_server::cord_lines::CordLines;
 use cord_server::router::cord_server_action_specs;
 use fuz_auth::{AuditEmitter, ConnectionCloser, NoopConnectionCloser};
-use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{assert_rate_limit_census, unreachable_pool};
 
 /// Cord's own side-effecting or anonymously callable specs that carry no rate
@@ -20,10 +20,7 @@ const CORD_RATE_LIMIT_EXEMPTIONS: &[(&str, &str)] = &[];
 fn cord_passes_the_rate_census() {
     let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
     let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    let lines = CordLines::new(
-        Arc::new(ConnectionRegistry::new()),
-        fuz_actions::room::IceEnv::default(),
-    );
+    let lines = common::detached_lines();
     assert_rate_limit_census(
         &cord_server_action_specs(audit, closer, None, &lines).expect("the specs build"),
         CORD_RATE_LIMIT_EXEMPTIONS,

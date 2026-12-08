@@ -95,7 +95,7 @@ use crate::cord_actions::{
 };
 use crate::cord_authz::{CordRole, cord_role_in, is_cord_member};
 use crate::cord_ban_queries::{CordBan, query_cord_ban_list};
-use crate::cord_lines::queue_cord_line_evictions;
+use crate::cord_lines::{cord_lines_handler, queue_cord_line_evictions};
 use crate::cord_member_queries::{
     CORD_FORMER_MEMBER_LIST_MAX, CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE,
     CORD_REVOKE_REASON_REMOVE, CORD_REVOKE_REASON_ROLE_SET, CordFormerMember, CordMember,
@@ -723,20 +723,16 @@ pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionS
             "cord_member_remove",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            {
-                let lines = Arc::clone(lines);
-                action_handler(move |params, ctx| {
-                    let lines = Arc::clone(&lines);
-                    Box::pin(async move {
-                        let auth = ctx.auth.require_actor()?;
-                        let input: CordMemberRemoveInput = parse_strict_params(params)?;
-                        fuz_db::action_db_call_ctx!(
-                            ctx,
-                            handle_cord_member_remove(auth, &input, &lines)
-                        )
-                    })
+            cord_lines_handler(lines, |params, ctx, lines| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordMemberRemoveInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_member_remove(auth, &input, &lines)
+                    )
                 })
-            },
+            }),
         )
         .with_id_access(&[
             ("cord_id", IdAccess::Manage),
@@ -747,17 +743,13 @@ pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionS
             "cord_leave",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            {
-                let lines = Arc::clone(lines);
-                action_handler(move |params, ctx| {
-                    let lines = Arc::clone(&lines);
-                    Box::pin(async move {
-                        let auth = ctx.auth.require_actor()?;
-                        let input: CordLeaveInput = parse_strict_params(params)?;
-                        fuz_db::action_db_call_ctx!(ctx, handle_cord_leave(auth, &input, &lines))
-                    })
+            cord_lines_handler(lines, |params, ctx, lines| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordLeaveInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_leave(auth, &input, &lines))
                 })
-            },
+            }),
         )
         .with_id_access(&[("cord_id", IdAccess::Member)])
         .with_rate_limit(RateLimitClass::Account),
@@ -765,20 +757,13 @@ pub(crate) fn cord_member_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionS
             "cord_member_ban",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            {
-                let lines = Arc::clone(lines);
-                action_handler(move |params, ctx| {
-                    let lines = Arc::clone(&lines);
-                    Box::pin(async move {
-                        let auth = ctx.auth.require_actor()?;
-                        let input: CordBanTargetInput = parse_strict_params(params)?;
-                        fuz_db::action_db_call_ctx!(
-                            ctx,
-                            handle_cord_member_ban(auth, &input, &lines)
-                        )
-                    })
+            cord_lines_handler(lines, |params, ctx, lines| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordBanTargetInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_member_ban(auth, &input, &lines))
                 })
-            },
+            }),
         )
         .with_id_access(&[
             ("cord_id", IdAccess::Manage),
@@ -836,11 +821,7 @@ mod tests {
     use super::*;
 
     fn test_lines() -> Arc<RoomRegistry> {
-        crate::cord_lines::CordLines::new(
-            Arc::new(fuz_realtime::ConnectionRegistry::new()),
-            fuz_actions::room::IceEnv::default(),
-        )
-        .registry
+        crate::cord_lines::CordLines::detached().registry
     }
 
     #[test]

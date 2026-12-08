@@ -199,20 +199,20 @@ mod tests {
 
     use super::*;
 
-    fn read(pairs: &[(&str, &str)]) -> Result<BaseServerEnv, ServerEnvError> {
+    fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
-        BaseServerEnv::from_vars(&|k| map.get(k).cloned(), ENV_OPTIONS)
+        move |k| map.get(k).cloned()
+    }
+
+    fn read(pairs: &[(&str, &str)]) -> Result<BaseServerEnv, ServerEnvError> {
+        BaseServerEnv::from_vars(&vars(pairs), ENV_OPTIONS)
     }
 
     fn read_all(pairs: &[(&str, &str)]) -> Result<(BaseServerEnv, IceEnv), ServerEnvError> {
-        let map: HashMap<String, String> = pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        read_env(&|k| map.get(k).cloned())
+        read_env(&vars(pairs))
     }
 
     const ORIGINS: (&str, &str) = ("FUZ_ALLOWED_ORIGINS", "http://localhost");

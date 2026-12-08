@@ -18,7 +18,10 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
+use std::sync::Arc;
+
 use cord_server::cord_authz::CordRole;
+use cord_server::cord_lines::CordLines;
 use cord_server::cord_queries::{CordRow, query_cord_create};
 use cord_server::invite::queries::{
     CordInviteAccepted, CordInviteError, CordInviteStatus, generate_cord_invite_token,
@@ -31,7 +34,9 @@ use cord_server::invite::redemption_queries::{
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::router::cord_migration_namespaces;
+use fuz_actions::room::IceEnv;
 use fuz_db::{Pool, col, iso8601_timestamp_expr, qualify_columns};
+use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{TestEngine, TestingDbOptions, grant_scoped_role, in_tx, seed_account_actor};
 use uuid::Uuid;
 
@@ -64,6 +69,12 @@ macro_rules! assert_refused {
     reason = "each test binary uses only part of this module"
 )]
 pub(crate) use assert_refused;
+
+/// Lines over a registry no socket serves, answering no ICE servers: for a
+/// suite that needs only the specs or the registry.
+pub fn detached_lines() -> CordLines {
+    CordLines::new(Arc::new(ConnectionRegistry::new()), IceEnv::default())
+}
 
 /// Create a cord owned by `owner`.
 pub async fn create_cord(pool: &Pool, name: &str, owner: Uuid) -> CordRow {
@@ -200,7 +211,7 @@ pub async fn account_of(pool: &Pool, actor_id: Uuid) -> Uuid {
 /// is an instance admin: the remover is another.
 pub struct Remover {
     auth: fuz_auth::RequestActorContext,
-    audit: std::sync::Arc<fuz_auth::AuditEmitter>,
+    audit: Arc<fuz_auth::AuditEmitter>,
 }
 
 impl Remover {
@@ -212,10 +223,7 @@ impl Remover {
         let client = pool.get().await.expect("pool.get");
         Self {
             auth: fuz_testing::request_actor_context(&client, actor).await,
-            audit: std::sync::Arc::new(fuz_auth::AuditEmitter::new(
-                pool.clone(),
-                std::sync::Arc::default(),
-            )),
+            audit: Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
         }
     }
 
