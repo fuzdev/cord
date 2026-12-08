@@ -28,7 +28,8 @@ import {
  * no kind mounted (`CORD_TESTING_KINDS`), as a consumer's binary would
  * leave one out. Every kind's verbs answer exactly as a method no server
  * mounts does, over HTTP and over `/api/ws`; space create refuses every kind
- * as one it doesn't know; the registry is the frontend's specs for no kinds
+ * as one it doesn't know; a subscription to a cord still works, the cord
+ * rooms being no kind's; the registry is the frontend's specs for no kinds
  * (`to_cord_action_specs`); `_testing_reset` still empties the instance; and
  * `/ready` passes with no kind's tables in the database.
  */
@@ -125,6 +126,23 @@ describe('a build with no space kinds', () => {
 			CordSpaceListOutput
 		);
 		assert.deepEqual(spaces, []);
+	});
+
+	test('a subscription to a cord works without the kinds, and chat pushes nothing', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const socket = await open_session_ws(target, fixture, { admitted: true });
+		try {
+			const answered = await socket.request('subscribe', 'cord_subscribe', {
+				cord_ids: [cord.id, crypto.randomUUID()]
+			});
+			assert.deepEqual(answered, { cord_ids: [cord.id] });
+		} finally {
+			await socket.close();
+		}
+		const pushes = to_cord_action_specs(MOUNTS).map((spec) => spec.method);
+		assert.notInclude(pushes, 'cord_chat_event');
+		assert.include(pushes, 'room_watch_ended', "a cord room's watch ends whatever the kinds");
 	});
 
 	test("registers the frontend's specs for no kinds", async () => {

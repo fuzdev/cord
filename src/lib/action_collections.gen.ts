@@ -21,6 +21,8 @@ import {
 
 import {
 	all_cord_domain_action_specs,
+	cord_chat_notification_action_specs,
+	cord_subscription_action_specs,
 	room_join_action_spec,
 	room_watch_action_spec
 } from './cord_action_specs.ts';
@@ -108,7 +110,12 @@ export const gen: Gen = ({ origin_path }) => {
 				ns: 'cord_specs',
 				module: './cord_action_specs.ts',
 				// cord restates join and watch to take a cookie session only
-				specs: [...all_cord_domain_action_specs, ...CORD_ROOM_SPECS]
+				specs: [
+					...all_cord_domain_action_specs,
+					...cord_chat_notification_action_specs,
+					...cord_subscription_action_specs,
+					...CORD_ROOM_SPECS
+				]
 			},
 			{
 				ns: 'room_specs',

@@ -340,6 +340,50 @@ pub async fn query_cord_member_role<C: GenericClient + ?Sized>(
     Ok(highest)
 }
 
+/// Which of the cords `cord_ids` the actor `actor_id` is a member of now.
+///
+/// Each a live cord cell on which the actor holds a live grant
+/// (`live_cord_grant_sql`: a live actor of a live account). One read for
+/// the whole list, in no promised order; an id that names no live cord, or
+/// a cord the actor isn't in, is simply absent.
+///
+/// A plain read with no lock, the cord rooms' authorizer
+/// ([`crate::cord_rooms`]): it runs inside the room registry's reserve
+/// window, under READ COMMITTED, so a removal that commits before it is
+/// seen, and one that commits after it evicts the watch in flight.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_ids_for_member<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_ids: &[Uuid],
+    actor_id: Uuid,
+) -> Result<Vec<Uuid>, CellError> {
+    if cord_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let member = live_cord_grant_sql("1", "rg.scope_id = c.id AND rg.actor_id = $4");
+    let sql = format!(
+        "SELECT c.id FROM cell c
+         WHERE c.id = ANY($3::uuid[]) AND c.kind = $5 AND c.deleted_at IS NULL
+           AND EXISTS ({member})"
+    );
+    let rows = client
+        .query(
+            &sql,
+            &[
+                &CORD_SCOPE_KIND,
+                &CORD_ROLES.as_slice(),
+                &cord_ids,
+                &actor_id,
+                &CORD_CELL_KIND,
+            ],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 /// Read the caller's role in the cord afresh ([`query_cord_member_role`])
 /// and require that it may manage the cord ([`CordRole::can_manage`]).
 ///

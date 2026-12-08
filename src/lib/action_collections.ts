@@ -79,6 +79,9 @@ export const ActionSpecs: ActionSpecs = {
 	cord_space_delete: cord_specs.cord_space_delete_action_spec,
 	cord_chat_message_create: cord_specs.cord_chat_message_create_action_spec,
 	cord_chat_message_list: cord_specs.cord_chat_message_list_action_spec,
+	cord_chat_event: cord_specs.cord_chat_event_action_spec,
+	cord_subscribe: cord_specs.cord_subscribe_action_spec,
+	cord_unsubscribe: cord_specs.cord_unsubscribe_action_spec,
 	room_join: cord_specs.room_join_action_spec,
 	room_watch: cord_specs.room_watch_action_spec,
 	room_leave: room_specs.room_leave_action_spec,
@@ -157,6 +160,9 @@ export type ActionSpecs = {
 	readonly cord_space_delete: typeof cord_specs.cord_space_delete_action_spec;
 	readonly cord_chat_message_create: typeof cord_specs.cord_chat_message_create_action_spec;
 	readonly cord_chat_message_list: typeof cord_specs.cord_chat_message_list_action_spec;
+	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
+	readonly cord_subscribe: typeof cord_specs.cord_subscribe_action_spec;
+	readonly cord_unsubscribe: typeof cord_specs.cord_unsubscribe_action_spec;
 	readonly room_join: typeof cord_specs.room_join_action_spec;
 	readonly room_watch: typeof cord_specs.room_watch_action_spec;
 	readonly room_leave: typeof room_specs.room_leave_action_spec;
@@ -258,6 +264,9 @@ export interface ActionInputs {
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.input>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.input>;
 	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.input>;
+	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
+	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.input>;
+	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.input>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.input>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.input>;
@@ -373,6 +382,9 @@ export interface ActionCallInputs {
 		typeof cord_specs.cord_chat_message_create_action_spec.input
 	>;
 	cord_chat_message_list: InferInput<typeof cord_specs.cord_chat_message_list_action_spec.input>;
+	cord_chat_event: InferInput<typeof cord_specs.cord_chat_event_action_spec.input>;
+	cord_subscribe: InferInput<typeof cord_specs.cord_subscribe_action_spec.input>;
+	cord_unsubscribe: InferInput<typeof cord_specs.cord_unsubscribe_action_spec.input>;
 	room_join: InferInput<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: InferInput<typeof cord_specs.room_watch_action_spec.input>;
 	room_leave: InferInput<typeof room_specs.room_leave_action_spec.input>;
@@ -484,6 +496,9 @@ export interface ActionOutputs {
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.output>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.output>;
 	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.output>;
+	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
+	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.output>;
+	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.output>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.output>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.output>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.output>;
@@ -807,6 +822,20 @@ export interface ActionEventDatas {
 		'cord_chat_message_list',
 		ActionInputs['cord_chat_message_list'],
 		ActionOutputs['cord_chat_message_list']
+	>;
+	cord_chat_event: ActionEventRemoteNotificationData<
+		'cord_chat_event',
+		ActionInputs['cord_chat_event']
+	>;
+	cord_subscribe: ActionEventRequestResponseData<
+		'cord_subscribe',
+		ActionInputs['cord_subscribe'],
+		ActionOutputs['cord_subscribe']
+	>;
+	cord_unsubscribe: ActionEventRequestResponseData<
+		'cord_unsubscribe',
+		ActionInputs['cord_unsubscribe'],
+		ActionOutputs['cord_unsubscribe']
 	>;
 	room_join: ActionEventRequestResponseData<
 		'room_join',

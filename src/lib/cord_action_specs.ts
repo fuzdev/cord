@@ -20,6 +20,7 @@ import {
 	check,
 	integer,
 	literal,
+	max_length,
 	max_value,
 	message,
 	min_value,
@@ -33,6 +34,7 @@ import {
 	string,
 	transform,
 	with_default_fn,
+	void as fuz_void,
 	type Infer
 } from '@fuzdev/fuz_schema/schema.ts';
 import { meta } from '@fuzdev/fuz_schema/meta.ts';
@@ -50,6 +52,7 @@ import {
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
 import type {
 	ActionSpecUnion,
+	RemoteNotificationActionSpec,
 	RequestResponseActionSpec
 } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import {
@@ -182,6 +185,22 @@ export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
 
 /** The most messages one `cord_chat_message_list` answers; the twin of the server's constant. */
 export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
+
+/** The longest chat message nonce, in characters; the twin of the server's constant. */
+export const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX = 64;
+
+/**
+ * The most cords one socket is subscribed to at once (`cord_subscribe`); the
+ * twin of the server's constant. A subscribe past it is refused
+ * `room_watch_limit`.
+ */
+export const CORD_SUBSCRIPTION_MAX = 256;
+
+/**
+ * The most cords one `cord_subscribe` or `cord_unsubscribe` names, at most
+ * `CORD_SUBSCRIPTION_MAX`; the twin of the server's constant.
+ */
+export const CORD_SUBSCRIBE_CORD_IDS_MAX = 256;
 
 /**
  * The most members a line seats, the full mesh's voice size; the twin of the
@@ -486,11 +505,35 @@ export const CordChatMessageBody = pipe(
 export type CordChatMessageBody = Infer<typeof CordChatMessageBody>;
 
 /**
+ * A chat message's nonce: the key its author's client mints for each
+ * message it sends, 1 to `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` ASCII letters,
+ * digits, `-`, and `_` (a UUID from `crypto.randomUUID()` among them). A
+ * create repeating its author's nonce in a space answers the message it
+ * first wrote, so a retried send posts once. The twin of the server's
+ * `is_cord_chat_message_nonce`. Not an id: it names nothing a caller could
+ * reach but their own message.
+ */
+export const CordChatMessageNonce = pipe(
+	string,
+	message(
+		check(
+			(s: string) =>
+				s.length >= 1 &&
+				s.length <= CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX &&
+				/^[A-Za-z0-9_-]+$/.test(s)
+		),
+		`a nonce is 1 to ${CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX} ASCII letters, digits, '-', and '_'`
+	)
+);
+export type CordChatMessageNonce = Infer<typeof CordChatMessageNonce>;
+
+/**
  * A chat message as the space's readers see it. `seq` is its place in the
  * space, from 1, in the order messages committed; `author_id` is the actor
  * who wrote it, `null` once their account is purged. `edited_at` and
  * `deleted_at` are `null` until editing and deleting exist; a deleted
- * message's body is empty.
+ * message's body is empty. `nonce` is its author's client's key for it,
+ * shown to everyone, opaque.
  */
 export const CordChatMessageJson = object({
 	id: Uuid,
@@ -500,7 +543,8 @@ export const CordChatMessageJson = object({
 	body: string,
 	created_at: Timestamp,
 	edited_at: nullable(Timestamp),
-	deleted_at: nullable(Timestamp)
+	deleted_at: nullable(Timestamp),
+	nonce: CordChatMessageNonce
 });
 export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
@@ -859,6 +903,10 @@ export const CordChatMessageCreateInput = object({
 		description: "The message's text.",
 		invalid_reason: ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
 	}),
+	nonce: meta(CordChatMessageNonce, {
+		description:
+			"The sending client's key for the message, fresh per message: repeated, it answers the message it first wrote."
+	}),
 	acting: ActingActor
 });
 export type CordChatMessageCreateInput = Infer<typeof CordChatMessageCreateInput>;
@@ -897,6 +945,50 @@ export const CordChatMessageListOutput = object({
 	has_more: boolean
 });
 export type CordChatMessageListOutput = Infer<typeof CordChatMessageListOutput>;
+
+/**
+ * What `cord_chat_event` carries: a message written in the chat space
+ * `space_id` of the cord `cord_id`, as the list answers it.
+ */
+export const CordChatEventParams = object({
+	cord_id: Uuid,
+	space_id: Uuid,
+	message: CordChatMessageJson
+});
+export type CordChatEventParams = Infer<typeof CordChatEventParams>;
+
+/** A list of cords to subscribe to or unsubscribe from, each named once or more. */
+const CordSubscriptionCordIds = pipe(array(Uuid), max_length(CORD_SUBSCRIBE_CORD_IDS_MAX));
+
+export const CordSubscribeInput = object({
+	cord_ids: meta(CordSubscriptionCordIds, {
+		id_access: { kind: 'member' },
+		description: `The cords to hear, at most ${CORD_SUBSCRIBE_CORD_IDS_MAX}.`
+	}),
+	acting: ActingActor
+});
+export type CordSubscribeInput = Infer<typeof CordSubscribeInput>;
+
+export const CordSubscribeOutput = object({
+	/** The cords subscribed: those named that the caller is a member of. */
+	cord_ids: array(Uuid)
+});
+export type CordSubscribeOutput = Infer<typeof CordSubscribeOutput>;
+
+export const CordUnsubscribeInput = object({
+	cord_ids: meta(CordSubscriptionCordIds, {
+		id_access: { kind: 'own', grain: 'connection' },
+		description: `The cords to stop hearing, at most ${CORD_SUBSCRIBE_CORD_IDS_MAX}.`
+	}),
+	acting: ActingActor
+});
+export type CordUnsubscribeInput = Infer<typeof CordUnsubscribeInput>;
+
+export const CordUnsubscribeOutput = object({
+	/** The cords this socket was subscribed to and no longer is. */
+	cord_ids: array(Uuid)
+});
+export type CordUnsubscribeOutput = Infer<typeof CordUnsubscribeOutput>;
 
 export const cord_create_action_spec = {
 	method: 'cord_create',
@@ -1212,7 +1304,7 @@ export const cord_chat_message_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Write a message to a chat space. Any member of the cord. It's numbered next in the space and answered. A cookie session only, since it speaks in its author's name."
+		"Write a message to a chat space. Any member of the cord. It's numbered next in the space and answered, and once written it's pushed to every socket subscribed to the cord as `cord_chat_event`. A `nonce` its author already used in the space answers the message it wrote, writing and pushing nothing. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_chat_message_list_action_spec = {
@@ -1226,6 +1318,60 @@ export const cord_chat_message_list_action_spec = {
 	async: true,
 	rate_limit: 'account',
 	description: `A page of a chat space's messages by their \`seq\`: the newest first, before \`before_seq\` when given; or, given \`after_seq\`, the ones after it, the oldest first (and before \`before_seq\` too, when both are given). At most \`limit\` (${CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT} by default, up to ${CORD_CHAT_MESSAGE_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one in that direction. Members only.`
+} satisfies RequestResponseActionSpec;
+
+/**
+ * A chat message written: pushed to every socket subscribed to its cord
+ * (`cord_subscribe`), its author's included, once it has committed. It
+ * mounts with the chat kind.
+ */
+export const cord_chat_event_action_spec = {
+	method: 'cord_chat_event',
+	kind: 'remote_notification',
+	initiator: 'backend',
+	auth: null,
+	side_effects: true,
+	input: CordChatEventParams,
+	output: fuz_void,
+	async: true,
+	description:
+		"A chat message written in a cord, to every socket subscribed to the cord, the author's included."
+} satisfies RemoteNotificationActionSpec;
+
+/**
+ * Hear a cord's live events on this socket: a watch of each cord's push
+ * room. WebSocket-only, like the room verbs, and a cookie session only,
+ * since it hears every message written in the cord. Answers the cords
+ * subscribed; one the caller isn't in, or that doesn't exist, is absent.
+ */
+export const cord_subscribe_action_spec = {
+	method: 'cord_subscribe',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: false,
+	input: CordSubscribeInput,
+	output: CordSubscribeOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `Hear the cords' live events on this socket: the chat messages written in them. Answers the cords subscribed, those the caller is a member of; any other is left out. A socket hears at most ${CORD_SUBSCRIPTION_MAX} cords. Over the WebSocket only, and a cookie session only. A member taken out of a cord stops hearing it, told \`room_watch_ended\`.`
+} satisfies RequestResponseActionSpec;
+
+/**
+ * Stop hearing cords on this socket. WebSocket-only; it acts only on this
+ * socket's own subscriptions, so it takes any credential.
+ */
+export const cord_unsubscribe_action_spec = {
+	method: 'cord_unsubscribe',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordUnsubscribeInput,
+	output: CordUnsubscribeOutput,
+	async: true,
+	description:
+		"Stop hearing the cords' live events on this socket. Answers the cords it was subscribed to. Over the WebSocket only."
 } satisfies RequestResponseActionSpec;
 
 /**
@@ -1267,6 +1413,20 @@ export const cord_room_action_specs: Array<ActionSpecUnion> = all_room_action_sp
 export const cord_chat_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_message_create_action_spec,
 	cord_chat_message_list_action_spec
+];
+
+/** The notifications chat pushes, which mount with the chat kind. */
+export const cord_chat_notification_action_specs: Array<ActionSpecUnion> = [
+	cord_chat_event_action_spec
+];
+
+/**
+ * The subscription verbs over the cords' push rooms, WebSocket-only, which
+ * mount whatever the kinds.
+ */
+export const cord_subscription_action_specs: Array<RequestResponseActionSpec> = [
+	cord_subscribe_action_spec,
+	cord_unsubscribe_action_spec
 ];
 
 /** The cord actions, in the order the server registers them. */

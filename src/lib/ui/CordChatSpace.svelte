@@ -11,9 +11,9 @@
 	 * is meant to be announced, and the form a `CordMessageForm` over
 	 * `CordChatState.send`. Each message names its author from the cord's
 	 * member list, which opening the space refreshes, your own as "you", with
-	 * when it was written. Nothing is pushed yet, so the page says that
-	 * others' new messages show when the space opens again, and marks the
-	 * places in the log where some are missing.
+	 * when it was written. The page doesn't subscribe to its cord yet, so it
+	 * says that others' new messages show when the space opens again, and
+	 * marks the places in the log where some are missing.
 	 *
 	 * @module
 	 */

@@ -3,9 +3,11 @@ import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts'
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { is } from '@fuzdev/fuz_schema/schema.ts';
 
 import {
 	CORD_CHAT_MESSAGE_MAX,
+	CordChatMessageNonce,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	type CordChatMessageJson,
 	type CordChatMessageListOutput
@@ -42,7 +44,8 @@ const message = (seq: number, space_id: Uuid = HEARTH, body = `m${seq}`): CordCh
 	body,
 	created_at: '2026-01-01T00:00:00Z',
 	edited_at: null,
-	deleted_at: null
+	deleted_at: null,
+	nonce: `n${seq}`
 });
 
 /** `count` messages ending at `newest`, newest first, as a page answers them. */
@@ -264,11 +267,13 @@ describe('CordChatState', () => {
 			const { chat, creates } = await open([message(2), message(1)], false);
 			const sent = chat.send('  hello there \n');
 			assert.isTrue(sent.ok, 'taken before the server answers');
-			assert.deepEqual(creates[0]!.input, {
+			const { nonce, ...input } = creates[0]!.input;
+			assert.deepEqual(input, {
 				cord_id: PORCH,
 				space_id: HEARTH,
 				body: 'hello there'
 			});
+			assert.ok(is(CordChatMessageNonce, nonce), 'a nonce of its own');
 			assert.deepEqual(log_shape(chat), [1, 2, 'unsent:hello there']);
 			const pending = chat.unsent[0]!;
 			assert.strictEqual(pending.status, 'pending');

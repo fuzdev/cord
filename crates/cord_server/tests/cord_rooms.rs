@@ -1,0 +1,613 @@
+//! Database tests for the cord rooms (`cord_server::cord_rooms`): the
+//! subscriptions, the chat messages published to them, and the evictions
+//! that keep a removed member from hearing what's written after.
+//!
+//! What only the database can show: `cord_subscribe` answers exactly the
+//! cords the caller is a live member of, a cord outside it or missing simply
+//! absent, and refuses an API token; a chat message reaches every subscribed
+//! connection of the cord, its author's included, once, and a repeat of its
+//! nonce publishes nothing; remove, leave, and ban (every actor of the
+//! account) end the removed member's subscriptions as they answer, so
+//! nothing written after reaches them, while the members who stay hear it; a
+//! message's publish waits while a removal holds the cord's guard; an
+//! unsubscribe ends the stream; and two removals and a message on one cord
+//! at once all answer.
+//!
+//! The verbs run through the spine's dispatcher over `cordd`'s specs, every
+//! kind mounted, each subscription on a connection of a real connection
+//! registry whose frames the test reads, as `/api/ws` would hold it. The
+//! dispatcher drains a request's post-commit effects before it answers, so
+//! what a publish or an eviction queued is on the connection when the call
+//! returns. The scenarios run in order from one test function, over a
+//! database of their own (`common::full_chain_db`).
+
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
+)]
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use common::{account_of, add_member, create_cord, full_chain_db, seed_actor};
+use cord_server::cord_authz::CordRole;
+use cord_server::cord_rooms::CordRooms;
+use cord_server::cord_space_queries::CordKindMounts;
+use cord_server::router::cord_server_action_specs;
+use fuz_actions::ActionOutput;
+use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
+use fuz_auth::CredentialType;
+use fuz_db::Pool;
+use fuz_http::JsonrpcError;
+use fuz_realtime::{
+    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, SignalToken,
+    connection_channel,
+};
+use fuz_testing::{assert_rpc_ok, dispatch_options, resolve_test_credential, rpc_refusal};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// The dispatcher over `cordd`'s specs, every kind mounted, and the
+/// connection registry the subscriptions sit on.
+struct World {
+    pool: Pool,
+    connections: Arc<ConnectionRegistry>,
+    rooms: CordRooms,
+    options: Arc<PerformActionOptions>,
+}
+
+impl World {
+    fn new(pool: Pool) -> Self {
+        let connections = Arc::new(ConnectionRegistry::new());
+        let (kinds, rooms) = common::kinds_over(CordKindMounts::ALL, Arc::clone(&connections));
+        let options = dispatch_options(
+            &pool,
+            cord_server_action_specs(
+                Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
+                Arc::new(fuz_auth::NoopConnectionCloser),
+                None,
+                &kinds,
+                &rooms,
+            )
+            .expect("the specs build"),
+        );
+        Self {
+            pool,
+            connections,
+            rooms,
+            options: Arc::new(options),
+        }
+    }
+
+    /// A fresh connection, and the channel its frames land on.
+    fn connect(&self) -> (ConnectionId, ConnectionReceiver) {
+        let (sender, receiver) = connection_channel(1 << 20);
+        let connection = self.connections.add_connection(
+            sender,
+            ConnectionIdentity::default(),
+            SignalToken::new(),
+        );
+        (connection.id, receiver)
+    }
+
+    /// Dispatch `method` as `actor`'s account over `credential_type`, on
+    /// `connection` as a socket's request is, or none, as HTTP's is.
+    async fn perform(
+        &self,
+        actor: Uuid,
+        credential_type: CredentialType,
+        connection: Option<ConnectionId>,
+        method: &'static str,
+        params: Value,
+    ) -> Result<ActionOutput, JsonrpcError> {
+        perform_on(
+            &self.options,
+            &self.pool,
+            actor,
+            credential_type,
+            connection,
+            method,
+            params,
+        )
+        .await
+    }
+
+    /// Dispatch `method` as `actor` over a session, expecting it to succeed.
+    async fn call(&self, actor: Uuid, method: &'static str, params: Value) -> Value {
+        assert_rpc_ok(
+            self.perform(actor, CredentialType::Session, None, method, params)
+                .await,
+        )
+    }
+
+    /// Subscribe `connection` to `cord_ids` as `actor`, answering the cords
+    /// subscribed.
+    async fn subscribe(
+        &self,
+        actor: Uuid,
+        connection: ConnectionId,
+        cord_ids: &[Uuid],
+    ) -> Vec<Uuid> {
+        let answered = assert_rpc_ok(
+            self.perform(
+                actor,
+                CredentialType::Session,
+                Some(connection),
+                "cord_subscribe",
+                // named, since an account may hold several actors
+                json!({ "cord_ids": cord_ids, "acting": actor }),
+            )
+            .await,
+        );
+        serde_json::from_value(answered["cord_ids"].clone()).expect("cord ids")
+    }
+
+    /// A connection of `actor`'s subscribed to `cord`, drained of nothing.
+    async fn subscribed(&self, actor: Uuid, cord: Uuid) -> (ConnectionId, ConnectionReceiver) {
+        let (connection, receiver) = self.connect();
+        assert_eq!(self.subscribe(actor, connection, &[cord]).await, [cord]);
+        (connection, receiver)
+    }
+
+    /// Write `body` to `space` as `actor` under `nonce`, returning the message.
+    async fn send(&self, actor: Uuid, cord: Uuid, space: Uuid, body: &str, nonce: &str) -> Value {
+        self.call(
+            actor,
+            "cord_chat_message_create",
+            json!({ "cord_id": cord, "space_id": space, "body": body, "nonce": nonce }),
+        )
+        .await["message"]
+            .clone()
+    }
+
+    async fn chat(&self, owner: Uuid, cord: Uuid, name: &str) -> Uuid {
+        let created = self
+            .call(
+                owner,
+                "cord_space_create",
+                json!({ "cord_id": cord, "kind": "chat", "name": name }),
+            )
+            .await;
+        serde_json::from_value(created["space"]["id"].clone()).expect("a space id")
+    }
+}
+
+/// Dispatch one request as a transport does, on `connection` when given.
+async fn perform_on(
+    options: &PerformActionOptions,
+    pool: &Pool,
+    actor: Uuid,
+    credential_type: CredentialType,
+    connection: Option<ConnectionId>,
+    method: &'static str,
+    params: Value,
+) -> Result<ActionOutput, JsonrpcError> {
+    let account = account_of(pool, actor).await;
+    let auth = resolve_test_credential(pool, account, credential_type).await;
+    let request_id = json!(1);
+    let signal = SignalToken::new();
+    let span = tracing::Span::none();
+    let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
+    perform_action(
+        PerformActionInput {
+            method,
+            params,
+            request_id: &request_id,
+            auth: Some(&auth),
+            client_ip: None,
+            connection_id: connection,
+            notify,
+            signal: &signal,
+            log: &span,
+        },
+        options,
+    )
+    .await
+}
+
+/// Every frame queued on `receiver` so far, parsed.
+fn frames(receiver: &mut ConnectionReceiver) -> Vec<Value> {
+    let mut frames = Vec::new();
+    while let Ok(frame) = receiver.try_recv() {
+        frames.push(serde_json::from_str(frame.as_str()).expect("a JSON frame"));
+    }
+    frames
+}
+
+/// The `cord_chat_event` params among `frames`.
+fn chat_events(frames: &[Value]) -> Vec<&Value> {
+    frames
+        .iter()
+        .filter(|frame| frame["method"] == "cord_chat_event")
+        .map(|frame| &frame["params"])
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_cord_rooms_push_to_members_only() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_actor(pool, "rooms_owner").await;
+    let member = seed_actor(pool, "rooms_member").await;
+    let cord = create_cord(pool, "the yard", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+    let table = world.chat(owner, cord, "the table").await;
+
+    // A test-wide bound, so a leaked or re-entrant guard hold fails the
+    // test rather than hanging it.
+    let scenarios = async {
+        scenario_a_subscribe_answers_the_callers_cords(&world, cord, owner, member).await;
+        scenario_a_message_reaches_every_subscriber_once(&world, cord, table, owner, member).await;
+        scenario_a_publish_waits_out_a_removal_holding_the_guard(&world, cord, table, owner).await;
+        scenario_a_removed_member_hears_nothing_after(&world, cord, table, owner).await;
+        scenario_leave_and_ban_end_subscriptions_too(&world, cord, table, owner).await;
+        scenario_an_unsubscribe_ends_the_stream(&world, cord, table, owner, member).await;
+        scenario_concurrent_removals_and_a_message_all_answer(&world, cord, table, owner).await;
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_secs(120), scenarios)
+            .await
+            .is_ok(),
+        "the scenarios hung: a guard hold leaked or was taken twice"
+    );
+}
+
+/// A member's cords and no others, each once; a token is refused; a call
+/// over no socket is a method no server mounts.
+async fn scenario_a_subscribe_answers_the_callers_cords(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let stranger = seed_actor(&world.pool, "rooms_stranger").await;
+    let theirs = create_cord(&world.pool, "their yard", stranger).await.id;
+    let missing = Uuid::new_v4();
+    let (connection, mut receiver) = world.connect();
+    assert_eq!(
+        world
+            .subscribe(member, connection, &[theirs, cord, missing, cord])
+            .await,
+        [cord]
+    );
+    assert_eq!(
+        world.subscribe(owner, world.connect().0, &[]).await,
+        Vec::<Uuid>::new()
+    );
+    // a subscription tells no one anything
+    assert!(frames(&mut receiver).is_empty());
+
+    let token = world
+        .perform(
+            member,
+            CredentialType::ApiToken,
+            Some(world.connect().0),
+            "cord_subscribe",
+            json!({ "cord_ids": [cord] }),
+        )
+        .await;
+    assert_eq!(
+        rpc_refusal(&token),
+        (StatusCode::FORBIDDEN, Some("credential_type_required"))
+    );
+    let over_http = world
+        .perform(
+            member,
+            CredentialType::Session,
+            None,
+            "cord_subscribe",
+            json!({ "cord_ids": [cord] }),
+        )
+        .await;
+    assert_eq!(rpc_refusal(&over_http), (StatusCode::NOT_FOUND, None));
+}
+
+/// Each subscribed connection hears a message once, its author's included,
+/// with the message as the list answers it; a connection whose subscribe
+/// left the cord out hears nothing; a nonce's repeat publishes nothing.
+async fn scenario_a_message_reaches_every_subscriber_once(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let (_, mut owners) = world.subscribed(owner, cord).await;
+    let (_, mut members) = world.subscribed(member, cord).await;
+    let stranger = seed_actor(&world.pool, "rooms_eavesdropper").await;
+    let (theirs, mut strangers) = world.connect();
+    assert!(world.subscribe(stranger, theirs, &[cord]).await.is_empty());
+
+    let message = world.send(member, cord, table, "hello yard", "n-1").await;
+    let expected = json!({ "cord_id": cord, "space_id": table, "message": message });
+    for receiver in [&mut owners, &mut members] {
+        let frames = frames(receiver);
+        assert_eq!(chat_events(&frames), [&expected]);
+    }
+    assert!(frames(&mut strangers).is_empty());
+    let listed = world
+        .call(
+            owner,
+            "cord_chat_message_list",
+            json!({ "cord_id": cord, "space_id": table }),
+        )
+        .await;
+    assert_eq!(listed["messages"][0], message);
+
+    // the retry answers the message, and nobody hears it twice
+    assert_eq!(
+        world.send(member, cord, table, "hello yard", "n-1").await,
+        message
+    );
+    assert!(frames(&mut owners).is_empty());
+    assert!(frames(&mut members).is_empty());
+}
+
+/// While a removal holds the cord's guard, a message commits but its
+/// publish waits; it goes out once the guard drops, after the eviction the
+/// removal ran under it, so the evicted connection never hears it.
+async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+) {
+    let leaving = seed_actor(&world.pool, "rooms_guarded").await;
+    add_member(&world.pool, cord, leaving, CordRole::Member).await;
+    let (_, mut owners) = world.subscribed(owner, cord).await;
+    let (_, mut leavers) = world.subscribed(leaving, cord).await;
+
+    let guard = world.rooms.hold_for_removal(cord).await;
+    let sending = tokio::spawn({
+        let options = Arc::clone(&world.options);
+        let pool = world.pool.clone();
+        async move {
+            perform_on(
+                &options,
+                &pool,
+                owner,
+                CredentialType::Session,
+                None,
+                "cord_chat_message_create",
+                json!({ "cord_id": cord, "space_id": table, "body": "behind the guard", "nonce": "g-1" }),
+            )
+            .await
+        }
+    });
+    // the message commits, and its answer waits on its publish
+    let mut committed = false;
+    for _ in 0..200 {
+        let count: i64 = world
+            .pool
+            .get()
+            .await
+            .expect("pool.get")
+            .query_one(
+                "SELECT count(*) FROM cord_chat_message WHERE nonce = 'g-1'",
+                &[],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        if count == 1 {
+            committed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(committed, "the message commits");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!sending.is_finished(), "the publish waits on the guard");
+    assert!(frames(&mut owners).is_empty());
+
+    // the removal's eviction, as its post-commit effect runs it, then the drop
+    world.rooms.registry.evict(
+        &fuz_realtime::RoomEvictTarget::ActorInScope {
+            actor_id: leaving,
+            scope: cord_server::cord_rooms::cord_room_scope(cord),
+        },
+        fuz_realtime::RoomEvictReason::Evicted,
+    );
+    drop(guard);
+    let sent = assert_rpc_ok(sending.await.expect("the send task"));
+    assert_eq!(
+        chat_events(&frames(&mut owners)),
+        [&json!({ "cord_id": cord, "space_id": table, "message": sent["message"] })]
+    );
+    let leavers = frames(&mut leavers);
+    assert!(chat_events(&leavers).is_empty(), "{leavers:?}");
+    assert_eq!(leavers[0]["method"], "room_watch_ended");
+}
+
+/// A remove answers with the removed member's subscriptions ended (told
+/// `room_watch_ended`), so a message written after reaches the members who
+/// stay and not them, and they can't subscribe again.
+async fn scenario_a_removed_member_hears_nothing_after(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+) {
+    let removed = seed_actor(&world.pool, "rooms_removed").await;
+    add_member(&world.pool, cord, removed, CordRole::Member).await;
+    let (_, mut owners) = world.subscribed(owner, cord).await;
+    let (connection, mut removeds) = world.subscribed(removed, cord).await;
+
+    world
+        .call(
+            owner,
+            "cord_member_remove",
+            json!({ "cord_id": cord, "actor_id": removed }),
+        )
+        .await;
+    let ended = frames(&mut removeds);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert_eq!(ended[0]["method"], "room_watch_ended");
+    assert_eq!(ended[0]["params"]["room_id"], json!(cord));
+    assert_eq!(ended[0]["params"]["reason"], "evicted");
+
+    world
+        .send(owner, cord, table, "after they left", "r-1")
+        .await;
+    assert!(frames(&mut removeds).is_empty());
+    assert_eq!(chat_events(&frames(&mut owners)).len(), 1);
+    assert!(
+        world
+            .subscribe(removed, connection, &[cord])
+            .await
+            .is_empty()
+    );
+}
+
+/// Leave and ban end their member's subscriptions as remove does; a ban
+/// reaches every actor of the account.
+async fn scenario_leave_and_ban_end_subscriptions_too(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+) {
+    let leaver = seed_actor(&world.pool, "rooms_leaver").await;
+    add_member(&world.pool, cord, leaver, CordRole::Member).await;
+    let (_, mut leavers) = world.subscribed(leaver, cord).await;
+    world
+        .call(leaver, "cord_leave", json!({ "cord_id": cord }))
+        .await;
+    assert_eq!(frames(&mut leavers)[0]["method"], "room_watch_ended");
+
+    // two actors of one account, each in the cord on a socket of its own:
+    // banning one reaches both
+    let (banned_account, banned) =
+        fuz_testing::seed_account_actor(&world.pool, "rooms_banned").await;
+    let other =
+        fuz_testing::seed_extra_actor(&world.pool, banned_account, "rooms banned other").await;
+    add_member(&world.pool, cord, banned, CordRole::Member).await;
+    add_member(&world.pool, cord, other, CordRole::Member).await;
+    let (_, mut banneds) = world.subscribed(banned, cord).await;
+    let (_, mut others) = world.subscribed(other, cord).await;
+    world
+        .call(
+            owner,
+            "cord_member_ban",
+            json!({ "cord_id": cord, "actor_id": banned }),
+        )
+        .await;
+    for receiver in [&mut banneds, &mut others] {
+        assert_eq!(frames(receiver)[0]["method"], "room_watch_ended");
+    }
+
+    world.send(owner, cord, table, "quiet now", "lb-1").await;
+    assert!(frames(&mut leavers).is_empty());
+    assert!(frames(&mut banneds).is_empty());
+    assert!(frames(&mut others).is_empty());
+}
+
+/// Two removals and a message on one cord at once, through the dispatcher:
+/// all three answer, and each removed member's last frame is its
+/// subscription's end. A smoke test of the shape as built, not a lock-order
+/// guard: a second removal waits at the cord's row lock before it reaches
+/// the guard, so even a hold moved earlier would serialize and answer. The
+/// guard's ordering is pinned by
+/// `scenario_a_publish_waits_out_a_removal_holding_the_guard` and the unit
+/// tests; the test-wide timeout turns a leaked or re-entrant hold into a
+/// failure rather than a hang.
+async fn scenario_concurrent_removals_and_a_message_all_answer(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+) {
+    let mut removed = Vec::new();
+    for name in ["rooms_racer_a", "rooms_racer_b"] {
+        let actor = seed_actor(&world.pool, name).await;
+        add_member(&world.pool, cord, actor, CordRole::Member).await;
+        let (_, receiver) = world.subscribed(actor, cord).await;
+        removed.push((actor, receiver));
+    }
+    let (_, mut owners) = world.subscribed(owner, cord).await;
+    let perform = |method: &'static str, params: Value| {
+        let options = Arc::clone(&world.options);
+        let pool = world.pool.clone();
+        tokio::spawn(async move {
+            perform_on(
+                &options,
+                &pool,
+                owner,
+                CredentialType::Session,
+                None,
+                method,
+                params,
+            )
+            .await
+        })
+    };
+    let calls = [
+        perform(
+            "cord_member_remove",
+            json!({ "cord_id": cord, "actor_id": removed[0].0 }),
+        ),
+        perform(
+            "cord_chat_message_create",
+            json!({ "cord_id": cord, "space_id": table, "body": "mid-race", "nonce": "race-1" }),
+        ),
+        perform(
+            "cord_member_remove",
+            json!({ "cord_id": cord, "actor_id": removed[1].0 }),
+        ),
+    ];
+    let answered = tokio::time::timeout(Duration::from_secs(30), join_in_order(calls))
+        .await
+        .expect("no wait cycle: every call answers");
+    for result in answered {
+        assert_rpc_ok(result.expect("the task"));
+    }
+    assert_eq!(chat_events(&frames(&mut owners)).len(), 1);
+    for (_, receiver) in &mut removed {
+        let frames = frames(receiver);
+        assert_eq!(
+            frames.last().map(|frame| &frame["method"]),
+            Some(&json!("room_watch_ended")),
+            "{frames:?}"
+        );
+    }
+}
+
+/// Await every task, in order.
+async fn join_in_order<T>(
+    tasks: [tokio::task::JoinHandle<T>; 3],
+) -> Vec<Result<T, tokio::task::JoinError>> {
+    let mut results = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        results.push(task.await);
+    }
+    results
+}
+
+/// An unsubscribe answers the cords it ended and stops their messages; a
+/// cord not subscribed is left out.
+async fn scenario_an_unsubscribe_ends_the_stream(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let (connection, mut members) = world.subscribed(member, cord).await;
+    let unsubscribed = world
+        .perform(
+            member,
+            CredentialType::Session,
+            Some(connection),
+            "cord_unsubscribe",
+            json!({ "cord_ids": [cord, Uuid::new_v4()] }),
+        )
+        .await;
+    assert_eq!(assert_rpc_ok(unsubscribed), json!({ "cord_ids": [cord] }));
+    world.send(owner, cord, table, "anyone?", "u-1").await;
+    assert!(frames(&mut members).is_empty());
+}

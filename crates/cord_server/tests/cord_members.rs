@@ -1746,6 +1746,7 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
 
     let sender = Arc::new(RecordingSender::default());
     let audit = Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default()));
+    let (kinds, rooms) = common::detached();
     let options = fuz_actions::perform_action::PerformActionOptions {
         notification_sender: Arc::<RecordingSender>::clone(&sender),
         ..dispatch_options(
@@ -1754,7 +1755,8 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
                 Arc::clone(&audit),
                 Arc::new(fuz_auth::NoopConnectionCloser),
                 None,
-                &common::detached_kinds(),
+                &kinds,
+                &rooms,
             )
             .expect("the specs build"),
         )

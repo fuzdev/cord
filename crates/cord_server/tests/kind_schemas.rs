@@ -252,9 +252,11 @@ async fn build_router_with_chat_migrates_and_expects_its_tables() {
     pool.get()
         .await
         .expect("pool.get")
-        // its index first: pglet rebuilds no index on a column drop
+        // the indexes keyed on it or a later column first: pglet rebuilds no
+        // index on a column drop
         .batch_execute(
             "DROP INDEX cord_chat_message_deleted_by_idx;
+             DROP INDEX cord_chat_message_space_author_nonce_unique;
              ALTER TABLE cord_chat_message DROP COLUMN deleted_by",
         )
         .await

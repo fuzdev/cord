@@ -31,7 +31,12 @@ import { build_action_manifest } from '@fuzdev/fuz_app/testing/cross_backend/act
 import { assert_action_manifests_equal } from '@fuzdev/fuz_app/testing/cross_backend/action_manifest_parity.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 
-import { CordCreateOutput, CordInviteCreateOutput, type CordJson } from '#lib/cord_action_specs.ts';
+import {
+	CordCreateOutput,
+	CordInviteCreateOutput,
+	cord_subscription_action_specs,
+	type CordJson
+} from '#lib/cord_action_specs.ts';
 
 const handle = inject_backend_handle();
 
@@ -118,14 +123,15 @@ export const audit_events = async (
 		AuditLogListOutput
 	).events.reverse();
 
+/** The WebSocket-only requests: the room verbs and the cord subscriptions. */
 const ws_only_methods: ReadonlySet<string> = new Set(
-	all_room_action_specs.map((spec) => spec.method)
+	[...all_room_action_specs, ...cord_subscription_action_specs].map((spec) => spec.method)
 );
 
 /**
  * Assert the requests in `specs` are exactly what the backend registers:
  * each method's input shape, auth axes, `side_effects`, rate-limit class,
- * id access, and transport (the room verbs `ws`). The protocol actions are
+ * id access, and transport (the room verbs and the subscriptions `ws`). The protocol actions are
  * out of both sides, and the `_testing_*` actions out of the server's: test
  * seams, not the frontend's surface.
  *

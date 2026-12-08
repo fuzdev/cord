@@ -271,6 +271,24 @@ CREATE INDEX IF NOT EXISTS cord_chat_message_author_idx ON cord_chat_message (au
 CREATE INDEX IF NOT EXISTS cord_chat_message_deleted_by_idx ON cord_chat_message (deleted_by);
 ";
 
+/// `cord_chat_message.nonce`: the author's client's key for each message,
+/// unique per author and space, so a retried send finds its message rather
+/// than writing another ([`crate::cord_chat_queries`]).
+///
+/// - Required: a message written before it gets a random one (a UUID's
+///   text), so the wire always carries one; the default goes once the
+///   backfill is done, so a create must name its own.
+/// - The unique index is `(space_id, author_id, nonce)`: a purge nulls
+///   `author_id`, and null authors never collide, while the live author's
+///   repeats do. It also serves the create's lookup.
+const CORD_CHAT_MESSAGE_NONCE: &str = r"
+ALTER TABLE cord_chat_message
+    ADD COLUMN IF NOT EXISTS nonce TEXT NOT NULL DEFAULT gen_random_uuid()::text;
+ALTER TABLE cord_chat_message ALTER COLUMN nonce DROP DEFAULT;
+CREATE UNIQUE INDEX IF NOT EXISTS cord_chat_message_space_author_nonce_unique
+    ON cord_chat_message (space_id, author_id, nonce);
+";
+
 const CHAT_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_chat_space_schema",
@@ -279,6 +297,10 @@ const CHAT_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_chat_message_schema",
         sql: CORD_CHAT_MESSAGE_SCHEMA,
+    },
+    Migration {
+        name: "cord_chat_message_nonce",
+        sql: CORD_CHAT_MESSAGE_NONCE,
     },
 ];
 

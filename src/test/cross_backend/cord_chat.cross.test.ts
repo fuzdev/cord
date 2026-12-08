@@ -70,7 +70,12 @@ const send = async (
 	body: string
 ): Promise<CordChatMessageCreateOutput['message']> =>
 	expect_output(
-		await call(fixture, caller, 'cord_chat_message_create', { cord_id, space_id, body }),
+		await call(fixture, caller, 'cord_chat_message_create', {
+			cord_id,
+			space_id,
+			body,
+			nonce: crypto.randomUUID()
+		}),
 		CordChatMessageCreateOutput
 	).message;
 
@@ -145,7 +150,8 @@ describe('cord chat', () => {
 				await socket.request('send', 'cord_chat_message_create', {
 					cord_id: cord.id,
 					space_id: table,
-					body: 'over the socket'
+					body: 'over the socket',
+					nonce: crypto.randomUUID()
 				})
 			);
 			assert.strictEqual(message.body, 'over the socket');
@@ -181,7 +187,8 @@ describe('cord chat', () => {
 			await bearer('cord_chat_message_create', {
 				cord_id: cord.id,
 				space_id: table,
-				body: 'in my name?'
+				body: 'in my name?',
+				nonce: crypto.randomUUID()
 			}),
 			ERROR_CREDENTIAL_TYPE_REQUIRED
 		);
@@ -204,7 +211,7 @@ describe('cord chat', () => {
 		const stranger = await fixture.create_account({ username: 'stranger' });
 
 		const both = (space_id: string): Array<[string, Record<string, string>]> => [
-			['cord_chat_message_create', { cord_id: cord.id, space_id, body: 'hi' }],
+			['cord_chat_message_create', { cord_id: cord.id, space_id, body: 'hi', nonce: 'mask' }],
 			['cord_chat_message_list', { cord_id: cord.id, space_id }]
 		];
 		for (const space_id of [table, den, foreign]) {

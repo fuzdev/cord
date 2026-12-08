@@ -46,6 +46,7 @@ use crate::cord_queries::{
     CordAdminRow, CordCreated, CordNameError, CordRow, query_cord_admin_list, query_cord_create,
     query_cord_get, query_cord_rename, query_cords_by_ids, validate_cord_name,
 };
+use crate::cord_rooms::CordRooms;
 use crate::roles::CORD_SCOPE_KIND;
 
 /// Error reason: no such cord, or the caller isn't in it.
@@ -425,14 +426,19 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 /// The cord verbs, then the invite verbs, then the member verbs, then the
 /// space verbs, over the mounted `kinds`: the space verbs follow their
 /// mounts, and the member and space verbs tell them what they changed after
-/// they commit ([`crate::cord_kinds`]). A kind's own verbs aren't here
-/// ([`crate::cord_kinds::CordKinds::action_specs`]).
+/// they commit ([`crate::cord_kinds`]), the member verbs through the cord
+/// `rooms` ([`crate::cord_rooms`]). Then the subscription verbs over the
+/// cord rooms, which mount whatever the kinds. A kind's own verbs aren't
+/// here ([`crate::cord_kinds::CordKinds::action_specs`]).
 #[must_use]
-pub fn cord_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
+pub fn cord_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> Vec<ActionSpec> {
     let mut specs = cord_domain_action_specs();
     specs.extend(crate::invite::actions::cord_invite_action_specs());
-    specs.extend(crate::cord_member_actions::cord_member_action_specs(kinds));
+    specs.extend(crate::cord_member_actions::cord_member_action_specs(
+        kinds, rooms,
+    ));
     specs.extend(crate::cord_space_actions::cord_space_action_specs(kinds));
+    specs.extend(rooms.action_specs());
     specs
 }
 

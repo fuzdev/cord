@@ -821,6 +821,44 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_chat_message_list', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
+	cord_chat_event?: {
+		receive?: (
+			action_event: TypedActionEvent<'cord_chat_event', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_subscribe?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_subscribe', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_subscribe', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_subscribe', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_subscribe', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_unsubscribe?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_unsubscribe', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_unsubscribe', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_unsubscribe', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_unsubscribe', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	room_watch_ended?: {
+		receive?: (
+			action_event: TypedActionEvent<'room_watch_ended', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
 	room_join?: {
 		send_request?: (
 			action_event: TypedActionEvent<'room_join', 'send_request', 'handling'>
@@ -928,11 +966,6 @@ export interface FrontendActionHandlers {
 	room_seat_lost?: {
 		receive?: (
 			action_event: TypedActionEvent<'room_seat_lost', 'receive', 'handling'>
-		) => void | Promise<void>;
-	};
-	room_watch_ended?: {
-		receive?: (
-			action_event: TypedActionEvent<'room_watch_ended', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
 }

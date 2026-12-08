@@ -14,8 +14,9 @@
 //! so each family's admitted call also pins its result's keys. Each family
 //! then answers a caller it admits and masks the cord from one outside it,
 //! and the instance-admin and session-only gates refuse who they should.
-//! Every refusal pins its HTTP status, its JSON-RPC code, and its whole
-//! `data`.
+//! The WebSocket-only verbs (the cord subscriptions) answer as a method no
+//! server mounts, for anyone; the socket suites drive them. Every refusal
+//! pins its HTTP status, its JSON-RPC code, and its whole `data`.
 //!
 //! One test over one database (`common::DB`, bare: the boot migrates it,
 //! every kind mounted).
@@ -90,6 +91,7 @@ const UNAUTHENTICATED: i64 = -32001;
 const FORBIDDEN: i64 = -32002;
 const NOT_FOUND: i64 = -32003;
 const INVALID_PARAMS: i64 = -32602;
+const METHOD_NOT_FOUND: i64 = -32601;
 
 fn invalid_params(reason: Option<&str>) -> Expect {
     let data = reason.map(|reason| json!({ "reason": reason }));
@@ -410,15 +412,32 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             failures.extend(check(&router, &credentials, case).await);
         }
     }
+    // the WebSocket-only cord verbs (`cord_rooms.rs`): over HTTP, the answer
+    // of a method no server mounts, ahead of auth and params, for anyone
+    let ws_only = ["cord_subscribe", "cord_unsubscribe"];
+    for method in ws_only {
+        let unmounted = Expect::Refused(StatusCode::NOT_FOUND, METHOD_NOT_FOUND, None);
+        let params = json!({ "cord_ids": [id] });
+        for caller in [Caller::Anonymous, Caller::Admin, Caller::AdminToken] {
+            failures
+                .extend(check(&router, &credentials, (method, caller, &params, &unmounted)).await);
+        }
+    }
     // every mounted cord verb has its row, the kinds' own included
-    let kinds = common::detached_kinds();
+    let (kinds, rooms) = common::detached();
     let kind_specs = kinds.action_specs().expect("the kinds' verbs build");
-    let cord_specs = cord_action_specs(&kinds).into_iter().chain(
+    let cord_specs = cord_action_specs(&kinds, &rooms).into_iter().chain(
         kind_specs
             .into_iter()
             .filter(|spec| spec.method.starts_with("cord_")),
     );
     for spec in cord_specs {
+        if spec.ws_only {
+            if !ws_only.contains(&spec.method) {
+                failures.push(format!("{} has no WebSocket-only row", spec.method));
+            }
+            continue;
+        }
         let Some((_, admits, ..)) = verbs.iter().find(|(m, ..)| *m == spec.method) else {
             failures.push(format!("{} has no row", spec.method));
             continue;
@@ -624,7 +643,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         (
             "cord_chat_message_create",
             Caller::Admin,
-            json!({ "cord_id": id, "space_id": chat, "body": "hello" }),
+            json!({ "cord_id": id, "space_id": chat, "body": "hello", "nonce": "hello" }),
             Expect::Ok(&["message"]),
         ),
         (
@@ -642,7 +661,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         (
             "cord_chat_message_create",
             Caller::Outsider,
-            json!({ "cord_id": id, "space_id": chat, "body": "hello" }),
+            json!({ "cord_id": id, "space_id": chat, "body": "hello", "nonce": "hello" }),
             cord_not_found(),
         ),
         (

@@ -20,9 +20,9 @@ const CORD_RATE_LIMIT_EXEMPTIONS: &[(&str, &str)] = &[];
 fn cord_passes_the_rate_census() {
     let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
     let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    let kinds = common::detached_kinds();
+    let (kinds, rooms) = common::detached();
     assert_rate_limit_census(
-        &cord_server_action_specs(audit, closer, None, &kinds).expect("the specs build"),
+        &cord_server_action_specs(audit, closer, None, &kinds, &rooms).expect("the specs build"),
         CORD_RATE_LIMIT_EXEMPTIONS,
     );
 }

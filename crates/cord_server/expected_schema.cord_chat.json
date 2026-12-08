@@ -7,6 +7,7 @@
     "deleted_by",
     "edited_at",
     "id",
+    "nonce",
     "seq",
     "space_id"
   ],

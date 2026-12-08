@@ -54,6 +54,16 @@ import {
 	CordChatMessageCreateInput,
 	CordChatMessageJson,
 	CordChatMessageListInput,
+	CordChatMessageNonce,
+	CordChatEventParams,
+	CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX,
+	CORD_SUBSCRIBE_CORD_IDS_MAX,
+	CordSubscribeInput,
+	CordUnsubscribeInput,
+	cord_chat_event_action_spec,
+	cord_subscribe_action_spec,
+	cord_subscription_action_specs,
+	cord_unsubscribe_action_spec,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
 } from '#lib/cord_action_specs.ts';
 import * as cord_action_specs from '#lib/cord_action_specs.ts';
@@ -516,7 +526,9 @@ describe('the server twins', () => {
 			}
 		}
 		assert.ok(rust_methods.includes('cord_create'), 'the sweep reads the Rust sources');
+		// a pushed notification is no spec the server builds
 		const ts_methods = all_cord_action_specs
+			.filter((spec) => spec.kind === 'request_response')
 			.map((spec) => spec.method)
 			.filter((method) => method.startsWith('cord_'));
 		assert.deepEqual(rust_methods.sort(), ts_methods.sort());
@@ -563,6 +575,77 @@ describe('the server twins', () => {
 	});
 });
 
+describe('the nonce', () => {
+	test("is a short URL-safe token, as the server's rule reads it", () => {
+		for (const nonce of [
+			'a',
+			crypto.randomUUID(),
+			'AZaz09-_',
+			'x'.repeat(CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX)
+		]) {
+			assert.ok(is(CordChatMessageNonce, nonce), nonce);
+		}
+		for (const nonce of [
+			'',
+			' ',
+			'a b',
+			'a.b',
+			'é',
+			'a\u0000',
+			'x'.repeat(CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX + 1)
+		]) {
+			assert.ok(!is(CordChatMessageNonce, nonce), JSON.stringify(nonce));
+		}
+	});
+});
+
+describe('the subscriptions', () => {
+	const id = '11111111-1111-4111-8111-111111111111';
+
+	test('are WebSocket-only verbs beside the domain verbs, mounted whatever the kinds', () => {
+		for (const spec of cord_subscription_action_specs) {
+			assert.notInclude(all_cord_domain_action_specs, spec, spec.method);
+			assert.include(all_cord_action_specs, spec, spec.method);
+			assert.include(to_cord_action_specs({ line: false, chat: false }), spec, spec.method);
+			assert.isFalse(spec.side_effects, spec.method);
+		}
+	});
+
+	test('subscribe takes a cookie session and the account budget; unsubscribe takes any credential and none', () => {
+		assert.deepEqual(cord_subscribe_action_spec.auth.credential_types, ['session']);
+		assert.strictEqual(cord_subscribe_action_spec.rate_limit, 'account');
+		assert.isUndefined(
+			(cord_unsubscribe_action_spec.auth as { credential_types?: unknown }).credential_types
+		);
+		assert.isUndefined((cord_unsubscribe_action_spec as { rate_limit?: unknown }).rate_limit);
+	});
+
+	test('name at most the bound of cords', () => {
+		const ids = (count: number) =>
+			Array.from(
+				{ length: count },
+				(_, i) => `00000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`
+			);
+		for (const schema of [CordSubscribeInput, CordUnsubscribeInput]) {
+			assert.ok(is(schema, { cord_ids: [] }));
+			assert.ok(is(schema, { cord_ids: [id, id] }), 'a repeat, which the server drops');
+			assert.ok(is(schema, { cord_ids: ids(CORD_SUBSCRIBE_CORD_IDS_MAX) }));
+			assert.ok(!is(schema, { cord_ids: ids(CORD_SUBSCRIBE_CORD_IDS_MAX + 1) }));
+			assert.ok(!is(schema, { cord_ids: ['x'] }));
+			assert.ok(!is(schema, {}));
+		}
+	});
+
+	test('a chat event is a push of the chat kind', () => {
+		assert.strictEqual(cord_chat_event_action_spec.initiator, 'backend');
+		assert.include(cord_kind_action_specs.chat, cord_chat_event_action_spec);
+		assert.notInclude(
+			to_cord_action_specs({ line: true, chat: false }),
+			cord_chat_event_action_spec
+		);
+	});
+});
+
 describe('to_cord_action_specs', () => {
 	test('registers every spec when every kind is mounted', () => {
 		assert.deepEqual(to_cord_action_specs(CORD_KIND_MOUNTS_ALL), all_cord_action_specs);
@@ -581,7 +664,11 @@ describe('to_cord_action_specs', () => {
 		}
 		const none = to_cord_action_specs({ line: false, chat: false });
 		assert.ok(none.some((spec) => spec.method === 'cord_space_list'));
-		assert.ok(!none.some((spec) => spec.method.startsWith('room_')));
+		// a cord room's watch ends as a line's does, so its end is everyone's
+		assert.deepEqual(
+			none.filter((spec) => spec.method.startsWith('room_')).map((spec) => spec.method),
+			['room_watch_ended']
+		);
 		assert.ok(!none.some((spec) => spec.method.startsWith('cord_chat_')));
 	});
 
@@ -651,7 +738,8 @@ describe('the output shapes', () => {
 				body: 'hi',
 				created_at: AT,
 				edited_at: AT,
-				deleted_at: AT
+				deleted_at: AT,
+				nonce: 'n-1'
 			},
 			nullable: ['author_id', 'edited_at', 'deleted_at']
 		}
@@ -694,11 +782,13 @@ describe('the output shapes', () => {
 			body: '',
 			created_at: AT,
 			edited_at: null,
-			deleted_at: null
+			deleted_at: null,
+			nonce: crypto.randomUUID()
 		};
 		for (const seq of [0, 1.5, -1]) {
 			assert.ok(!is(CordChatMessageJson, { ...message, seq }), String(seq));
 		}
+		assert.ok(is(CordChatEventParams, { cord_id: id, space_id: id, message }));
 		assert.ok(!is(CordAdminJson, { id, name: 'n', member_count: 0.5, created_at: AT }));
 		// a timestamp is the wire's, UTC seconds with a `Z`
 		for (const at of ['t', '2026-01-01T00:00:00+00:00', '2026-01-01 00:00:00Z']) {
@@ -756,6 +846,25 @@ describe('the input contracts', () => {
 			assert.ok(!parsed.ok);
 			assert.strictEqual(resolve_issues_invalid_reason(schema, parsed.issues, input), reason);
 		}
+	});
+
+	test('owe no reason for a missing or bad nonce behind a good body', () => {
+		const message = {
+			cord_id: '11111111-1111-4111-8111-111111111111',
+			space_id: '11111111-1111-4111-8111-111111111111',
+			body: 'hi'
+		};
+		for (const nonce of [undefined, null, 7, '', 'a b']) {
+			const input = { ...message, nonce };
+			const parsed = parse(CordChatMessageCreateInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(nonce));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordChatMessageCreateInput, parsed.issues, input),
+				undefined,
+				JSON.stringify(nonce)
+			);
+		}
+		assert.ok(is(CordChatMessageCreateInput, { ...message, nonce: crypto.randomUUID() }));
 	});
 
 	test('owe no reason for a bad space kind, which comes before the name', () => {

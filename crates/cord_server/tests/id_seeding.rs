@@ -21,6 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use cord_server::cord_kinds::CordKinds;
+use cord_server::cord_rooms::CordRooms;
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::roles::{CORD_OWNER, CORD_STEWARD};
 use cord_server::router::{cord_backend_spec, cord_server_action_specs};
@@ -203,7 +204,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     (
         "cord_chat_message_create",
         seed!(|w| vec![
-            json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id"), "body": "a seeded message"})
+            json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id"), "body": "a seeded message", "nonce": "a-seeded-nonce"})
         ]),
     ),
     (
@@ -227,15 +228,19 @@ async fn cord_passes_id_seeding() {
     fuz_testing::assert_id_seeding(
         &backend,
         |backend| {
+            let rooms = CordRooms::new(Arc::clone(&backend.realtime));
+            let kinds = CordKinds::new(
+                CordKindMounts::ALL,
+                Arc::clone(&backend.realtime),
+                fuz_actions::room::IceEnv::default(),
+                &rooms,
+            );
             cord_server_action_specs(
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
                 None,
-                &CordKinds::new(
-                    CordKindMounts::ALL,
-                    Arc::clone(&backend.realtime),
-                    fuz_actions::room::IceEnv::default(),
-                ),
+                &kinds,
+                &rooms,
             )
             .expect("the specs build")
         },

@@ -21,13 +21,25 @@
 //! [`CordChatError::SpaceNotFound`]. Per-space visibility, a space open to
 //! a chosen few, will narrow the gate, and only the gate.
 //!
+//! **The nonce.** Each message carries the client's `nonce`, an opaque key
+//! the author's client mints per message it sends, unique per author and
+//! space: a create naming a nonce its author already used in the space
+//! answers that message, writing nothing (whatever body it carries), so a
+//! send retried after a lost answer posts once, and a reader catching up
+//! can tell its own message by it. A purge nulls the author, after which no
+//! one can repeat their nonce; rows with a null author never collide.
+//!
 //! **Locks.** A message create takes no cord lock and adds nothing to the
 //! membership changes' order (`cord_member_queries`): it takes the author's
-//! account row `FOR KEY SHARE`, then reads the gate, then the space's
-//! counter row (`UPDATE … RETURNING`), which only a create and a space
-//! delete lock, then inserts. The account row comes first because the
-//! spine's purge holds it `FOR UPDATE` before it deletes the account's
-//! actors (the spine's contract in `fuz_auth::account_queries`): a purge
+//! account row `FOR KEY SHARE`, then reads the gate, then locks the space's
+//! counter row (`FOR NO KEY UPDATE`), which only a create and a space delete
+//! lock, then looks for the nonce, then bumps the counter and inserts. The
+//! counter's lock makes the nonce's lookup exact: two creates in one space
+//! run one at a time from it, so a repeat sees the first's message once that
+//! commits, and a repeat takes no number, leaving no gap. The account row
+//! comes first because the spine's purge holds it `FOR UPDATE` before it
+//! deletes the account's actors (the spine's contract in
+//! `fuz_auth::account_queries`): a purge
 //! that commits first is waited out, and the gate then finds no member,
 //! while a create that holds the row first makes the purge wait until it
 //! commits, after which the purge's cascade nulls the new message's
@@ -87,7 +99,7 @@ pub const CORD_CHAT_SPACE_COLUMNS: [&str; 2] = ["space_id", "last_seq"];
 
 /// `cord_chat_message`'s columns, every read's projection
 /// (`message_columns`), decoded by name ([`col!`]).
-pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 9] = [
+pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 10] = [
     "id",
     "space_id",
     "seq",
@@ -97,7 +109,12 @@ pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 9] = [
     "edited_at",
     "deleted_at",
     "deleted_by",
+    "nonce",
 ];
+
+/// The longest message nonce, in characters. The TS twin is
+/// `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` in `cord_action_specs.ts`.
+pub const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX: usize = 64;
 
 /// A message, as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +134,30 @@ pub struct CordChatMessageRow {
     /// Who deleted it; `None` while it isn't deleted, or once that actor is
     /// purged. Never on the wire.
     pub deleted_by: Option<Uuid>,
+    /// The author's client's key for it, unique per author and space (module
+    /// doc); a message written before nonces existed has a random one.
+    pub nonce: String,
+}
+
+/// A message create's outcome: the message, and whether this create wrote
+/// it, or found it already written under its nonce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordChatMessageCreated {
+    pub message: CordChatMessageRow,
+    pub created: bool,
+}
+
+/// Whether `nonce` is a message nonce.
+///
+/// 1 to [`CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX`] ASCII letters, digits, `-`,
+/// and `_`, as a UUID or a base64url token is. The TS twin is
+/// `CordChatMessageNonce` in `cord_action_specs.ts`.
+#[must_use]
+pub fn is_cord_chat_message_nonce(nonce: &str) -> bool {
+    (1..=CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX).contains(&nonce.len())
+        && nonce
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Why a message body was refused.
@@ -220,6 +261,7 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
         edited_at: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "edited_at")),
         deleted_at: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "deleted_at")),
         deleted_by: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "deleted_by")),
+        nonce: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "nonce")),
     }
 }
 
@@ -295,10 +337,26 @@ pub async fn query_cord_chat_space_for_member<C: GenericClient + ?Sized>(
         .ok_or(CordChatError::SpaceNotFound)
 }
 
-/// Write a message to the chat space `space_id` of the cord `cord_id` as
-/// the actor `author_id` of the account `author_account_id`, returning it.
+/// What a message create writes: its place, its author, its text, and its
+/// nonce.
+#[derive(Debug, Clone, Copy)]
+pub struct CordChatMessageDraft<'a> {
+    pub cord_id: Uuid,
+    pub space_id: Uuid,
+    /// The writing actor.
+    pub author_id: Uuid,
+    /// The writing actor's account.
+    pub author_account_id: Uuid,
+    /// Validated ([`validate_cord_chat_message_body`]).
+    pub body: &'a str,
+    /// Validated ([`is_cord_chat_message_nonce`]).
+    pub nonce: &'a str,
+}
+
+/// Write `draft`'s message to its chat space, returning it, or answer the
+/// message its author already wrote there under its nonce, writing nothing
+/// (module doc).
 ///
-/// `body` must already be validated ([`validate_cord_chat_message_body`]).
 /// The locks are the module doc's: the author's account row, then the
 /// space's counter.
 ///
@@ -307,12 +365,16 @@ pub async fn query_cord_chat_space_for_member<C: GenericClient + ?Sized>(
 /// [`CordChatError`] naming the refusal, or a driver failure.
 pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     client: &C,
-    cord_id: Uuid,
-    space_id: Uuid,
-    author_id: Uuid,
-    author_account_id: Uuid,
-    body: &str,
-) -> Result<CordChatMessageRow, CordChatError> {
+    draft: &CordChatMessageDraft<'_>,
+) -> Result<CordChatMessageCreated, CordChatError> {
+    let CordChatMessageDraft {
+        cord_id,
+        space_id,
+        author_id,
+        author_account_id,
+        body,
+        nonce,
+    } = *draft;
     // a purge that holds the account is waited out, and its account is gone
     if client
         .query_opt(
@@ -327,28 +389,54 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     query_cord_chat_space_for_member(client, cord_id, space_id, author_id).await?;
     // a live chat space has its counter; a delete that committed since the
     // gate's read took it away
-    let Some(counter) = client
+    if client
         .query_opt(
+            "SELECT 1 FROM cord_chat_space WHERE space_id = $1 FOR NO KEY UPDATE",
+            &[&space_id],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(CordChatError::SpaceNotFound);
+    }
+    // under the counter's lock, a create with this nonce before this one has
+    // committed, so its message is seen here
+    let sql = format!(
+        "SELECT {} FROM cord_chat_message m
+         WHERE m.space_id = $1 AND m.author_id = $2 AND m.nonce = $3",
+        message_columns("m"),
+    );
+    if let Some(row) = client
+        .query_opt(&sql, &[&space_id, &author_id, &nonce])
+        .await?
+    {
+        return Ok(CordChatMessageCreated {
+            message: decode_message_row(&row),
+            created: false,
+        });
+    }
+    let counter = client
+        .query_one(
             "UPDATE cord_chat_space SET last_seq = last_seq + 1
              WHERE space_id = $1
              RETURNING last_seq",
             &[&space_id],
         )
-        .await?
-    else {
-        return Err(CordChatError::SpaceNotFound);
-    };
+        .await?;
     let seq: i64 = counter.get(0);
     let sql = format!(
-        "INSERT INTO cord_chat_message (space_id, seq, author_id, body)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO cord_chat_message (space_id, seq, author_id, body, nonce)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING {}",
         message_columns("cord_chat_message"),
     );
     let row = client
-        .query_one(&sql, &[&space_id, &seq, &author_id, &body])
+        .query_one(&sql, &[&space_id, &seq, &author_id, &body, &nonce])
         .await?;
-    Ok(decode_message_row(&row))
+    Ok(CordChatMessageCreated {
+        message: decode_message_row(&row),
+        created: true,
+    })
 }
 
 /// A page of the messages in the chat space `space_id` of the cord
@@ -454,6 +542,29 @@ mod tests {
                 Err(CordChatBodyError::Blank),
                 "{body:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_nonce_is_a_short_url_safe_token() {
+        for nonce in [
+            "a",
+            "01234567-89ab-4cde-8f01-23456789abcd",
+            "AZaz09-_",
+            &"x".repeat(CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX),
+        ] {
+            assert!(is_cord_chat_message_nonce(nonce), "{nonce:?}");
+        }
+        for nonce in [
+            "",
+            " ",
+            "a b",
+            "a.b",
+            "é",
+            "a\u{0}",
+            &"x".repeat(CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX + 1),
+        ] {
+            assert!(!is_cord_chat_message_nonce(nonce), "{nonce:?}");
         }
     }
 

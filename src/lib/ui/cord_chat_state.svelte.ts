@@ -17,11 +17,11 @@
  * `seq` the server gave it, or as `failed` or `unknown` (the connection
  * dropped on its way) with words, staying in `unsent`.
  *
- * Nothing is pushed yet: a message someone else writes shows only when the
- * space loads again. A `seq` leaves no gap a committed message doesn't
- * fill, so where two loaded messages' `seq`s aren't consecutive, `entries`
- * puts a `gap`: messages are missing there, written while the space was
- * open.
+ * The page doesn't subscribe to its cord yet, so it hears no pushes: a
+ * message someone else writes shows only when the space loads again. A
+ * `seq` leaves no gap a committed message doesn't fill, so where two
+ * loaded messages' `seq`s aren't consecutive, `entries` puts a `gap`:
+ * messages are missing there, written while the space was open.
  *
  * `fetch` reads no reactive state trackably, so a component may call it
  * from an `$effect`. Moving to another space forgets this one's messages,
@@ -220,7 +220,9 @@ export class CordChatState {
 				...this.unsent,
 				{ kind: 'message', key, message: null, body, status: 'pending', error: null, own: true }
 			];
-			const settled = this.#api.cord_chat_message_create({ cord_id, space_id, body }).then(
+			// fresh per message: a retry of this send would repeat it, finding the first
+			const nonce = crypto.randomUUID();
+			const settled = this.#api.cord_chat_message_create({ cord_id, space_id, body, nonce }).then(
 				({ message }): CordTextSettled => {
 					if (this.#is_on(cord_id, space_id)) {
 						this.unsent = this.unsent.filter((e) => e.key !== key);

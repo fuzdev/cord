@@ -11,8 +11,11 @@
 //! outside the cord gets `cord_not_found` and a member naming a space that
 //! isn't a live chat space of the cord (another cord's, a line, a deleted
 //! one, a missing one) gets `cord_space_not_found`, by membership as the
-//! database has it, so a removed member is refused; and a purge of an author
-//! keeps their messages with the author nulled.
+//! database has it, so a removed member is refused; a purge of an author
+//! keeps their messages with the author nulled; and a nonce makes a create
+//! idempotent per author and space, a repeat answering the first message
+//! (waiting at the counter for it, which only PostgreSQL shows), while
+//! purged authors' nonces never collide.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -37,8 +40,8 @@ use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
 use cord_server::cord_chat_queries::{
-    CORD_CHAT_MESSAGE_MAX, CordChatError, query_cord_chat_message_create,
-    query_cord_chat_space_delete,
+    CORD_CHAT_MESSAGE_MAX, CordChatError, CordChatMessageDraft, CordChatMessageRow,
+    query_cord_chat_message_create, query_cord_chat_space_delete,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_queries::{CordKindMounts, query_cord_space_delete};
@@ -53,6 +56,33 @@ use fuz_testing::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+/// Write `body` to `space` as `author` of `account` through the query, under
+/// a fresh nonce, returning the message.
+async fn write_message<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    cord: Uuid,
+    space: Uuid,
+    author: Uuid,
+    account: Uuid,
+    body: &str,
+) -> Result<CordChatMessageRow, CordChatError> {
+    let nonce = Uuid::new_v4().to_string();
+    let created = query_cord_chat_message_create(
+        client,
+        &CordChatMessageDraft {
+            cord_id: cord,
+            space_id: space,
+            author_id: author,
+            author_account_id: account,
+            body,
+            nonce: &nonce,
+        },
+    )
+    .await?;
+    assert!(created.created, "a fresh nonce writes");
+    Ok(created.message)
+}
+
 /// The dispatcher over `cordd`'s specs, every kind mounted, on `pool`.
 struct World {
     pool: Pool,
@@ -61,11 +91,13 @@ struct World {
 
 impl World {
     fn new(pool: Pool) -> Self {
+        let (kinds, rooms) = common::detached();
         let specs = cord_server_action_specs(
             Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
             Arc::new(fuz_auth::NoopConnectionCloser),
             None,
-            &common::detached_kinds(),
+            &kinds,
+            &rooms,
         )
         .expect("the specs build");
         Self {
@@ -111,7 +143,7 @@ impl World {
             self.call(
                 actor,
                 "cord_chat_message_create",
-                json!({ "cord_id": cord, "space_id": space, "body": body }),
+                json!({ "cord_id": cord, "space_id": space, "body": body, "nonce": Uuid::new_v4() }),
             )
             .await,
         )["message"]
@@ -154,6 +186,8 @@ async fn chat_spaces_keep_their_messages() {
     scenario_the_masks(&world, cord, table, owner, member).await;
     scenario_a_removed_member_is_refused(&world, cord, table, owner).await;
     scenario_a_purge_keeps_the_messages(&world, cord, owner).await;
+    scenario_a_nonce_makes_a_create_idempotent(&world, cord, owner, member).await;
+    scenario_purged_authors_never_collide(&world, cord, owner).await;
 }
 
 async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, member: Uuid) {
@@ -175,6 +209,7 @@ async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, 
             "deleted_at",
             "edited_at",
             "id",
+            "nonce",
             "seq",
             "space_id"
         ]
@@ -241,7 +276,7 @@ async fn scenario_seq_is_gap_free_under_concurrent_writes(
             let mut seqs = Vec::new();
             for i in 0..EACH {
                 let body = format!("task {task} message {i}");
-                let message = in_tx!(pool, |tx| query_cord_chat_message_create(
+                let message = in_tx!(pool, |tx| write_message(
                     &tx, cord, space, author, account, &body
                 ))
                 .expect("the write commits");
@@ -356,7 +391,7 @@ async fn scenario_the_masks(world: &World, cord: Uuid, table: Uuid, owner: Uuid,
         [
             (
                 "cord_chat_message_create",
-                json!({ "cord_id": cord, "space_id": space, "body": "hi" }),
+                json!({ "cord_id": cord, "space_id": space, "body": "hi", "nonce": "a-mask" }),
             ),
             (
                 "cord_chat_message_list",
@@ -412,7 +447,7 @@ async fn scenario_a_removed_member_is_refused(world: &World, cord: Uuid, table: 
         ERROR_CORD_NOT_FOUND,
     );
     // the query's own read refuses, past any snapshot of the grant
-    let refused = in_tx!(world.pool, |tx| query_cord_chat_message_create(
+    let refused = in_tx!(world.pool, |tx| write_message(
         &tx, cord, table, leaving, account, "one more"
     ));
     assert!(
@@ -444,6 +479,100 @@ async fn scenario_a_purge_keeps_the_messages(world: &World, cord: Uuid, owner: U
     let mut kept = written;
     kept["author_id"] = Value::Null;
     assert_eq!(listed["messages"], json!([kept]));
+}
+
+/// A create repeating its author's nonce in a space answers the message
+/// that nonce wrote, whatever its body, writing nothing and taking no
+/// number; the same nonce from another author, or in another space, is a
+/// message of its own.
+async fn scenario_a_nonce_makes_a_create_idempotent(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let space = world.space(owner, cord, "chat", "the retries").await;
+    let elsewhere = world.space(owner, cord, "chat", "the elsewhere").await;
+    let create = |actor: Uuid, space: Uuid, body: &'static str| async move {
+        assert_rpc_ok(
+            world
+                .call(
+                    actor,
+                    "cord_chat_message_create",
+                    json!({ "cord_id": cord, "space_id": space, "body": body, "nonce": "retry-1" }),
+                )
+                .await,
+        )["message"]
+            .clone()
+    };
+    let first = create(member, space, "once").await;
+    assert_eq!(first["nonce"], "retry-1");
+    assert_eq!(first["seq"], 1);
+    // a retry, and one that changed its body meanwhile, answer the first
+    assert_eq!(create(member, space, "once").await, first);
+    assert_eq!(create(member, space, "twice?").await, first);
+    assert_eq!(message_count(&world.pool, space).await, 1);
+    // another author's nonce, and another space, are their own
+    let owners = create(owner, space, "mine").await;
+    assert_eq!(owners["seq"], 2, "the repeats took no number");
+    assert_ne!(owners["id"], first["id"]);
+    let other = create(member, elsewhere, "over here").await;
+    assert_eq!(other["seq"], 1);
+    assert_eq!(message_count(&world.pool, space).await, 2);
+    // a later message's place follows on with no gap
+    let next = world.send(member, cord, space, "and on").await;
+    assert_eq!(next["seq"], 3);
+}
+
+/// Two authors' messages under one nonce in one space both survive the
+/// purges that null their authors: the uniqueness is per live author, and
+/// null authors never collide.
+async fn scenario_purged_authors_never_collide(world: &World, cord: Uuid, owner: Uuid) {
+    let space = world.space(owner, cord, "chat", "the shared nonce").await;
+    let mut accounts = Vec::new();
+    for name in ["nonce_guest_a", "nonce_guest_b"] {
+        let guest = seed_actor(&world.pool, name).await;
+        add_member(&world.pool, cord, guest, CordRole::Member).await;
+        assert_rpc_ok(
+            world
+                .call(
+                    guest,
+                    "cord_chat_message_create",
+                    json!({ "cord_id": cord, "space_id": space, "body": name, "nonce": "shared" }),
+                )
+                .await,
+        );
+        accounts.push(account_of(&world.pool, guest).await);
+    }
+    let remover = Remover::seed(&world.pool).await;
+    for account in accounts {
+        remover
+            .purge(&world.pool, account)
+            .await
+            .expect("the purge commits");
+    }
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": space }),
+            )
+            .await,
+    );
+    let kept: Vec<(&Value, &Value)> = listed["messages"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|m| (&m["author_id"], &m["nonce"]))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (&Value::Null, &json!("shared")),
+            (&Value::Null, &json!("shared"))
+        ]
+    );
 }
 
 /// How many messages `space` holds, deleted space or not.
@@ -478,11 +607,11 @@ async fn writes_to_one_space_wait_at_its_counter() {
     let mut first_client = pool.get().await.expect("pool.get");
     let first = first_client.transaction().await.expect("begin");
     let first_pid = backend_pid(&first).await;
-    let held = query_cord_chat_message_create(&first, cord, space, owner, account, "first")
+    let held = write_message(&first, cord, space, owner, account, "first")
         .await
         .expect("the first write");
     // another space's counter is its own
-    let aside = in_tx!(pool, |tx| query_cord_chat_message_create(
+    let aside = in_tx!(pool, |tx| write_message(
         &tx, cord, elsewhere, owner, account, "aside"
     ))
     .expect("a write elsewhere doesn't wait");
@@ -490,7 +619,7 @@ async fn writes_to_one_space_wait_at_its_counter() {
     let second = tokio::spawn({
         let pool = pool.clone();
         async move {
-            in_tx!(pool, |tx| query_cord_chat_message_create(
+            in_tx!(pool, |tx| write_message(
                 &tx, cord, space, owner, account, "second"
             ))
         }
@@ -499,6 +628,52 @@ async fn writes_to_one_space_wait_at_its_counter() {
     first.commit().await.expect("the first commits");
     let second = second.await.expect("the task").expect("the second commits");
     assert_eq!((held.seq, second.seq), (1, 2));
+}
+
+/// Two creates with one nonce from one author meet at the counter: the
+/// second waits for the first to commit, then answers its message, writing
+/// nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+    let owner = seed_actor(pool, "repeat_owner").await;
+    let account = account_of(pool, owner).await;
+    let cord = create_cord(pool, "repeat", owner).await.id;
+    let space = world.space(owner, cord, "chat", "the echo").await;
+    let draft = move |body: &'static str| CordChatMessageDraft {
+        cord_id: cord,
+        space_id: space,
+        author_id: owner,
+        author_account_id: account,
+        body,
+        nonce: "echo",
+    };
+
+    let mut first_client = pool.get().await.expect("pool.get");
+    let first = first_client.transaction().await.expect("begin");
+    let first_pid = backend_pid(&first).await;
+    let held = query_cord_chat_message_create(&first, &draft("first"))
+        .await
+        .expect("the first write");
+    assert!(held.created);
+    let repeat = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            in_tx!(pool, |tx| query_cord_chat_message_create(
+                &tx,
+                &draft("again")
+            ))
+        }
+    });
+    until_blocked_by(pool, first_pid, "the repeat waits at the counter").await;
+    first.commit().await.expect("the first commits");
+    let repeated = repeat.await.expect("the task").expect("the repeat commits");
+    assert!(!repeated.created);
+    assert_eq!(repeated.message, held.message);
+    assert_eq!(message_count(pool, space).await, 1);
 }
 
 /// A write and a delete of its space, on real row locks, which only
@@ -525,7 +700,7 @@ async fn scenario_a_delete_waits_out_a_write_at_the_counter(world: &World) {
     let mut write_client = pool.get().await.expect("pool.get");
     let write = write_client.transaction().await.expect("begin");
     let write_pid = backend_pid(&write).await;
-    query_cord_chat_message_create(&write, cord, space, owner, account, "last word")
+    write_message(&write, cord, space, owner, account, "last word")
         .await
         .expect("the write");
     let deleting = tokio::spawn({
@@ -572,7 +747,7 @@ async fn scenario_a_write_after_the_delete_finds_no_space(world: &World) {
     let writing = tokio::spawn({
         let pool = pool.clone();
         async move {
-            in_tx!(pool, |tx| query_cord_chat_message_create(
+            in_tx!(pool, |tx| write_message(
                 &tx, cord, space, owner, account, "too late"
             ))
         }
@@ -619,7 +794,7 @@ async fn scenario_a_write_waits_out_a_purge_of_its_author(world: &World) {
     let writing = tokio::spawn({
         let pool = pool.clone();
         async move {
-            in_tx!(pool, |tx| query_cord_chat_message_create(
+            in_tx!(pool, |tx| write_message(
                 &tx,
                 cord,
                 space,
@@ -659,10 +834,9 @@ async fn scenario_a_purge_waits_out_a_write_of_its_author(world: &World) {
     let mut write_client = pool.get().await.expect("pool.get");
     let write = write_client.transaction().await.expect("begin");
     let write_pid = backend_pid(&write).await;
-    let message =
-        query_cord_chat_message_create(&write, cord, space, author, account, "just in time")
-            .await
-            .expect("the write");
+    let message = write_message(&write, cord, space, author, account, "just in time")
+        .await
+        .expect("the write");
     let remover = Remover::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();

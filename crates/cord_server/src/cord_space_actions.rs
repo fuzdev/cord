@@ -406,6 +406,7 @@ mod tests {
             CordKindMounts::ALL,
             std::sync::Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_actions::room::IceEnv::default(),
+            &crate::cord_rooms::CordRooms::detached(),
         );
         let specs = cord_space_action_specs(&kinds);
         for spec in &specs {

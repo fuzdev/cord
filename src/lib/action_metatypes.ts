@@ -74,6 +74,10 @@ export const ActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_event',
+	'cord_subscribe',
+	'cord_unsubscribe',
+	'room_watch_ended',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -84,8 +88,7 @@ export const ActionMethod = one_of([
 	'room_member_left',
 	'room_member_state',
 	'room_message',
-	'room_seat_lost',
-	'room_watch_ended'
+	'room_seat_lost'
 ]);
 export type ActionMethod = Infer<typeof ActionMethod>;
 
@@ -150,6 +153,8 @@ export const RequestResponseActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_subscribe',
+	'cord_unsubscribe',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -170,12 +175,13 @@ export const RemoteNotificationActionMethod = one_of([
 	'role_grant_offer_declined',
 	'role_grant_offer_supersede',
 	'role_grant_revoked',
+	'cord_chat_event',
+	'room_watch_ended',
 	'room_member_joined',
 	'room_member_left',
 	'room_member_state',
 	'room_message',
-	'room_seat_lost',
-	'room_watch_ended'
+	'room_seat_lost'
 ]);
 export type RemoteNotificationActionMethod = Infer<typeof RemoteNotificationActionMethod>;
 
@@ -247,6 +253,10 @@ export const FrontendActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_event',
+	'cord_subscribe',
+	'cord_unsubscribe',
+	'room_watch_ended',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -257,8 +267,7 @@ export const FrontendActionMethod = one_of([
 	'room_member_left',
 	'room_member_state',
 	'room_message',
-	'room_seat_lost',
-	'room_watch_ended'
+	'room_seat_lost'
 ]);
 export type FrontendActionMethod = Infer<typeof FrontendActionMethod>;
 
@@ -330,6 +339,10 @@ export const BackendActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_event',
+	'cord_subscribe',
+	'cord_unsubscribe',
+	'room_watch_ended',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -340,8 +353,7 @@ export const BackendActionMethod = one_of([
 	'room_member_left',
 	'room_member_state',
 	'room_message',
-	'room_seat_lost',
-	'room_watch_ended'
+	'room_seat_lost'
 ]);
 export type BackendActionMethod = Infer<typeof BackendActionMethod>;
 
@@ -404,6 +416,8 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_subscribe',
+	'cord_unsubscribe',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -423,12 +437,13 @@ export const BroadcastActionMethod = one_of([
 	'role_grant_offer_declined',
 	'role_grant_offer_supersede',
 	'role_grant_revoked',
+	'cord_chat_event',
+	'room_watch_ended',
 	'room_member_joined',
 	'room_member_left',
 	'room_member_state',
 	'room_message',
-	'room_seat_lost',
-	'room_watch_ended'
+	'room_seat_lost'
 ]);
 export type BroadcastActionMethod = Infer<typeof BroadcastActionMethod>;
 
@@ -741,6 +756,14 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_chat_message_list'] }, { error: JsonrpcErrorObject }>
 	>;
+	cord_subscribe: (
+		input: ActionCallInputs['cord_subscribe'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_subscribe'] }, { error: JsonrpcErrorObject }>>;
+	cord_unsubscribe: (
+		input: ActionCallInputs['cord_unsubscribe'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_unsubscribe'] }, { error: JsonrpcErrorObject }>>;
 	room_join: (
 		input: ActionCallInputs['room_join'],
 		options?: RpcClientCallOptions

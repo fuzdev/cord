@@ -13,12 +13,14 @@
 //!   side-effect-free reads. The registry also holds the protocol actions,
 //!   which work only over `/api/ws`.
 //! - `/api/ws` — the realtime WebSocket over the same registry, and the
-//!   only transport for the room verbs a cord's lines run on
+//!   only transport for the room verbs a cord's lines run on and for the
+//!   subscriptions to a cord's pushes
 //! - `/api/admin/audit/stream` — the audit log as server-sent events, for
 //!   instance admins over a cookie session
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
-//! `fuz_actions::server::AppBackend` and the mounted space kinds' state (the
+//! `fuz_actions::server::AppBackend`, the cord rooms (every cord's push
+//! room, whatever the kinds), and the mounted space kinds' state (the
 //! lines' room registry, and chat); [`router`] carves narrow route states
 //! out of it; [`runtime::run_app`] owns the process lifecycle, over the
 //! spine's server toolkit (`fuz_actions::server`, whose boot refuses a
@@ -34,7 +36,9 @@
 //! [`invite`], over cord's own `cord_invite` and `cord_invite_redemption`
 //! tables ([`migrations`]); bans, in [`cord_ban_queries`] over `cord_ban`,
 //! with their verbs in [`cord_member_actions`]; the space kinds a binary
-//! mounts, in [`cord_kinds`]; a cord's lines as the spine's rooms, in
+//! mounts, in [`cord_kinds`]; each cord's push room, its subscriptions, and
+//! the guard that keeps a removed member from hearing what's written after,
+//! in [`cord_rooms`]; a cord's lines as the spine's rooms, in
 //! [`cord_lines`]; its chat spaces' messages, in [`cord_chat_queries`] and
 //! [`cord_chat_actions`], over the `cord_chat` tables, with the rules for
 //! text a member writes in [`cord_text`].
@@ -50,6 +54,7 @@ pub mod cord_lines;
 pub mod cord_member_actions;
 pub mod cord_member_queries;
 pub mod cord_queries;
+pub mod cord_rooms;
 pub mod cord_space_actions;
 pub mod cord_space_queries;
 pub mod cord_text;

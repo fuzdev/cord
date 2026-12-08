@@ -31,7 +31,6 @@ use axum::http::StatusCode;
 use common::{DB, account_of, add_member, create_cord, full_chain_db};
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_LIMIT_REACHED, ERROR_CORD_SPACE_NOT_FOUND};
 use cord_server::cord_space_queries::{
     CORD_SPACE_COUNT_MAX, CordKindMounts, CordSpaceKind, query_cord_space_create,
@@ -39,7 +38,6 @@ use cord_server::cord_space_queries::{
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionSpec;
 use fuz_actions::perform_action::PerformActionOptions;
-use fuz_actions::room::IceEnv;
 use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_realtime::ConnectionRegistry;
@@ -57,15 +55,13 @@ const LINES_UNMOUNTED: CordKindMounts = CordKindMounts {
 
 /// `cordd`'s specs with the kinds in `mounts`.
 fn specs(pool: &Pool, mounts: CordKindMounts) -> Vec<ActionSpec> {
+    let (kinds, rooms) = common::kinds_over(mounts, Arc::new(ConnectionRegistry::new()));
     cord_server_action_specs(
         Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
         Arc::new(fuz_auth::NoopConnectionCloser),
         None,
-        &CordKinds::new(
-            mounts,
-            Arc::new(ConnectionRegistry::new()),
-            IceEnv::default(),
-        ),
+        &kinds,
+        &rooms,
     )
     .expect("the specs build")
 }
@@ -371,7 +367,7 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
                 &world.unmounted,
                 owner,
                 "cord_chat_message_create",
-                json!({ "cord_id": cord, "space_id": shelf, "body": "jam" }),
+                json!({ "cord_id": cord, "space_id": shelf, "body": "jam", "nonce": "jam" }),
             )
             .await,
     );

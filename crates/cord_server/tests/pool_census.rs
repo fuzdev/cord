@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use cord_server::cord_kinds::CordKinds;
+use cord_server::cord_rooms::CordRooms;
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::router::{cord_backend_spec, cord_server_action_specs};
 use fuz_testing::{PoolCensusOptions, TestEngine, TestingDbOptions};
@@ -19,9 +20,9 @@ const CORD_POOL_CENSUS_EXEMPTIONS: &[(&str, &str)] = &[];
 /// A well-formed v4 UUID no row holds.
 const ABSENT_ID: &str = "00000000-0000-4000-8000-000000000000";
 
-/// The params that carry each cord verb past its input checks, and the room
-/// verbs that read cord's database. Ids name nothing, so a verb answers from
-/// its lookup or its membership gate.
+/// The params that carry each cord verb past its input checks, the
+/// subscriptions, and the room verbs that read cord's database. Ids name
+/// nothing, so a verb answers from its lookup or its membership gate.
 fn inputs() -> Vec<(&'static str, serde_json::Value)> {
     use serde_json::json;
     let id = ABSENT_ID;
@@ -65,12 +66,15 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
         ("cord_space_delete", json!({"cord_id": id, "space_id": id})),
         (
             "cord_chat_message_create",
-            json!({"cord_id": id, "space_id": id, "body": "pool census"}),
+            json!({"cord_id": id, "space_id": id, "body": "pool census", "nonce": "pool_census"}),
         ),
         (
             "cord_chat_message_list",
             json!({"cord_id": id, "space_id": id}),
         ),
+        // the subscriptions, the subscribe reading the database
+        ("cord_subscribe", json!({"cord_ids": [id]})),
+        ("cord_unsubscribe", json!({"cord_ids": [id]})),
         // a space id, so cord's line authorizer reads the database (the
         // spine's rows name a key it denies unread)
         ("room_join", json!({"room_id": id})),
@@ -94,15 +98,19 @@ async fn cord_passes_the_pool_census() {
     fuz_testing::assert_pool_census(
         &backend,
         |backend| {
+            let rooms = CordRooms::new(Arc::clone(&backend.realtime));
+            let kinds = CordKinds::new(
+                CordKindMounts::ALL,
+                Arc::clone(&backend.realtime),
+                fuz_actions::room::IceEnv::default(),
+                &rooms,
+            );
             cord_server_action_specs(
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
                 None,
-                &CordKinds::new(
-                    CordKindMounts::ALL,
-                    Arc::clone(&backend.realtime),
-                    fuz_actions::room::IceEnv::default(),
-                ),
+                &kinds,
+                &rooms,
             )
             .expect("the specs build")
         },

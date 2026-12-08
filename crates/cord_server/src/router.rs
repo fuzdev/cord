@@ -63,6 +63,7 @@ use fuz_http::{
 
 use crate::app::CordApp;
 use crate::cord_kinds::CordKinds;
+use crate::cord_rooms::CordRooms;
 use crate::cord_space_queries::CordKindMounts;
 use crate::migrations::CordKindSchema;
 use crate::runtime::{ExtraActionSpecsFactory, SERVER_NAME};
@@ -301,8 +302,10 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 ///
 /// The spine's protocol actions, its account, instance-admin, and
 /// role-grant-offer actions over cord's role registry and cord's offer gate,
-/// then cord's own actions over the mounted `kinds`, then each mounted
-/// kind's own verbs ([`crate::cord_kinds`]): the room verbs when lines are
+/// then cord's own actions over the mounted `kinds` and the cord `rooms`
+/// (the subscription verbs among them, WebSocket-only,
+/// [`crate::cord_rooms`]), then each mounted kind's own verbs
+/// ([`crate::cord_kinds`]): the room verbs when lines are
 /// mounted (WebSocket-only, [`crate::cord_lines`]), and the chat verbs when
 /// chat is ([`crate::cord_chat_actions`]).
 ///
@@ -321,6 +324,7 @@ pub fn cord_server_action_specs(
     connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
     login_account_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
     kinds: &CordKinds,
+    rooms: &CordRooms,
 ) -> Result<Vec<fuz_actions::ActionSpec>, StartupError> {
     let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
     specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
@@ -330,7 +334,7 @@ pub fn cord_server_action_specs(
         Arc::clone(crate::roles::cord_role_registry()),
         login_account_rate_limiter,
     ));
-    specs.extend(crate::cord_actions::cord_action_specs(kinds));
+    specs.extend(crate::cord_actions::cord_action_specs(kinds, rooms));
     specs.extend(
         kinds
             .action_specs()
@@ -356,6 +360,7 @@ fn build_action_registry(
         app.backend.connection_closer(),
         app.backend.login_account_rate_limiter.clone(),
         &app.kinds,
+        &app.rooms,
     )?;
     assemble_action_registry(
         specs,
@@ -848,12 +853,13 @@ mod tests {
 
     #[test]
     fn action_registry_compiles_with_the_spine_surface() {
-        let registry = build_action_registry(&lazy_app(), None, None).expect("registry compiles");
+        let app = lazy_app();
+        let registry = build_action_registry(&app, None, None).expect("registry compiles");
         for method in ["heartbeat", "account_verify", "admin_account_list"] {
             assert!(registry.get(method).is_some(), "missing action {method}");
         }
         // every cord spec, however the list grows
-        for spec in crate::cord_actions::cord_action_specs(&lazy_app().kinds) {
+        for spec in crate::cord_actions::cord_action_specs(&app.kinds, &app.rooms) {
             assert!(
                 registry.get(spec.method).is_some(),
                 "missing action {}",

@@ -33,8 +33,9 @@ use std::sync::Arc;
 use common::{DB, Remover, account_of, add_member, create_cord};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_kinds::CordKinds;
-use cord_server::cord_lines::{CordLineAuthorize, CordLines, cord_line_room_id, cord_line_scope};
+use cord_server::cord_lines::{CordLineAuthorize, CordLines, cord_line_room_id};
 use cord_server::cord_queries::CordRow;
+use cord_server::cord_rooms::{CordRooms, cord_room_scope};
 use cord_server::cord_space_queries::{CordSpaceKind, CordSpaceRow, query_cord_space_create};
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::perform_action::PerformActionOptions;
@@ -74,6 +75,7 @@ impl World {
                     line: Some(lines.clone()),
                     chat: None,
                 },
+                &CordRooms::new(Arc::clone(&connections)),
             )
             .expect("the specs build"),
         );
@@ -248,7 +250,7 @@ fn heard(frames: &[String], method: &str) -> Option<String> {
 
 fn allowed(cord: &CordRow) -> RoomVerdict {
     RoomVerdict::Allow {
-        scope: Some(cord_line_scope(cord.id)),
+        scope: Some(cord_room_scope(cord.id)),
         max_members: None,
     }
 }

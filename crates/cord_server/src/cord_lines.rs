@@ -10,7 +10,8 @@
 //! form and no other, so one space is one room and an eviction by room
 //! reaches every seat on it. The authorizer ([`CordLineAuthorize`]) admits a
 //! live member of a live cord into a live line of that cord, to join or to
-//! watch, under the cord as the room scope ([`cord_line_scope`]); anyone
+//! watch, under the cord as the room scope
+//! ([`crate::cord_rooms::cord_room_scope`], the cord rooms' too); anyone
 //! else, and any key that isn't a canonical space id, is denied, which the
 //! verbs answer `room_not_found`, as for a room that doesn't exist (the IDOR
 //! mask). It reads that authority from the database inside the registry's
@@ -67,11 +68,11 @@ use fuz_auth::CredentialGate;
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, internal_error_with_source};
 use fuz_realtime::{
-    ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry,
-    RoomRegistryOptions, RoomScope,
+    ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry, RoomRegistryOptions,
 };
 use uuid::Uuid;
 
+use crate::cord_rooms::{cord_room_scope, uuid_room_id};
 use crate::cord_space_queries::query_cord_line_cord_for_member;
 
 /// The most members a line seats: the full mesh's voice size, where every
@@ -79,26 +80,11 @@ use crate::cord_space_queries::query_cord_line_cord_for_member;
 /// `CORD_LINE_MEMBER_MAX` in `cord_action_specs.ts`.
 pub const CORD_LINE_MEMBER_MAX: usize = 8;
 
-/// The room scope a line's seats and watches are admitted under: their
-/// cord's id, which the membership evictions target.
-#[must_use]
-pub fn cord_line_scope(cord_id: Uuid) -> RoomScope {
-    RoomScope::new(cord_id.to_string())
-}
-
 /// The room key of the line `space_id`: the space's id as the wire writes
 /// it.
-///
-/// # Panics
-///
-/// Never: a hyphenated UUID is a valid room id.
 #[must_use]
-#[expect(
-    clippy::expect_used,
-    reason = "a hyphenated UUID is 36 printable ASCII characters, inside the room id's bounds"
-)]
 pub fn cord_line_room_id(space_id: Uuid) -> RoomId {
-    RoomId::parse(&space_id.to_string()).expect("a UUID is a valid room id")
+    uuid_room_id(space_id)
 }
 
 /// The space a room key names, when the key is a space id in its canonical
@@ -226,7 +212,7 @@ pub(crate) fn queue_cord_line_evictions(
             registry.evict(
                 &RoomEvictTarget::ActorInScope {
                     actor_id,
-                    scope: cord_line_scope(cord_id),
+                    scope: cord_room_scope(cord_id),
                 },
                 RoomEvictReason::Evicted,
             );
@@ -272,7 +258,7 @@ impl RoomAuthorize for CordLineAuthorize {
             .map_err(|e| internal_error_with_source("cord line authorizer", &e))?;
             Ok(
                 cord_id.map_or(RoomVerdict::Deny, |cord_id| RoomVerdict::Allow {
-                    scope: Some(cord_line_scope(cord_id)),
+                    scope: Some(cord_room_scope(cord_id)),
                     // the registry's cap, CORD_LINE_MEMBER_MAX
                     max_members: None,
                 }),

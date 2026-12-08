@@ -30,10 +30,12 @@
 //! a kind out the way a consumer's binary would. Only this binary reads it;
 //! `cordd` names its kinds in code.
 //!
-//! Its `_testing_reset` also drops every line's seats and watches, telling
-//! no one, so none outlives its test. It mounts no `_testing_room_evict`:
-//! the spine's rooms suite, the one that drives it, runs over the spine's
-//! test room authorizer, and `testing_cordd` mounts cord's own.
+//! Its `_testing_reset` also drops every line's seats and watches and every
+//! cord room's subscriptions, telling no one, so none outlives its test. It
+//! mounts no `_testing_room_evict` and no `_testing_room_publish`: the
+//! spine's rooms suite, the one that drives them, runs over the spine's test
+//! room authorizer, and `testing_cordd` mounts cord's own; cord's suites
+//! publish through cord's own verbs.
 //!
 //! Beside the spine's `_testing_reset` it registers `_testing_drain_effects`,
 //! the barrier that awaits in-flight fire-and-forget audit writes (a
@@ -199,8 +201,8 @@ async fn main() -> ExitCode {
     };
 
     let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, runtime| {
-        // the reset drops every line's seats and watches too, telling no one,
-        // so none outlives its test
+        // the reset drops every line's seats and watches and every cord
+        // room's subscriptions too, telling no one, so none outlives its test
         let mut tables = [fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat();
         tables.extend(kind_tables(kinds));
         let truncate = truncate_reset_state(&tables);
@@ -209,10 +211,12 @@ async fn main() -> ExitCode {
             .line
             .as_ref()
             .map(|lines| Arc::clone(&lines.registry));
+        let cord_rooms = Arc::clone(&app.rooms.registry);
         let reset_state: ResetStateFn = Arc::new(move |db| {
             if let Some(lines) = &lines {
                 lines.clear();
             }
+            cord_rooms.clear();
             truncate(db)
         });
         let mut specs = testing_reset_specs(&runtime, Some(reset_state))?;
