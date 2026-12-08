@@ -19,11 +19,11 @@
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
 //! `fuz_actions::server::AppBackend` and the mounted space kinds' state (the
-//! lines' room registry, and chat); [`router`]
-//! carves narrow route states out of it; [`runtime::run_app`] owns the process
-//! lifecycle, over the spine's server toolkit (`fuz_actions::server`, whose
-//! boot refuses a database not at READ COMMITTED, which the membership
-//! serialization relies on).
+//! lines' room registry, and chat); [`router`] carves narrow route states
+//! out of it; [`runtime::run_app`] owns the process lifecycle, over the
+//! spine's server toolkit (`fuz_actions::server`, whose boot refuses a
+//! database not at READ COMMITTED, which the membership serialization relies
+//! on).
 //!
 //! Cords are cells: [`cord_queries`] reads and writes them over the spine's
 //! `fuz_cell` tables, [`roles`] declares the cord-scoped membership roles,

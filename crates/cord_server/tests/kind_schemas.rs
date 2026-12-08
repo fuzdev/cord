@@ -36,6 +36,9 @@ use fuz_testing::{TestDb, TestingDbOptions};
 
 const TESTING_KIND_NAMESPACE: &str = "cord_testing_kind";
 
+/// The table `TESTING_KIND` migrates.
+const PROBE_TABLE: &str = "cord_testing_kind_probe";
+
 const TESTING_KIND: CordKindSchema = CordKindSchema {
     namespace: MigrationNamespace::new(
         TESTING_KIND_NAMESPACE,
@@ -123,14 +126,11 @@ async fn is_ready(booted: &Booted) -> bool {
     check_schema_drift(&live, &booted.expected).ok
 }
 
-async fn probe_table_exists(pool: &Pool) -> bool {
+async fn table_exists(pool: &Pool, table: &str) -> bool {
     pool.get()
         .await
         .expect("pool.get")
-        .query_one(
-            "SELECT to_regclass('public.cord_testing_kind_probe') IS NOT NULL",
-            &[],
-        )
+        .query_one("SELECT to_regclass('public.' || $1) IS NOT NULL", &[&table])
         .await
         .expect("query the table")
         .get(0)
@@ -154,9 +154,9 @@ async fn a_mounted_kind_migrates_and_is_expected() {
     let db = bare_db().await;
     let booted = boot(&db, &[TESTING_KIND]).await;
 
-    assert!(probe_table_exists(&booted.pool).await);
+    assert!(table_exists(&booted.pool, PROBE_TABLE).await);
     assert_eq!(applied_kind_migrations(&booted.pool).await, 1);
-    assert!(booted.expected.contains_key("cord_testing_kind_probe"));
+    assert!(booted.expected.contains_key(PROBE_TABLE));
     assert!(is_ready(&booted).await);
 
     // `/ready` expects the kind's columns: one gone fails it
@@ -179,9 +179,9 @@ async fn an_unmounted_kind_neither_migrates_nor_is_expected() {
     let db = bare_db().await;
     let booted = boot(&db, &[]).await;
 
-    assert!(!probe_table_exists(&booted.pool).await);
+    assert!(!table_exists(&booted.pool, PROBE_TABLE).await);
     assert_eq!(applied_kind_migrations(&booted.pool).await, 0);
-    assert!(!booted.expected.contains_key("cord_testing_kind_probe"));
+    assert!(!booted.expected.contains_key(PROBE_TABLE));
     assert!(is_ready(&booted).await);
 }
 
@@ -193,9 +193,9 @@ async fn unmounting_a_kind_leaves_its_tables_and_stays_ready() {
     drop(mounted);
 
     let unmounted = boot(&db, &[]).await;
-    assert!(probe_table_exists(&unmounted.pool).await);
+    assert!(table_exists(&unmounted.pool, PROBE_TABLE).await);
     assert_eq!(applied_kind_migrations(&unmounted.pool).await, 1);
-    assert!(!unmounted.expected.contains_key("cord_testing_kind_probe"));
+    assert!(!unmounted.expected.contains_key(PROBE_TABLE));
     assert!(
         is_ready(&unmounted).await,
         "`/ready` ignores the unmounted kind's leftover table"
@@ -239,16 +239,6 @@ async fn ready_status(router: &fuz_http::GatedRouter) -> StatusCode {
         .send_for_testing(req, fuz_http::TEST_PEER)
         .await
         .status()
-}
-
-async fn table_exists(pool: &Pool, table: &str) -> bool {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one("SELECT to_regclass('public.' || $1) IS NOT NULL", &[&table])
-        .await
-        .expect("query the table")
-        .get(0)
 }
 
 #[tokio::test]

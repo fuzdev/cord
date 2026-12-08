@@ -38,8 +38,7 @@
 //!   lifted; audited as `cord_ban_delete` when one was.
 //!
 //! A ban is enforced at accept, under the cord's lock, which the ban verbs
-//! take too, as `forbidden` with `cord_banned`
-//! ([`crate::invite::actions`]).
+//! take too, as `forbidden` with `cord_banned` ([`crate::invite::actions`]).
 //!
 //! Role set, remove, the ban verbs, and the former-member list take a
 //! cookie session only: role set confers a role (up to owner), remove and
@@ -53,9 +52,8 @@
 //! `cord_member_remove`, or `cord_leave`), and, for a role change,
 //! `role_grant_create`, with the cord as the scope. The rules apply to
 //! membership read inside the transaction under the cord's scope and row
-//! locks
-//! ([`crate::cord_member_queries`]); the request's role-grant snapshot only
-//! answers `cord_not_found` early to anyone outside the cord.
+//! locks ([`crate::cord_member_queries`]); the request's role-grant snapshot
+//! only answers `cord_not_found` early to anyone outside the cord.
 //!
 //! Remove, leave, and ban also tell the mounted kinds whom they took out of
 //! the cord, once the change commits ([`crate::cord_kinds`]): the lines
@@ -72,8 +70,6 @@
 //! `role_grant_offer_supersede` (`reason` `role_grant_revoked`, the revoked
 //! grant as `cause_id`), and both its parties are told, as the spine's own
 //! revokes tell them (`queue_revoke_supersede_notifications`).
-
-use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
@@ -681,7 +677,7 @@ async fn handle_cord_ban_delete<C: GenericClient + ?Sized>(
 
 /// The member action specs; remove, leave, and ban tell `kinds` whom they
 /// took out of the cord after they commit.
-pub(crate) fn cord_member_action_specs(kinds: &Arc<CordKinds>) -> Vec<ActionSpec> {
+pub(crate) fn cord_member_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
     vec![
         ActionSpec::read_only(
             "cord_member_list",
@@ -814,12 +810,12 @@ pub(crate) fn cord_member_action_specs(kinds: &Arc<CordKinds>) -> Vec<ActionSpec
 mod tests {
     use super::*;
 
-    fn test_kinds() -> Arc<CordKinds> {
-        Arc::new(CordKinds::new(
+    fn test_kinds() -> CordKinds {
+        CordKinds::new(
             crate::cord_space_queries::CordKindMounts::ALL,
-            Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            std::sync::Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_actions::room::IceEnv::default(),
-        ))
+        )
     }
 
     #[test]

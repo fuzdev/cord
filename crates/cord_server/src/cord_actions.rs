@@ -2,8 +2,8 @@
 //!
 //! This module also holds the helpers the invite, member, and space actions
 //! share ([`crate::invite::actions`], [`crate::cord_member_actions`],
-//! [`crate::cord_space_actions`]), and
-//! [`cord_action_specs`] returns all of them.
+//! [`crate::cord_space_actions`]), and [`cord_action_specs`] returns all of
+//! them.
 //!
 //! - `cord_create`: instance admins only. Creates the cord cell, grants the
 //!   caller `cord_owner`, and stamps the cord's role-shaped `cell_grant`
@@ -24,8 +24,6 @@
 //! probed. The instance-admin actions require a global (unscoped) `admin`
 //! grant: the dispatcher's role gate admits only a global grant, and the
 //! handlers check it again with `has_scoped_role(ROLE_ADMIN, None)`.
-
-use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
@@ -431,11 +429,10 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 /// ([`crate::cord_kinds::CordKinds::action_specs`]).
 #[must_use]
 pub fn cord_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
-    let kinds = Arc::new(kinds.clone());
     let mut specs = cord_domain_action_specs();
     specs.extend(crate::invite::actions::cord_invite_action_specs());
-    specs.extend(crate::cord_member_actions::cord_member_action_specs(&kinds));
-    specs.extend(crate::cord_space_actions::cord_space_action_specs(&kinds));
+    specs.extend(crate::cord_member_actions::cord_member_action_specs(kinds));
+    specs.extend(crate::cord_space_actions::cord_space_action_specs(kinds));
     specs
 }
 

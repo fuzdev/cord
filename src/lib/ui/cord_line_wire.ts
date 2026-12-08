@@ -166,8 +166,8 @@ export const create_cord_call_mesh = (
 /**
  * The longest text a line carries, in code points after trimming
  * (`cord_text.ts`'s rules, a chat message's too): a sender refuses a longer
- * one, and a receiver drops it. Each client enforces it for
- * itself; the server bounds only the payload's bytes.
+ * one, and a receiver drops it. Each client enforces it for itself; the
+ * server bounds only the payload's bytes.
  */
 export const CORD_LINE_TEXT_MAX = 2000;
 

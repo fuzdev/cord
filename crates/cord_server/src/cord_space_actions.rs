@@ -28,8 +28,6 @@
 //! exist, and a space of an unmounted kind is left out of the list and is
 //! `cord_space_not_found` to the verbs that name it.
 
-use std::sync::Arc;
-
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
@@ -326,7 +324,7 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
 /// The space action specs over the mounted `kinds`; create has the new
 /// space's kind add its rows, and delete tells the space's kind after it
 /// commits.
-pub(crate) fn cord_space_action_specs(kinds: &Arc<CordKinds>) -> Vec<ActionSpec> {
+pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
     let mounts = kinds.mounts();
     vec![
         ActionSpec::read_only(
@@ -404,11 +402,11 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let kinds = Arc::new(CordKinds::new(
+        let kinds = CordKinds::new(
             CordKindMounts::ALL,
-            Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            std::sync::Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_actions::room::IceEnv::default(),
-        ));
+        );
         let specs = cord_space_action_specs(&kinds);
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);

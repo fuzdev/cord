@@ -41,16 +41,16 @@ export const role_grant_offer_notification_action_specs: Array<ActionSpecUnion> 
 	role_grant_offer_notification_actions.map((action) => action.spec);
 
 /**
- * Every action spec the cord server mounts, and the notifications it pushes.
- * The protocol actions (`heartbeat`, `cancel`, `peer/ping`) and the room
- * verbs (cord's, with join and watch taking a cookie session only) work
- * only over the `/api/ws` WebSocket; sent over `/api/rpc` they
- * fail with method-not-found or `peer_no_transport`. The room notifications
- * reach a socket seated on or watching a line, and `ui/rpc.ts` routes them to
- * the call state's room client. A pushed notification the client
- * lists but has no handler for is parsed and dropped quietly; one it doesn't
- * list logs a method-not-found warning, so every push the server sends is
- * listed here.
+ * Every action spec the cord server mounts with every kind, and the
+ * notifications it pushes. The protocol actions (`heartbeat`, `cancel`,
+ * `peer/ping`) and the room verbs (cord's, with join and watch taking a
+ * cookie session only) work only over the `/api/ws` WebSocket; sent over
+ * `/api/rpc` they fail with method-not-found or `peer_no_transport`. The
+ * room notifications reach a socket seated on or watching a line, and
+ * `ui/rpc.ts` routes them to the call state's room client. A pushed
+ * notification the client lists but has no handler for is parsed and
+ * dropped quietly; one it doesn't list logs a method-not-found warning, so
+ * every push the server sends is listed here.
  */
 export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...protocol_action_specs,

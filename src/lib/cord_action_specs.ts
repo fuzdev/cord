@@ -5,11 +5,11 @@
  * spaces, and its chat spaces' messages.
  *
  * The server's handlers are in `crates/cord_server/src/cord_actions.rs`,
- * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`,
- * and `cord_chat_actions.rs`; these specs are
- * their wire contract, which the frontend RPC client and the generated action
- * types read. Authorization beyond the spec-level gates (cord membership and
- * role, the global admin grant) is the server's.
+ * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`, and
+ * `cord_chat_actions.rs`; these specs are their wire contract, which the
+ * frontend RPC client and the generated action types read. Authorization
+ * beyond the spec-level gates (cord membership and role, the global admin
+ * grant) is the server's.
  *
  * @module
  */

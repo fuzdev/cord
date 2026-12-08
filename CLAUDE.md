@@ -45,9 +45,8 @@ when you open the space again. Don't describe planned features as working.
   steward, member); a space is visible to all members or a listed subset. A
   member may connect a Bluesky (or other atproto PDS) account or an
   ActivityPub account for personal feed columns and posting, linked to
-  their account, never a way to log in.
-  Members control their own presence visibility, and the instance is honest
-  about what it can see.
+  their account, never a way to log in. Members control their own presence
+  visibility, and the instance is honest about what it can see.
 - **Backend**: the API-only server, this frontend served by nginx,
   Postgres, and, for calls beyond one network, STUN and TURN servers
   (coturn) the operator runs (full mesh). The live room is built first;
@@ -67,9 +66,9 @@ Skill(fuz-stack).
 - `src/lib/` — `cord_action_specs.ts` (the cord wire's TS twin),
   `cord_roles.ts` (the roles and member rules' twin), `cord_text.ts` (the
   rules for text a member writes, a line's and a chat message's, and
-  their twin), `action_specs.ts` and
-  the generated `action_*` and `frontend_action_types` modules; `ui/` holds
-  `rpc.ts`, `cord_socket.svelte.ts` (the signed-in account's WebSocket),
+  their twin), `action_specs.ts` and the generated `action_*` and
+  `frontend_action_types` modules; `ui/` holds `rpc.ts`,
+  `cord_socket.svelte.ts` (the signed-in account's WebSocket),
   `cord_call_state.svelte.ts` (the call state: the line you're on and the
   lines watched), `cord_line_wire.ts` (what a call reads and writes on the
   wire: the slots, the member state, the text envelope, and a join's ICE
@@ -86,14 +85,13 @@ Skill(fuz-stack).
   `CordInviteForm`, `CordNewcomerForm`; `CordLineSpace` and
   `CordChatSpace`, each kind's part of a space's page; `CordMessageLog`
   and `CordMessageForm`, the log and the form a line's text and a chat
-  space share; `CordCallControls`, the mic, camera,
-  share, and leave buttons the call bar and the line's page share,
-  `CordLineMember`, a row of the line's page, `CordLineTile`, a camera on it,
-  `CordLineStage`, the peers' shared screens on it, and `CordLineText`, the
-  call's text and its form, in the line's words; `MediaCheck`
-  and its `Media*` parts, the a/v check, over fuz_ui's browser media:
-  `LocalMedia` for the mic, camera, and screen, `MediaDevicesState`, and
-  `create_audio_output` for the chosen output)
+  space share; `CordCallControls`, the mic, camera, share, and leave buttons
+  the call bar and the line's page share, `CordLineMember`, a row of the
+  line's page, `CordLineTile`, a camera on it, `CordLineStage`, the peers'
+  shared screens on it, and `CordLineText`, the call's text and its form, in
+  the line's words; `MediaCheck` and its `Media*` parts, the a/v check, over
+  fuz_ui's browser media: `LocalMedia` for the mic, camera, and screen,
+  `MediaDevicesState`, and `create_audio_output` for the chosen output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
 - `crates/cord_server/` — the server library and `cordd`, plus the
   `/ready` fixtures (`expected_schema.json`, the base chain's column map,
@@ -104,8 +102,8 @@ Skill(fuz-stack).
 - `crates/xtask/` — `cargo xtask check-release`
 - `.env.development.example` — the server's local env, copied to the
   gitignored `.env.development`
-- `zap.ts`, the `package.json` zap scripts, `.env.production.example`, `DEPLOY.md` — the
-  zap deploy (see Deploying)
+- `zap.ts`, the `package.json` zap scripts, `.env.production.example`,
+  `DEPLOY.md` — the zap deploy (see Deploying)
 - `src/routes/logos.ts` (`logo_cord`), `static/logo.svg`, `static/favicon.png`
   — the logo: two socket faces, a plug reaching toward each, and one looped
   cord, in teal; the three are one drawing, changed together
@@ -117,13 +115,14 @@ Skill(fuz-stack).
 - `main.rs` (`cordd`, `cordd db-status`; the strict command line — anything
   else exits `2`), `runtime.rs` (`run_app`, `RunAppOptions` with the space
   kinds mounted, the env — the spine's `BaseServerEnv` with
-  `CORD_TRUSTED_PROXIES` — and `extra_upkeep`: the invite sweep, run with the spine's auth cleanup
-  beside the server and joined on shutdown; the auth cleanup closes the
-  sockets and audit streams of each expired session it deletes), over the
-  spine's server toolkit (`fuz_actions::server`: signals, the READ COMMITTED
-  boot check before migrations, the shutdown close — a 1001 to every live
-  WebSocket and the end of every audit stream — and drain), `app.rs`
-  (`CordApp`, the composition root over the spine's `AppBackend`)
+  `CORD_TRUSTED_PROXIES` — and `extra_upkeep`: the invite sweep, run with the
+  spine's auth cleanup beside the server and joined on shutdown; the auth
+  cleanup closes the sockets and audit streams of each expired session it
+  deletes), over the spine's server toolkit (`fuz_actions::server`: signals,
+  the READ COMMITTED boot check before migrations, the shutdown close — a
+  1001 to every live WebSocket and the end of every audit stream — and
+  drain), `app.rs` (`CordApp`, the composition root over the spine's
+  `AppBackend`)
 - `router.rs` — the routes, the `fuz_http::compose_stack` groups (one
   `api` group and the fallback, both capped at 1 MiB and origin-checked, so
   every path refuses a foreign `Origin` and answers a declared over-cap body
@@ -229,10 +228,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   not-found view), even from a server that mounts more; the overview
   offers the kinds both mounted and shown here (`cord_space_addable_kinds`,
   passed to the add form), and no form when there are none. Without lines
-  the root layout makes
-  no `CordCallState` (`cord_call_state_context` is unset) and passes no
-  room handlers, so the rail has no call bar and watches nothing.
-  (`cord_kinds.rs`, `cord_space_queries.rs`, `action_specs.ts`,
+  the root layout makes no `CordCallState` (`cord_call_state_context` is
+  unset) and passes no room handlers, so the rail has no call bar and watches
+  nothing. (`cord_kinds.rs`, `cord_space_queries.rs`, `action_specs.ts`,
   `ui/rpc.ts`, `ui/cord_spaces_state.svelte.ts`)
 - **Chat spaces.** A chat space is a space of kind `chat` with a counter
   row in `cord_chat_space`, made in the transaction that creates the space
@@ -257,8 +255,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   drops a chat space's counter in its transaction
   (`CordKinds::delete_space_rows`), so a deleted chat space keeps its
   messages but loses its counter, and no message commits into it after the
-  delete. (`cord_chat_queries.rs`,
-  `cord_chat_actions.rs`, `cord_text.rs`)
+  delete. (`cord_chat_queries.rs`, `cord_chat_actions.rs`, `cord_text.rs`)
 - **Lines are rooms.** A binary that mounts lines mounts the spine's room
   verbs (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
   member sits on one line across the instance, the newest join winning,
@@ -271,9 +268,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   registry's reserve window, never the request's grants; anything else is
   `room_not_found`, as a missing room is (the IDOR mask). It checks the
   cord's own liveness, which the space verbs don't. Join and watch take a
-  cookie session only (§Verbs). Seats and watches are
-  evicted after commit, from each verb's `post_commit_effects` through
-  the kinds' hooks: remove, leave, and ban (every actor of the account it takes out) evict the
+  cookie session only (§Verbs). Seats and watches are evicted after commit,
+  from each verb's `post_commit_effects` through the kinds' hooks: remove,
+  leave, and ban (every actor of the account it takes out) evict the
   actor's seats, joins in flight, and watches under the cord's scope, and
   a space delete closes the space's room; a role change evicts no one.
   Rooms live in memory, so a restart empties every line. Every admitted
@@ -342,9 +339,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   lands before the delete, and one after it finds no counter and is
   `cord_space_not_found`. A membership change that commits after a
   create's gate read doesn't stop its message; the two serialize as the
-  message first.
-  The read-only verbs trust the snapshot, except the message list, which
-  reads through the chat gate. What the account-row locks
+  message first. The read-only verbs trust the snapshot, except the message
+  list, which reads through the chat gate. What the account-row locks
   rest on (each spine writer's lock on the row, and a purge's order) is the
   spine's contract in `fuz_auth::account_queries`' module doc.
   (`cord_member_queries.rs`, `invite/queries.rs`, `cord_space_queries.rs`,
@@ -389,13 +385,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_invite_revoke` with a `reason` (`minter_removed`, `minter_left`,
   `minter_banned`, `minter_demoted`); an owner stepping down to steward
   keeps theirs. What Cord doesn't write (an account delete or purge, a
-  lost global `admin`)
-  ends a link at use: accept and redeem refuse it as revoked, a
-  newcomer's pending redemption and a waiting username included, and
-  preview shows it revoked. The sweep's end pass then stamps it, with
+  lost global `admin`) ends a link at use: accept and redeem refuse it as
+  revoked, a newcomer's pending redemption and a waiting username included,
+  and preview shows it revoked. The sweep's end pass then stamps it, with
   `reason: "minter_lost_authority"` and no actor, so the list owners and
-  stewards see catches up on later passes.
-  (`invite/queries.rs`, `cord_member_queries.rs`, `invite/sweep.rs`)
+  stewards see catches up on later passes. (`invite/queries.rs`,
+  `cord_member_queries.rs`, `invite/sweep.rs`)
 - **Newcomer links**: an instance admin who manages the cord mints one,
   bounded in uses and expiry. The newcomer redeems it signed out for a
   username (a spine username invite in the minter's name, spending a
@@ -435,12 +430,11 @@ The load-bearing rules. Each module named holds the full reasoning.
   admin UI gates on `auth_state.is_admin`, fuz_app's global-grant check.
   (`ui/cord_auth_state.svelte.ts`)
 - **Signed-in requests go only over the socket**, never falling back to
-  HTTP: a request waits for a down socket at most
-  `CORD_SOCKET_WAIT_TIMEOUT`, nothing waiting is ever sent in the next
-  session, and one on the wire at a drop fails as `connection_lost`, its
-  outcome unknown. Signed out, requests go over HTTP.
-  (`ui/cord_socket.svelte.ts` tells the socket's whole story; `ui/rpc.ts`
-  the HTTP side)
+  HTTP: a request waits for a down socket at most `CORD_SOCKET_WAIT_TIMEOUT`,
+  nothing waiting is ever sent in the next session, and one on the wire at a
+  drop fails as `connection_lost`, its outcome unknown. Signed out, requests
+  go over HTTP. (`ui/cord_socket.svelte.ts` tells the socket's whole story;
+  `ui/rpc.ts` the HTTP side)
 - **The socket ends a session only on a 401.** A 4001 close or reconnects
   that keep failing only put the session in doubt; a definitive 401, or a
   live session naming another account, is the one answer that runs
@@ -458,11 +452,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   verbs `cord_chat_actions.rs` builds and a line's to the spine's room
   verbs (the `cross_backend_rust_no_kinds` project holds both to what the
   server leaves out); `cord_text.ts` twins `cord_text.rs`, and
-  `src/test/cord_text.test.ts` holds the invisible-character list
-  identical and to its Unicode
-  property, while `cord_action_specs.test.ts` replays the server's
-  message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
-  `action_specs.test.ts` pins the generated modules.
+  `src/test/cord_text.test.ts` holds the two invisible-character lists
+  identical and to their Unicode property, while `cord_action_specs.test.ts`
+  replays the server's message-body cases (`BODY_CASES`) against
+  `CordChatMessageBody`; `action_specs.test.ts` pins the generated modules.
 
 ## Verbs
 
@@ -488,24 +481,22 @@ The load-bearing rules. Each module named holds the full reasoning.
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
 `cord_invite_accept`), the ban verbs (`cord_member_ban`, `cord_ban_list`,
-`cord_ban_delete`), `cord_former_member_list`,
-`cord_chat_message_create` (it speaks in its author's name to everyone in
-the space), and the room verbs that
-seat or watch (`room_join`, `room_watch`: a seat hears a line live and a
+`cord_ban_delete`), `cord_former_member_list`, `cord_chat_message_create` (it
+speaks in its author's name to everyone in the space), and the room verbs
+that seat or watch (`room_join`, `room_watch`: a seat hears a line live and a
 watch sees who is on it, and a token can open `/api/ws`; `cord_lines.rs`
 restates the spine's gate on them, and `cord_action_specs.ts` its twin)
 take a cookie session only, so a leaked API token reaches none of them;
-a token gets the spine's `credential_type_required`.
-The rest take any credential: `cord_invite_revoke` and `cord_leave` confer
-nothing, `cord_create` is gated on the instance `admin` grant, as the
+a token gets the spine's `credential_type_required`. The rest take any
+credential: `cord_invite_revoke` and `cord_leave` confer nothing,
+`cord_create` is gated on the instance `admin` grant, as the
 spine's admin-gated `role_grant_assign` is, and the other room verbs run
 only on a seat or watch their own connection holds, which only join and
-watch grant. `room_join` and `room_watch` draw on the
-spine's per-account budget (they read the database), and join, send, and
-state set on the spine's per-connection room limiter, at its default.
-`cord_chat_message_create` draws on the mutation budget, as the space
-writes do, and `cord_chat_message_list` on the per-account one, since a
-client pages it as it scrolls.
+watch grant. `room_join` and `room_watch` draw on the spine's per-account
+budget (they read the database), and join, send, and state set on the spine's
+per-connection room limiter, at its default. `cord_chat_message_create` draws
+on the mutation budget, as the space writes do, and `cord_chat_message_list`
+on the per-account one, since a client pages it as it scrolls.
 
 ## Recipes
 
@@ -537,13 +528,12 @@ a new space of it needs, in the create's transaction). The TS twin's
 `CORD_KIND_MOUNTS_ALL` names it), its own specs go in
 `cord_kind_action_specs`, and the add form offers it once a page can show
 it (its words in `CORD_SPACE_KIND_DESCRIPTIONS`). Tables of its own go in
-a namespace of its own
-(`cord_<kind>`), returned with its fragment as a `CordKindSchema` from
-`CordKindMounts::schemas` while the kind is mounted, so they migrate and
-`/ready` expects them only then (`migrations.rs` §Kind namespaces holds
-the rules: it references only the base chain, creates only its own tables
-and never alters the base chain's, and stays when unmounted; a table
-several kinds share goes in `cord`); the fragment is
+a namespace of its own (`cord_<kind>`), returned with its fragment as a
+`CordKindSchema` from `CordKindMounts::schemas` while the kind is mounted, so
+they migrate and `/ready` expects them only then (`migrations.rs` §Kind
+namespaces holds the rules: it references only the base chain, creates only
+its own tables and never alters the base chain's, and stays when unmounted; a
+table several kinds share goes in `cord`); the fragment is
 `expected_schema.<namespace>.json`, embedded with `include_str!` and
 generated by `tests/schema_ready.rs` with `UPDATE_SCHEMA_READY=1` (a new
 kind's fragment starts as a `{}` file, so its `include_str!` compiles). The
@@ -560,8 +550,8 @@ handler in the `FrontendActionHandlers` passed to `create_cord_rpc`.
 A static SvelteKit build over `cordd`'s API, using `@fuzdev/fuz_app` for the
 auth UI and the RPC client. The root `+layout.svelte` provides
 `cord_rpc_context` (`ui/rpc.ts`: the throwing `api`, and the `socket`),
-`cord_auth_state_context` (`CordAuthState`, also set on
-fuz_app's `auth_state_context`), `cords_state_context` (the signed-in
+`cord_auth_state_context` (`CordAuthState`, also set on fuz_app's
+`auth_state_context`), `cords_state_context` (the signed-in
 account's `CordsState`, fetched when an account signs in and reset when it
 signs out), and, reset with it, `cord_spaces_state_context` (the one
 `CordSpacesState`) and `cord_space_tabs_context` (the one `CordSpaceTabs`),
@@ -629,17 +619,17 @@ call's `texts` (the last `CORD_LINE_TEXT_KEPT`): `send_text` answers at once
 whether it took a text (refusing a blank one, one over the cap, or one while
 not seated), which shows as pending and settles as sent, failed, or unknown
 (the connection dropped on its way) with words; a received one keeps its
-sender's actor as the room's members said on arrival, named at display time from the member list. A rejoin keeps
-them, marking the gap; the call's end clears them. `unread` counts what
-arrived while no view held `view_texts`, as the line's page does while it
-shows the call; the call bar shows it. `CordLineText` renders the log, a
-`CordMessageLog` (`role="log"`, pinned to the bottom while you're there,
-plain text with the name and the text each in a bidi isolate, each
-message's height capped, no links), and the form, a `CordMessageForm`
-(Enter sends, Shift+Enter a new line; the draft, `CordTextDraft`, clears
-once taken and comes back on a failure while the field is empty; a counter
-only near the cap), below the stage and tiles and above who's on the line,
-only while you're on the call.
+sender's actor as the room's members said on arrival, named at display time
+from the member list. A rejoin keeps them, marking the gap; the call's end
+clears them. `unread` counts what arrived while no view held `view_texts`, as
+the line's page does while it shows the call; the call bar shows it.
+`CordLineText` renders the log, a `CordMessageLog` (`role="log"`, pinned to
+the bottom while you're there, plain text with the name and the text each in
+a bidi isolate, each message's height capped, no links), and the form, a
+`CordMessageForm` (Enter sends, Shift+Enter a new line; the draft,
+`CordTextDraft`, clears once taken and comes back on a failure while the
+field is empty; a counter only near the cap), below the stage and tiles and
+above who's on the line, only while you're on the call.
 
 A chat space's page (`CordChatSpace`, keyed by the space) builds its own
 `CordChatState` (`ui/cord_chat_state.svelte.ts`, whose module doc has the
@@ -661,9 +651,8 @@ opened sit in a list marked `aria-live="off"` inside the log, which ARIA's
 nearest-ancestor rule takes out of the live region, so opening the space or
 loading earlier pages isn't meant to read anything aloud, only messages sent
 since (not yet checked with a screen reader); it's `aria-busy` while an
-earlier page loads. Each
-message names its author from the cord's member list, which opening the
-space refreshes (your own as "you", a
+earlier page loads. Each message names its author from the cord's member
+list, which opening the space refreshes (your own as "you", a
 purged author's as a deleted account, someone no longer in the cord's as a
 former member), with a relative time (fuz_app's `format_relative_time`, in
 a `<time>` titled with the full time). Nothing is pushed yet, and the page
@@ -710,8 +699,7 @@ dismissed.
 
 The state classes hold fuz_app `AsyncSlot`s (`KeyedAsyncSlot` for per-row
 writes) over the `api`. The member, former-member, ban, invite, space, and
-join states map
-errors through `ui/cord_errors.ts`, and so does every slot in
+join states map errors through `ui/cord_errors.ts`, and so does every slot in
 `cords_state.svelte.ts` (`map_error: to_cord_error_message`); the socket's
 reasons and words live there too, and its errors carry the words as their
 messages. Per-cord states drop responses for a cord they've moved off, and
@@ -762,11 +750,10 @@ The typed surface is generated: `action_specs.ts` lists every spec the
 server mounts with every kind (the protocol actions and the room verbs
 work only over `/api/ws`) and the notifications it pushes, and
 `to_cord_action_specs` narrows it to a build's kinds for the client, and
-`action_collections.gen.ts` /
-`action_metatypes.gen.ts` / `frontend_action_types.gen.ts` generate the
-typed modules, the last the `FrontendActionHandlers` map. A new spec group
-goes in `action_specs.ts` and as a source row in
-`action_collections.gen.ts`, then `gro gen`.
+`action_collections.gen.ts` / `action_metatypes.gen.ts` /
+`frontend_action_types.gen.ts` generate the typed modules, the last the
+`FrontendActionHandlers` map. A new spec group goes in `action_specs.ts` and
+as a source row in `action_collections.gen.ts`, then `gro gen`.
 
 Routes, prerendered anonymous and filled in client-side:
 
@@ -780,19 +767,18 @@ Routes, prerendered anonymous and filled in client-side:
   the cord's spaces; for owners and stewards, the add-a-space form, its
   kind chosen, open while the cord has none and behind a button after),
   `members` (the members, and leaving; for owners and stewards, banning, the
-  former members, banned from there, and the bans list), for owners and stewards `invites` (invite links) and
-  `settings` (rename), and the space tabs, each
-  `/c/[cord_id]/s/[space_id]` (a line's page: who's on it, from a watch,
-  before you join; join (disabled while the line is full), and once on
+  former members, banned from there, and the bans list), for owners and
+  stewards `invites` (invite links) and `settings` (rename), and the space
+  tabs, each `/c/[cord_id]/s/[space_id]` (a line's page: who's on it, from a
+  watch, before you join; join (disabled while the line is full), and once on
   it, the call's status, the mic, the camera, sharing your screen, leave,
   the stage while someone else shares, a tile for each camera on, the
   call's text, and who's speaking; renaming and deleting it for owners and
   stewards; a chat space's page: its messages, earlier ones as you scroll
   up, and the form to write one, with renaming and deleting it for owners
   and stewards; an id the loaded list lacks shows the not-found view);
-  the one
-  section not prerendered, so the web server must fall back to the build's
-  `spa.html` for all of it
+  the one section not prerendered, so the web server must fall back to the
+  build's `spa.html` for all of it
 - `/join` — where an invite link lands (`/join#<token>`)
 - `/login`, `/signup` — fuz_app's forms; signup is invite-gated by default
 - `/account` — your account and sessions
@@ -831,26 +817,25 @@ points and following the ecosystem's commit conventions.
 and Vite in dev (pinned to port 5161, `strictPort`, the one origin the
 dev env allows) proxies `/api` and `/health` to `cordd` on port 4061. Without
 `DATABASE_URL` it runs boot-only (`/health` and `/`, through the same
-stack). `FUZ_ALLOWED_ORIGINS`
-is required always, boot-only included, and validated entry by entry
-(`fuz_http::AllowedOrigins::parse` — a blank value or any malformed entry
-refuses the boot, naming each; a wildcard entry boots only with
-`FUZ_ALLOW_ORIGIN_WILDCARDS=true`, boot-only included); with a database, `SECRET_FUZ_COOKIE_KEYS` is required
-too, migrations run before serving, and `cordd` refuses to serve unless
-Postgres's `default_transaction_isolation` is `read committed`. The ICE
+stack). `FUZ_ALLOWED_ORIGINS` is required always, boot-only included, and
+validated entry by entry (`fuz_http::AllowedOrigins::parse` — a blank value
+or any malformed entry refuses the boot, naming each; a wildcard entry boots
+only with `FUZ_ALLOW_ORIGIN_WILDCARDS=true`, boot-only included); with a
+database, `SECRET_FUZ_COOKIE_KEYS` is required too, migrations run before
+serving, and `cordd` refuses to serve unless Postgres's
+`default_transaction_isolation` is `read committed`. The ICE
 vars (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, `FUZ_TURN_TTL_SECONDS`)
 are optional, read by the spine's `IceEnv` in the same env read
 (`runtime::read_env`), boot-only included, so a malformed one refuses the
 boot (exit `2`) even where no line is mounted; unset lists no servers. The
 README's table lists every variable; spine-wide names stay unprefixed and
-cord-only ones take `CORD_`. `CORD_TRUSTED_PROXIES`
-names the reverse proxy whose `X-Forwarded-For` is believed, and is always
-required (unset refuses the boot); `127.0.0.1,::1` is a local nginx, and `,` trusts
-none. A proxy
-it doesn't name makes every caller share the proxy's IP, so one client
-exhausts the per-IP budgets, invite redemption's included, for everyone.
-Exit codes: `0` success, `2` the caller must fix something, `1` everything
-else; `check-release` keeps fuz_audit's `0` clean, `65` a policy
+cord-only ones take `CORD_`. `CORD_TRUSTED_PROXIES` names the reverse proxy
+whose `X-Forwarded-For` is believed, and is always required (unset refuses
+the boot); `127.0.0.1,::1` is a local nginx, and `,` trusts
+none. A proxy it doesn't name makes every caller share the proxy's IP, so one
+client exhausts the per-IP budgets, invite redemption's included, for
+everyone. Exit codes: `0` success, `2` the caller must fix something, `1`
+everything else; `check-release` keeps fuz_audit's `0` clean, `65` a policy
 violation, and `69`/`70` a tooling failure. Logs go to stdout in color
 unless `NO_COLOR` is set; production sets `NO_COLOR=1` so journald gets
 plain text.
@@ -865,11 +850,11 @@ and `cargo xtask check-release`, then the PostgreSQL leg on a Postgres
 service, beside the frontend check; a nightly workflow runs the
 cross-backend suites on pglet and on PostgreSQL. `default-members` is
 `cord_server` alone, so a bare `cargo build` never builds `testing_cordd`.
-Crates opt into the workspace lints
-(`[lints] workspace = true`): `unsafe_code` forbidden, clippy
-all/pedantic/nursery/cargo, and `unwrap_used`/`expect_used`/`panic` at warn,
-allowed in tests by `clippy.toml`. The clippy gate denies warnings, so
-`rust-toolchain.toml` pins the toolchain.
+Crates opt into the workspace lints (`[lints] workspace = true`):
+`unsafe_code` forbidden, clippy all/pedantic/nursery/cargo, and
+`unwrap_used`/`expect_used`/`panic` at warn, allowed in tests by
+`clippy.toml`. The clippy gate denies warnings, so `rust-toolchain.toml` pins
+the toolchain.
 
 ## Deploying
 
@@ -912,17 +897,16 @@ What's cord-specific, beyond the stock fuz_app recipes:
 - **nginx** falls back with `$uri $uri.html $uri/index.html /spa.html`:
   prerendered pages are `<route>.html`, `admin/` has no `index.html` (a
   `$uri/` entry would 403 on `/admin/`), and `spa.html` serves
-  `/c/<cord_id>` and its tabs, and the SPA's 404.
-  `/api/admin/audit/stream` rides the `/api` block too: the spine answers
-  it with `X-Accel-Buffering: no`, and its keep-alive comment keeps an
+  `/c/<cord_id>` and its tabs, and the SPA's 404. `/api/admin/audit/stream`
+  rides the `/api` block too: the spine answers it with
+  `X-Accel-Buffering: no`, and its keep-alive comment keeps an
   idle stream inside the block's 60s read timeout. `/api/ws` rides the
   `/api` block, whose upgrade headers carry it; the client's heartbeat,
-  sent once either direction has
-  been idle for `DEFAULT_HEARTBEAT_INTERVAL` (checked every half interval),
-  keeps a frame each way inside its 60s read and send timeouts, and inside
-  `cordd`'s own receive timeout (`cord_socket.svelte.test.ts` pins both). The
-  `/api` rate limit counts the upgrade, not the requests sent over the
-  socket after it.
+  sent once either direction has been idle for `DEFAULT_HEARTBEAT_INTERVAL`
+  (checked every half interval), keeps a frame each way inside its 60s read
+  and send timeouts, and inside `cordd`'s own receive timeout
+  (`cord_socket.svelte.test.ts` pins both). The `/api` rate limit counts the
+  upgrade, not the requests sent over the socket after it.
 - **The deploy** builds locally (`cargo xtask check-release`, the release
   `cordd`, `gro build`, then the binary into `dist_artifacts/`, after
   `gro build` since it deletes `dist_*`) and gates on `/ready`. A rollback
@@ -955,34 +939,31 @@ in `CORD_SITE_PATHS` and needs a link the crawler can follow.
 
 The same `run_app` with the test-only pieces: `fuz_testing`'s fast hasher,
 disabled rate limiters (the room limiter aside), a daemon token under
-`CORD_DAEMON_TOKEN_DIR`
-(required), `_testing_reset` (a fresh keeper, then a truncate of cord's
-tables, the mounted kinds' (chat's), and the cell tables, and every line's
-seats and watches dropped
-unannounced), `_testing_drain_effects` (a real barrier, since
-every spine audit emitter tracks its in-flight writes),
-`_testing_db_invariants` (the auth schema's invariants, which the
-cross-process setup checks after each test),
+`CORD_DAEMON_TOKEN_DIR` (required), `_testing_reset` (a fresh keeper, then a
+truncate of cord's tables, the mounted kinds' (chat's), and the cell tables,
+and every line's seats and watches dropped unannounced),
+`_testing_drain_effects` (a real barrier, since every spine audit emitter
+tracks its in-flight writes), `_testing_db_invariants` (the auth schema's
+invariants, which the cross-process setup checks after each test),
 `_testing_shorten_credential_expiry` (an account's credentials expiring
 seconds from now, for the spine's credential-deadline suite),
 `_testing_credential_read` and `_testing_origin_check` (the credential and
 origin readers the spine's conformance suites drive),
 `_testing_flood_notifications` (the outbound-overflow burst), and cord's
-`_testing_cord_invite_expire`. Its two action seams are
-`RunAppOptions` fields `cordd` passes as `None`, both typed by the spine:
+`_testing_cord_invite_expire`. Its two action seams are `RunAppOptions`
+fields `cordd` passes as `None`, both typed by the spine:
 `extra_action_specs_factory` (given the app and the spine's runtime) mounts
-the `_testing_*` actions after cord's own, and
-`final_action_specs_factory` (given the assembled spec list) mounts
-`_testing_action_manifest` last, so the manifest reports every method
-mounted above it. Its `invite_sweep` is `Off`, so no sweep pass writes
-beside the suites (the database suites drive the passes directly). It
-mounts every space kind unless `CORD_TESTING_KINDS` names the ones to
-mount (comma-separated kind names, or `none`; a blank value, an unknown
-name, or a repeat refuses to start, exit `2`), read before `db-status`
-so the report follows it; the `_testing_reset` truncate takes the mounted
-kinds' tables only. `cordd` reads no such variable. It binds
-`127.0.0.1:4161`. **Every
-cord table goes in the `_testing_reset` truncate**, or rows outlive a test. Never ship it: it is the only runtime
+the `_testing_*` actions after cord's own, and `final_action_specs_factory`
+(given the assembled spec list) mounts `_testing_action_manifest` last, so
+the manifest reports every method mounted above it. Its `invite_sweep` is
+`Off`, so no sweep pass writes beside the suites (the database suites drive
+the passes directly). It mounts every space kind unless `CORD_TESTING_KINDS`
+names the ones to mount (comma-separated kind names, or `none`; a blank
+value, an unknown name, or a repeat refuses to start, exit `2`), read before
+`db-status` so the report follows it; the `_testing_reset` truncate takes the
+mounted kinds' tables only. `cordd` reads no such variable. It binds
+`127.0.0.1:4161`. **Every cord table goes in the `_testing_reset` truncate**,
+or rows outlive a test. Never ship it: it is the only runtime
 dependent of `fuz_testing`, and `cargo xtask check-release` fails if `cordd`
 reaches `fuz_testing` or `fuz_audit` (the `testing_` prefix exempts
 `testing_cordd` by name; `cord_server` takes `fuz_testing` as a
@@ -992,21 +973,19 @@ dev-dependency for its database suites, an edge the audit ignores).
 
 `gro test` runs the in-process vitest `unit` project: the twins
 (`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`),
-the generated surface
-(`action_specs.test.ts`; `to_cord_action_specs` in
+the generated surface (`action_specs.test.ts`; `to_cord_action_specs` in
 `cord_action_specs.test.ts`), and the state classes (a chat space's paging,
 its `seq` order, and its sends among them, and the spaces list leaving out
 an unmounted kind), the text draft, the call's wire
 (`cord_line_wire.test.ts`), the words for a call's or a watch's end
 (`cord_errors.test.ts`), the socket (its re-checks, reopens, and waiting
 requests), and the RPC client's routing and push dispatch (`src/test/ui/`:
-the socket over real
-`FrontendWebsocketClient`s on fuz_app's mock sockets, `socket_clients.ts`,
-and `FakeTimers`; the state classes over fuz_app's `create_stub_api`).
-Its setup file, `src/test/logged_error_gate.ts`, installs fuz_app's
-logged-error gate: a test fails on any error it logs unless it declares it
-(`expect_logged_error` for one it provokes, `allow_logged_error` with a
-reason for one it tolerates). A test file is named for its module,
+the socket over real `FrontendWebsocketClient`s on fuz_app's mock sockets,
+`socket_clients.ts`, and `FakeTimers`; the state classes over fuz_app's
+`create_stub_api`). Its setup file, `src/test/logged_error_gate.ts`, installs
+fuz_app's logged-error gate: a test fails on any error it logs unless it
+declares it (`expect_logged_error` for one it provokes, `allow_logged_error`
+with a reason for one it tolerates). A test file is named for its module,
 `.svelte.` included (`ui/cords_state.svelte.test.ts`).
 
 Every database test opens a database of its own through the spine's
@@ -1022,10 +1001,9 @@ migrating and expected only while mounted, and left in place when
 unmounted; and through `build_router`, chat's tables migrating and failing
 `/ready` when one of their columns goes, or not migrating unmounted),
 `columns.rs` (the column projections, over the full chain with every kind
-mounted), `cords.rs`, `cord_members.rs`,
-`cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`, `cord_lines.rs`
-(the line authorizer, and the evictions through the dispatcher),
-`cord_kinds.rs`
+mounted), `cords.rs`, `cord_members.rs`, `cord_invites.rs`,
+`cord_newcomers.rs`, `cord_spaces.rs`, `cord_lines.rs` (the line authorizer,
+and the evictions through the dispatcher), `cord_kinds.rs`
 (lines unmounted: no room verbs, a line reading as no space, the member
 verbs still committing, and a chat space created and deleted beside
 hidden lines that still count toward the cap), `cord_chat.rs` (chat
@@ -1033,21 +1011,19 @@ spaces' messages: the round trip, `seq` gap-free under concurrent writes,
 paging both ways, the body rules, the masks, a removed member refused, a
 purge keeping its author's messages, and, on PostgreSQL only, a write and
 a purge of its author each waiting the other out), and `cord_rpc.rs`
-(every cord verb
-through `build_router`'s assembled router: its auth spec, its params, and
-per family an admitted caller and the IDOR mask), sharing `tests/common/`
-(the fresh database, the actor and grant seeding, `in_tx!`, the lock-wait
-observers, the recording closer, and the `columns.rs` assertion come from
-the spine's `fuz_testing`, and `Remover` runs the spine's own removals,
-the purge, the soft delete, and the grant revoke, through their exported
-phases (`fuz_auth::account_purge_lock` and `account_purge_cascade`, and
-their delete and revoke twins), so a race test races the spine's own lock
+(every cord verb through `build_router`'s assembled router: its auth spec,
+its params, and per family an admitted caller and the IDOR mask), sharing
+`tests/common/` (the fresh database, the actor and grant seeding, `in_tx!`,
+the lock-wait observers, the recording closer, and the `columns.rs` assertion
+come from the spine's `fuz_testing`, and `Remover` runs the spine's own
+removals, the purge, the soft delete, and the grant revoke, through their
+exported phases (`fuz_auth::account_purge_lock` and `account_purge_cascade`,
+and their delete and revoke twins), so a race test races the spine's own lock
 order and can hold a purge between its phases); each module doc lists what
-it covers.
-`request_reads_census.rs` holds `clippy.toml`'s disallows of axum's lenient
-query and path readers in place (the spine's shared census), and
-`rate_limit_census.rs` the spine's rate census over the specs `cordd` mounts
-(`router::cord_server_action_specs`): every spec with side effects or
+it covers. `request_reads_census.rs` holds `clippy.toml`'s disallows of
+axum's lenient query and path readers in place (the spine's shared census),
+and `rate_limit_census.rs` the spine's rate census over the specs `cordd`
+mounts (`router::cord_server_action_specs`): every spec with side effects or
 callable without an account carries a rate class or a reasoned exemption;
 `id_access_census.rs` the spine's id-access census over the same specs:
 every id field a spec takes declares how its access is checked;
@@ -1101,40 +1077,37 @@ one `describe_spine_cross_suites` call, gated on the mount flags
 `cord_backend_config.ts` states, with the suites cord can't run excluded
 with their reasons (the rooms suite among the capability skips: it drives
 the spine's test room authorizer, which cord doesn't mount, so `rooms` is
-`false` and `testing_cordd` mounts no `_testing_room_evict`), and the rate census over the live manifest, its
-`rate_limit_exemptions` the same table as `rate_limit_census.rs`'s, and the
-id-access census over the declared surface, its tables in
-`cord_id_access_tables.ts` (`src/test/id_access_census.test.ts` runs the same
-census in `gro check`), and the seeded-foreign id runner over
-`cord_id_seeders.ts` (`id_seeding.rs`'s twin); `auth`
-covers what those leave out (the one-shot bootstrap, the instance-admin RPC
-and audit stream gates for a member and a bearer token), `cords` the cord
-verbs, `cord_members` invite links and members, `cord_newcomers` newcomer
-links, `cord_spaces` the space verbs, `cord_chat` the chat verbs (a
-message written and read back over HTTP and over `/api/ws`, paging, a
-token refused on create, and the masks), `cord_lines` the room verbs over a
-cord's lines (joining, the ICE servers a join answers, which the config's
-`extra_env` sets, a token refused, the mask, the cap, and eviction), and
-`cord_socket` cord verbs over
+`false` and `testing_cordd` mounts no `_testing_room_evict`), and the rate
+census over the live manifest, its `rate_limit_exemptions` the same table as
+`rate_limit_census.rs`'s, and the id-access census over the declared surface,
+its tables in `cord_id_access_tables.ts` (`src/test/id_access_census.test.ts`
+runs the same census in `gro check`), and the seeded-foreign id runner over
+`cord_id_seeders.ts` (`id_seeding.rs`'s twin); `auth` covers what those leave
+out (the one-shot bootstrap, the instance-admin RPC and audit stream gates
+for a member and a bearer token), `cords` the cord verbs, `cord_members`
+invite links and members, `cord_newcomers` newcomer links, `cord_spaces` the
+space verbs, `cord_chat` the chat verbs (a message written and read back over
+HTTP and over `/api/ws`, paging, a token refused on create, and the masks),
+`cord_lines` the room verbs over a cord's lines (joining, the ICE servers a
+join answers, which the config's `extra_env` sets, a token refused, the mask,
+the cap, and eviction), and `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds
 `all_cord_action_specs` to the registry `testing_cordd` mounts (each
 method's input shape, auth, side effects, rate-limit class, id access, and
-transport, the room verbs `ws`), the
-protocol and `_testing_*` actions aside (`assert_frontend_specs_registered`).
-The config is
-`cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`, the
-shared steps `cord_cross_helpers.ts`.
+transport, the room verbs `ws`), the protocol and `_testing_*` actions aside
+(`assert_frontend_specs_registered`). The config is `cord_backend_config.ts`,
+the declared surface `cord_surface_spec.ts`, the shared steps
+`cord_cross_helpers.ts`.
 
 The `cross_backend_rust_no_kinds` project runs
 `src/test/cross_backend/no_kinds/` against a second `testing_cordd`, the same
 binary from the same global setup, built once, spawned with
 `CORD_TESTING_KINDS=none` over a database of its own (under
-`FUZ_TEST_POSTGRES_URL`,
-`fuz_testing_cord_rust_no_kinds`): every kind's verbs
-answer as a method no server mounts (`method_not_found`) anonymous, over a
-session and a token on HTTP, and over `/api/ws`; space create refuses every
-kind as it refuses one it doesn't know; the registry equals
+`FUZ_TEST_POSTGRES_URL`, `fuz_testing_cord_rust_no_kinds`): every kind's
+verbs answer as a method no server mounts (`method_not_found`) anonymous,
+over a session and a token on HTTP, and over `/api/ws`; space create refuses
+every kind as it refuses one it doesn't know; the registry equals
 `to_cord_action_specs` for no kinds; `_testing_reset` empties it; and
 `/ready` passes with no `cord_chat` table in the database.
 

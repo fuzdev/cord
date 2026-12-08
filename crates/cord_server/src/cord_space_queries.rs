@@ -98,12 +98,12 @@ pub enum CordSpaceKind {
 /// name.
 ///
 /// On the wire an unmounted kind is a kind that doesn't exist:
-/// `cord_space_create` refuses it as unknown, and a space of it
-/// reads as no space at all, left out of a list and `cord_space_not_found`
-/// to a verb that names it, as a kind this build doesn't know reads
+/// `cord_space_create` refuses it as unknown, and a space of it reads as no
+/// space at all, left out of a list and `cord_space_not_found` to a verb
+/// that names it, as a kind this build doesn't know reads
 /// (`decode_space_row`). Its rows stay, and count toward the cord's
-/// [`CORD_SPACE_COUNT_MAX`]: the cap bounds what the cord holds, so
-/// mounting the kind again never finds a cord over it.
+/// [`CORD_SPACE_COUNT_MAX`]: the cap bounds what the cord holds, so mounting
+/// the kind again never finds a cord over it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CordKindMounts {
     /// Lines, and the room verbs they run on.
@@ -128,8 +128,8 @@ impl CordKindMounts {
         }
     }
 
-    /// The mounted kinds' own tables, which migrate and which `/ready`
-    /// expects only while their kind is mounted
+    /// The mounted kinds' own tables, which migrate and which `/ready` expects
+    /// only while their kind is mounted
     /// ([`crate::migrations`] §Kind namespaces): chat's
     /// ([`CORD_CHAT_SCHEMA`]). Lines have none: their rooms live in memory.
     #[must_use]

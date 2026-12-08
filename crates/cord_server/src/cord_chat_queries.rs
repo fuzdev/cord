@@ -26,16 +26,15 @@
 //! account row `FOR KEY SHARE`, then reads the gate, then the space's
 //! counter row (`UPDATE … RETURNING`), which only a create and a space
 //! delete lock, then inserts. The account row comes first because the
-//! spine's purge holds it
-//! `FOR UPDATE` before it deletes the account's actors (the spine's contract
-//! in `fuz_auth::account_queries`): a purge that commits first is waited
-//! out, and the gate then finds no member, while a create that holds the row
-//! first makes the purge wait until it commits, after which the purge's
-//! cascade nulls the new message's `author_id` like the rest. `FOR KEY
-//! SHARE` conflicts with nothing else the spine takes on the row, so a
-//! create never waits on a login or a soft delete. Two creates in one space
-//! run one at a time from the counter's update to commit; creates in
-//! different spaces don't meet.
+//! spine's purge holds it `FOR UPDATE` before it deletes the account's
+//! actors (the spine's contract in `fuz_auth::account_queries`): a purge
+//! that commits first is waited out, and the gate then finds no member,
+//! while a create that holds the row first makes the purge wait until it
+//! commits, after which the purge's cascade nulls the new message's
+//! `author_id` like the rest. `FOR KEY SHARE` conflicts with nothing else
+//! the spine takes on the row, so a create never waits on a login or a soft
+//! delete. Two creates in one space run one at a time from the counter's
+//! update to commit; creates in different spaces don't meet.
 //!
 //! A space delete drops the counter row in its transaction, after locking
 //! the space's cell (`FOR NO KEY UPDATE`, which the message insert's

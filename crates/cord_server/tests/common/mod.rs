@@ -3,7 +3,8 @@
 //! suites take, each run in its own transaction as the actions do.
 //!
 //! Each test opens a database of its own (`DB.open()`, or
-//! `DB.postgres_only().open()` for a test of what only PostgreSQL has),
+//! `DB.postgres_only().open()` for a test of what only PostgreSQL has;
+//! `full_chain_db` and `postgres_full_chain_db` for the full chain),
 //! through the spine's `fuz_testing::fresh_test_db`: an in-process pglet
 //! server by default, a created and dropped PostgreSQL database under
 //! `FUZ_TEST_POSTGRES_URL`. That, the identity seeding, the lock-wait
@@ -57,9 +58,20 @@ pub const DB: TestingDbOptions<'static> = TestingDbOptions {
 /// base chain and each kind's own namespace ([`DB`] is the base alone), for
 /// a suite that reads a kind's tables or guards every table.
 pub async fn full_chain_db() -> TestDb {
+    open_full_chain(TestEngine::Any).await
+}
+
+/// [`full_chain_db`] on PostgreSQL alone, for a test of what only it has
+/// (a lock wait seen through `pg_stat_activity`).
+pub async fn postgres_full_chain_db() -> TestDb {
+    open_full_chain(TestEngine::Postgres).await
+}
+
+async fn open_full_chain(engine: TestEngine) -> TestDb {
     let namespaces = cord_migration_namespaces(&CordKindMounts::ALL.schemas());
     TestingDbOptions {
         migrations: &namespaces,
+        engine,
         ..DB
     }
     .open()

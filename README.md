@@ -6,9 +6,10 @@
 
 > ⚠️ **Not ready to be used.** There is no release and no supported install.
 > The server runs, an instance admin can create cords, and people can be
-> invited in, add spaces, and talk on a line by voice, but most of the
-> features described below don't work yet. APIs, wire shapes, and the database
-> schema break without notice, and its security is not ready to be trusted.
+> invited in, add spaces, talk on a line by voice, and write in a chat, but
+> most of the features described below don't work yet. APIs, wire shapes,
+> and the database schema break without notice, and its security is not
+> ready to be trusted.
 
 _plug unplug_
 
@@ -52,8 +53,8 @@ members, and a space can be open to the whole cord or to a chosen few.
 
 Any member can connect a Bluesky account (or any atproto PDS account) or
 an ActivityPub account to get personal feed columns and to post, reply,
-like, and repost from inside Cord. Nobody needs one to hang out, and the cord's shared feeds show for
-everyone.
+like, and repost from inside Cord. Nobody needs one to hang out, and the
+cord's shared feeds show for everyone.
 
 Cord is built around the people in it. Members decide who sees them online,
 globally and per cord. The instance aims to be plain about what its operator
@@ -79,28 +80,27 @@ database.
   the cord keeps an owner
 - spaces: a cord's owners and stewards add spaces to it (lines and chats),
   rename them, and delete them; its members see them in the rail and open
-  them as tabs on the cord's page, a preview tab and the ones they keep (remembered in the
-  browser)
+  them as tabs on the cord's page, a preview tab and the ones they keep
+  (remembered in the browser)
 - voice and video on a line: a line's page shows who's on it; joining
   turns nothing on, and your mic, camera, and screen stay off until you
   turn them on; whoever has their camera on shows in a tile above the
   list, and a screen someone shares shows large above those, with its
   sound and a volume for it (the newest share, or the one you pick); the
-  sound and video go from browser to browser, and the server only passes along how each can reach
-  the others; the rail shows how many are on each line of the cord you're
-  on, and a call bar keeps the call going as you move around. A call can
-  cross networks through the STUN and TURN servers the operator
-  configures; with none, it connects only where browsers can reach each
-  other directly, as on one network. A camera sends smaller as a line
-  fills, and a screen at a few frames a second; while
-  `CORD_LINE_VIDEO_MAX` cameras and screens are on, another waits for one
-  to go off. Sharing needs a browser that can share a screen; most phone
-  browsers can't
+  sound and video go from browser to browser, and the server only passes
+  along how each can reach the others; the rail shows how many are on each
+  line of the cord you're on, and a call bar keeps the call going as you move
+  around. A call can cross networks through the STUN and TURN servers the
+  operator configures; with none, it connects only where browsers can reach
+  each other directly, as on one network. A camera sends smaller as a line
+  fills, and a screen at a few frames a second; while `CORD_LINE_VIDEO_MAX`
+  cameras and screens are on, another waits for one to go off. Sharing needs
+  a browser that can share a screen; most phone browsers can't
 - text on a line: whoever's on a line can write to the others there; it
   passes through the instance's server, which can read it but keeps none
   of it; each person's copy is gone when they leave, and nobody who joins
-  later sees it; the call bar
-  counts messages that came while the line's page wasn't open
+  later sees it; the call bar counts messages that came while the line's page
+  wasn't open
 - chat: a cord's members write to a chat space and read back through
   everything said there, loading earlier messages as they scroll up; the
   messages are kept on the instance, where its operator can read them
@@ -115,14 +115,13 @@ database.
   on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 
-The live room comes first, since hanging out is the point; chat, forums, and
-feeds layer on after it.
+The live room came first, since hanging out is the point; chat has begun to
+layer on it, and forums and feeds come after.
 
 ## Planned shape
 
-- **Server**: an API-only Rust server built on
-  [fuz](https://www.fuz.dev/)'s Rust server crates (accounts and sessions,
-  database, actions, realtime).
+- **Server**: an API-only Rust server built on [fuz](https://www.fuz.dev/)'s
+  Rust server crates (accounts and sessions, database, actions, realtime).
 - **Frontend**: a SvelteKit static build, served by the instance's nginx.
 - **Storage**: Postgres.
 - **Calls**: WebRTC in a full mesh, which suits small groups, over coturn
@@ -231,9 +230,9 @@ write a token to the file at `FUZ_BOOTSTRAP_TOKEN_PATH` before starting
 `(umask 077; openssl rand -hex 32 > <path>)` gives you. Then open `/admin`
 in the frontend and submit the token to create the first account, which is
 the instance admin. After that, the instance admin mints invites at
-`/admin/invites`, and new
-accounts sign up at `/signup` with a username or email that matches an
-invite (or freely, if an instance admin turns on open signup there).
+`/admin/invites`, and new accounts sign up at `/signup` with a username or
+email that matches an invite (or freely, if an instance admin turns on open
+signup there).
 
 The server's routes:
 
@@ -273,10 +272,10 @@ own, or, with `FUZ_TEST_POSTGRES_URL` set, a PostgreSQL database created
 and dropped for the run:
 
 ```bash
-# end-to-end tests of auth, cords, members, invites, newcomer links, and
-# spaces, plus fuz_app's shared spine suites: build testing_cordd and
-# pglet_server, and drive testing_cordd over HTTP, and a second
-# testing_cordd that mounts no space kind
+# end-to-end tests of auth, cords, members, invites, newcomer links,
+# spaces, lines, and chat, plus fuz_app's shared spine suites: build
+# testing_cordd and pglet_server, and drive testing_cordd over HTTP, and a
+# second testing_cordd that mounts no space kind
 npm run test:cross
 ```
 

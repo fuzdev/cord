@@ -6,13 +6,13 @@
 //! is strictly increasing and gap-free under concurrent writes to one space
 //! (which only PostgreSQL's row locks show: pglet runs the writes one at a
 //! time, so the PostgreSQL-only counter test below is the proof); a list
-//! pages newest first below `before_seq` and oldest first
-//! after `after_seq`, saying whether there's more; the body rules hold at
-//! the verb; anyone outside the cord gets `cord_not_found` and a member
-//! naming a space that isn't a live chat space of the cord (another cord's,
-//! a line, a deleted one, a missing one) gets `cord_space_not_found`, by
-//! membership as the database has it, so a removed member is refused; and a
-//! purge of an author keeps their messages with the author nulled.
+//! pages newest first below `before_seq` and oldest first after `after_seq`,
+//! saying whether there's more; the body rules hold at the verb; anyone
+//! outside the cord gets `cord_not_found` and a member naming a space that
+//! isn't a live chat space of the cord (another cord's, a line, a deleted
+//! one, a missing one) gets `cord_space_not_found`, by membership as the
+//! database has it, so a removed member is refused; and a purge of an author
+//! keeps their messages with the author nulled.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -30,7 +30,9 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{DB, Remover, account_of, add_member, create_cord, full_chain_db, seed_actor};
+use common::{
+    Remover, account_of, add_member, create_cord, full_chain_db, postgres_full_chain_db, seed_actor,
+};
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
@@ -40,13 +42,13 @@ use cord_server::cord_chat_queries::{
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_queries::{CordKindMounts, query_cord_space_delete};
-use cord_server::router::{cord_migration_namespaces, cord_server_action_specs};
+use cord_server::router::cord_server_action_specs;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_testing::{
-    TestingDbOptions, assert_rpc_err, assert_rpc_ok, backend_pid, dispatch_options, in_tx,
-    perform_as, until_blocked_by,
+    assert_rpc_err, assert_rpc_ok, backend_pid, dispatch_options, in_tx, perform_as,
+    until_blocked_by,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -442,18 +444,6 @@ async fn scenario_a_purge_keeps_the_messages(world: &World, cord: Uuid, owner: U
     let mut kept = written;
     kept["author_id"] = Value::Null;
     assert_eq!(listed["messages"], json!([kept]));
-}
-
-/// A database over the full chain on PostgreSQL, for the lock-wait tests.
-async fn postgres_full_chain_db() -> fuz_testing::TestDb {
-    let namespaces = cord_migration_namespaces(&CordKindMounts::ALL.schemas());
-    TestingDbOptions {
-        migrations: &namespaces,
-        ..DB
-    }
-    .postgres_only()
-    .open()
-    .await
 }
 
 /// How many messages `space` holds, deleted space or not.

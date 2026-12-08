@@ -169,16 +169,17 @@ pub enum CordKindSpecsError {
 }
 
 /// An action handler that takes the kinds beside its params and context,
-/// for the core verbs that tell the kinds what they changed.
-pub(crate) fn cord_kinds_handler<F>(kinds: &Arc<CordKinds>, handle: F) -> ActionHandler
+/// for the core verbs that tell the kinds what they changed. Each call gets
+/// its own clone, which is cheap ([`CordKinds`]).
+pub(crate) fn cord_kinds_handler<F>(kinds: &CordKinds, handle: F) -> ActionHandler
 where
-    F: for<'a> Fn(Value, ActionContext<'a>, Arc<CordKinds>) -> ActionHandlerFuture<'a>
+    F: for<'a> Fn(Value, ActionContext<'a>, CordKinds) -> ActionHandlerFuture<'a>
         + Send
         + Sync
         + 'static,
 {
-    let kinds = Arc::clone(kinds);
-    action_handler(move |params, ctx| handle(params, ctx, Arc::clone(&kinds)))
+    let kinds = kinds.clone();
+    action_handler(move |params, ctx| handle(params, ctx, kinds.clone()))
 }
 
 #[cfg(test)]

@@ -665,8 +665,8 @@ export class CordCallState {
 	}
 
 	/**
-	 * Send `text` to everyone on the line now. Trimmed first (`cord_text.ts`); a blank one
-	 * (only white space and invisible characters), one over
+	 * Send `text` to everyone on the line now. Trimmed first (`cord_text.ts`);
+	 * a blank one (only white space and invisible characters), one over
 	 * `CORD_LINE_TEXT_MAX`, and one sent while not seated are refused with
 	 * words and nothing sent. A taken one shows in `texts` at once as
 	 * `pending`, then settles as `sent`, or `failed` or `unknown` with words.
