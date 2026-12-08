@@ -6,7 +6,8 @@
 //! alike — someone outside the cord, a member of another cord, a removed or
 //! banned member, a soft-deleted account, a deleted space, a space of a kind
 //! that isn't a line, a deleted cord, a space that doesn't exist, and a key
-//! that isn't the space id's canonical form. And the verbs that end a
+//! that isn't the space id's canonical form. Join and watch take a cookie
+//! session only, a token refused at the dispatcher. And the verbs that end a
 //! member's place evict after they commit, through the dispatcher's
 //! post-commit queue: remove, leave, and ban (every actor of the account)
 //! end the member's seats and watches on the cord's lines and no one
@@ -30,6 +31,7 @@ mod common;
 
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use common::{DB, Remover, account_of, add_member, create_cord};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_kinds::CordKinds;
@@ -38,15 +40,20 @@ use cord_server::cord_queries::CordRow;
 use cord_server::cord_rooms::{CordRooms, cord_room_scope};
 use cord_server::cord_space_queries::{CordSpaceKind, CordSpaceRow, query_cord_space_create};
 use cord_server::router::cord_server_action_specs;
-use fuz_actions::perform_action::PerformActionOptions;
+use fuz_actions::ActionOutput;
+use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::room::{RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomVerdict};
 use fuz_auth::CredentialType;
 use fuz_db::{ActionDb, Pool};
+use fuz_http::JsonrpcError;
 use fuz_realtime::{
     ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, RoomId, RoomSeatAdmit,
     RoomSeatRequest, SignalToken, connection_channel,
 };
-use fuz_testing::{assert_rpc_ok, dispatch_options, in_tx, perform_as, seed_account_actor};
+use fuz_testing::{
+    assert_rpc_ok, dispatch_options, in_tx, perform_as, resolve_test_credential, rpc_refusal,
+    seed_account_actor,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -181,6 +188,41 @@ impl World {
             })
     }
 
+    /// Dispatch `method` as `actor`'s account over `credential_type` on a
+    /// fresh socket's connection, as `/api/ws` does.
+    async fn perform_on_socket(
+        &self,
+        actor: Uuid,
+        credential_type: CredentialType,
+        method: &str,
+        params: Value,
+    ) -> Result<ActionOutput, JsonrpcError> {
+        let account = account_of(&self.pool, actor).await;
+        let auth = resolve_test_credential(&self.pool, account, credential_type).await;
+        let (connection, _receiver) = self.connect();
+        let request_id = json!(1);
+        let signal = SignalToken::new();
+        let span = tracing::Span::none();
+        let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
+        let output = perform_action(
+            PerformActionInput {
+                method,
+                params,
+                request_id: &request_id,
+                auth: Some(&auth),
+                client_ip: None,
+                connection_id: Some(connection),
+                notify,
+                signal: &signal,
+                log: &span,
+            },
+            &self.options,
+        )
+        .await;
+        self.connections.remove_connection(connection);
+        output
+    }
+
     /// Dispatch `method` as `actor`'s account over a session, expecting it to
     /// succeed; the dispatcher has drained the post-commit queue on return.
     async fn call(&self, actor: Uuid, method: &str, params: Value) -> Value {
@@ -261,6 +303,7 @@ async fn lines_admit_live_members_and_evict_after_commit() {
     let world = World::new(db.pool().clone());
 
     scenario_the_authorizer(&world).await;
+    scenario_join_and_watch_take_a_session_only(&world).await;
     scenario_remove_evicts(&world).await;
     scenario_leave_evicts(&world).await;
     scenario_ban_evicts_every_actor(&world).await;
@@ -605,6 +648,42 @@ async fn scenario_a_role_change_evicts_no_one(world: &World) {
     assert_eq!(world.seated(line.id), [member, owner]);
     assert_eq!(heard(&frames(&mut seat), "room_seat_lost"), None);
     assert_eq!(heard(&frames(&mut watch), "room_watch_ended"), None);
+}
+
+/// Through the dispatcher on a socket: a member's API token is refused
+/// join and watch at the spine's credential gate (`admit_credentials`),
+/// before any reserve, while their session joins and watches.
+async fn scenario_join_and_watch_take_a_session_only(world: &World) {
+    let (cord, _, line) = world.cord("socket_gate").await;
+    let member = world
+        .member(&cord, "socket_gate_member", CordRole::Member)
+        .await;
+    let room_id = cord_line_room_id(line.id);
+    for method in ["room_join", "room_watch"] {
+        let token = world
+            .perform_on_socket(
+                member,
+                CredentialType::ApiToken,
+                method,
+                json!({ "room_id": room_id.as_str() }),
+            )
+            .await;
+        assert_eq!(
+            rpc_refusal(&token),
+            (StatusCode::FORBIDDEN, Some("credential_type_required")),
+            "{method}"
+        );
+        assert_rpc_ok(
+            world
+                .perform_on_socket(
+                    member,
+                    CredentialType::Session,
+                    method,
+                    json!({ "room_id": room_id.as_str() }),
+                )
+                .await,
+        );
+    }
 }
 
 /// A join whose authorizer read the member before their removal committed

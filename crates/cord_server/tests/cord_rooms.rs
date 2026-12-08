@@ -2,16 +2,16 @@
 //! subscriptions, the chat messages published to them, and the evictions
 //! that keep a removed member from hearing what's written after.
 //!
-//! What only the database can show: `cord_subscribe` answers exactly the
-//! cords the caller is a live member of, a cord outside it or missing simply
-//! absent, and refuses an API token; a chat message reaches every subscribed
+//! What only the database can show: `cord_subscribe` answers exactly the cords
+//! the caller is a live member of, a cord outside it or missing simply absent,
+//! refuses an API token, and refuses a batch the connection's watches can't
+//! all take, admitting none of it; a chat message reaches every subscribed
 //! connection of the cord, its author's included, once, and a repeat of its
 //! nonce publishes nothing; remove, leave, and ban (every actor of the
-//! account) end the removed member's subscriptions as they answer, so
-//! nothing written after reaches them, while the members who stay hear it; a
-//! message's publish waits while a removal holds the cord's guard; an
-//! unsubscribe ends the stream; and two removals and a message on one cord
-//! at once all answer.
+//! account) end the removed member's subscriptions as they answer, so nothing
+//! written after reaches them, while the members who stay hear it; a message's
+//! publish waits while a removal holds the cord's guard; an unsubscribe ends
+//! the stream; and two removals and a message on one cord at once all answer.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, each subscription on a connection of a real connection
@@ -34,7 +34,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use common::{account_of, add_member, create_cord, full_chain_db, seed_actor};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_rooms::CordRooms;
+use cord_server::cord_rooms::{CORD_SUBSCRIPTION_MAX, CordRooms};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
@@ -43,7 +43,7 @@ use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_http::JsonrpcError;
 use fuz_realtime::{
-    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, SignalToken,
+    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, RoomId, SignalToken,
     connection_channel,
 };
 use fuz_testing::{assert_rpc_ok, dispatch_options, resolve_test_credential, rpc_refusal};
@@ -242,6 +242,7 @@ async fn the_cord_rooms_push_to_members_only() {
     // test rather than hanging it.
     let scenarios = async {
         scenario_a_subscribe_answers_the_callers_cords(&world, cord, owner, member).await;
+        scenario_a_subscribe_past_the_cap_admits_none(&world, cord, owner).await;
         scenario_a_message_reaches_every_subscriber_once(&world, cord, table, owner, member).await;
         scenario_a_publish_waits_out_a_removal_holding_the_guard(&world, cord, table, owner).await;
         scenario_a_removed_member_hears_nothing_after(&world, cord, table, owner).await;
@@ -305,6 +306,67 @@ async fn scenario_a_subscribe_answers_the_callers_cords(
         )
         .await;
     assert_eq!(rpc_refusal(&over_http), (StatusCode::NOT_FOUND, None));
+}
+
+/// A connection one watch short of its cap: a subscribe of two cords
+/// doesn't fit, so it answers `room_watch_limit` and admits neither; one
+/// cord fits, and a cord it already watches counts nothing.
+async fn scenario_a_subscribe_past_the_cap_admits_none(world: &World, cord: Uuid, owner: Uuid) {
+    let other = create_cord(&world.pool, "the porch", owner).await.id;
+    let (connection, _receiver) = world.connect();
+    for i in 0..CORD_SUBSCRIPTION_MAX - 1 {
+        let room_id = RoomId::parse(&format!("filler-{i}")).expect("a room id");
+        let pending = world
+            .rooms
+            .registry
+            .reserve_watch(connection, owner, room_id)
+            .expect("reserved");
+        world
+            .rooms
+            .registry
+            .admit_watch(pending, None)
+            .expect("watching");
+    }
+    let refused = world
+        .perform(
+            owner,
+            CredentialType::Session,
+            Some(connection),
+            "cord_subscribe",
+            json!({ "cord_ids": [cord, other], "acting": owner }),
+        )
+        .await;
+    assert_eq!(
+        rpc_refusal(&refused),
+        (StatusCode::CONFLICT, Some("room_watch_limit"))
+    );
+    // nothing admitted: neither cord is there to unsubscribe
+    let unsubscribed = world
+        .perform(
+            owner,
+            CredentialType::Session,
+            Some(connection),
+            "cord_unsubscribe",
+            json!({ "cord_ids": [cord, other], "acting": owner }),
+        )
+        .await;
+    assert_eq!(assert_rpc_ok(unsubscribed), json!({ "cord_ids": [] }));
+    assert_eq!(world.subscribe(owner, connection, &[cord]).await, [cord]);
+    assert_eq!(world.subscribe(owner, connection, &[cord]).await, [cord]);
+    let refused = world
+        .perform(
+            owner,
+            CredentialType::Session,
+            Some(connection),
+            "cord_subscribe",
+            json!({ "cord_ids": [cord, other], "acting": owner }),
+        )
+        .await;
+    assert_eq!(
+        rpc_refusal(&refused),
+        (StatusCode::CONFLICT, Some("room_watch_limit"))
+    );
+    world.connections.remove_connection(connection);
 }
 
 /// Each subscribed connection hears a message once, its author's included,

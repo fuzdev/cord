@@ -269,7 +269,7 @@ describe('CordSubscriptionsState', () => {
 			ok: false,
 			error: {
 				code: JSONRPC_ERROR_CODES.conflict,
-				message: 'too many subscriptions',
+				message: 'too many watches',
 				data: { reason: ERROR_ROOM_WATCH_LIMIT }
 			}
 		});

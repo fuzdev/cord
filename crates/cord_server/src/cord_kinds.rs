@@ -27,7 +27,7 @@
 use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
-use fuz_actions::room::IceEnv;
+use fuz_actions::room::{IceEnv, RoomSpecSetError};
 use fuz_actions::{
     ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec, PostCommitEffects,
     action_handler,
@@ -39,9 +39,7 @@ use uuid::Uuid;
 
 use crate::cord_chat_actions::CordChat;
 use crate::cord_chat_queries::{query_cord_chat_space_create, query_cord_chat_space_delete};
-use crate::cord_lines::{
-    CordLineSpecsError, CordLines, queue_cord_line_close, queue_cord_line_evictions,
-};
+use crate::cord_lines::{CordLines, queue_cord_line_close, queue_cord_line_evictions};
 use crate::cord_rooms::CordRooms;
 use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
 
@@ -140,12 +138,12 @@ impl CordKinds {
         }
     }
 
-    /// Once the request's transaction commits, tell the mounted kinds that
-    /// `actor_ids` left the cord `cord_id`: the lines evict their seats,
-    /// joins in flight, and watches under the cord. Chat holds nothing of a
-    /// member beyond the database, whose reads check membership afresh, and
-    /// the cord rooms it publishes to, which evict on their own
-    /// (`CordRooms::queue_members_left`, the one caller).
+    /// Once the request's transaction commits, or its commit step fails, tell
+    /// the mounted kinds that `actor_ids` left the cord `cord_id`: the lines
+    /// evict their seats, joins in flight, and watches under the cord. Chat
+    /// holds nothing of a member beyond the database, whose reads check
+    /// membership afresh, and the cord rooms it publishes to, which evict on
+    /// their own (`CordRooms::queue_members_left`, the one caller).
     pub(crate) fn queue_members_left(
         &self,
         effects: &PostCommitEffects,
@@ -153,14 +151,14 @@ impl CordKinds {
         actor_ids: &[Uuid],
     ) {
         if let Some(lines) = &self.line {
-            queue_cord_line_evictions(effects, &lines.registry, cord_id, actor_ids.to_vec());
+            queue_cord_line_evictions(effects, &lines.registry, cord_id, actor_ids);
         }
     }
 
-    /// Once the request's transaction commits, tell the space's kind that
-    /// `space` was deleted: a line closes its room. A chat space has nothing
-    /// in memory; its rows went in the delete's transaction
-    /// ([`Self::delete_space_rows`]).
+    /// Once the request's transaction commits, or its commit step fails, tell
+    /// the space's kind that `space` was deleted: a line closes its room. A
+    /// chat space has nothing in memory; its rows went in the delete's
+    /// transaction ([`Self::delete_space_rows`]).
     pub(crate) fn queue_space_deleted(&self, effects: &PostCommitEffects, space: &CordSpaceRow) {
         match space.kind {
             CordSpaceKind::Line => {
@@ -176,9 +174,9 @@ impl CordKinds {
 /// Why a mounted kind's verbs didn't build.
 #[derive(Debug, thiserror::Error)]
 pub enum CordKindSpecsError {
-    /// The lines' room verbs.
+    /// The lines' room verbs: the spine refused the registry and limiter.
     #[error(transparent)]
-    Line(#[from] CordLineSpecsError),
+    Line(#[from] RoomSpecSetError),
 }
 
 /// An action handler that takes the kinds beside its params and context,

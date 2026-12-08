@@ -157,7 +157,7 @@ Skill(fuz-stack).
   and the cord guard the removals hold through their eviction
 - `cord_lines.rs` — the lines as the spine's rooms: `CordLines` (the room
   registry and limiter, on `CordKinds` when lines are mounted, and the ICE
-  servers its joins answer), the room verbs with join and watch restated
+  servers its joins answer), the room verbs with join and watch
   session-only, the authorizer, and the evictions
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
   redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
@@ -286,36 +286,42 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_subscribe` (`{cord_ids}`, at most `CORD_SUBSCRIBE_CORD_IDS_MAX`,
   deduplicated), which holds a watch per cord, so it hears what the server
   publishes there and no member sees it; a connection holds at most
-  `CORD_SUBSCRIPTION_MAX` (past it, the spine's `room_watch_limit`, the
-  cords admitted before staying). It reserves a watch per cord, reads which
-  of them the caller is a live member of (a live grant on a live actor and
-  account, of a live cord) in one query inside the reserve window, admits
-  those, and drops the rest, answering the cords subscribed; any other is
-  simply absent (the IDOR mask). `cord_unsubscribe` ends this connection's
-  watches. Remove, leave, and ban end the removed actors' watches of the
-  cord, telling each `room_watch_ended`. **The cord guard** makes the
-  audience exact: the registry orders a publish against an eviction call,
-  not against commits, so each cord has an in-process read-write lock. A
-  removal acquires the cord's for writing last in its transaction, after
-  every database lock it takes (`CordRooms::queue_members_left`, the one
-  hook the member verbs call, which also calls the kinds'), and moves it
-  into its post-commit effect, which evicts and only then drops it; a
-  rollback or a failed commit step drops the effect and the guard,
-  evicting nothing. Every publish takes the cord's guard for reading
-  around the registry's non-blocking publish alone, after its own commit.
-  So a message that commits after a removal publishes after its eviction.
-  The guard orders cord's own removal verbs only: an account soft-delete
-  or purge (the spine's) closes the account's sockets after its commit,
-  without it, and a removal whose commit failed but landed evicts nobody,
-  so the member keeps hearing the cord until their socket closes; both are
-  residual, as for the lines. The guard is one process's, as the rooms
-  are. Per-space visibility will make a cord-wide publish too broad (a
-  filtered publish or per-space rooms then).
+  `CORD_SUBSCRIPTION_MAX` (a subscribe they can't all take answers the
+  spine's `room_watch_limit` and admits none of its cords). It runs the
+  spine's batch watch flow (`watch_rooms`): it reserves a watch per cord,
+  reads which of them the caller is a live member of (a live grant on a live
+  actor and account, of a live cord) in one query inside the reserve window
+  (`CordRoomsAuthorize`), admits those all or none, and drops the rest,
+  answering the cords subscribed; any other is simply absent (the IDOR
+  mask). `cord_unsubscribe` ends this connection's watches. Remove, leave,
+  and ban end the removed actors' watches of the cord, telling each
+  `room_watch_ended`. **The cord guard** makes the audience exact: the
+  registry orders a publish against an eviction call, not against commits,
+  so each cord has an in-process read-write lock. A removal acquires the
+  cord's for writing last in its transaction, after every database lock it
+  takes (`CordRooms::queue_members_left`, the one hook the member verbs
+  call, which also calls the kinds'), and moves it into its post-commit
+  effect, which evicts and only then drops it. The effect is a revocation
+  (the spine's `push_revocation`), so a failed commit step, which may have
+  landed the removal, runs it too; a rollback drops the effect and the
+  guard, evicting nothing. Evicting for a removal that didn't land ends the
+  member's subscription as a removal would: the client drops the cord from
+  the rail and doesn't resubscribe, and the cord comes back on reload or on
+  the home page. That is rare and recoverable, where missing one that landed
+  would leak the cord's messages. Every publish takes the cord's guard for
+  reading around the registry's non-blocking publish alone, after its own
+  commit. So a message that commits after a removal publishes after its
+  eviction. The guard orders cord's own removal verbs only: an account
+  soft-delete or purge (the spine's) closes the account's sockets after its
+  commit, without it, so a message that commits between the two can still
+  reach them; that is residual, as for the lines. The guard is one
+  process's, as the rooms are. Per-space visibility will make a cord-wide
+  publish too broad (a filtered publish or per-space rooms then).
   (`cord_rooms.rs`, `cord_member_actions.rs`, `cord_chat_actions.rs`)
 - **Lines are rooms.** A binary that mounts lines mounts the spine's room
   verbs (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
-  member sits on one line across the instance, the newest join winning,
-  and a line seats at most `CORD_LINE_MEMBER_MAX`, the voice mesh's size. A
+  member sits on one line across the instance, the newest join winning, and
+  a line seats at most `CORD_LINE_MEMBER_MAX`, the voice mesh's size. A
   line's room key is its space id in the wire's lowercase hyphenated form
   and no other, so a space is one room. A line's membership is checked at
   join and watch: the authorizer admits a live member (a live grant on a
@@ -324,19 +330,25 @@ The load-bearing rules. Each module named holds the full reasoning.
   registry's reserve window, never the request's grants; anything else is
   `room_not_found`, as a missing room is (the IDOR mask). It checks the
   cord's own liveness, which the space verbs don't. Join and watch take a
-  cookie session only (§Verbs). Seats and watches are evicted after commit,
-  from each verb's `post_commit_effects` through the kinds' hooks: remove,
-  leave, and ban (every actor of the account it takes out) evict the
-  actor's seats, joins in flight, and watches under the cord's scope, and
-  a space delete closes the space's room; a role change evicts no one.
-  Rooms live in memory, so a restart empties every line. Every admitted
-  join answers the ICE servers as its `extra` (`{ice_servers: [...]}`, the
-  spine's `IceEnv::join_extra`, an empty list when none are configured),
-  with a TURN credential minted for the seat (username
-  `<expiry>:<member_id>`, so the relay's logs name no account); the
-  client's mesh reads them on each seat (`parse_cord_ice_servers`), so a
-  rejoin gets fresh credentials. (`cord_lines.rs`, `cord_space_queries.rs`,
-  `ui/cord_call_state.svelte.ts`, `ui/cord_line_wire.ts`)
+  cookie session only (§Verbs), the spine's `admit_credentials` gate. Seats
+  and watches are evicted after commit, and after a failed commit step,
+  which may have landed the change (the spine's `queue_room_evict`, a
+  revocation), from each verb's `post_commit_effects` through the kinds'
+  hooks: remove, leave, and ban (every actor of the account it takes out)
+  evict the actor's seats, joins in flight, and watches under the cord's
+  scope, and a space delete closes the space's room; a role change evicts no
+  one. Evicting for a change that didn't land ends the member's call or
+  watch as a removal would (the client doesn't rejoin, and says why); they
+  join again by hand, and the authorizer reads afresh. That is rare and
+  recoverable, where missing one that landed would leak the line. Rooms live
+  in memory, so a restart empties every line. Every admitted join answers
+  the ICE servers as its `extra` (`{ice_servers: [...]}`, the spine's
+  `IceEnv::join_extra`, an empty list when none are configured), with a TURN
+  credential minted for the seat (username `<expiry>:<member_id>`, so the
+  relay's logs name no account); the client's mesh reads them on each seat
+  (`parse_cord_ice_servers`), so a rejoin gets fresh credentials.
+  (`cord_lines.rs`, `cord_space_queries.rs`, `ui/cord_call_state.svelte.ts`,
+  `ui/cord_line_wire.ts`)
 - **Serialization.** Every membership change (role set, remove, leave, ban,
   lifting a ban, accept) takes the cord's scope lock shared (the spine's
   `query_scope_lock_shared`, keyed by the cord id), holding no row, then
@@ -558,25 +570,25 @@ and watchers.
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
 `cord_invite_accept`), the ban verbs (`cord_member_ban`, `cord_ban_list`,
-`cord_ban_delete`), `cord_former_member_list`, `cord_chat_message_create` (it
-speaks in its author's name to everyone in the space), `cord_subscribe` (it
-hears every message written in the cord), and the room verbs that seat or
-watch (`room_join`, `room_watch`: a seat hears a line live and a watch sees
-who is on it, and a token can open `/api/ws`; `cord_lines.rs` restates the
-spine's gate on them, and `cord_action_specs.ts` its twin) take a cookie
-session only, so a leaked API token reaches none of them;
-a token gets the spine's `credential_type_required`. The rest take any
-credential: `cord_invite_revoke` and `cord_leave` confer nothing,
-`cord_create` is gated on the instance `admin` grant, as the
-spine's admin-gated `role_grant_assign` is, and the other room verbs and
+`cord_ban_delete`), `cord_former_member_list`, `cord_chat_message_create`
+(it speaks in its author's name to everyone in the space), `cord_subscribe`
+(it hears every message written in the cord), and the room verbs that seat
+or watch (`room_join`, `room_watch`: a seat hears a line live and a watch
+sees who is on it, and a token can open `/api/ws`; `cord_lines.rs` sets the
+spine's `admit_credentials` gate on them, and `cord_action_specs.ts`
+restates its twin) take a cookie session only, so a leaked API token reaches
+none of them; a token gets the spine's `credential_type_required`. The rest
+take any credential: `cord_invite_revoke` and `cord_leave` confer nothing,
+`cord_create` is gated on the instance `admin` grant, as the spine's
+admin-gated `role_grant_assign` is, and the other room verbs and
 `cord_unsubscribe` run only on a seat or watch their own connection holds,
 which only join, watch, and subscribe grant. `room_join`, `room_watch`, and
 `cord_subscribe` draw on the spine's per-account budget (they read the
 database; a subscribe once, however many cords it names), and join, send,
 and state set on the spine's per-connection room limiter, at its default.
-`cord_chat_message_create` draws on the mutation budget, as the space
-writes do, and `cord_chat_message_list` on the per-account one, since a
-client pages it as it scrolls.
+`cord_chat_message_create` draws on the mutation budget, as the space writes
+do, and `cord_chat_message_list` on the per-account one, since a client
+pages it as it scrolls.
 
 ## Recipes
 
@@ -1114,52 +1126,52 @@ Every database test opens a database of its own through the spine's
 `CREATEDB`, a database created and dropped there per test. Rust unit tests
 live in `#[cfg(test)]` modules; `router.rs`'s redeem-budget test drives the
 dispatcher over a bare database. The suites in `crates/cord_server/tests/`
-are `schema_ready.rs` (the drift guards of the base fixture and each
-kind's fragment), `kind_schemas.rs` (a test-only kind's namespace
-migrating and expected only while mounted, and left in place when
-unmounted; and through `build_router`, chat's tables migrating and failing
-`/ready` when one of their columns goes, or not migrating unmounted),
-`columns.rs` (the column projections, over the full chain with every kind
-mounted), `cords.rs`, `cord_members.rs`, `cord_invites.rs`,
-`cord_newcomers.rs`, `cord_spaces.rs`, `cord_lines.rs` (the line authorizer,
-and the evictions through the dispatcher), `cord_kinds.rs`
-(lines unmounted: no room verbs, a line reading as no space, the member
-verbs still committing, and a chat space created and deleted beside
-hidden lines that still count toward the cap), `cord_chat.rs` (chat
-spaces' messages: the round trip, `seq` gap-free under concurrent writes,
-paging both ways, the body rules, the masks, a removed member refused, a
-purge keeping its author's messages, a nonce making a create idempotent and
-purged authors' nonces never colliding, and, on PostgreSQL only, a write
-and a purge of its author each waiting the other out and a repeated nonce
-waiting at the counter for the first), `cord_rooms.rs` (the cord rooms
-through the dispatcher, each subscription on a connection the test reads:
-a subscribe answering the caller's cords only and refusing a token, a
-message reaching every subscriber once, a nonce's repeat publishing
-nothing, a publish waiting while a removal holds the cord's guard and then
-missing the evicted, remove, leave, and ban ending subscriptions so
-nothing written after reaches them, and an unsubscribe), and `cord_rpc.rs`
-(every cord verb through `build_router`'s assembled router: its auth spec,
-its params, and per family an admitted caller and the IDOR mask; the
-WebSocket-only subscriptions answering as no mounted method), sharing
-`tests/common/` (the fresh database, the actor and grant seeding, `in_tx!`,
-the lock-wait observers, the recording closer, and the `columns.rs` assertion
-come from the spine's `fuz_testing`, and `Remover` runs the spine's own
-removals, the purge, the soft delete, and the grant revoke, through their
-exported phases (`fuz_auth::account_purge_lock` and `account_purge_cascade`,
-and their delete and revoke twins), so a race test races the spine's own lock
-order and can hold a purge between its phases); each module doc lists what
-it covers. `request_reads_census.rs` holds `clippy.toml`'s disallows of
-axum's lenient query and path readers in place (the spine's shared census),
-and `rate_limit_census.rs` the spine's rate census over the specs `cordd`
-mounts (`router::cord_server_action_specs`): every spec with side effects or
-callable without an account carries a rate class or a reasoned exemption;
-`id_access_census.rs` the spine's id-access census over the same specs:
-every id field a spec takes declares how its access is checked;
-`pool_census.rs` the spine's pool census over the same specs, on a pool of
-one client with a silent caller: none waits on a second client before its
-first answer; `id_seeding.rs` the spine's seeded-foreign runner over the
-same specs: each masked id answers another cord's row as it answers a nil
-id. `transaction_isolation.rs` boots `cordd`'s router on a
+are `schema_ready.rs` (the drift guards of the base fixture and each kind's
+fragment), `kind_schemas.rs` (a test-only kind's namespace migrating and
+expected only while mounted, and left in place when unmounted; and through
+`build_router`, chat's tables migrating and failing `/ready` when one of
+their columns goes, or not migrating unmounted), `columns.rs` (the column
+projections, over the full chain with every kind mounted), `cords.rs`,
+`cord_members.rs`, `cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`,
+`cord_lines.rs` (the line authorizer, a token refused join and watch on a
+socket, and the evictions through the dispatcher), `cord_kinds.rs` (lines
+unmounted: no room verbs, a line reading as no space, the member verbs still
+committing, and a chat space created and deleted beside hidden lines that
+still count toward the cap), `cord_chat.rs` (chat spaces' messages: the
+round trip, `seq` gap-free under concurrent writes, paging both ways, the
+body rules, the masks, a removed member refused, a purge keeping its
+author's messages, a nonce making a create idempotent and purged authors'
+nonces never colliding, and, on PostgreSQL only, a write and a purge of its
+author each waiting the other out and a repeated nonce waiting at the
+counter for the first), `cord_rooms.rs` (the cord rooms through the
+dispatcher, each subscription on a connection the test reads: a subscribe
+answering the caller's cords only and refusing a token, a subscribe past the
+cap refused and admitting none, a message reaching every subscriber once, a
+nonce's repeat publishing nothing, a publish waiting while a removal holds
+the cord's guard and then missing the evicted, remove, leave, and ban ending
+subscriptions so nothing written after reaches them, and an unsubscribe),
+and `cord_rpc.rs` (every cord verb through `build_router`'s assembled
+router: its auth spec, its params, and per family an admitted caller and the
+IDOR mask; the WebSocket-only subscriptions answering as no mounted method),
+sharing `tests/common/` (the fresh database, the actor and grant seeding,
+`in_tx!`, the lock-wait observers, the recording closer, and the
+`columns.rs` assertion come from the spine's `fuz_testing`, and `Remover`
+runs the spine's own removals, the purge, the soft delete, and the grant
+revoke, through their exported phases (`fuz_auth::account_purge_lock` and
+`account_purge_cascade`, and their delete and revoke twins), so a race test
+races the spine's own lock order and can hold a purge between its phases);
+each module doc lists what it covers. `request_reads_census.rs` holds
+`clippy.toml`'s disallows of axum's lenient query and path readers in place
+(the spine's shared census), and `rate_limit_census.rs` the spine's rate
+census over the specs `cordd` mounts (`router::cord_server_action_specs`):
+every spec with side effects or callable without an account carries a rate
+class or a reasoned exemption; `id_access_census.rs` the spine's id-access
+census over the same specs: every id field a spec takes declares how its
+access is checked; `pool_census.rs` the spine's pool census over the same
+specs, on a pool of one client with a silent caller: none waits on a second
+client before its first answer; `id_seeding.rs` the spine's seeded-foreign
+runner over the same specs: each masked id answers another cord's row as it
+answers a nil id. `transaction_isolation.rs` boots `cordd`'s router on a
 database set to `repeatable read` and asserts the refusal comes before any
 migration. `cordd_args.rs` needs no database: the real binary's command line
 and its start-failure exit codes.

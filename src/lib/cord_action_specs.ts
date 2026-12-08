@@ -192,7 +192,7 @@ export const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX = 64;
 /**
  * The most cords one socket is subscribed to at once (`cord_subscribe`); the
  * twin of the server's constant. A subscribe past it is refused
- * `room_watch_limit`.
+ * `room_watch_limit`, admitting none of its cords.
  */
 export const CORD_SUBSCRIPTION_MAX = 256;
 
@@ -1376,7 +1376,7 @@ export const cord_unsubscribe_action_spec = {
 
 /**
  * `room_join` over a cord's lines: the spine's spec, taking a cookie session
- * only, as `cord_lines.rs` restates it. A seat hears the line live, which a
+ * only, as `cord_lines.rs` builds it. A seat hears the line live, which a
  * leaked API token mustn't reach.
  */
 export const room_join_action_spec = {
@@ -1387,7 +1387,7 @@ export const room_join_action_spec = {
 
 /**
  * `room_watch` over a cord's lines: the spine's spec, taking a cookie session
- * only, as `cord_lines.rs` restates it, since a watch sees who is on the
+ * only, as `cord_lines.rs` builds it, since a watch sees who is on the
  * line live.
  */
 export const room_watch_action_spec = {

@@ -13,15 +13,17 @@
 //! `cord_subscribe` (`{cord_ids}`, WebSocket-only), which holds a watch per
 //! cord on the tab's connection: a watcher hears what the server publishes
 //! to the room ([`fuz_realtime::RoomRegistry::publish`]) and no one sees
-//! it there, so subscribing tells no member anything. The verb reserves a
-//! watch per cord, reads which of them the caller is a member of in one
-//! query ([`query_cord_ids_for_member`]: a live grant on a live actor and
-//! account, of a live cord), admits those under the cord's scope, and
-//! drops the rest; it answers the cords it subscribed, so a cord the caller
-//! isn't in, or that doesn't exist, is simply absent (the IDOR mask). The
-//! read runs inside the registry's reserve window, so a removal that commits
-//! before it is seen and one that commits after it reaches the watch in
-//! flight (the spine's two-phase watch). `cord_unsubscribe` ends the
+//! it there, so subscribing tells no member anything. The verb runs the
+//! spine's batch watch flow ([`watch_rooms`]): it reserves a watch per cord,
+//! reads which of them the caller is a member of in one query
+//! ([`CordRoomsAuthorize`], over [`query_cord_ids_for_member`]: a live grant
+//! on a live actor and account, of a live cord), admits those under the
+//! cord's scope, and drops the rest; it answers the cords it subscribed, so
+//! a cord the caller isn't in, or that doesn't exist, is simply absent (the
+//! IDOR mask). The read runs inside the registry's reserve window, so a
+//! removal that commits before it is seen and one that commits after it
+//! reaches the watch in flight (the spine's two-phase watch). A request
+//! cancelled meanwhile admits nothing. `cord_unsubscribe` ends the
 //! connection's watches of the cords it names and answers which it held.
 //!
 //! **Credentials and budgets.** Subscribe takes a cookie session only
@@ -32,9 +34,10 @@
 //! any credential and no budget, as the spine's `room_unwatch` does: it acts
 //! only on watches its own connection holds. A call names at most
 //! [`CORD_SUBSCRIBE_CORD_IDS_MAX`] cords, deduplicated, and a connection
-//! holds at most [`CORD_SUBSCRIPTION_MAX`]; a subscribe past that answers
-//! the spine's `room_watch_limit`, the cords it admitted before reaching it
-//! staying subscribed.
+//! holds at most [`CORD_SUBSCRIPTION_MAX`]. A subscribe whose cords the
+//! connection's watches can't all take answers the spine's
+//! `room_watch_limit` and admits none of them: the batch is admitted all or
+//! none, a cord it already watches counting nothing.
 //!
 //! **Exact audience after a removal.** The registry orders a publish against
 //! an eviction *call*, not against the commits behind them: a message that
@@ -42,17 +45,24 @@
 //! eviction runs, would still reach the removed member. So each cord has an
 //! in-process read-write lock here, the **cord guard**. Every verb that takes
 //! someone out of a cord (remove, leave, ban) acquires the cord's guard for
-//! writing inside its transaction, after every database lock it takes,
-//! and moves it into its post-commit effect, which evicts the members it
-//! took out from the cord's scope and only then drops it
-//! (`CordRooms::queue_members_left`); a rollback, or a commit step that
-//! fails, drops the effect and the guard with it, evicting nothing. Every
-//! publish takes the cord's guard for reading around the publish call alone
-//! (`CordRooms::queue_publish`), after its own commit. A message whose
-//! commit follows the removal's commit therefore publishes after the
-//! eviction, never reaching the removed member: the removal held the guard
-//! before it committed. A message that committed before the removal and
-//! publishes after the eviction reaches everyone still in the cord.
+//! writing inside its transaction, after every database lock it takes, and
+//! moves it into its post-commit effect, which evicts the members it took out
+//! from the cord's scope and only then drops it
+//! (`CordRooms::queue_members_left`). The effect is a revocation
+//! ([`PostCommitEffects::push_revocation`]): a commit step that fails runs it
+//! too, since that commit may have landed the removal, so the eviction runs
+//! and the guard drops either way; a rollback drops the effect and the guard
+//! with it, evicting nothing. Evicting for a removal that didn't land ends the
+//! member's subscription as a removal would: the client drops the cord from
+//! the rail and doesn't resubscribe, and the cord comes back on reload or on
+//! the home page, the membership read afresh. That is rare and recoverable,
+//! where missing one that landed would leak the cord's messages. Every publish
+//! takes the cord's guard for reading around the publish call alone
+//! (`CordRooms::queue_publish`), after its own commit. A message whose commit
+//! follows the removal's commit therefore publishes after the eviction, never
+//! reaching the removed member: the removal held the guard before it
+//! committed. A message that committed before the removal and publishes after
+//! the eviction reaches everyone still in the cord.
 //!
 //! No holder waits on anyone waiting for the same cord's guard. A remover
 //! acquires it last in its handler, after every lock its own work takes;
@@ -70,25 +80,24 @@
 //! **What the guard covers.** It orders cord's own removal verbs against the
 //! publishes, and nothing else. An account soft-delete or purge (the spine's)
 //! closes the account's sockets after its commit, without the guard, so a
-//! message that commits between the two can still reach them; and a removal
-//! whose commit step failed though the commit landed evicts nobody, so the
-//! removed member keeps hearing the cord until their socket closes. Both
-//! are residual, as they are for a line's seats and watches. The guard is in
+//! message that commits between the two can still reach them. That is
+//! residual, as it is for a line's seats and watches. The guard is in
 //! memory, one per process, as the rooms are: a restart empties both.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use fuz_actions::room::ERROR_ROOM_WATCH_LIMIT;
+use fuz_actions::room::{RoomVerdict, RoomWatchAuthorize, RoomWatchAuthorizeInput, watch_rooms};
 use fuz_actions::{ActionContext, ActionSpec, PostCommitEffects, action_handler};
-use fuz_auth::{
-    AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass, RequestActorContext,
-};
+use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass};
+use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError, internal_error_with_source, parse_strict_params};
 use fuz_realtime::{
-    ConnectionId, ConnectionRegistry, PendingWatch, RoomError, RoomEvictReason, RoomEvictTarget,
-    RoomId, RoomRegistry, RoomRegistryOptions, RoomScope,
+    ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry,
+    RoomRegistryOptions, RoomScope,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,26 +126,11 @@ pub fn cord_room_scope(cord_id: Uuid) -> RoomScope {
     RoomScope::new(cord_id.to_string())
 }
 
-/// A room key from an id, in the wire's lowercase hyphenated form: a
-/// cord's push room ([`cord_room_id`]), or a line's
-/// (`crate::cord_lines::cord_line_room_id`).
-///
-/// # Panics
-///
-/// Never: a hyphenated UUID is a valid room id.
-#[must_use]
-#[expect(
-    clippy::expect_used,
-    reason = "a hyphenated UUID is 36 printable ASCII characters, inside the room id's bounds"
-)]
-pub fn uuid_room_id(id: Uuid) -> RoomId {
-    RoomId::parse(&id.to_string()).expect("a UUID is a valid room id")
-}
-
-/// The push room of the cord `cord_id`.
+/// The push room of the cord `cord_id`: the cord's id as the wire writes
+/// it.
 #[must_use]
 pub fn cord_room_id(cord_id: Uuid) -> RoomId {
-    uuid_room_id(cord_id)
+    RoomId::from_uuid(cord_id)
 }
 
 /// The cord guards (module doc), one lock per cord while anyone holds or
@@ -264,8 +258,9 @@ impl CordRooms {
     /// Tell everything that holds a member of the cord `cord_id` in memory
     /// that `actor_ids` left it: hold the cord's guard
     /// ([`Self::hold_for_removal`]), then, once the request's transaction
-    /// commits, evict each actor's watches from the cord's room and drop the
-    /// guard; and the mounted kinds' own evictions
+    /// commits or its commit step fails, evict each actor's watches from the
+    /// cord's room and only then drop the guard, a revocation a rollback
+    /// drops, guard and all; and the mounted kinds' own evictions
     /// (`CordKinds::queue_members_left`: a line's seats and watches).
     ///
     /// Call it last in the transaction, after every database lock the verb
@@ -283,7 +278,10 @@ impl CordRooms {
         let guard = self.hold_for_removal(cord_id).await;
         let registry = Arc::clone(&self.registry);
         let actors = actor_ids.to_vec();
-        effects.push_fn(move || async move {
+        effects.push_revocation(move || {
+            // evict, then drop: on a multi-threaded runtime a publish waiting for
+            // the guard runs the moment it drops, and must find the member gone.
+            // No test can see this order inside one sync call; keep it.
             evict_from_cord(&registry, cord_id, &actors);
             drop(guard);
         });
@@ -334,46 +332,29 @@ impl CordRooms {
         ctx: &ActionContext<'_>,
     ) -> Result<Value, JsonrpcError> {
         let input = parse_cord_ids_input(params)?;
-        let (auth, connection_id) = caller(ctx, "cord_subscribe")?;
-        // each watch in flight before the read, so a removal committing
-        // after it reaches the watch (module doc)
-        let mut pending: Vec<(Uuid, PendingWatch)> = Vec::with_capacity(input.len());
-        for cord_id in &input {
-            let watch = self
-                .registry
-                .reserve_watch(connection_id, auth.actor.id, cord_room_id(*cord_id))
-                .map_err(subscribe_error)?;
-            pending.push((*cord_id, watch));
-        }
-        let members = fuz_db::action_db_dispatch!(&ctx.db, client => {
-            query_cord_ids_for_member(client, &input, auth.actor.id).await
-        })
-        .map_err(|e| internal_error_with_source("cord_subscribe", &e))?;
-        if ctx.signal.is_cancelled() {
-            return Err(fuz_http::request_cancelled("request cancelled"));
-        }
-        let mut subscribed = Vec::with_capacity(members.len());
-        for (cord_id, watch) in pending {
-            if !members.contains(&cord_id) {
-                // dropping the watch withdraws it
-                continue;
-            }
-            match self
-                .registry
-                .admit_watch(watch, Some(cord_room_scope(cord_id)))
-            {
-                Ok(_) => subscribed.push(cord_id),
-                // evicted in flight: as if never a member
-                Err(RoomError::Evicted) => {}
-                Err(e) => return Err(subscribe_error(e)),
-            }
-        }
+        let room_ids: Vec<RoomId> = input.iter().copied().map(cord_room_id).collect();
+        let watched = watch_rooms(
+            ctx,
+            "cord_subscribe",
+            &self.registry,
+            &CordRoomsAuthorize,
+            room_ids,
+        )
+        .await?;
+        let subscribed: Vec<Uuid> = input
+            .into_iter()
+            .zip(watched)
+            .filter_map(|(cord_id, occupancy)| occupancy.map(|_| cord_id))
+            .collect();
         Ok(json!({ "cord_ids": subscribed }))
     }
 
     fn unsubscribe(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
         let input = parse_cord_ids_input(params)?;
-        let (_, connection_id) = caller(ctx, "cord_unsubscribe")?;
+        // the dispatcher refuses the spec over HTTP; this is defense
+        let connection_id = ctx
+            .connection_id
+            .ok_or_else(|| fuz_http::method_not_found("cord_unsubscribe"))?;
         let unsubscribed: Vec<Uuid> = input
             .into_iter()
             .filter(|cord_id| {
@@ -382,6 +363,41 @@ impl CordRooms {
             })
             .collect();
         Ok(json!({ "cord_ids": unsubscribed }))
+    }
+}
+
+/// The cord rooms' [`RoomWatchAuthorize`], one read for the batch.
+///
+/// Each cord the caller is a live member of is allowed under the cord's
+/// scope; any other cord, and any key that isn't a canonical cord id, is
+/// [`RoomVerdict::Deny`] (module doc).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CordRoomsAuthorize;
+
+impl RoomWatchAuthorize for CordRoomsAuthorize {
+    fn authorize_watches<'a>(
+        &'a self,
+        input: &'a RoomWatchAuthorizeInput<'a>,
+        db: &'a ActionDb<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<RoomVerdict>, JsonrpcError>> + Send + 'a>> {
+        Box::pin(async move {
+            let cord_ids: Vec<Option<Uuid>> = input.room_ids.iter().map(RoomId::to_uuid).collect();
+            let named: Vec<Uuid> = cord_ids.iter().flatten().copied().collect();
+            let members = fuz_db::action_db_dispatch!(db, client => {
+                query_cord_ids_for_member(client, &named, input.actor_id).await
+            })
+            .map_err(|e| internal_error_with_source("cord_subscribe", &e))?;
+            Ok(cord_ids
+                .into_iter()
+                .map(|cord_id| match cord_id {
+                    Some(cord_id) if members.contains(&cord_id) => RoomVerdict::Allow {
+                        scope: Some(cord_room_scope(cord_id)),
+                        max_members: None,
+                    },
+                    _ => RoomVerdict::Deny,
+                })
+                .collect())
+        })
     }
 }
 
@@ -432,31 +448,6 @@ fn parse_cord_ids_input(params: Value) -> Result<Vec<Uuid>, JsonrpcError> {
         }
     }
     Ok(cord_ids)
-}
-
-/// The caller's actor and socket. The dispatcher resolved the actor (the
-/// specs require one) and refuses the specs over HTTP, so both are there;
-/// the refusals are defense.
-fn caller<'c>(
-    ctx: &'c ActionContext<'_>,
-    method: &str,
-) -> Result<(&'c RequestActorContext, ConnectionId), JsonrpcError> {
-    let auth = ctx.auth.require_actor()?;
-    let connection_id = ctx
-        .connection_id
-        .ok_or_else(|| fuz_http::method_not_found(method))?;
-    Ok((auth, connection_id))
-}
-
-/// The answer for a registry refusal of a subscribe.
-fn subscribe_error(error: RoomError) -> JsonrpcError {
-    match error {
-        RoomError::WatchLimit => {
-            fuz_http::conflict("too many subscriptions", Some(ERROR_ROOM_WATCH_LIMIT))
-        }
-        // the socket is closing; nothing will read this
-        _ => fuz_http::request_cancelled("request cancelled"),
-    }
 }
 
 #[cfg(test)]
@@ -671,5 +662,104 @@ mod tests {
         effects.drain_all().await;
         assert_eq!(rooms.guards.len(), 0);
         assert_eq!(methods(&mut rx), ["room_watch_ended"]);
+    }
+
+    /// A removal whose commit step fails may have landed: its revocations
+    /// run (`PostCommitEffects::run_revocations`), so the member's watch of
+    /// the cord's room and their seat on its line both end, the guard held
+    /// until the cord room's eviction has run and dropped after, while a
+    /// publish queued beside them never goes out.
+    #[tokio::test]
+    async fn a_failed_commit_step_evicts_and_drops_the_guard() {
+        let connections = Arc::new(ConnectionRegistry::new());
+        let rooms = CordRooms::new(Arc::clone(&connections));
+        let kinds = CordKinds::new(
+            crate::cord_space_queries::CordKindMounts {
+                line: true,
+                chat: false,
+            },
+            Arc::clone(&connections),
+            fuz_actions::room::IceEnv::default(),
+            &rooms,
+        );
+        let lines = kinds.line.as_ref().expect("lines mounted");
+        let (cord_id, space_id) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (gone, stays) = (Uuid::from_u128(3), Uuid::from_u128(4));
+        let mut watch_rx = watch(&rooms, &connections, gone, cord_id);
+        let mut stays_rx = watch(&rooms, &connections, stays, cord_id);
+        let (sender, mut seat_rx) = connection_channel(1 << 20);
+        let seat_connection =
+            connections.add_connection(sender, ConnectionIdentity::default(), SignalToken::new());
+        let pending = lines
+            .registry
+            .reserve_seat(fuz_realtime::RoomSeatRequest {
+                connection_id: seat_connection.id,
+                actor_id: gone,
+                room_id: crate::cord_lines::cord_line_room_id(space_id),
+                rejoin_of: None,
+            })
+            .expect("reserved");
+        lines
+            .registry
+            .admit_seat(
+                pending,
+                fuz_realtime::RoomSeatAdmit {
+                    scope: Some(cord_room_scope(cord_id)),
+                    ..fuz_realtime::RoomSeatAdmit::default()
+                },
+            )
+            .expect("seated");
+        // the seat's own join frames aren't the eviction's
+        methods(&mut seat_rx);
+
+        let effects = PostCommitEffects::new(Arc::default());
+        rooms
+            .queue_members_left(&effects, &kinds, cord_id, &[gone])
+            .await;
+        rooms.queue_publish(&effects, cord_id, "cord_test_event", json!({}));
+        assert_eq!(rooms.guards.len(), 1);
+        // the cord room's revocation and the line's, never the publish
+        assert_eq!(effects.run_revocations(), 2);
+        assert!(effects.is_empty());
+        assert_eq!(rooms.guards.len(), 0, "the guard dropped");
+        assert_eq!(methods(&mut watch_rx), ["room_watch_ended"]);
+        assert_eq!(methods(&mut seat_rx), ["room_seat_lost"]);
+        assert!(methods(&mut stays_rx).is_empty(), "nothing published");
+    }
+
+    /// A publish racing a removal waits until the removal's revocation has
+    /// run on a failed commit step, so the removed member never hears it.
+    #[tokio::test]
+    async fn the_guard_outlives_the_eviction_on_a_failed_commit_step() {
+        let connections = Arc::new(ConnectionRegistry::new());
+        let rooms = CordRooms::new(Arc::clone(&connections));
+        let kinds = CordKinds::new(
+            crate::cord_space_queries::CordKindMounts {
+                line: false,
+                chat: false,
+            },
+            Arc::clone(&connections),
+            fuz_actions::room::IceEnv::default(),
+            &rooms,
+        );
+        let cord_id = Uuid::from_u128(1);
+        let (gone, stays) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let mut gone_rx = watch(&rooms, &connections, gone, cord_id);
+        let mut stays_rx = watch(&rooms, &connections, stays, cord_id);
+        let effects = PostCommitEffects::new(Arc::default());
+        rooms
+            .queue_members_left(&effects, &kinds, cord_id, &[gone])
+            .await;
+        let publishing = tokio::spawn({
+            let rooms = rooms.clone();
+            async move { rooms.publish(cord_id, "cord_test_event", &json!({})).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!publishing.is_finished(), "the removal holds the guard");
+        assert_eq!(effects.run_revocations(), 1);
+        let sent = publishing.await.expect("joined").expect("published");
+        assert_eq!(sent, 1);
+        assert_eq!(methods(&mut gone_rx), ["room_watch_ended"]);
+        assert_eq!(methods(&mut stays_rx), ["cord_test_event"]);
     }
 }

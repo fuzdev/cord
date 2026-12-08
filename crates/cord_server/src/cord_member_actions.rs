@@ -57,8 +57,9 @@
 //!
 //! Remove, leave, and ban also tell the cord rooms whom they took out of the
 //! cord ([`crate::cord_rooms`]), last in their transaction: they hold the
-//! cord's guard from there until, once the change commits, the cord room has
-//! evicted each actor's subscriptions, so no message committed after the
+//! cord's guard from there until, once the change commits (or its commit
+//! step fails, since it may have landed), the cord room has evicted each
+//! actor's subscriptions, so no message committed after the
 //! removal reaches them; and the mounted kinds ([`crate::cord_kinds`]): the
 //! lines evict each actor's seats and watches ([`crate::cord_lines`]). A role
 //! set evicts no one.

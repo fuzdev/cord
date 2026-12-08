@@ -19,14 +19,13 @@
 //! never from the request's role grants.
 //!
 //! **Credentials.** Join and watch take a cookie session only
-//! ([`CredentialGate::SESSION_ONLY`]): a seat hears the line live and a
-//! watch sees who is on it, which a leaked API token mustn't reach, though
-//! a token can open `/api/ws`. The spine builds them for any credential, so
-//! [`CordLines::action_specs`] restates their gate, the rest of their auth
-//! as the spine set it. A token gets the spine's `credential_type_required`.
-//! Leave, send, state set, and unwatch keep any credential: each acts only
-//! on a seat or watch its own connection holds, which only join and watch
-//! grant.
+//! ([`CredentialGate::SESSION_ONLY`], the spine's `admit_credentials` gate
+//! on its room verbs): a seat hears the line live and a watch sees who is on
+//! it, which a leaked API token mustn't reach, though a token can open
+//! `/api/ws`. A token gets the spine's `credential_type_required`. Leave,
+//! send, state set, and unwatch take any credential, as the spine builds
+//! them: each acts only on a seat or watch its own connection holds, which
+//! only join and watch grant.
 //!
 //! The registry is exclusive (a member sits on one line across the
 //! instance, the newest join winning; the seat it displaces is told where
@@ -36,15 +35,19 @@
 //!
 //! **Eviction.** Each verb that ends someone's place in a line queues the
 //! eviction on its `post_commit_effects` (through
-//! [`crate::cord_kinds::CordKinds`]'s hooks), so it runs only once the change
-//! has committed: remove, leave, and ban evict each actor they took out of
+//! [`crate::cord_kinds::CordKinds`]'s hooks) with the spine's
+//! [`queue_room_evict`], a revocation: it runs once the change commits, and
+//! also when the commit step fails, since that commit may have landed, while a
+//! rollback drops it. Remove, leave, and ban evict each actor they took out of
 //! the cord from the cord's scope (seats, joins in flight, and watches); a
 //! space delete closes the space's room. A role change evicts no one: every
-//! role may be on a line. The join and eviction race closes in the spine's
-//! two-phase join: an eviction either commits before the authorizer reads,
-//! which then denies, or reaches the join in flight. A commit step that
-//! fails runs none of these, so a change that landed regardless leaves its
-//! seats until their sockets close.
+//! role may be on a line. Evicting for a change that didn't land ends the
+//! member's call or watch as a removal would (the client doesn't rejoin, and
+//! says why); they join again by hand, and the authorizer reads afresh. That
+//! is rare and recoverable, where missing one that landed would leak the line.
+//! The join and eviction race closes in the spine's two-phase join: an
+//! eviction either commits before the authorizer reads, which then denies, or
+//! reaches the join in flight.
 //!
 //! **ICE servers.** Every admitted join answers the spine's
 //! [`IceEnv::join_extra`] as its `extra`, `{ice_servers: [...]}`: the
@@ -59,9 +62,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use fuz_actions::room::{
-    DEFAULT_ROOM_RATE_LIMIT, IceEnv, ROOM_JOIN_METHOD, ROOM_WATCH_METHOD, RoomAuthorize,
-    RoomAuthorizeInput, RoomJoinExtra, RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions,
-    RoomVerdict, build_room_spec_set,
+    DEFAULT_ROOM_RATE_LIMIT, IceEnv, RoomAuthorize, RoomAuthorizeInput, RoomJoinExtra,
+    RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
+    queue_room_evict,
 };
 use fuz_actions::{ActionSpec, PostCommitEffects};
 use fuz_auth::CredentialGate;
@@ -72,7 +75,7 @@ use fuz_realtime::{
 };
 use uuid::Uuid;
 
-use crate::cord_rooms::{cord_room_scope, uuid_room_id};
+use crate::cord_rooms::cord_room_scope;
 use crate::cord_space_queries::query_cord_line_cord_for_member;
 
 /// The most members a line seats: the full mesh's voice size, where every
@@ -84,16 +87,7 @@ pub const CORD_LINE_MEMBER_MAX: usize = 8;
 /// it.
 #[must_use]
 pub fn cord_line_room_id(space_id: Uuid) -> RoomId {
-    uuid_room_id(space_id)
-}
-
-/// The space a room key names, when the key is a space id in its canonical
-/// form; `None` for anything else, so a space has one room key.
-fn space_id_of(room_id: &RoomId) -> Option<Uuid> {
-    let raw = room_id.as_str();
-    Uuid::parse_str(raw)
-        .ok()
-        .filter(|id| id.hyphenated().to_string() == raw)
+    RoomId::from_uuid(space_id)
 }
 
 /// The lines' room state, built once over the WebSocket endpoint's
@@ -152,88 +146,59 @@ impl CordLines {
 
     /// The spine's room verbs over these lines, decided by
     /// [`CordLineAuthorize`], each join answering the ICE servers as its
-    /// `extra`, with join and watch restated as
-    /// [`CORD_LINE_SESSION_ONLY_METHODS`] (module doc).
+    /// `extra`, join and watch taking a cookie session only (module doc).
     ///
     /// # Errors
     ///
-    /// [`CordLineSpecsError`] when the limiter can't cover a request the
-    /// registry's bounds admit, or when the spine's set lacks a verb the
-    /// restatement names (build defects).
-    pub fn action_specs(&self) -> Result<Vec<ActionSpec>, CordLineSpecsError> {
-        let mut specs = build_room_spec_set(RoomSpecSetOptions {
+    /// [`RoomSpecSetError`] when the limiter can't cover a request the
+    /// registry's bounds admit (a build defect).
+    pub fn action_specs(&self) -> Result<Vec<ActionSpec>, RoomSpecSetError> {
+        build_room_spec_set(RoomSpecSetOptions {
             registry: Arc::clone(&self.registry),
             authorizer: Arc::new(CordLineAuthorize),
             limiter: Some(Arc::clone(&self.limiter)),
             join_extra: Some(Arc::clone(&self.join_extra)),
-        })?;
-        for method in CORD_LINE_SESSION_ONLY_METHODS {
-            let spec = specs
-                .iter_mut()
-                .find(|spec| spec.method == method)
-                .ok_or(CordLineSpecsError::MissingVerb(method))?;
-            spec.auth.credentials = CredentialGate::SESSION_ONLY;
-        }
-        Ok(specs)
+            admit_credentials: CredentialGate::SESSION_ONLY,
+        })
     }
 }
 
-/// The room verbs that take a cookie session only: those that seat or
-/// watch, so a leaked API token never hears a line or sees who is on it
-/// (module doc).
-pub const CORD_LINE_SESSION_ONLY_METHODS: [&str; 2] = [ROOM_JOIN_METHOD, ROOM_WATCH_METHOD];
-
-/// Why the lines' room verbs didn't build.
-#[derive(Debug, thiserror::Error)]
-pub enum CordLineSpecsError {
-    /// The spine refused the registry and limiter.
-    #[error(transparent)]
-    RoomSpecSet(#[from] RoomSpecSetError),
-    /// The spine's set has no verb of this name to restate.
-    #[error("the spine's room verbs have no {0}")]
-    MissingVerb(&'static str),
-}
-
 /// Evict each of `actor_ids` from the cord `cord_id`'s lines once the
-/// request's transaction commits: their seats, joins in flight, and
-/// watches admitted under the cord.
+/// request's transaction commits, or its commit step fails (module doc):
+/// their seats, joins in flight, and watches admitted under the cord.
 pub(crate) fn queue_cord_line_evictions(
     effects: &PostCommitEffects,
     registry: &Arc<RoomRegistry>,
     cord_id: Uuid,
-    actor_ids: Vec<Uuid>,
+    actor_ids: &[Uuid],
 ) {
-    if actor_ids.is_empty() {
-        return;
+    for actor_id in actor_ids {
+        queue_room_evict(
+            effects,
+            registry,
+            RoomEvictTarget::ActorInScope {
+                actor_id: *actor_id,
+                scope: cord_room_scope(cord_id),
+            },
+            RoomEvictReason::Evicted,
+        );
     }
-    let registry = Arc::clone(registry);
-    effects.push_fn(move || async move {
-        for actor_id in actor_ids {
-            registry.evict(
-                &RoomEvictTarget::ActorInScope {
-                    actor_id,
-                    scope: cord_room_scope(cord_id),
-                },
-                RoomEvictReason::Evicted,
-            );
-        }
-    });
 }
 
-/// Close the line `space_id`'s room once the request's transaction commits:
-/// every seat, join in flight, and watch on it.
+/// Close the line `space_id`'s room once the request's transaction commits,
+/// or its commit step fails (module doc): every seat, join in flight, and
+/// watch on it.
 pub(crate) fn queue_cord_line_close(
     effects: &PostCommitEffects,
     registry: &Arc<RoomRegistry>,
     space_id: Uuid,
 ) {
-    let registry = Arc::clone(registry);
-    effects.push_fn(move || async move {
-        registry.evict(
-            &RoomEvictTarget::Room(cord_line_room_id(space_id)),
-            RoomEvictReason::RoomClosed,
-        );
-    });
+    queue_room_evict(
+        effects,
+        registry,
+        RoomEvictTarget::Room(cord_line_room_id(space_id)),
+        RoomEvictReason::RoomClosed,
+    );
 }
 
 /// The lines' [`RoomAuthorize`]: a live member of a live cord, into a live
@@ -249,7 +214,8 @@ impl RoomAuthorize for CordLineAuthorize {
         db: &'a ActionDb<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<RoomVerdict, JsonrpcError>> + Send + 'a>> {
         Box::pin(async move {
-            let Some(space_id) = space_id_of(input.room_id) else {
+            // a canonical space id only, so a space has one room key
+            let Some(space_id) = input.room_id.to_uuid() else {
                 return Ok(RoomVerdict::Deny);
             };
             let cord_id = fuz_db::action_db_dispatch!(db, client => {
@@ -278,7 +244,7 @@ mod tests {
         let space_id = Uuid::from_u128(0x0123_4567_89ab_4cde_8f01_2345_6789_abcd);
         let room_id = cord_line_room_id(space_id);
         assert_eq!(room_id.as_str(), "01234567-89ab-4cde-8f01-23456789abcd");
-        assert_eq!(space_id_of(&room_id), Some(space_id));
+        assert_eq!(room_id.to_uuid(), Some(space_id));
         for other in [
             "01234567-89AB-4CDE-8F01-23456789ABCD",
             "0123456789ab4cde8f0123456789abcd",
@@ -287,7 +253,7 @@ mod tests {
             "a-line",
         ] {
             let room_id = RoomId::parse(other).expect("a room id");
-            assert_eq!(space_id_of(&room_id), None, "{other}");
+            assert_eq!(room_id.to_uuid(), None, "{other}");
         }
     }
 
@@ -317,7 +283,7 @@ mod tests {
     fn join_and_watch_take_a_cookie_session_only() {
         let lines = CordLines::detached();
         for spec in lines.action_specs().expect("the room verbs build") {
-            let gate = if CORD_LINE_SESSION_ONLY_METHODS.contains(&spec.method) {
+            let gate = if matches!(spec.method, "room_join" | "room_watch") {
                 CredentialGate::SESSION_ONLY
             } else {
                 CredentialGate::Any

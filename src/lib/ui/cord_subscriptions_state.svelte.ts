@@ -34,14 +34,10 @@
  * refused outright is retried on a backoff
  * (`CORD_SUBSCRIBE_RETRY_DELAY` up to `CORD_SUBSCRIBE_RETRY_DELAY_MAX`),
  * except past the socket's cap (`room_watch_limit`), which isn't: its
- * cords are marked denied until the next connection. The server may have
- * admitted some of that call's cords before it reached the cap (until the
- * spine's batch admit is all or none), and this tab doesn't know which, so
- * those stay subscribed server-side, unmarked here: their pushes still
- * arrive, but no catch-up runs for them and nothing unsubscribes them
- * until the connection ends. An
- * unsubscribe refused is forgotten: the worst it leaves is a cord heard and
- * not shown.
+ * cords are marked denied until the next connection. The server refuses a
+ * batch the connection's watches can't all take and admits none of it, so
+ * nothing of a refused call is subscribed server-side. An unsubscribe
+ * refused is forgotten: the worst it leaves is a cord heard and not shown.
  *
  * **Taken out of a cord.** A member removed from a cord, banned from it, or
  * leaving it from another tab is told `room_watch_ended` with the cord's id
