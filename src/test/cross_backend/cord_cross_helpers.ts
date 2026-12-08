@@ -11,13 +11,24 @@
 import { assert } from 'vitest';
 import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
-import { default_cross_process_setup } from '@fuzdev/fuz_app/testing/cross_backend/setup.ts';
+import {
+	capture_action_manifest,
+	default_cross_process_setup
+} from '@fuzdev/fuz_app/testing/cross_backend/setup.ts';
 import {
 	cross_rpc_call,
 	error_reason,
 	expect_output
 } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { AuditLogListOutput } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
+import { is_protocol_action_method } from '@fuzdev/fuz_app/actions/action_codegen.ts';
+import type {
+	ActionSpecUnion,
+	RequestResponseActionSpec
+} from '@fuzdev/fuz_app/actions/action_spec.ts';
+import { all_room_action_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import { build_action_manifest } from '@fuzdev/fuz_app/testing/cross_backend/action_manifest.ts';
+import { assert_action_manifests_equal } from '@fuzdev/fuz_app/testing/cross_backend/action_manifest_parity.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 
 import { CordCreateOutput, CordInviteCreateOutput, type CordJson } from '#lib/cord_action_specs.ts';
@@ -106,3 +117,38 @@ export const audit_events = async (
 		await call(fixture, fixture, 'audit_log_list', { event_type }),
 		AuditLogListOutput
 	).events.reverse();
+
+const ws_only_methods: ReadonlySet<string> = new Set(
+	all_room_action_specs.map((spec) => spec.method)
+);
+
+/**
+ * Assert the requests in `specs` are exactly what the backend registers:
+ * each method's input shape, auth axes, `side_effects`, rate-limit class,
+ * id access, and transport (the room verbs `ws`). The protocol actions are
+ * out of both sides, and the `_testing_*` actions out of the server's: test
+ * seams, not the frontend's surface.
+ *
+ * @param specs - the specs a frontend registers
+ */
+export const assert_frontend_specs_registered = async (
+	specs: ReadonlyArray<ActionSpecUnion>
+): Promise<void> => {
+	// requests the server answers: a request it initiates has no handler there
+	const requests = specs.filter(
+		(spec): spec is RequestResponseActionSpec =>
+			spec.kind === 'request_response' &&
+			spec.initiator !== 'backend' &&
+			!is_protocol_action_method(spec.method)
+	);
+	const declared = build_action_manifest(
+		requests.filter((spec) => !ws_only_methods.has(spec.method)),
+		requests.filter((spec) => ws_only_methods.has(spec.method))
+	);
+	const registered = await capture_action_manifest(handle);
+	assert_action_manifests_equal(
+		declared,
+		{ methods: registered.methods.filter((entry) => !entry.method.startsWith('_testing_')) },
+		{ a: 'the frontend specs', b: handle.config.name }
+	);
+};

@@ -430,6 +430,18 @@ export type CordBanJson = Infer<typeof CordBanJson>;
 export const CordSpaceKind = one_of(['line', 'chat']);
 export type CordSpaceKind = Infer<typeof CordSpaceKind>;
 
+/**
+ * Which space kinds a build mounts, a flag per `CordSpaceKind`; the twin of
+ * the server's `CordKindMounts`, whose fields `cord_action_specs.test.ts`
+ * holds to these keys. A frontend names its mounts in code, as a server
+ * binary does, matching the server it talks to: a kind it leaves out sends
+ * no verbs (`to_cord_action_specs`) and shows no spaces.
+ */
+export type CordKindMounts = Readonly<Record<CordSpaceKind, boolean>>;
+
+/** Every kind, as `cordd` mounts them and cord's own build shows them. */
+export const CORD_KIND_MOUNTS_ALL: CordKindMounts = Object.freeze({ line: true, chat: true });
+
 /** A space in a cord, as the cord's members see it. */
 export const CordSpaceJson = object({
 	id: Uuid,
@@ -1251,6 +1263,12 @@ export const cord_room_action_specs: Array<ActionSpecUnion> = all_room_action_sp
 			: spec
 );
 
+/** The chat verbs, which mount with the chat kind. */
+export const cord_chat_action_specs: Array<ActionSpecUnion> = [
+	cord_chat_message_create_action_spec,
+	cord_chat_message_list_action_spec
+];
+
 /** The cord actions, in the order the server registers them. */
 export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_create_action_spec,
@@ -1276,6 +1294,5 @@ export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_space_create_action_spec,
 	cord_space_update_action_spec,
 	cord_space_delete_action_spec,
-	cord_chat_message_create_action_spec,
-	cord_chat_message_list_action_spec
+	...cord_chat_action_specs
 ];

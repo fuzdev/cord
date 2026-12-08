@@ -5,7 +5,9 @@
 	 * fresh), the keep control for its preview tab, and for the cord's owners
 	 * and stewards, renaming and deleting it.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
-	 * shows the not-found view; a space deleted from its own page shows a
+	 * shows the not-found view, as does a space of a kind the build doesn't
+	 * mount, which the list leaves out (`CordSpacesState`), so neither kind's
+	 * part mounts without its kind; a space deleted from its own page shows a
 	 * quiet line instead until the move to the overview lands.
 	 *
 	 * @module

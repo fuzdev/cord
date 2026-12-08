@@ -27,6 +27,10 @@
  * The room verbs don't go through `api`: the call state's room client sends
  * them straight over the socket (fuz_app's `create_room_rpc`).
  *
+ * The client registers the specs of the space kinds the build mounts
+ * (`to_cord_action_specs`), which the handle carries as `mounts` for the
+ * views that show spaces; a verb of a kind left out throws on `api`, unsent.
+ *
  * The handle is `api`, the throwing Proxy: `await api.foo(input)` returns the
  * value or throws an `Error` carrying the JSON-RPC `{code, data}`, whose
  * `data.reason` `ui/cord_errors.ts` reads.
@@ -39,7 +43,8 @@ import { create_frontend_rpc_client } from '@fuzdev/fuz_app/actions/frontend_rpc
 import type { ActionEventPhase } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
-import { all_cord_action_specs } from '../action_specs.ts';
+import { to_cord_action_specs } from '../action_specs.ts';
+import type { CordKindMounts } from '../cord_action_specs.ts';
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 import type { CordSocket } from './cord_socket.svelte.ts';
@@ -50,6 +55,8 @@ export interface CordRpc {
 	api: ThrowingApi<FrontendActionsApi>;
 	/** The WebSocket the signed-in requests go over and the pushes arrive on. */
 	socket: CordSocket;
+	/** The space kinds the build mounts, whose verbs `api` sends. */
+	mounts: CordKindMounts;
 }
 
 /** Svelte context for the `CordRpc` handle. */
@@ -58,6 +65,11 @@ export const cord_rpc_context = create_context<CordRpc>();
 export interface CreateCordRpcOptions {
 	/** The signed-in account's socket; the root layout drives its lifecycle. */
 	socket: CordSocket;
+	/**
+	 * The space kinds the build mounts, matching its server's; required, so
+	 * every build says which it shows.
+	 */
+	mounts: CordKindMounts;
 	/**
 	 * Handlers for pushed notifications (and any other phase), read at each
 	 * dispatch, so handlers added to the object later are found.
@@ -68,13 +80,14 @@ export interface CreateCordRpcOptions {
 /**
  * Build cord's RPC handle. Construction allocates and makes no network call,
  * so the root layout builds it once and shares it through `cord_rpc_context`.
- * A method missing from `all_cord_action_specs` resolves to `undefined` on
- * the Proxy, so the spec list must track the server's action registry.
+ * A method missing from the registered specs throws `rpc method not found`
+ * when called, sending nothing, so the spec list must track the server's
+ * action registry.
  */
 export const create_cord_rpc = (options: CreateCordRpcOptions): CordRpc => {
-	const { socket, handlers = {} } = options;
+	const { socket, mounts, handlers = {} } = options;
 	const { api } = create_frontend_rpc_client<FrontendActionsApi>({
-		specs: all_cord_action_specs,
+		specs: to_cord_action_specs(mounts),
 		path: '/api/rpc',
 		// queue: a signed-in request waits out a down socket rather than
 		// falling back to HTTP, which the transport does only once the
@@ -82,7 +95,7 @@ export const create_cord_rpc = (options: CreateCordRpcOptions): CordRpc => {
 		ws: { client: socket, queue: true },
 		lookup_action_handler: (method, phase) => lookup_handler(handlers, method, phase)
 	});
-	return { api, socket };
+	return { api, socket, mounts };
 };
 
 const lookup_handler = (

@@ -38,8 +38,10 @@ import {
 	CordJson,
 	CordMemberJson,
 	CordUpdateInput,
+	CORD_KIND_MOUNTS_ALL,
 	CORD_SPACE_NAME_LENGTH_MAX,
 	CordSpaceCreateInput,
+	CordSpaceKind,
 	CordSpaceJson,
 	CordSpaceName,
 	CordSpaceUpdateInput,
@@ -55,7 +57,11 @@ import {
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
 } from '#lib/cord_action_specs.ts';
 import * as cord_action_specs from '#lib/cord_action_specs.ts';
-import { all_cord_action_specs } from '#lib/action_specs.ts';
+import {
+	all_cord_action_specs,
+	cord_kind_action_specs,
+	to_cord_action_specs
+} from '#lib/action_specs.ts';
 
 describe('CordName', () => {
 	test('trims', () => {
@@ -514,6 +520,77 @@ describe('the server twins', () => {
 			.map((spec) => spec.method)
 			.filter((method) => method.startsWith('cord_'));
 		assert.deepEqual(rust_methods.sort(), ts_methods.sort());
+	});
+
+	test("the kind mounts are the server's, a flag per space kind", () => {
+		const source = readFileSync(`${RUST_SRC}/cord_space_queries.rs`, 'utf8');
+		const block = (name: string): string => {
+			const m = new RegExp(`pub (?:struct|enum) ${name} \\{([^}]*)\\}`).exec(source);
+			assert.ok(m, `the sweep finds \`${name}\``);
+			return m[1]!.replaceAll(/^\s*\/\/.*$/gm, '');
+		};
+		const fields = Array.from(block('CordKindMounts').matchAll(/pub (\w+): bool,/g), (m) => m[1]!);
+		// the variants, by their wire names (`rename_all = "snake_case"`)
+		const kinds = Array.from(block('CordSpaceKind').matchAll(/(\w+),/g), (m) =>
+			m[1]!.replaceAll(/(?<!^)([A-Z])/g, '_$1').toLowerCase()
+		);
+		assert.ok(fields.includes('line'), 'the sweep reads the Rust sources');
+		assert.deepEqual(fields, kinds, "the server's mounts are a flag per kind");
+		assert.deepEqual(Object.keys(CORD_KIND_MOUNTS_ALL), fields);
+		assert.deepEqual([...CordSpaceKind.def], kinds);
+		const all = /pub const ALL: Self = Self \{([^}]*)\}/.exec(source);
+		assert.ok(all, 'the sweep finds `CordKindMounts::ALL`');
+		assert.deepEqual(
+			Array.from(all[1]!.matchAll(/(\w+): (true|false),/g), (m) => [m[1], m[2] === 'true']),
+			Object.entries(CORD_KIND_MOUNTS_ALL)
+		);
+	});
+
+	test('each kind brings the verbs the server mounts with it', () => {
+		const methods_built_in = (file: string): Array<string> =>
+			Array.from(
+				readFileSync(`${RUST_SRC}/${file}`, 'utf8').matchAll(/ActionSpec::\w+\(\s*"(\w+)"/g),
+				(m) => m[1]!
+			).sort();
+		const requests = (kind: CordSpaceKind): Array<string> =>
+			cord_kind_action_specs[kind]
+				.filter((spec) => spec.kind === 'request_response')
+				.map((spec) => spec.method)
+				.sort();
+		assert.deepEqual(requests('chat'), methods_built_in('cord_chat_actions.rs'));
+		// a line's are the spine's room verbs, which `cord_lines.rs` mounts
+		assert.deepEqual(requests('line'), all_room_action_specs.map((spec) => spec.method).sort());
+	});
+});
+
+describe('to_cord_action_specs', () => {
+	test('registers every spec when every kind is mounted', () => {
+		assert.deepEqual(to_cord_action_specs(CORD_KIND_MOUNTS_ALL), all_cord_action_specs);
+	});
+
+	test("leaves out exactly an unmounted kind's own specs, in order", () => {
+		for (const kind of CordSpaceKind.def) {
+			const mounts = { ...CORD_KIND_MOUNTS_ALL, [kind]: false };
+			const own = cord_kind_action_specs[kind];
+			assert.ok(own.length > 0, kind);
+			assert.deepEqual(
+				to_cord_action_specs(mounts),
+				all_cord_action_specs.filter((spec) => !own.includes(spec)),
+				kind
+			);
+		}
+		const none = to_cord_action_specs({ line: false, chat: false });
+		assert.ok(none.some((spec) => spec.method === 'cord_space_list'));
+		assert.ok(!none.some((spec) => spec.method.startsWith('room_')));
+		assert.ok(!none.some((spec) => spec.method.startsWith('cord_chat_')));
+	});
+
+	test("every kind's specs are in the full list", () => {
+		for (const kind of CordSpaceKind.def) {
+			for (const spec of cord_kind_action_specs[kind]) {
+				assert.include(all_cord_action_specs, spec, spec.method);
+			}
+		}
 	});
 });
 

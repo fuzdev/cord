@@ -1,9 +1,10 @@
-# Runs the cross-backend conformance harness: the `cross_backend_rust`
-# vitest project (`npm run test:cross`) against `testing_cordd`, built from
-# this checkout over the spine crates of `fuz` at `main`.
+# Runs the cross-backend conformance harness: the `cross_backend_rust*`
+# vitest projects (`npm run test:cross`) against `testing_cordd`, built from
+# this checkout over the spine crates of `fuz` at `main`: every kind mounted,
+# and again with none (`cross_backend_rust_no_kinds`).
 #
 # `cross-backend` — prebuilds the test binary and its `pglet_server`, then runs
-# the suite twice: on a `pglet_server` of its own (the default), then on a
+# the suites twice: on a `pglet_server` of its own (the default), then on a
 # fresh database on the PostgreSQL service (`FUZ_TEST_POSTGRES_URL`).
 #
 # Nightly and by hand, not on push or pull_request: that is a deliberate call

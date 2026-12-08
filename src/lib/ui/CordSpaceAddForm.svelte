@@ -1,25 +1,31 @@
 <script lang="ts">
 	/**
-	 * The form for adding a space to a cord: its kind, chosen from the kinds
-	 * this frontend can show, then its name, through `CordNameForm`. The overview shows it
-	 * open when the cord has no spaces, and behind an "add a space" button
-	 * otherwise, with `oncancel` closing it again.
+	 * The form for adding a space to a cord: its kind, chosen from `kinds`
+	 * (the overview's `cord_space_addable_kinds`, the kinds the build mounts
+	 * and this frontend can show; never empty, the first chosen at first),
+	 * then its name, through `CordNameForm`. The overview shows it open when
+	 * the cord has no spaces, and behind an "add a space" button otherwise,
+	 * with `oncancel` closing it again.
 	 *
 	 * @module
 	 */
 
 	import { untrack } from 'svelte';
 
-	import { CordSpaceKind, CordSpaceName } from '../cord_action_specs.ts';
+	import { CordSpaceName, type CordSpaceKind } from '../cord_action_specs.ts';
 	import CordNameForm from './CordNameForm.svelte';
+	import { CORD_SPACE_KIND_DESCRIPTIONS } from './cord_spaces_state.svelte.ts';
 
 	const {
+		kinds,
 		onsubmit,
 		oncancel,
 		focus_on_mount = false,
 		pending = false,
 		error = null
 	}: {
+		/** The kinds to offer, in order; not empty. */
+		kinds: ReadonlyArray<CordSpaceKind>;
 		/** Called with the chosen kind and the trimmed, valid name; resolves to whether it succeeded. */
 		onsubmit: (kind: CordSpaceKind, name: string) => Promise<boolean>;
 		/** Shows a cancel button that calls this, for a form opened from a button. */
@@ -32,21 +38,9 @@
 		error?: string | null;
 	} = $props();
 
-	/**
-	 * Each kind's words, or `null` for a kind this frontend can't show yet, so
-	 * isn't offered; keyed by every kind so a new one can't go unconsidered.
-	 */
-	const SPACE_KINDS: Record<CordSpaceKind, { description: string } | null> = {
-		line: {
-			description: 'a live room for voice, video, and screenshare, with text that isn’t kept'
-		},
-		chat: {
-			description: 'messages that are kept, for everyone in the cord to read back through'
-		}
-	};
-	const kinds = CordSpaceKind.def.filter((k) => SPACE_KINDS[k] !== null);
-
-	let kind: CordSpaceKind = $state.raw('line');
+	// the first kind offered, chosen once: the overview keys no form to a
+	// changing list (the build's kinds are fixed)
+	let kind: CordSpaceKind = $state.raw(untrack(() => kinds[0]!));
 </script>
 
 <CordNameForm
@@ -80,7 +74,7 @@
 						}}
 					/>
 					<span>
-						<strong>{k}</strong> <small class="text_50">{SPACE_KINDS[k]?.description}</small>
+						<strong>{k}</strong> <small class="text_50">{CORD_SPACE_KIND_DESCRIPTIONS[k]}</small>
 					</span>
 				</label>
 			{/each}

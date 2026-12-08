@@ -9,7 +9,10 @@
  * Keep it in step with the server's action registry, which the
  * `action_manifest` cross suite holds it to; the generated
  * `action_collections.ts`, `action_metatypes.ts`, and
- * `frontend_action_types.ts` derive their types from the same sources.
+ * `frontend_action_types.ts` derive their types from the same sources,
+ * always the full list, so the typed surface is one whatever a build mounts.
+ * What a client registers follows its build's space kinds
+ * (`to_cord_action_specs`).
  *
  * @module
  */
@@ -22,7 +25,13 @@ import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
 import { role_grant_offer_notification_actions } from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
 
-import { all_cord_domain_action_specs, cord_room_action_specs } from './cord_action_specs.ts';
+import {
+	all_cord_domain_action_specs,
+	cord_chat_action_specs,
+	cord_room_action_specs,
+	CordSpaceKind,
+	type CordKindMounts
+} from './cord_action_specs.ts';
 
 /**
  * The notifications the spine pushes to an account's sockets as its role
@@ -53,3 +62,35 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...cord_room_action_specs,
 	...room_notification_action_specs
 ];
+
+/**
+ * Each space kind's own specs, which a server mounts only with the kind: a
+ * line's room verbs and the room notifications they bring, and chat's
+ * verbs. Every other spec in `all_cord_action_specs` mounts whatever the
+ * kinds.
+ */
+export const cord_kind_action_specs: Readonly<
+	Record<CordSpaceKind, ReadonlyArray<ActionSpecUnion>>
+> = {
+	line: [...cord_room_action_specs, ...room_notification_action_specs],
+	chat: cord_chat_action_specs
+};
+
+/**
+ * The specs a build over `mounts` registers: `all_cord_action_specs`, in
+ * its order, less the specs of each kind it leaves out, which its server
+ * answers as unknown methods. The RPC client is built over these, so a verb
+ * of an unmounted kind throws on its `api`, unsent, and a push of one is
+ * warned about as unknown.
+ *
+ * @param mounts - the space kinds the build mounts
+ * @returns the specs the build's client registers
+ */
+export const to_cord_action_specs = (mounts: CordKindMounts): Array<ActionSpecUnion> => {
+	const unmounted: Set<ActionSpecUnion> = new Set(
+		CordSpaceKind.def
+			.filter((kind) => !mounts[kind])
+			.flatMap((kind) => cord_kind_action_specs[kind])
+	);
+	return all_cord_action_specs.filter((spec) => !unmounted.has(spec));
+};

@@ -99,7 +99,8 @@ Skill(fuz-stack).
   `/ready` fixtures (`expected_schema.json`, the base chain's column map,
   and an `expected_schema.<namespace>.json` fragment per space kind with
   tables of its own); `tests/` holds the database suites
-- `crates/testing_cord_server/` — the test-only `testing_cordd`
+- `crates/testing_cord_server/` — the test-only `testing_cordd`, whose
+  `CORD_TESTING_KINDS` mounts fewer kinds
 - `crates/xtask/` — `cargo xtask check-release`
 - `.env.development.example` — the server's local env, copied to the
   gitignored `.env.development`
@@ -205,7 +206,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   validator, with their own length. (`cord_space_queries.rs`)
 - **Kinds mount at runtime.** A binary names the space kinds it mounts
   (`RunAppOptions.kinds`, a `CordKindMounts` with a field per kind;
-  `cordd` and `testing_cordd` mount every kind), and `CordApp` holds each
+  `cordd` mounts every kind, and `testing_cordd` every kind unless
+  `CORD_TESTING_KINDS` names fewer), and `CordApp` holds each
   mounted kind's state in `CordKinds`, none for a kind left out. A kind's
   own verbs mount with it. The member and space verbs name no kind: after
   commit they call `CordKinds`' hooks (members left a cord, a space
@@ -214,8 +216,24 @@ The load-bearing rules. Each module named holds the full reasoning.
   unknown, and a space of it is left out of the list and is
   `cord_space_not_found` to the verbs that name it, after the IDOR mask.
   Its rows stay, and still count toward `CORD_SPACE_COUNT_MAX`, so
-  mounting it again never finds a cord over the cap. (`cord_kinds.rs`,
-  `cord_space_queries.rs`)
+  mounting it again never finds a cord over the cap. A frontend names its
+  mounts in code too, the same set as its server's (`CordKindMounts` in
+  `cord_action_specs.ts`, a flag per `CordSpaceKind`; cord's root layout
+  names `CORD_KIND_MOUNTS_ALL`), and passes them to `create_cord_rpc`,
+  which registers `to_cord_action_specs(mounts)`: every spec less each
+  unmounted kind's own (`cord_kind_action_specs`: a line's room verbs and
+  room notifications, chat's verbs), while the generated typed surface
+  stays the full list. The handle carries them as `CordRpc.mounts`.
+  `CordSpacesState` keeps only mounted kinds' spaces, so a space of
+  another kind is no space to the rail, the tabs, and the space page (its
+  not-found view), even from a server that mounts more; the overview
+  offers the kinds both mounted and shown here (`cord_space_addable_kinds`,
+  passed to the add form), and no form when there are none. Without lines
+  the root layout makes
+  no `CordCallState` (`cord_call_state_context` is unset) and passes no
+  room handlers, so the rail has no call bar and watches nothing.
+  (`cord_kinds.rs`, `cord_space_queries.rs`, `action_specs.ts`,
+  `ui/rpc.ts`, `ui/cord_spaces_state.svelte.ts`)
 - **Chat spaces.** A chat space is a space of kind `chat` with a counter
   row in `cord_chat_space`, made in the transaction that creates the space
   (`CordKinds::create_space_rows`, the in-transaction hook the space
@@ -434,8 +452,14 @@ The load-bearing rules. Each module named holds the full reasoning.
   the Rust sources so the reasons, the numeric `CORD_*` limits, and the
   `cord_*` methods match exactly; `cord_roles.ts` twins the roles and member
   rules, and `src/test/cord_roles.test.ts` replays `cord_authz.rs`'s own test
-  calls; `cord_text.ts` twins `cord_text.rs`, and `src/test/cord_text.test.ts`
-  holds the invisible-character list identical and to its Unicode
+  calls; `CordKindMounts` in `cord_action_specs.ts` twins the server's, and
+  `cord_action_specs.test.ts` holds its flags to the Rust struct's fields
+  and `CordSpaceKind`'s variants, `ALL` to `ALL`, and chat's specs to the
+  verbs `cord_chat_actions.rs` builds and a line's to the spine's room
+  verbs (the `cross_backend_rust_no_kinds` project holds both to what the
+  server leaves out); `cord_text.ts` twins `cord_text.rs`, and
+  `src/test/cord_text.test.ts` holds the invisible-character list
+  identical and to its Unicode
   property, while `cord_action_specs.test.ts` replays the server's
   message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
   `action_specs.test.ts` pins the generated modules.
@@ -503,13 +527,17 @@ only a space kind uses goes in the kind's own namespace instead (below).
 schedule shape, where `cordd` names its production value.
 
 **A space kind**: a `CordSpaceKind` variant and a `CordKindMounts` field
-(`ALL` mounts it, and every binary that names its mounts says whether it
-does); its state as an `Option` on `CordKinds`, built in `CordKinds::new`;
-its verbs in `CordKinds::action_specs`; and its arms in the hooks, for
+(`ALL` mounts it, every binary that names its mounts says whether it
+does, and `testing_cordd`'s `CORD_TESTING_KINDS` parse gains its arm); its
+state as an `Option` on `CordKinds`, built in `CordKinds::new`; its verbs
+in `CordKinds::action_specs`; and its arms in the hooks, for
 whatever it holds of a member or a space (`create_space_rows` for the rows
 a new space of it needs, in the create's transaction). The TS twin's
-`CordSpaceKind` gains it too, and `CordSpaceAddForm` offers it once a
-page can show it. Tables of its own go in a namespace of its own
+`CordSpaceKind` gains it too (its `CordKindMounts` follows, so
+`CORD_KIND_MOUNTS_ALL` names it), its own specs go in
+`cord_kind_action_specs`, and the add form offers it once a page can show
+it (its words in `CORD_SPACE_KIND_DESCRIPTIONS`). Tables of its own go in
+a namespace of its own
 (`cord_<kind>`), returned with its fragment as a `CordKindSchema` from
 `CordKindMounts::schemas` while the kind is mounted, so they migrate and
 `/ready` expects them only then (`migrations.rs` §Kind namespaces holds
@@ -538,8 +566,11 @@ account's `CordsState`, fetched when an account signs in and reset when it
 signs out), and, reset with it, `cord_spaces_state_context` (the one
 `CordSpacesState`) and `cord_space_tabs_context` (the one `CordSpaceTabs`),
 which live at the root rather than in the cord layout because the rail
-nests them, and `cord_call_state_context` (the one `CordCallState`), there
-so a call survives navigation; and it checks the session on mount.
+nests them, and `cord_call_state_context` (the one `CordCallState`, in a
+build that mounts lines), there so a call survives navigation; and it
+checks the session on mount. It names the build's space kinds
+(`CORD_KIND_MOUNTS_ALL`) for `create_cord_rpc` and `CordSpacesState`
+(§Invariants, kinds mount at runtime).
 
 The call state (`ui/cord_call_state.svelte.ts`, whose module doc has the
 detail) holds one fuz_app `RoomClient` over the socket (a fresh one per
@@ -728,8 +759,10 @@ spaces the cord no longer has drop whenever its list loads or changes. The
 overview refreshes the space list when it opens.
 
 The typed surface is generated: `action_specs.ts` lists every spec the
-server mounts (the protocol actions and the room verbs work only over
-`/api/ws`) and the notifications it pushes, and `action_collections.gen.ts` /
+server mounts with every kind (the protocol actions and the room verbs
+work only over `/api/ws`) and the notifications it pushes, and
+`to_cord_action_specs` narrows it to a build's kinds for the client, and
+`action_collections.gen.ts` /
 `action_metatypes.gen.ts` / `frontend_action_types.gen.ts` generate the
 typed modules, the last the `FrontendActionHandlers` map. A new spec group
 goes in `action_specs.ts` and as a source row in
@@ -942,7 +975,12 @@ the `_testing_*` actions after cord's own, and
 `final_action_specs_factory` (given the assembled spec list) mounts
 `_testing_action_manifest` last, so the manifest reports every method
 mounted above it. Its `invite_sweep` is `Off`, so no sweep pass writes
-beside the suites (the database suites drive the passes directly). It binds
+beside the suites (the database suites drive the passes directly). It
+mounts every space kind unless `CORD_TESTING_KINDS` names the ones to
+mount (comma-separated kind names, or `none`; a blank value, an unknown
+name, or a repeat refuses to start, exit `2`), read before `db-status`
+so the report follows it; the `_testing_reset` truncate takes the mounted
+kinds' tables only. `cordd` reads no such variable. It binds
 `127.0.0.1:4161`. **Every
 cord table goes in the `_testing_reset` truncate**, or rows outlive a test. Never ship it: it is the only runtime
 dependent of `fuz_testing`, and `cargo xtask check-release` fails if `cordd`
@@ -955,8 +993,10 @@ dev-dependency for its database suites, an edge the audit ignores).
 `gro test` runs the in-process vitest `unit` project: the twins
 (`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`),
 the generated surface
-(`action_specs.test.ts`), and the state classes (a chat space's paging,
-its `seq` order, and its sends among them), the text draft, the call's wire
+(`action_specs.test.ts`; `to_cord_action_specs` in
+`cord_action_specs.test.ts`), and the state classes (a chat space's paging,
+its `seq` order, and its sends among them, and the spaces list leaving out
+an unmounted kind), the text draft, the call's wire
 (`cord_line_wire.test.ts`), the words for a call's or a watch's end
 (`cord_errors.test.ts`), the socket (its re-checks, reopens, and waiting
 requests), and the RPC client's routing and push dispatch (`src/test/ui/`:
@@ -1081,11 +1121,24 @@ revocation and expiry alike, is the spine suites'); `action_manifest` holds
 `all_cord_action_specs` to the registry `testing_cordd` mounts (each
 method's input shape, auth, side effects, rate-limit class, id access, and
 transport, the room verbs `ws`), the
-protocol and `_testing_*` actions aside. The config is
+protocol and `_testing_*` actions aside (`assert_frontend_specs_registered`).
+The config is
 `cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`, the
 shared steps `cord_cross_helpers.ts`.
 
+The `cross_backend_rust_no_kinds` project runs
+`src/test/cross_backend/no_kinds/` against a second `testing_cordd`, the same
+binary from the same global setup, built once, spawned with
+`CORD_TESTING_KINDS=none` over a database of its own (under
+`FUZ_TEST_POSTGRES_URL`,
+`fuz_testing_cord_rust_no_kinds`): every kind's verbs
+answer as a method no server mounts (`method_not_found`) anonymous, over a
+session and a token on HTTP, and over `/api/ws`; space create refuses every
+kind as it refuses one it doesn't know; the registry equals
+`to_cord_action_specs` for no kinds; `_testing_reset` empties it; and
+`/ready` passes with no `cord_chat` table in the database.
+
 ```bash
-npm run test:cross   # FUZ_TEST_CROSS_BACKEND=1 vitest run --project cross_backend_rust
+npm run test:cross   # FUZ_TEST_CROSS_BACKEND=1 vitest run --project 'cross_backend_rust*'
 FUZ_TEST_POSTGRES_URL=postgres://localhost/postgres npm run test:cross   # on PostgreSQL
 ```

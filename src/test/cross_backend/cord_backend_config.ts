@@ -14,6 +14,10 @@
  * The database is the global setup's: a `pglet_server` of its own, or a fresh
  * PostgreSQL database under `FUZ_TEST_POSTGRES_URL`.
  *
+ * A second backend, `rust_no_kinds`, is the same binary with no space kinds
+ * mounted (`CORD_TESTING_KINDS`), over a database of its own, for the
+ * `cross_backend_rust_no_kinds` project: a build that leaves the kinds out.
+ *
  * @module
  */
 
@@ -60,6 +64,19 @@ export const CORD_TEST_TURN_SECRET = 'cord-testing-turn-secret-0123456789';
 export const CORD_TEST_TURN_TTL_SECONDS = 3600;
 
 /**
+ * What `testing_cordd` mounts of the space kinds (`CORD_TESTING_KINDS`) on
+ * the `rust_no_kinds` backend: none, so every kind's verbs are left out.
+ */
+export const CORD_NO_KINDS_TESTING_KINDS = 'none';
+
+/** What a backend differs in: its name, its port, and its extra env. */
+interface CordBackendOptions {
+	name: string;
+	port: number;
+	extra_env?: Record<string, string>;
+}
+
+/**
  * `testing_cordd` over real HTTP.
  *
  * Every mount flag is stated against `crates/cord_server/src/router.rs`: one
@@ -70,11 +87,12 @@ export const CORD_TEST_TURN_TTL_SECONDS = 3600;
  * no fact store.
  *
  * @param database_url - the database the global setup provisioned
+ * @param options - the backend's name, port, and extra env
  */
-export const rust_backend_config = (database_url: string): BackendConfig =>
+const cord_backend_config = (database_url: string, options: CordBackendOptions): BackendConfig =>
 	make_default_rust_backend_config({
-		name: 'rust',
-		port: 14261,
+		name: options.name,
+		port: options.port,
 		cookie_name: CORD_SESSION_COOKIE_NAME,
 		capabilities: {
 			...rust_default_capabilities,
@@ -123,6 +141,31 @@ export const rust_backend_config = (database_url: string): BackendConfig =>
 			// what a configured instance's joins answer
 			FUZ_ICE_URLS: CORD_TEST_ICE_URLS.join(','),
 			SECRET_FUZ_TURN_SECRET: CORD_TEST_TURN_SECRET,
-			FUZ_TURN_TTL_SECONDS: String(CORD_TEST_TURN_TTL_SECONDS)
+			FUZ_TURN_TTL_SECONDS: String(CORD_TEST_TURN_TTL_SECONDS),
+			...options.extra_env
 		}
+	});
+
+/**
+ * `testing_cordd` with every space kind mounted, as `cordd` mounts them: the
+ * backend the `cross_backend_rust` project runs every suite against.
+ *
+ * @param database_url - the database the global setup provisioned
+ */
+export const rust_backend_config = (database_url: string): BackendConfig =>
+	cord_backend_config(database_url, { name: 'rust', port: 14261 });
+
+/**
+ * `testing_cordd` with no space kind mounted: the backend the
+ * `cross_backend_rust_no_kinds` project runs against, on a port of its own so
+ * it runs beside `rust`. Its mount flags are `rust`'s, the kinds being cord's
+ * own surface, not the spine's.
+ *
+ * @param database_url - the database the global setup provisioned
+ */
+export const rust_no_kinds_backend_config = (database_url: string): BackendConfig =>
+	cord_backend_config(database_url, {
+		name: 'rust_no_kinds',
+		port: 14262,
+		extra_env: { CORD_TESTING_KINDS: CORD_NO_KINDS_TESTING_KINDS }
 	});

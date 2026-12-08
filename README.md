@@ -275,7 +275,8 @@ and dropped for the run:
 ```bash
 # end-to-end tests of auth, cords, members, invites, newcomer links, and
 # spaces, plus fuz_app's shared spine suites: build testing_cordd and
-# pglet_server, and drive testing_cordd over HTTP
+# pglet_server, and drive testing_cordd over HTTP, and a second
+# testing_cordd that mounts no space kind
 npm run test:cross
 ```
 

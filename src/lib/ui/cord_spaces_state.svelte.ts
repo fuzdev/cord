@@ -10,6 +10,11 @@
  * `get_space`, `list_error_for`), so a list left from another cord answers
  * for none.
  *
+ * Only the spaces of the kinds the build mounts (`mounts`) are kept: one of
+ * a kind left out reads as no space, as the server reads a kind it doesn't
+ * mount, so no view meets a kind it can't show, even from a server that
+ * mounts more than the build does.
+ *
  * `fetch` reads no reactive state trackably, so a page may call it from an
  * `$effect`. A response for a cord the state has since moved off is
  * dropped, as is a write's result.
@@ -26,19 +31,26 @@ import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
+	CordSpaceKind,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordSpaceCreateOutput,
 	type CordSpaceDeleteOutput,
 	type CordSpaceJson,
-	type CordSpaceKind,
+	type CordKindMounts,
 	type CordSpaceUpdateOutput
 } from '../cord_action_specs.ts';
 import { rpc_error_reason, to_cord_error_message } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
+export interface CordSpacesStateOptions extends CordsStateOptions {
+	/** The space kinds the build mounts; a space of another kind is left out. */
+	mounts: CordKindMounts;
+}
+
 /** One cord's spaces, and the changes its owners and stewards make to them. */
 export class CordSpacesState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
+	readonly #mounts: CordKindMounts;
 
 	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
 	readonly create: AsyncSlot<CordSpaceCreateOutput> = new AsyncSlot({
@@ -63,8 +75,9 @@ export class CordSpacesState {
 	/** The spaces, oldest first. */
 	spaces: ReadonlyArray<CordSpaceJson> = $state.raw([]);
 
-	constructor(options: CordsStateOptions) {
+	constructor(options: CordSpacesStateOptions) {
 		this.#api = options.api;
+		this.#mounts = options.mounts;
 	}
 
 	/**
@@ -87,7 +100,7 @@ export class CordSpacesState {
 			const { spaces } = await this.#api.cord_space_list({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;
-			this.spaces = spaces;
+			this.spaces = spaces.filter((space) => this.#mounts[space.kind]);
 			this.loaded_cord_id = cord_id;
 		});
 	}
@@ -163,7 +176,11 @@ export class CordSpacesState {
 		);
 		if (result === undefined || this.cord_id !== cord_id) return undefined;
 		const { space } = result;
-		if (this.loaded_cord_id === cord_id && !this.spaces.some((s) => s.id === space.id)) {
+		if (
+			this.loaded_cord_id === cord_id &&
+			this.#mounts[space.kind] &&
+			!this.spaces.some((s) => s.id === space.id)
+		) {
 			this.spaces = [...this.spaces, space];
 		}
 		// a refresh in flight may have read the list before this space existed
@@ -220,6 +237,32 @@ export class CordSpacesState {
 		return true;
 	}
 }
+
+/**
+ * Each kind's words in the add form, or `null` for a kind this frontend
+ * can't show yet, so isn't offered; keyed by every kind so a new one can't
+ * go unconsidered.
+ */
+export const CORD_SPACE_KIND_DESCRIPTIONS: Readonly<Record<CordSpaceKind, string | null>> = {
+	line: 'a live room for voice, video, and screenshare, with text that isn’t kept',
+	chat: 'messages that are kept, for everyone in the cord to read back through'
+};
+
+/**
+ * The kinds a space can be added as in a build over `mounts`: those it
+ * mounts and this frontend can show (`CORD_SPACE_KIND_DESCRIPTIONS`), in
+ * `CordSpaceKind`'s order. Empty when there's none, and then nothing offers
+ * to add a space.
+ *
+ * @param mounts - the space kinds the build mounts
+ * @param descriptions - each kind's words, `null` for one not shown yet
+ * @returns the kinds to offer
+ */
+export const cord_space_addable_kinds = (
+	mounts: CordKindMounts,
+	descriptions: Readonly<Record<CordSpaceKind, string | null>> = CORD_SPACE_KIND_DESCRIPTIONS
+): Array<CordSpaceKind> =>
+	CordSpaceKind.def.filter((kind) => mounts[kind] && descriptions[kind] !== null);
 
 /**
  * Svelte context for the one `CordSpacesState`, which the root layout

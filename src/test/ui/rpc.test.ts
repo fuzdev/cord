@@ -2,6 +2,7 @@ import { afterEach, assert, describe, test, vi } from 'vitest';
 import { expect_logged_error } from '@fuzdev/fuz_app/testing/logged_errors.ts';
 
 import type { FrontendActionHandlers } from '#lib/frontend_action_types.ts';
+import { CORD_KIND_MOUNTS_ALL, type CordKindMounts } from '#lib/cord_action_specs.ts';
 import { CORD_SOCKET_WAIT_TIMEOUT, CordSocket } from '#lib/ui/cord_socket.svelte.ts';
 import { to_cord_error_message } from '#lib/ui/cord_errors.ts';
 import { create_cord_rpc } from '#lib/ui/rpc.ts';
@@ -19,7 +20,9 @@ const GRANT = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 let installed: SocketClients | null = null;
 
 /** The RPC client over a socket on real clients over mock sockets, signed in as Ada unless `signed_out`. */
-const create_rpc = (options: { handlers?: FrontendActionHandlers; signed_out?: boolean } = {}) => {
+const create_rpc = (
+	options: { handlers?: FrontendActionHandlers; signed_out?: boolean; mounts?: CordKindMounts } = {}
+) => {
 	installed ??= install_socket_clients();
 	const { clients, create_client } = installed;
 	const timers = new FakeTimers();
@@ -32,7 +35,11 @@ const create_rpc = (options: { handlers?: FrontendActionHandlers; signed_out?: b
 	});
 	if (!options.signed_out) socket.set_account(ADA);
 	return {
-		rpc: create_cord_rpc({ socket, handlers: options.handlers }),
+		rpc: create_cord_rpc({
+			socket,
+			mounts: options.mounts ?? CORD_KIND_MOUNTS_ALL,
+			handlers: options.handlers
+		}),
 		socket,
 		client: clients[0]!,
 		timers
@@ -197,5 +204,22 @@ describe('create_cord_rpc', () => {
 		});
 		await settle();
 		assert.strictEqual(warn.mock.calls.length, 0);
+	});
+
+	test('a kind the build leaves out has no verbs on the api', async () => {
+		const { rpc, client } = create_rpc({ mounts: { line: true, chat: false } });
+		client.open();
+		assert.strictEqual(rpc.mounts.chat, false);
+		const error = await Promise.resolve()
+			.then(() =>
+				rpc.api.cord_chat_message_list({
+					cord_id: ADA,
+					space_id: GRANT
+				})
+			)
+			.catch((e: unknown) => e);
+		assert.match(to_cord_error_message(error), /rpc method not found: cord_chat_message_list/);
+		await settle();
+		assert.strictEqual(client.requests.length, 0, 'nothing is sent');
 	});
 });

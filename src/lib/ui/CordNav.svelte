@@ -28,7 +28,8 @@
 	 * dismissed, whatever page you're on. The lines nested under the cord
 	 * you're on show how many are on each, from a watch the rail holds while the line shows
 	 * (`CordCallState.watch`); a line deleted meanwhile ends its watch, and the
-	 * cord's spaces load again.
+	 * cord's spaces load again. A build without lines (`CordRpc.mounts`) has
+	 * no call state, so the rail has no call bar and watches nothing.
 	 *
 	 * @module
 	 */
@@ -57,7 +58,8 @@
 	const spaces_state = cord_spaces_state_context.get();
 	const space_tabs = cord_space_tabs_context.get();
 	const { socket } = cord_rpc_context.get();
-	const call_state = cord_call_state_context.get();
+	// none in a build without lines
+	const call_state = cord_call_state_context.get_maybe();
 
 	const signed_out = $derived(auth_state.session_checked && !auth_state.verified);
 
@@ -90,13 +92,14 @@
 	);
 	/** The lines the rail shows, which it watches. */
 	const shown_line_ids = $derived.by((): Array<Uuid> => {
-		if (!auth_state.signed_in || !selected_cord_id) return [];
+		if (!call_state || !auth_state.signed_in || !selected_cord_id) return [];
 		const spaces = spaces_state.loaded_spaces(selected_cord_id) ?? [];
 		return spaces.filter((space) => space.kind === 'line').map((space) => space.id);
 	});
 	// a watch per line shown, let go when it goes; a release and a re-watch in
 	// one rerun send nothing, since a released watch lingers
 	$effect(() => {
+		if (!call_state) return;
 		const releases = shown_line_ids.map((space_id) => call_state.watch(space_id));
 		return () => {
 			for (const release of releases) release();
@@ -105,14 +108,18 @@
 
 	// a line deleted while it shows ends its watch, so the list catches up
 	const shown_line_closed = $derived(
-		shown_line_ids.some((space_id) => call_state.line_room(space_id)?.watch_ended === 'room_closed')
+		shown_line_ids.some(
+			(space_id) => call_state?.line_room(space_id)?.watch_ended === 'room_closed'
+		)
 	);
 	$effect(() => {
 		if (shown_line_closed && selected_cord_id) void spaces_state.refresh(selected_cord_id);
 	});
 
 	// the call's line and cord, by the names the loaded lists have now
-	const call = $derived(call_state.call);
+	const call = $derived(call_state?.call ?? null);
+	// what came on the call while the line's page wasn't open
+	const unread = $derived(call_state?.unread ?? 0);
 	const call_cord_name = $derived(
 		call
 			? (cords_state.cords.find((c) => c.id === call.line.cord_id)?.name ?? call.line.cord_name)
@@ -132,6 +139,7 @@
 		mic_live: 'on the line, your mic is on'
 	};
 	const call_status = $derived.by(() => {
+		if (!call_state) return '';
 		const { phase } = call_state;
 		if (!phase) return '';
 		const words = call_status_words[phase];
@@ -195,20 +203,18 @@
 				<a href={line_href} class="ellipsis" title={call_space_name}>{call_space_name}</a>
 				<div class="text_50 font_size_sm ellipsis" title={call_cord_name}>in {call_cord_name}</div>
 				<div class="font_size_sm" role="status">{call_status}</div>
-				{#if call_state.unread}
+				{#if unread}
 					<a
 						href={line_href}
 						class="font_size_sm"
-						aria-label="{call_state.unread} new {call_state.unread === 1
-							? 'message'
-							: 'messages'} on {call_space_name}"
+						aria-label="{unread} new {unread === 1 ? 'message' : 'messages'} on {call_space_name}"
 					>
-						{call_state.unread} new
+						{unread} new
 					</a>
 				{/if}
 				<CordCallControls size="sm" />
 			</section>
-		{:else if call_state.ended}
+		{:else if call_state?.ended}
 			{@const { ended } = call_state}
 			<section class="call-bar panel p_md mt_xs mb_0" aria-label="call">
 				<p class="font_size_sm" role="status">
@@ -242,7 +248,7 @@
 										cord_id: cord.id,
 										space_id: space.id
 									})}
-									{@const on_line = call_state.occupancy(space.id)?.length ?? 0}
+									{@const on_line = call_state?.occupancy(space.id)?.length ?? 0}
 									<li>
 										<a
 											href={space_href}

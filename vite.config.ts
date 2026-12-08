@@ -20,12 +20,19 @@ import { CORD_SITE_DOMAIN, CORD_SITE_PATHS, is_cord_site_path } from './src/lib/
 
 // The `cross_backend_rust` project spawns the real `testing_cordd` over HTTP
 // (building it and a `pglet_server`), so it's gated behind `FUZ_TEST_CROSS_BACKEND` and a bare
-// `gro test` stays in-process. Run it with `npm run test:cross`.
+// `gro test` stays in-process. Run it with `npm run test:cross`. Its files are
+// `cross_backend/*.cross.test.ts`; the `cross_backend_rust_no_kinds` project runs
+// `cross_backend/no_kinds/` against a second `testing_cordd` that mounts no space kind.
 const cross_backend_projects = cross_backend_enabled()
 	? [
 			make_cross_backend_project({
 				name: 'cross_backend_rust',
 				global_setup: './src/test/cross_backend/global_setup.ts'
+			}),
+			make_cross_backend_project({
+				name: 'cross_backend_rust_no_kinds',
+				global_setup: './src/test/cross_backend/global_setup.ts',
+				include: ['src/test/cross_backend/no_kinds/*.cross.test.ts']
 			})
 		]
 	: [];

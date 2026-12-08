@@ -24,6 +24,12 @@
 //! It requires `CORD_DAEMON_TOKEN_DIR`: the daemon token written under it is
 //! the keeper credential `_testing_reset` authenticates with.
 //!
+//! It mounts every space kind unless `CORD_TESTING_KINDS` names the ones to
+//! mount (`kinds_from_env`): a comma-separated list of kind names (`chat`,
+//! `line,chat`), or `none` for no kinds, so a suite can run a build that leaves
+//! a kind out the way a consumer's binary would. Only this binary reads it;
+//! `cordd` names its kinds in code.
+//!
 //! Its `_testing_reset` also drops every line's seats and watches, telling
 //! no one, so none outlives its test. It mounts no `_testing_room_evict`:
 //! the spine's rooms suite, the one that drives it, runs over the spine's
@@ -53,7 +59,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use cord_server::cord_space_queries::CordKindMounts;
+use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind};
 use cord_server::invite::sweep::CordInviteSweepSchedule;
 use cord_server::migrations::CORD_CHAT_COLUMN_PROJECTIONS;
 use cord_server::router::cord_migration_namespaces;
@@ -98,9 +104,58 @@ fn kind_tables(kinds: CordKindMounts) -> Vec<&'static str> {
     tables
 }
 
-/// The space kinds this binary mounts, so its `db-status` reports the chain
-/// `run_app` migrates.
-const KINDS: CordKindMounts = CordKindMounts::ALL;
+/// The env var naming the space kinds to mount; unset mounts every kind.
+const KINDS_ENV: &str = "CORD_TESTING_KINDS";
+
+/// What `CORD_TESTING_KINDS` names in place of a list: no kinds at all.
+const KINDS_NONE: &str = "none";
+
+/// A `CORD_TESTING_KINDS` value that names no set of kinds.
+#[derive(Debug)]
+struct KindsEnvError(String);
+
+impl std::fmt::Display for KindsEnvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{KINDS_ENV}: {}", self.0)
+    }
+}
+
+impl std::error::Error for KindsEnvError {}
+
+/// The space kinds to mount, from `CORD_TESTING_KINDS`: every kind when it's
+/// unset, else exactly the kinds it lists, comma-separated, or none for
+/// `none`. A blank value, a name that's no kind, or a kind named twice is
+/// refused, so a typo never mounts a set nobody asked for.
+fn kinds_from_env(value: Option<&str>) -> Result<CordKindMounts, KindsEnvError> {
+    let Some(value) = value else {
+        return Ok(CordKindMounts::ALL);
+    };
+    let mut mounts = CordKindMounts {
+        line: false,
+        chat: false,
+    };
+    if value == KINDS_NONE {
+        return Ok(mounts);
+    }
+    if value.trim().is_empty() {
+        return Err(KindsEnvError(format!(
+            "blank; name the kinds to mount, comma-separated, or `{KINDS_NONE}`"
+        )));
+    }
+    for name in value.split(',') {
+        let kind: CordSpaceKind = serde_json::from_value(serde_json::Value::from(name))
+            .map_err(|_| KindsEnvError(format!("`{name}` is not a space kind")))?;
+        let mounted = match kind {
+            CordSpaceKind::Line => &mut mounts.line,
+            CordSpaceKind::Chat => &mut mounts.chat,
+        };
+        if *mounted {
+            return Err(KindsEnvError(format!("`{name}` is named twice")));
+        }
+        *mounted = true;
+    }
+    Ok(mounts)
+}
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -113,8 +168,22 @@ async fn main() -> ExitCode {
         "info,cord_server=info,testing_cord_server=info",
     );
 
+    // read before `db-status`, so it reports the chain `run_app` migrates
+    let value = match std::env::var(KINDS_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            let e = KindsEnvError("not unicode".to_owned());
+            return fuz_sys::cli::report_failure(&e, None, 2);
+        }
+    };
+    let kinds = match kinds_from_env(value.as_deref()) {
+        Ok(kinds) => kinds,
+        Err(e) => return fuz_sys::cli::report_failure(&e, None, 2),
+    };
+
     if invocation == ServerInvocation::DbStatus {
-        return fuz_db::status::run_db_status_cli(&cord_migration_namespaces(&KINDS.schemas()))
+        return fuz_db::status::run_db_status_cli(&cord_migration_namespaces(&kinds.schemas()))
             .await;
     }
 
@@ -133,7 +202,7 @@ async fn main() -> ExitCode {
         // the reset drops every line's seats and watches too, telling no one,
         // so none outlives its test
         let mut tables = [fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat();
-        tables.extend(kind_tables(KINDS));
+        tables.extend(kind_tables(kinds));
         let truncate = truncate_reset_state(&tables);
         let lines = app
             .kinds
@@ -186,11 +255,40 @@ async fn main() -> ExitCode {
         // no pass writes beside the suites; the database suites drive the
         // passes directly
         invite_sweep: CordInviteSweepSchedule::Off,
-        kinds: KINDS,
+        kinds,
     })
     .await
     {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fuz_sys::cli::report_failure(&e, startup_hint(&e), e.exit_code()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_from_env_names_the_mounts() {
+        assert_eq!(kinds_from_env(None).unwrap(), CordKindMounts::ALL);
+        let none = CordKindMounts {
+            line: false,
+            chat: false,
+        };
+        assert_eq!(kinds_from_env(Some("none")).unwrap(), none);
+        assert_eq!(
+            kinds_from_env(Some("chat")).unwrap(),
+            CordKindMounts {
+                line: false,
+                chat: true
+            }
+        );
+        assert_eq!(
+            kinds_from_env(Some("chat,line")).unwrap(),
+            CordKindMounts::ALL
+        );
+        for refused in ["", " ", "lines", "chat,", "Chat", "line,line", "none,chat"] {
+            assert!(kinds_from_env(Some(refused)).is_err(), "{refused:?}");
+        }
     }
 }

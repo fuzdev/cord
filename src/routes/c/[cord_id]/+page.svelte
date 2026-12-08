@@ -7,12 +7,20 @@
 	import { CORD_ROLE_LABELS } from '#lib/cord_roles.ts';
 	import type { CordSpaceKind } from '#lib/cord_action_specs.ts';
 	import { cord_page_state_context } from '#lib/ui/cord_page_state.svelte.ts';
-	import { cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
+	import {
+		cord_space_addable_kinds,
+		cord_spaces_state_context
+	} from '#lib/ui/cord_spaces_state.svelte.ts';
+	import { cord_rpc_context } from '#lib/ui/rpc.ts';
 	import CordSpaceAddForm from '#lib/ui/CordSpaceAddForm.svelte';
 
 	// the layout mounts this page only for a loaded cord and the viewer's role in it
 	const cord_page = cord_page_state_context.get();
 	const spaces_state = cord_spaces_state_context.get();
+	const { mounts } = cord_rpc_context.get();
+	// the kinds to offer, mounted and shown here; with none, no form to add one
+	const addable_kinds = cord_space_addable_kinds(mounts);
+	const can_add = $derived(cord_page.can_manage && addable_kinds.length > 0);
 
 	// opening the overview refreshes the list, so a space added or deleted
 	// elsewhere catches up (and its tab drops); a refresh keeps the loaded list
@@ -84,22 +92,28 @@
 				</li>
 			{/each}
 		</ul>
-	{:else if cord_page.can_manage}
-		<p>No spaces yet. Add one to begin: a line is a live room for voice.</p>
+	{:else if can_add}
+		<p>
+			No spaces yet. Add one to begin{#if mounts.line}: a line is a live room for voice{/if}.
+		</p>
 		<CordSpaceAddForm
+			kinds={addable_kinds}
 			onsubmit={add_space}
 			pending={spaces_state.create.loading}
 			error={spaces_state.create.error}
 		/>
+	{:else if cord_page.can_manage}
+		<p>No spaces yet.</p>
 	{:else}
 		<p>No spaces yet. The cord's owners and stewards add them.</p>
 	{/if}
 </section>
-{#if cord_page.can_manage && spaces && spaces.length > 0}
+{#if can_add && spaces && spaces.length > 0}
 	{#if adding}
 		<section>
 			<h2>add a space</h2>
 			<CordSpaceAddForm
+				kinds={addable_kinds}
 				onsubmit={add_space}
 				focus_on_mount
 				oncancel={() => {

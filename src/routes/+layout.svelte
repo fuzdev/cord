@@ -27,6 +27,7 @@
 		create_cord_room_handlers
 	} from '#lib/ui/cord_call_state.svelte.ts';
 	import CordNav from '#lib/ui/CordNav.svelte';
+	import { CORD_KIND_MOUNTS_ALL } from '#lib/cord_action_specs.ts';
 	import { logo_cord } from '#routes/logos.ts';
 
 	const {
@@ -54,16 +55,24 @@
 		end_session: () => auth_state.check_session(),
 		get_account_id: signed_in_account_id
 	});
+	// the space kinds this build shows, and so the verbs it sends: every kind,
+	// as `cordd` mounts them. A build over a server that leaves a kind out
+	// names the same set here; the lib's views read it from the RPC handle.
+	const mounts = CORD_KIND_MOUNTS_ALL;
 	// the line this tab is on and the lines it watches, over the same socket,
 	// here so a call survives navigation; the room notifications reach its
-	// current room client
-	const call_state = cord_call_state_context.set(new CordCallState({ socket }));
+	// current room client. A build without lines has none, so nothing watches
+	// or joins a line and the client lists no room notification.
+	const call_state = mounts.line
+		? cord_call_state_context.set(new CordCallState({ socket }))
+		: null;
 	const { api } = cord_rpc_context.set(
 		create_cord_rpc({
 			socket,
-			handlers: create_cord_room_handlers((method, params) =>
-				call_state.rooms.receive(method, params)
-			)
+			mounts,
+			handlers: call_state
+				? create_cord_room_handlers((method, params) => call_state.rooms.receive(method, params))
+				: undefined
 		})
 	);
 
@@ -80,7 +89,7 @@
 	// the spaces of the cord you're on, and its space tabs, live here rather
 	// than in the cord layout because the rail nests them; the cord layout
 	// keys both to the route's cord
-	const spaces_state = cord_spaces_state_context.set(new CordSpacesState({ api }));
+	const spaces_state = cord_spaces_state_context.set(new CordSpacesState({ api, mounts }));
 	const space_tabs = cord_space_tabs_context.set(
 		new CordSpaceTabs({ get_storage: cord_space_tabs_local_storage })
 	);
@@ -96,7 +105,7 @@
 		cords_state.reset();
 		spaces_state.reset();
 		space_tabs.reset();
-		call_state.reset();
+		call_state?.reset();
 		if (account_id) void cords_state.fetch();
 	});
 	// a 4001 close, or reconnects that keep failing: ask whether the session
