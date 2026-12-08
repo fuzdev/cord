@@ -161,7 +161,7 @@ describe('the newcomer path', () => {
 		const spine_invites = expect_output(
 			await call(fixture, fixture, 'invite_list', {}),
 			InviteListOutput
-		).invites;
+		).items;
 		assert.deepEqual(
 			spine_invites.map((i) => [i.username, i.created_by, i.claimed_at]),
 			[['newcomer', fixture.actor.id, null]]
@@ -506,7 +506,7 @@ describe('a signup that claims no reservation', () => {
 		const before = expect_output(
 			await call(fixture, fixture, 'invite_list', {}),
 			InviteListOutput
-		).invites;
+		).items;
 		assert.deepEqual(
 			before.map((i) => [i.username, i.claimed_at]),
 			[['newcomer', null]]
@@ -525,7 +525,7 @@ describe('a signup that claims no reservation', () => {
 		const after = expect_output(
 			await call(fixture, fixture, 'invite_list', {}),
 			InviteListOutput
-		).invites;
+		).items;
 		assert.strictEqual(after[0]!.claimed_by_username, 'newcomer', 'the accept claimed it');
 		// audited with the invite it claimed
 		const [accept_event] = await audit_events(fixture, 'cord_invite_accept');
@@ -547,7 +547,7 @@ describe('a signup that claims no reservation', () => {
 		});
 		/** Each spine invite's email or username, and who claimed it, sorted. */
 		const claimed = async () =>
-			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput).invites
+			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput).items
 				.map((i) => [i.email ?? i.username ?? '', i.claimed_by_username])
 				.sort((a, b) => a[0]!.localeCompare(b[0]!));
 		assert.deepEqual(await claimed(), [
@@ -620,7 +620,7 @@ describe('revoking a newcomer link', () => {
 		expect_output(await revoke(), CordInviteRevokeOutput);
 
 		assert.deepEqual(
-			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput).invites,
+			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput).items,
 			[]
 		);
 		const signup = await fixture.fresh_transport()(
