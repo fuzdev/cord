@@ -20,18 +20,15 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type { CordBanDeleteOutput, CordBanJson } from '../cord_action_specs.ts';
-import { to_cord_error_message } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
 /** One cord's bans, and lifting them. */
 export class CordBansState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
+	readonly list: AsyncSlot = new AsyncSlot();
 	/** Lifted bans, by the actor id the ban names. */
-	readonly unban: KeyedAsyncSlot<Uuid, CordBanDeleteOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly unban: KeyedAsyncSlot<Uuid, CordBanDeleteOutput> = new KeyedAsyncSlot();
 
 	/** The cord whose bans are loaded, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);

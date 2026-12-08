@@ -226,7 +226,7 @@ describe('CordChatState', () => {
 			const first = chat.fetch(PORCH, HEARTH);
 			held.lists[0]!.fail(new Error('down'));
 			await first;
-			assert.strictEqual(chat.list.error, 'down');
+			assert.deepEqual(chat.list.error, { kind: 'unexpected', message: 'down' });
 			assert.isFalse(chat.is_loaded(HEARTH));
 			const retry = chat.fetch(PORCH, HEARTH);
 			held.lists[1]!.answer({ messages: [message(1)], has_more: false });

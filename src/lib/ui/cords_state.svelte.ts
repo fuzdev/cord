@@ -7,9 +7,10 @@
  * through `cords_state_context`, which the rail and the home page share;
  * pages construct the others with the `api` from `cord_rpc_context`
  * (`CordState` through a cord's `CordPageState`).
- * Every slot maps its error through `cord_errors.ts`, so a name the server
- * refuses shows the name rules and a dropped connection reads in cord's
- * words; `CordPageState` reads a load's refusal reason from its
+ * Every slot keeps its failure as fuz_app's `RequestError`, which a page
+ * words through `cord_errors.ts` (`use_format_cord_error`), so a name the
+ * server refuses shows the name rules and a dropped connection reads in
+ * cord's words; `CordPageState` reads a load's refusal reason from its
  * `error_data` with `rpc_error_reason`.
  *
  * @module
@@ -28,7 +29,6 @@ import type {
 	CordJson,
 	CordUpdateOutput
 } from '../cord_action_specs.ts';
-import { to_cord_error_message } from './cord_errors.ts';
 
 /** Options shared by the cord state classes. */
 export interface CordsStateOptions {
@@ -40,13 +40,8 @@ export class CordsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
 	/** Keeps its error through a retry, so a retry control stays mounted. */
-	readonly list: AsyncSlot = new AsyncSlot({
-		preserve_error_on_retry: true,
-		map_error: to_cord_error_message
-	});
-	readonly create: AsyncSlot<CordCreateOutput> = new AsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly list: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
+	readonly create: AsyncSlot<CordCreateOutput> = new AsyncSlot();
 
 	/** The caller's cords, in the order they joined them. */
 	cords: Array<CordJson> = $state.raw([]);
@@ -137,10 +132,8 @@ export class CordState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #on_renamed: ((cord: CordJson) => void) | undefined;
 
-	readonly load: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
-	readonly rename: AsyncSlot<CordUpdateOutput> = new AsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly load: AsyncSlot = new AsyncSlot();
+	readonly rename: AsyncSlot<CordUpdateOutput> = new AsyncSlot();
 
 	/** The cord the last fetch asked for, or `null` before the first. */
 	cord_id: Uuid | null = $state.raw(null);
@@ -198,7 +191,7 @@ export class CordState {
 export class AdminCordsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
+	readonly list: AsyncSlot = new AsyncSlot();
 
 	/** Every cord, newest first. */
 	cords: Array<CordAdminJson> = $state.raw([]);

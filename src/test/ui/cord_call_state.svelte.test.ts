@@ -19,6 +19,7 @@ import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { jsonrpc_error_messages } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Logger } from '@fuzdev/fuz_util/log.ts';
+import { FUZ_APP_TEXTS_EN } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
 
 import {
 	CORD_LINE_SCREEN_OPTIONS,
@@ -607,7 +608,7 @@ describe('CordCallState seat loss', () => {
 		const { ended } = h.call_state;
 		assert.strictEqual(ended?.reason, 'refused');
 		assert.strictEqual(
-			to_cord_call_ended_message(ended!, () => null),
+			to_cord_call_ended_message(ended!, () => null, FUZ_APP_TEXTS_EN),
 			`This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`
 		);
 	});

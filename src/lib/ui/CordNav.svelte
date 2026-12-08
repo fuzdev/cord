@@ -40,6 +40,7 @@
 	import { page } from '$app/state';
 	import Svg from '@fuzdev/fuz_ui/Svg.svelte';
 	import { site_context } from '@fuzdev/fuz_ui/site.svelte.ts';
+	import { fuz_app_texts_context } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
 
 	import { cord_auth_state_context } from './cord_auth_state.svelte.ts';
 	import { cords_state_context } from './cords_state.svelte.ts';
@@ -48,11 +49,13 @@
 	import { cord_rpc_context } from './rpc.ts';
 	import { CORD_SOCKET_RECONNECTING_DELAY } from './cord_socket.svelte.ts';
 	import { cord_call_state_context, type CordCallPhase } from './cord_call_state.svelte.ts';
-	import { to_cord_call_ended_message } from './cord_errors.ts';
+	import { to_cord_call_ended_message, use_format_cord_error } from './cord_errors.ts';
 	import CordCallControls from './CordCallControls.svelte';
 	import { prevent_double_click_selection } from './double_click.ts';
 
 	const site = site_context.get();
+	const get_texts = fuz_app_texts_context.get();
+	const format_error = use_format_cord_error();
 	const auth_state = cord_auth_state_context.get();
 	const cords_state = cords_state_context.get();
 	const spaces_state = cord_spaces_state_context.get();
@@ -218,7 +221,7 @@
 			{@const { ended } = call_state}
 			<section class="call-bar panel p_md mt_xs mb_0" aria-label="call">
 				<p class="font_size_sm" role="status">
-					{to_cord_call_ended_message(ended, line_name)}
+					{to_cord_call_ended_message(ended, line_name, get_texts())}
 				</p>
 				<button type="button" class="sized_sm" onclick={() => call_state.dismiss_ended()}>
 					ok
@@ -282,7 +285,7 @@
 						<button
 							type="button"
 							class="plain menuitem text_50"
-							title={cords_state.list.error}
+							title={format_error(cords_state.list.error)}
 							aria-disabled={cords_state.list.loading}
 							onclick={() => {
 								if (!cords_state.list.loading) void cords_state.fetch();

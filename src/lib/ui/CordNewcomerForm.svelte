@@ -15,8 +15,12 @@
 	import { autofocus } from '@fuzdev/fuz_ui/autofocus.svelte.ts';
 	import { FormState } from '@fuzdev/fuz_app/ui/form_state.svelte.ts';
 	import { PASSWORD_LENGTH_MIN } from '@fuzdev/fuz_app/auth/password.ts';
+	import { format_auth_error, type AuthError } from '@fuzdev/fuz_app/ui/auth_state.svelte.ts';
+	import { fuz_app_texts_context } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
+	import type { RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 	import type { CordNewcomerField, CordNewcomerOutcome } from './cord_join_state.svelte.ts';
+	import { format_cord_error } from './cord_errors.ts';
 
 	const {
 		onsubmit,
@@ -33,11 +37,14 @@
 		/** True while the flow runs. */
 		pending?: boolean;
 		/** Signup's own refusal, when that's where the flow stopped. */
-		signup_error?: string | null;
+		signup_error?: AuthError | null;
 		/** The username a redemption of this link already reserved, which the form keeps read-only. */
 		reserved_username?: string | null;
 	} = $props();
 
+	const get_texts = fuz_app_texts_context.get();
+	const texts = $derived(get_texts());
+	const signup_error_text = $derived(signup_error && format_auth_error(signup_error, texts));
 	const form_state = new FormState<CordNewcomerField>();
 
 	// a reservation restored on mount seeds the field, for if it's dropped later
@@ -51,7 +58,7 @@
 	let password_confirm = $state.raw('');
 
 	let field_error: { field: CordNewcomerField; message: string } | null = $state.raw(null);
-	let form_error: string | null = $state.raw(null);
+	let form_error: RequestError | null = $state.raw(null);
 	let signup_failed = $state.raw(false);
 
 	const submit = async (): Promise<void> => {
@@ -70,7 +77,7 @@
 				form_state.focus('username');
 				break;
 			case 'redeem_failed':
-				form_error = outcome.message;
+				form_error = outcome.error;
 				break;
 			case 'signup_failed':
 				signup_failed = true;
@@ -151,9 +158,9 @@
 			join
 		</PendingButton>
 	</div>
-	{#if form_error ?? (signup_failed ? signup_error : null)}
+	{#if form_error ?? (signup_failed ? signup_error_text : null)}
 		<p class="color_c_50 font_size_sm mt_xs mb_0">
-			{form_error ?? signup_error}
+			{form_error ? format_cord_error(form_error, texts) : signup_error_text}
 		</p>
 	{/if}
 </form>

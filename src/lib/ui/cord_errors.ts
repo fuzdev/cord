@@ -2,24 +2,38 @@
  * Reading the cord server's JSON-RPC errors on the frontend: the `reason` a
  * refusal carries, and the words to show for it.
  *
- * The throwing RPC proxy throws an `Error` carrying the JSON-RPC `code` and
- * `data`; the cord verbs put their refusal's reason in `data.reason`. A rate
- * limit carries no reason, only its code and a `data.retry_after`. The
- * socket (`ui/cord_socket.svelte.ts`) adds reasons of its own: a request the
- * connection dropped mid-answer, one that waited too long to send, and one
- * dropped because another account signed in. Those, and the words for them,
- * live here with the rest, and the socket's errors carry the words as their
- * own messages too. So do the room verbs' refusals, a line's, and the words
- * for a call the server ended (`to_cord_call_ended_message`) and for a
- * line's watch it ended (`to_cord_watch_ended_message`), and how a chat
- * message's send settles (`to_cord_chat_send_failure`).
+ * A slot keeps its failure as fuz_app's `RequestError` (its default
+ * `map_error`), and the template words it through `format_request_error`
+ * (`use_format_cord_error`), with cord's words for the reasons it knows
+ * (`CORD_REQUEST_ERROR_REASONS`): a reason code there reads as its entry, any
+ * other failure as fuz_app's words for its category. The cord verbs put their
+ * refusal's reason in `data.reason`; a rate limit carries no reason, only its
+ * code and a `data.retry_after`. The socket (`ui/cord_socket.svelte.ts`) adds
+ * reasons of its own: a request the connection dropped mid-answer, one that
+ * waited too long to send, and one dropped because another account signed in.
+ * Those, and the words for them, live here with the rest. So do the room
+ * verbs' refusals, a line's, and the words for a call the server ended
+ * (`to_cord_call_ended_message`) and for a line's watch it ended
+ * (`to_cord_watch_ended_message`), and how a chat message's send settles
+ * (`to_cord_chat_send_failure`).
  *
  * @module
  */
 
-import { to_error_message } from '@fuzdev/fuz_util/error.ts';
+import {
+	format_request_error,
+	to_request_error,
+	type RequestError,
+	type RequestErrorReasons
+} from '@fuzdev/fuz_app/ui/request_error.ts';
+import {
+	FUZ_APP_TEXTS_EN,
+	fuz_app_texts_context,
+	type FuzAppTexts
+} from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
 import { USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import { ERROR_AUTHENTICATION_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
 import {
 	ERROR_ROOM_FULL,
 	ERROR_ROOM_JOIN_SUPERSEDED,
@@ -142,10 +156,18 @@ export const CORD_CHAT_MESSAGE_DEADLINE_MESSAGE =
 /** The words for a request with no session behind it, whichever action it was. */
 export const CORD_SIGNED_OUT_MESSAGE = "You're signed out now, so this didn't go through.";
 
-/** The socket's words for a request its caller aborted while it waited to be sent. */
+/**
+ * The socket's message for a request its caller aborted while it waited to
+ * be sent: for the log, as a shown failure reads in fuz_app's words for
+ * `request_cancelled`.
+ */
 export const CORD_SOCKET_CANCELLED_MESSAGE = 'This was cancelled before it was sent.';
 
-/** The socket's words for a request made where no socket opens (off the browser). */
+/**
+ * The socket's message for a request made where no socket opens (off the
+ * browser): for the log, as a shown failure reads in fuz_app's words for
+ * `service_unavailable`.
+ */
 export const CORD_SOCKET_NO_SOCKET_MESSAGE =
 	"There's no connection to the server here, so this wasn't sent.";
 
@@ -162,14 +184,6 @@ export const rpc_error_reason = (e: unknown): string | undefined => {
 export const is_rpc_rate_limited = (e: unknown): boolean =>
 	rpc_error_code(e) === JSONRPC_ERROR_CODES.rate_limited;
 
-/** Whether a thrown RPC error says there's no session: signed out, or the session ended. */
-export const is_rpc_unauthenticated = (e: unknown): boolean =>
-	rpc_error_code(e) === JSONRPC_ERROR_CODES.unauthenticated;
-
-/** The words for a rate limit, whichever action hit it. */
-export const CORD_RATE_LIMITED_MESSAGE =
-	'Too many tries for now. Wait a few minutes and try again.';
-
 /** The instance's username rules, in words, for both the form's own check and the server's refusal. */
 export const CORD_USERNAME_RULE = `A username is ${USERNAME_LENGTH_MIN} to ${USERNAME_LENGTH_MAX} characters: letters, numbers, dashes, and underscores, starting with a letter and ending with a letter or number.`;
 
@@ -179,75 +193,111 @@ export const CORD_NAME_RULE = `A cord name is 1 to ${CORD_NAME_LENGTH_MAX} chara
 /** The space name rules, in words, for the server's refusal of a name. */
 export const CORD_SPACE_NAME_RULE = `A space name is 1 to ${CORD_SPACE_NAME_LENGTH_MAX} characters, with no invisible, control, or line-breaking characters, and no joining character at an edge, by a space, or doubled.`;
 
+/** The words for a seat that moved to a line joined from another tab or device. */
+export const CORD_SEAT_MOVED_MESSAGE =
+	"While this tab was reconnecting, you joined a line from another tab or device, so you're on that one now.";
+
+/** The words for a username someone else has. */
+export const CORD_USERNAME_TAKEN_MESSAGE = "That username's taken. Try another.";
+
+/** The words for a dead invite link, whichever way it died. */
+export const CORD_INVITE_DEAD_MESSAGE = "This link doesn't work anymore.";
+
 /** The chat message rules, in words, for the server's refusal of a body. */
 export const CORD_CHAT_MESSAGE_RULE = `A message needs something to show, and is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
 
-/** The words for the cord refusals a person can run into, by reason. */
-export const CORD_ERROR_MESSAGES: Partial<Record<string, string>> = {
-	[ERROR_CORD_NOT_FOUND]: "There's no cord here, or you're not in it.",
-	[ERROR_CORD_UPDATE_FORBIDDEN]: "Only the cord's owners and stewards can change it.",
-	[ERROR_CORD_NAME_INVALID]: CORD_NAME_RULE,
-	[ERROR_CORD_LAST_OWNER]: 'A cord always keeps an owner. Make someone else an owner first.',
-	[ERROR_CORD_MEMBER_FORBIDDEN]: "Your role here can't make that change.",
-	[ERROR_CORD_MEMBER_NOT_FOUND]: "They're not in this cord anymore.",
-	[ERROR_CORD_MEMBER_REMOVE_SELF]: 'To take yourself out, leave the cord instead.',
-	[ERROR_CORD_MEMBER_BAN_SELF]: "You can't ban yourself.",
-	[ERROR_CORD_BANNED]: "You've been banned from this cord, so this link can't bring you in.",
-	[ERROR_CORD_INVITE_FORBIDDEN]: "Only the cord's owners and stewards manage its links.",
-	[ERROR_CORD_INVITE_INVALID]: 'That expiry is too long for a link that brings someone new.',
-	[ERROR_CORD_INVITE_NEWCOMER_FORBIDDEN]:
-		'Only instance admins make links that bring someone new onto the instance.',
-	[ERROR_CORD_INVITE_NEWCOMER_UNBOUNDED]:
-		'A link for someone new needs both an expiry and a use limit.',
-	[ERROR_CORD_INVITE_NOT_FOUND]: "This link doesn't work anymore.",
-	[ERROR_CORD_INVITE_REVOKED]: "This link doesn't work anymore.",
-	[ERROR_CORD_INVITE_EXPIRED]: "This link doesn't work anymore.",
-	[ERROR_CORD_INVITE_EXHAUSTED]: "This link doesn't work anymore.",
-	[ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS]: "This link doesn't work anymore.",
-	[ERROR_CORD_INVITE_USERNAME_INVALID]: CORD_USERNAME_RULE,
-	[ERROR_CORD_INVITE_USERNAME_UNAVAILABLE]: "That username's taken. Try another.",
-	[ERROR_CORD_SPACE_NOT_FOUND]: "That space isn't here anymore.",
-	[ERROR_CORD_SPACE_FORBIDDEN]: "Only the cord's owners and stewards can manage its spaces.",
-	[ERROR_CORD_SPACE_NAME_INVALID]: CORD_SPACE_NAME_RULE,
-	[ERROR_CORD_SPACE_LIMIT_REACHED]: `A cord holds up to ${CORD_SPACE_COUNT_MAX} spaces. Delete one to make room for another.`,
-	[ERROR_CORD_CHAT_MESSAGE_BODY_INVALID]: CORD_CHAT_MESSAGE_RULE,
-	[ERROR_ROOM_NOT_FOUND]: "This line isn't here anymore, or you're not in its cord.",
-	[ERROR_ROOM_FULL]: `This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`,
-	[ERROR_ROOM_JOIN_SUPERSEDED]: 'You left before the join went through.',
-	[ERROR_ROOM_SEAT_MOVED]:
-		"While this tab was reconnecting, you joined a line from another tab or device, so you're on that one now.",
-	[ERROR_ROOM_NOT_JOINED]: "You're not on this line anymore.",
-	[ERROR_ROOM_MEMBER_NOT_FOUND]: "They're not on this line anymore.",
-	[ERROR_ROOM_PAYLOAD_TOO_LARGE]: 'That was too large to send.',
-	[ERROR_ROOM_STATE_TOO_LARGE]: 'That was too large to send.',
-	[ERROR_ROOM_WATCH_LIMIT]: 'This tab is already showing as many lines as it can.',
-	[CORD_SOCKET_LOST_REASON]: CORD_SOCKET_LOST_MESSAGE,
-	[CORD_SOCKET_WAIT_TIMEOUT_REASON]: CORD_SOCKET_WAIT_TIMEOUT_MESSAGE,
-	[CORD_SOCKET_ACCOUNT_CHANGED_REASON]: CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE
-};
-
 /**
- * The words to show for a thrown RPC error: the cord copy for its reason
- * when there is some, the rate-limit copy for a rate limit, the signed-out
- * copy for a missing session, otherwise the error's own message.
+ * cord's words for the failures a person can run into, by code: the cord
+ * verbs', the room verbs', and the socket's reasons, and a request with no
+ * session behind it (`unauthenticated`, with no reason or the spines'
+ * `authentication_required`), for
+ * `format_request_error`'s `reasons`. A failure not named here reads as
+ * fuz_app's words for its category.
  */
-export const to_cord_error_message = (e: unknown): string => {
-	const reason = rpc_error_reason(e);
-	if (reason && CORD_ERROR_MESSAGES[reason]) return CORD_ERROR_MESSAGES[reason];
-	if (is_rpc_rate_limited(e)) return CORD_RATE_LIMITED_MESSAGE;
-	if (is_rpc_unauthenticated(e)) return CORD_SIGNED_OUT_MESSAGE;
-	return to_error_message(e, 'Something went wrong.');
+export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
+	[ERROR_CORD_NOT_FOUND]: () => "There's no cord here, or you're not in it.",
+	[ERROR_CORD_UPDATE_FORBIDDEN]: () => "Only the cord's owners and stewards can change it.",
+	[ERROR_CORD_NAME_INVALID]: () => CORD_NAME_RULE,
+	[ERROR_CORD_LAST_OWNER]: () => 'A cord always keeps an owner. Make someone else an owner first.',
+	[ERROR_CORD_MEMBER_FORBIDDEN]: () => "Your role here can't make that change.",
+	[ERROR_CORD_MEMBER_NOT_FOUND]: () => "They're not in this cord anymore.",
+	[ERROR_CORD_MEMBER_REMOVE_SELF]: () => 'To take yourself out, leave the cord instead.',
+	[ERROR_CORD_MEMBER_BAN_SELF]: () => "You can't ban yourself.",
+	[ERROR_CORD_BANNED]: () => "You've been banned from this cord, so this link can't bring you in.",
+	[ERROR_CORD_INVITE_FORBIDDEN]: () => "Only the cord's owners and stewards manage its links.",
+	[ERROR_CORD_INVITE_INVALID]: () => 'That expiry is too long for a link that brings someone new.',
+	[ERROR_CORD_INVITE_NEWCOMER_FORBIDDEN]: () =>
+		'Only instance admins make links that bring someone new onto the instance.',
+	[ERROR_CORD_INVITE_NEWCOMER_UNBOUNDED]: () =>
+		'A link for someone new needs both an expiry and a use limit.',
+	[ERROR_CORD_INVITE_NOT_FOUND]: () => CORD_INVITE_DEAD_MESSAGE,
+	[ERROR_CORD_INVITE_REVOKED]: () => CORD_INVITE_DEAD_MESSAGE,
+	[ERROR_CORD_INVITE_EXPIRED]: () => CORD_INVITE_DEAD_MESSAGE,
+	[ERROR_CORD_INVITE_EXHAUSTED]: () => CORD_INVITE_DEAD_MESSAGE,
+	[ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS]: () => CORD_INVITE_DEAD_MESSAGE,
+	[ERROR_CORD_INVITE_USERNAME_INVALID]: () => CORD_USERNAME_RULE,
+	[ERROR_CORD_INVITE_USERNAME_UNAVAILABLE]: () => CORD_USERNAME_TAKEN_MESSAGE,
+	[ERROR_CORD_SPACE_NOT_FOUND]: () => "That space isn't here anymore.",
+	[ERROR_CORD_SPACE_FORBIDDEN]: () => "Only the cord's owners and stewards can manage its spaces.",
+	[ERROR_CORD_SPACE_NAME_INVALID]: () => CORD_SPACE_NAME_RULE,
+	[ERROR_CORD_SPACE_LIMIT_REACHED]: () =>
+		`A cord holds up to ${CORD_SPACE_COUNT_MAX} spaces. Delete one to make room for another.`,
+	[ERROR_CORD_CHAT_MESSAGE_BODY_INVALID]: () => CORD_CHAT_MESSAGE_RULE,
+	[ERROR_ROOM_NOT_FOUND]: () => "This line isn't here anymore, or you're not in its cord.",
+	[ERROR_ROOM_FULL]: () =>
+		`This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`,
+	[ERROR_ROOM_JOIN_SUPERSEDED]: () => 'You left before the join went through.',
+	[ERROR_ROOM_SEAT_MOVED]: () => CORD_SEAT_MOVED_MESSAGE,
+	[ERROR_ROOM_NOT_JOINED]: () => "You're not on this line anymore.",
+	[ERROR_ROOM_MEMBER_NOT_FOUND]: () => "They're not on this line anymore.",
+	[ERROR_ROOM_PAYLOAD_TOO_LARGE]: () => 'That was too large to send.',
+	[ERROR_ROOM_STATE_TOO_LARGE]: () => 'That was too large to send.',
+	[ERROR_ROOM_WATCH_LIMIT]: () => 'This tab is already showing as many lines as it can.',
+	[CORD_SOCKET_LOST_REASON]: () => CORD_SOCKET_LOST_MESSAGE,
+	[CORD_SOCKET_WAIT_TIMEOUT_REASON]: () => CORD_SOCKET_WAIT_TIMEOUT_MESSAGE,
+	[CORD_SOCKET_ACCOUNT_CHANGED_REASON]: () => CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE,
+	[ERROR_AUTHENTICATION_REQUIRED]: () => CORD_SIGNED_OUT_MESSAGE,
+	unauthenticated: () => CORD_SIGNED_OUT_MESSAGE
 };
 
 /**
- * The words to show a cord's owner or steward for a failed revoke. A link the
- * server can't find is one that's already gone, which the join page's
+ * The reasons for a failed revoke, shown to a cord's owner or steward. A link
+ * the server can't find is one that's already gone, which the join page's
  * "doesn't work anymore" would misdescribe to the person managing it.
  */
-export const to_cord_invite_revoke_error_message = (e: unknown): string =>
-	rpc_error_reason(e) === ERROR_CORD_INVITE_NOT_FOUND
-		? "That link's already gone."
-		: to_cord_error_message(e);
+export const CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
+	...CORD_REQUEST_ERROR_REASONS,
+	[ERROR_CORD_INVITE_NOT_FOUND]: () => "That link's already gone."
+};
+
+/**
+ * A failure in cord's words where it has some, else fuz_app's for its
+ * category, in the texts' language.
+ *
+ * @param error - the failure
+ * @param texts - fuz_app's texts, usually `fuz_app_texts_context`'s
+ * @param reasons - the words by code, `CORD_REQUEST_ERROR_REASONS` by default
+ */
+export const format_cord_error = (
+	error: RequestError,
+	texts: FuzAppTexts,
+	reasons: RequestErrorReasons = CORD_REQUEST_ERROR_REASONS
+): string => format_request_error(error, texts, reasons);
+
+/**
+ * The formatter for templates, over the texts in `fuz_app_texts_context`:
+ * empty for no error, so a keyed slot's `error(key)` reads straight through.
+ * Call during component init; the returned function reads the texts at each
+ * call, so it's reactive wherever it's read.
+ *
+ * @param reasons - the words by code, `CORD_REQUEST_ERROR_REASONS` by default
+ */
+export const use_format_cord_error = (
+	reasons: RequestErrorReasons = CORD_REQUEST_ERROR_REASONS
+): ((error: RequestError | null) => string) => {
+	const get_texts = fuz_app_texts_context.get();
+	return (error) => (error === null ? '' : format_cord_error(error, get_texts(), reasons));
+};
 
 /**
  * The words for a call the server ended or refused.
@@ -255,15 +305,17 @@ export const to_cord_invite_revoke_error_message = (e: unknown): string =>
  * @param ended - why it ended
  * @param line_name - the name of a line by its space id, when this tab knows
  * it; asked for a move's `moved_to`, which may be a line of another cord
+ * @param texts - fuz_app's texts, for a refusal cord has no words for
  */
 export const to_cord_call_ended_message = (
 	ended: CordCallEnded,
-	line_name: (space_id: string) => string | null
+	line_name: (space_id: string) => string | null,
+	texts: FuzAppTexts
 ): string => {
 	switch (ended.reason) {
 		case 'moved': {
 			const { moved_to } = ended;
-			if (moved_to === null) return CORD_ERROR_MESSAGES[ERROR_ROOM_SEAT_MOVED]!;
+			if (moved_to === null) return CORD_SEAT_MOVED_MESSAGE;
 			if (moved_to === ended.line.space_id) {
 				return "You're on this line from another tab or device now, so you've left it here.";
 			}
@@ -277,7 +329,9 @@ export const to_cord_call_ended_message = (
 		case 'room_closed':
 			return 'This line was deleted, so the call ended.';
 		case 'refused':
-			return ended.error ? to_cord_error_message(ended.error) : "Couldn't join the line.";
+			return ended.error
+				? format_cord_error(to_request_error(ended.error), texts)
+				: "Couldn't join the line.";
 	}
 };
 
@@ -287,15 +341,25 @@ export const to_cord_call_ended_message = (
  *
  * @param watch_ended - why the server ended the watch, if it did
  * @param error - the room's last refusal
+ * @param texts - fuz_app's texts, for a refusal cord has no words for
  */
 export const to_cord_watch_ended_message = (
 	watch_ended: RoomEvictReason | null,
-	error: unknown
+	error: unknown,
+	texts: FuzAppTexts
 ): string | null => {
 	if (watch_ended === 'evicted') return "You're not in this cord anymore.";
 	if (watch_ended === 'room_closed') return 'This line was deleted.';
-	return error ? to_cord_error_message(error) : null;
+	return error ? format_cord_error(to_request_error(error), texts) : null;
 };
+
+/**
+ * A text send's failure in cord's words, else fuz_app's English ones for its
+ * category. A send settles in its state class, which words it as it settles
+ * and holds no texts, unlike a slot, whose failure is worded where it renders.
+ */
+const to_cord_send_failure_message = (error: unknown): string =>
+	format_cord_error(to_request_error(error), FUZ_APP_TEXTS_EN);
 
 /**
  * How a send the server refused, or that the connection lost, shows in a
@@ -314,7 +378,7 @@ export const to_cord_line_text_failure = (error: unknown): CordTextFailure => {
 	if (reason === ERROR_ROOM_NOT_JOINED) {
 		return { status: 'failed', message: CORD_LINE_TEXT_NOT_SEATED_MESSAGE };
 	}
-	return { status: 'failed', message: to_cord_error_message(error) };
+	return { status: 'failed', message: to_cord_send_failure_message(error) };
 };
 
 /**
@@ -325,7 +389,7 @@ export const to_cord_line_text_failure = (error: unknown): CordTextFailure => {
 export const to_cord_chat_send_failure = (error: unknown): CordTextFailure =>
 	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
 		? { status: 'unknown', message: CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE }
-		: { status: 'failed', message: to_cord_error_message(error) };
+		: { status: 'failed', message: to_cord_send_failure_message(error) };
 
 /**
  * Whether a send failed for the connection rather than the message: lost on

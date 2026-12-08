@@ -13,6 +13,7 @@ import {
 import { CORD_SPACE_NAME_RULE } from '#lib/ui/cord_errors.ts';
 import { CordSpacesState, cord_space_addable_kinds } from '#lib/ui/cord_spaces_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { cord_error_text } from './cord_error_text.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const YARD = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -195,7 +196,7 @@ describe('CordSpacesState', () => {
 		});
 		await state.fetch(PORCH);
 		assert.isUndefined(await state.create_space('line', ' '));
-		assert.strictEqual(state.create.error, CORD_SPACE_NAME_RULE);
+		assert.strictEqual(cord_error_text(state.create.error), CORD_SPACE_NAME_RULE);
 		assert.deepEqual(state.spaces, []);
 	});
 
@@ -269,7 +270,10 @@ describe('CordSpacesState', () => {
 		});
 		await state.fetch(PORCH);
 		assert.isFalse(await state.rename_space(HEARTH, 'den'));
-		assert.strictEqual(state.rename.error(HEARTH), "That space isn't here anymore.");
+		assert.strictEqual(
+			cord_error_text(state.rename.error(HEARTH)),
+			"That space isn't here anymore."
+		);
 		// the reload the refusal started
 		await settle();
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
@@ -361,7 +365,7 @@ describe('CordSpacesState', () => {
 		assert.isFalse(await state.delete_space(HEARTH));
 		assert.strictEqual(state.spaces.length, 1);
 		assert.strictEqual(
-			state.delete.error(HEARTH),
+			cord_error_text(state.delete.error(HEARTH)),
 			"Only the cord's owners and stewards can manage its spaces."
 		);
 	});

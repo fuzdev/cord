@@ -6,9 +6,9 @@ import * as peer_ping_specs from '@fuzdev/fuz_app/actions/peer_ping.ts';
 import * as account_specs from '@fuzdev/fuz_app/auth/account_action_specs.ts';
 import * as admin_specs from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import * as role_grant_offer_specs from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
+import * as role_grant_notifications from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
 import * as cord_specs from './cord_action_specs.ts';
 import * as room_specs from '@fuzdev/fuz_app/actions/room_action_specs.ts';
-import * as role_grant_notifications from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
 import type { ActionSpecUnion } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import type { Infer, InferInput } from '@fuzdev/fuz_schema/schema.ts';
 import type {
@@ -54,6 +54,12 @@ export const ActionSpecs: ActionSpecs = {
 	role_grant_offer_history: role_grant_offer_specs.role_grant_offer_history_action_spec,
 	role_grant_revoke: role_grant_offer_specs.role_grant_revoke_action_spec,
 	role_grant_assign: role_grant_offer_specs.role_grant_assign_action_spec,
+	role_grant_offer_received: role_grant_notifications.role_grant_offer_received_action_spec,
+	role_grant_offer_retracted: role_grant_notifications.role_grant_offer_retracted_action_spec,
+	role_grant_offer_accepted: role_grant_notifications.role_grant_offer_accepted_action_spec,
+	role_grant_offer_declined: role_grant_notifications.role_grant_offer_declined_action_spec,
+	role_grant_offer_supersede: role_grant_notifications.role_grant_offer_supersede_action_spec,
+	role_grant_revoked: role_grant_notifications.role_grant_revoked_action_spec,
 	cord_create: cord_specs.cord_create_action_spec,
 	cord_list: cord_specs.cord_list_action_spec,
 	cord_get: cord_specs.cord_get_action_spec,
@@ -88,18 +94,12 @@ export const ActionSpecs: ActionSpecs = {
 	room_send: room_specs.room_send_action_spec,
 	room_state_set: room_specs.room_state_set_action_spec,
 	room_unwatch: room_specs.room_unwatch_action_spec,
-	role_grant_offer_received: role_grant_notifications.role_grant_offer_received_notification_spec,
-	role_grant_offer_retracted: role_grant_notifications.role_grant_offer_retracted_notification_spec,
-	role_grant_offer_accepted: role_grant_notifications.role_grant_offer_accepted_notification_spec,
-	role_grant_offer_declined: role_grant_notifications.role_grant_offer_declined_notification_spec,
-	role_grant_offer_supersede: role_grant_notifications.role_grant_offer_supersede_notification_spec,
-	role_grant_revoked: role_grant_notifications.role_grant_revoked_notification_spec,
-	room_member_joined: room_specs.room_member_joined_notification_spec,
-	room_member_left: room_specs.room_member_left_notification_spec,
-	room_member_state: room_specs.room_member_state_notification_spec,
-	room_message: room_specs.room_message_notification_spec,
-	room_seat_lost: room_specs.room_seat_lost_notification_spec,
-	room_watch_ended: room_specs.room_watch_ended_notification_spec
+	room_member_joined: room_specs.room_member_joined_action_spec,
+	room_member_left: room_specs.room_member_left_action_spec,
+	room_member_state: room_specs.room_member_state_action_spec,
+	room_message: room_specs.room_message_action_spec,
+	room_seat_lost: room_specs.room_seat_lost_action_spec,
+	room_watch_ended: room_specs.room_watch_ended_action_spec
 };
 export type ActionSpecs = {
 	readonly heartbeat: typeof heartbeat_specs.heartbeat_action_spec;
@@ -135,6 +135,12 @@ export type ActionSpecs = {
 	readonly role_grant_offer_history: typeof role_grant_offer_specs.role_grant_offer_history_action_spec;
 	readonly role_grant_revoke: typeof role_grant_offer_specs.role_grant_revoke_action_spec;
 	readonly role_grant_assign: typeof role_grant_offer_specs.role_grant_assign_action_spec;
+	readonly role_grant_offer_received: typeof role_grant_notifications.role_grant_offer_received_action_spec;
+	readonly role_grant_offer_retracted: typeof role_grant_notifications.role_grant_offer_retracted_action_spec;
+	readonly role_grant_offer_accepted: typeof role_grant_notifications.role_grant_offer_accepted_action_spec;
+	readonly role_grant_offer_declined: typeof role_grant_notifications.role_grant_offer_declined_action_spec;
+	readonly role_grant_offer_supersede: typeof role_grant_notifications.role_grant_offer_supersede_action_spec;
+	readonly role_grant_revoked: typeof role_grant_notifications.role_grant_revoked_action_spec;
 	readonly cord_create: typeof cord_specs.cord_create_action_spec;
 	readonly cord_list: typeof cord_specs.cord_list_action_spec;
 	readonly cord_get: typeof cord_specs.cord_get_action_spec;
@@ -169,18 +175,12 @@ export type ActionSpecs = {
 	readonly room_send: typeof room_specs.room_send_action_spec;
 	readonly room_state_set: typeof room_specs.room_state_set_action_spec;
 	readonly room_unwatch: typeof room_specs.room_unwatch_action_spec;
-	readonly role_grant_offer_received: typeof role_grant_notifications.role_grant_offer_received_notification_spec;
-	readonly role_grant_offer_retracted: typeof role_grant_notifications.role_grant_offer_retracted_notification_spec;
-	readonly role_grant_offer_accepted: typeof role_grant_notifications.role_grant_offer_accepted_notification_spec;
-	readonly role_grant_offer_declined: typeof role_grant_notifications.role_grant_offer_declined_notification_spec;
-	readonly role_grant_offer_supersede: typeof role_grant_notifications.role_grant_offer_supersede_notification_spec;
-	readonly role_grant_revoked: typeof role_grant_notifications.role_grant_revoked_notification_spec;
-	readonly room_member_joined: typeof room_specs.room_member_joined_notification_spec;
-	readonly room_member_left: typeof room_specs.room_member_left_notification_spec;
-	readonly room_member_state: typeof room_specs.room_member_state_notification_spec;
-	readonly room_message: typeof room_specs.room_message_notification_spec;
-	readonly room_seat_lost: typeof room_specs.room_seat_lost_notification_spec;
-	readonly room_watch_ended: typeof room_specs.room_watch_ended_notification_spec;
+	readonly room_member_joined: typeof room_specs.room_member_joined_action_spec;
+	readonly room_member_left: typeof room_specs.room_member_left_action_spec;
+	readonly room_member_state: typeof room_specs.room_member_state_action_spec;
+	readonly room_message: typeof room_specs.room_message_action_spec;
+	readonly room_seat_lost: typeof room_specs.room_seat_lost_action_spec;
+	readonly room_watch_ended: typeof room_specs.room_watch_ended_action_spec;
 };
 
 export const action_specs: Array<ActionSpecUnion> = Object.values(ActionSpecs);
@@ -239,6 +239,22 @@ export interface ActionInputs {
 	>;
 	role_grant_revoke: Infer<typeof role_grant_offer_specs.role_grant_revoke_action_spec.input>;
 	role_grant_assign: Infer<typeof role_grant_offer_specs.role_grant_assign_action_spec.input>;
+	role_grant_offer_received: Infer<
+		typeof role_grant_notifications.role_grant_offer_received_action_spec.input
+	>;
+	role_grant_offer_retracted: Infer<
+		typeof role_grant_notifications.role_grant_offer_retracted_action_spec.input
+	>;
+	role_grant_offer_accepted: Infer<
+		typeof role_grant_notifications.role_grant_offer_accepted_action_spec.input
+	>;
+	role_grant_offer_declined: Infer<
+		typeof role_grant_notifications.role_grant_offer_declined_action_spec.input
+	>;
+	role_grant_offer_supersede: Infer<
+		typeof role_grant_notifications.role_grant_offer_supersede_action_spec.input
+	>;
+	role_grant_revoked: Infer<typeof role_grant_notifications.role_grant_revoked_action_spec.input>;
 	cord_create: Infer<typeof cord_specs.cord_create_action_spec.input>;
 	cord_list: Infer<typeof cord_specs.cord_list_action_spec.input>;
 	cord_get: Infer<typeof cord_specs.cord_get_action_spec.input>;
@@ -273,30 +289,12 @@ export interface ActionInputs {
 	room_send: Infer<typeof room_specs.room_send_action_spec.input>;
 	room_state_set: Infer<typeof room_specs.room_state_set_action_spec.input>;
 	room_unwatch: Infer<typeof room_specs.room_unwatch_action_spec.input>;
-	role_grant_offer_received: Infer<
-		typeof role_grant_notifications.role_grant_offer_received_notification_spec.input
-	>;
-	role_grant_offer_retracted: Infer<
-		typeof role_grant_notifications.role_grant_offer_retracted_notification_spec.input
-	>;
-	role_grant_offer_accepted: Infer<
-		typeof role_grant_notifications.role_grant_offer_accepted_notification_spec.input
-	>;
-	role_grant_offer_declined: Infer<
-		typeof role_grant_notifications.role_grant_offer_declined_notification_spec.input
-	>;
-	role_grant_offer_supersede: Infer<
-		typeof role_grant_notifications.role_grant_offer_supersede_notification_spec.input
-	>;
-	role_grant_revoked: Infer<
-		typeof role_grant_notifications.role_grant_revoked_notification_spec.input
-	>;
-	room_member_joined: Infer<typeof room_specs.room_member_joined_notification_spec.input>;
-	room_member_left: Infer<typeof room_specs.room_member_left_notification_spec.input>;
-	room_member_state: Infer<typeof room_specs.room_member_state_notification_spec.input>;
-	room_message: Infer<typeof room_specs.room_message_notification_spec.input>;
-	room_seat_lost: Infer<typeof room_specs.room_seat_lost_notification_spec.input>;
-	room_watch_ended: Infer<typeof room_specs.room_watch_ended_notification_spec.input>;
+	room_member_joined: Infer<typeof room_specs.room_member_joined_action_spec.input>;
+	room_member_left: Infer<typeof room_specs.room_member_left_action_spec.input>;
+	room_member_state: Infer<typeof room_specs.room_member_state_action_spec.input>;
+	room_message: Infer<typeof room_specs.room_message_action_spec.input>;
+	room_seat_lost: Infer<typeof room_specs.room_seat_lost_action_spec.input>;
+	room_watch_ended: Infer<typeof room_specs.room_watch_ended_action_spec.input>;
 }
 
 /**
@@ -355,6 +353,24 @@ export interface ActionCallInputs {
 	>;
 	role_grant_revoke: InferInput<typeof role_grant_offer_specs.role_grant_revoke_action_spec.input>;
 	role_grant_assign: InferInput<typeof role_grant_offer_specs.role_grant_assign_action_spec.input>;
+	role_grant_offer_received: InferInput<
+		typeof role_grant_notifications.role_grant_offer_received_action_spec.input
+	>;
+	role_grant_offer_retracted: InferInput<
+		typeof role_grant_notifications.role_grant_offer_retracted_action_spec.input
+	>;
+	role_grant_offer_accepted: InferInput<
+		typeof role_grant_notifications.role_grant_offer_accepted_action_spec.input
+	>;
+	role_grant_offer_declined: InferInput<
+		typeof role_grant_notifications.role_grant_offer_declined_action_spec.input
+	>;
+	role_grant_offer_supersede: InferInput<
+		typeof role_grant_notifications.role_grant_offer_supersede_action_spec.input
+	>;
+	role_grant_revoked: InferInput<
+		typeof role_grant_notifications.role_grant_revoked_action_spec.input
+	>;
 	cord_create: InferInput<typeof cord_specs.cord_create_action_spec.input>;
 	cord_list: InferInput<typeof cord_specs.cord_list_action_spec.input>;
 	cord_get: InferInput<typeof cord_specs.cord_get_action_spec.input>;
@@ -391,30 +407,12 @@ export interface ActionCallInputs {
 	room_send: InferInput<typeof room_specs.room_send_action_spec.input>;
 	room_state_set: InferInput<typeof room_specs.room_state_set_action_spec.input>;
 	room_unwatch: InferInput<typeof room_specs.room_unwatch_action_spec.input>;
-	role_grant_offer_received: InferInput<
-		typeof role_grant_notifications.role_grant_offer_received_notification_spec.input
-	>;
-	role_grant_offer_retracted: InferInput<
-		typeof role_grant_notifications.role_grant_offer_retracted_notification_spec.input
-	>;
-	role_grant_offer_accepted: InferInput<
-		typeof role_grant_notifications.role_grant_offer_accepted_notification_spec.input
-	>;
-	role_grant_offer_declined: InferInput<
-		typeof role_grant_notifications.role_grant_offer_declined_notification_spec.input
-	>;
-	role_grant_offer_supersede: InferInput<
-		typeof role_grant_notifications.role_grant_offer_supersede_notification_spec.input
-	>;
-	role_grant_revoked: InferInput<
-		typeof role_grant_notifications.role_grant_revoked_notification_spec.input
-	>;
-	room_member_joined: InferInput<typeof room_specs.room_member_joined_notification_spec.input>;
-	room_member_left: InferInput<typeof room_specs.room_member_left_notification_spec.input>;
-	room_member_state: InferInput<typeof room_specs.room_member_state_notification_spec.input>;
-	room_message: InferInput<typeof room_specs.room_message_notification_spec.input>;
-	room_seat_lost: InferInput<typeof room_specs.room_seat_lost_notification_spec.input>;
-	room_watch_ended: InferInput<typeof room_specs.room_watch_ended_notification_spec.input>;
+	room_member_joined: InferInput<typeof room_specs.room_member_joined_action_spec.input>;
+	room_member_left: InferInput<typeof room_specs.room_member_left_action_spec.input>;
+	room_member_state: InferInput<typeof room_specs.room_member_state_action_spec.input>;
+	room_message: InferInput<typeof room_specs.room_message_action_spec.input>;
+	room_seat_lost: InferInput<typeof room_specs.room_seat_lost_action_spec.input>;
+	room_watch_ended: InferInput<typeof room_specs.room_watch_ended_action_spec.input>;
 }
 
 /**
@@ -471,6 +469,22 @@ export interface ActionOutputs {
 	>;
 	role_grant_revoke: Infer<typeof role_grant_offer_specs.role_grant_revoke_action_spec.output>;
 	role_grant_assign: Infer<typeof role_grant_offer_specs.role_grant_assign_action_spec.output>;
+	role_grant_offer_received: Infer<
+		typeof role_grant_notifications.role_grant_offer_received_action_spec.output
+	>;
+	role_grant_offer_retracted: Infer<
+		typeof role_grant_notifications.role_grant_offer_retracted_action_spec.output
+	>;
+	role_grant_offer_accepted: Infer<
+		typeof role_grant_notifications.role_grant_offer_accepted_action_spec.output
+	>;
+	role_grant_offer_declined: Infer<
+		typeof role_grant_notifications.role_grant_offer_declined_action_spec.output
+	>;
+	role_grant_offer_supersede: Infer<
+		typeof role_grant_notifications.role_grant_offer_supersede_action_spec.output
+	>;
+	role_grant_revoked: Infer<typeof role_grant_notifications.role_grant_revoked_action_spec.output>;
 	cord_create: Infer<typeof cord_specs.cord_create_action_spec.output>;
 	cord_list: Infer<typeof cord_specs.cord_list_action_spec.output>;
 	cord_get: Infer<typeof cord_specs.cord_get_action_spec.output>;
@@ -505,30 +519,12 @@ export interface ActionOutputs {
 	room_send: Infer<typeof room_specs.room_send_action_spec.output>;
 	room_state_set: Infer<typeof room_specs.room_state_set_action_spec.output>;
 	room_unwatch: Infer<typeof room_specs.room_unwatch_action_spec.output>;
-	role_grant_offer_received: Infer<
-		typeof role_grant_notifications.role_grant_offer_received_notification_spec.output
-	>;
-	role_grant_offer_retracted: Infer<
-		typeof role_grant_notifications.role_grant_offer_retracted_notification_spec.output
-	>;
-	role_grant_offer_accepted: Infer<
-		typeof role_grant_notifications.role_grant_offer_accepted_notification_spec.output
-	>;
-	role_grant_offer_declined: Infer<
-		typeof role_grant_notifications.role_grant_offer_declined_notification_spec.output
-	>;
-	role_grant_offer_supersede: Infer<
-		typeof role_grant_notifications.role_grant_offer_supersede_notification_spec.output
-	>;
-	role_grant_revoked: Infer<
-		typeof role_grant_notifications.role_grant_revoked_notification_spec.output
-	>;
-	room_member_joined: Infer<typeof room_specs.room_member_joined_notification_spec.output>;
-	room_member_left: Infer<typeof room_specs.room_member_left_notification_spec.output>;
-	room_member_state: Infer<typeof room_specs.room_member_state_notification_spec.output>;
-	room_message: Infer<typeof room_specs.room_message_notification_spec.output>;
-	room_seat_lost: Infer<typeof room_specs.room_seat_lost_notification_spec.output>;
-	room_watch_ended: Infer<typeof room_specs.room_watch_ended_notification_spec.output>;
+	room_member_joined: Infer<typeof room_specs.room_member_joined_action_spec.output>;
+	room_member_left: Infer<typeof room_specs.room_member_left_action_spec.output>;
+	room_member_state: Infer<typeof room_specs.room_member_state_action_spec.output>;
+	room_message: Infer<typeof room_specs.room_message_action_spec.output>;
+	room_seat_lost: Infer<typeof room_specs.room_seat_lost_action_spec.output>;
+	room_watch_ended: Infer<typeof room_specs.room_watch_ended_action_spec.output>;
 }
 
 /**
@@ -698,6 +694,30 @@ export interface ActionEventDatas {
 		ActionInputs['role_grant_assign'],
 		ActionOutputs['role_grant_assign']
 	>;
+	role_grant_offer_received: ActionEventRemoteNotificationData<
+		'role_grant_offer_received',
+		ActionInputs['role_grant_offer_received']
+	>;
+	role_grant_offer_retracted: ActionEventRemoteNotificationData<
+		'role_grant_offer_retracted',
+		ActionInputs['role_grant_offer_retracted']
+	>;
+	role_grant_offer_accepted: ActionEventRemoteNotificationData<
+		'role_grant_offer_accepted',
+		ActionInputs['role_grant_offer_accepted']
+	>;
+	role_grant_offer_declined: ActionEventRemoteNotificationData<
+		'role_grant_offer_declined',
+		ActionInputs['role_grant_offer_declined']
+	>;
+	role_grant_offer_supersede: ActionEventRemoteNotificationData<
+		'role_grant_offer_supersede',
+		ActionInputs['role_grant_offer_supersede']
+	>;
+	role_grant_revoked: ActionEventRemoteNotificationData<
+		'role_grant_revoked',
+		ActionInputs['role_grant_revoked']
+	>;
 	cord_create: ActionEventRequestResponseData<
 		'cord_create',
 		ActionInputs['cord_create'],
@@ -866,30 +886,6 @@ export interface ActionEventDatas {
 		'room_unwatch',
 		ActionInputs['room_unwatch'],
 		ActionOutputs['room_unwatch']
-	>;
-	role_grant_offer_received: ActionEventRemoteNotificationData<
-		'role_grant_offer_received',
-		ActionInputs['role_grant_offer_received']
-	>;
-	role_grant_offer_retracted: ActionEventRemoteNotificationData<
-		'role_grant_offer_retracted',
-		ActionInputs['role_grant_offer_retracted']
-	>;
-	role_grant_offer_accepted: ActionEventRemoteNotificationData<
-		'role_grant_offer_accepted',
-		ActionInputs['role_grant_offer_accepted']
-	>;
-	role_grant_offer_declined: ActionEventRemoteNotificationData<
-		'role_grant_offer_declined',
-		ActionInputs['role_grant_offer_declined']
-	>;
-	role_grant_offer_supersede: ActionEventRemoteNotificationData<
-		'role_grant_offer_supersede',
-		ActionInputs['role_grant_offer_supersede']
-	>;
-	role_grant_revoked: ActionEventRemoteNotificationData<
-		'role_grant_revoked',
-		ActionInputs['role_grant_revoked']
 	>;
 	room_member_joined: ActionEventRemoteNotificationData<
 		'room_member_joined',

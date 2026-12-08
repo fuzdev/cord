@@ -23,6 +23,8 @@ import {
 	to_cord_join_url
 } from '#lib/ui/cord_invites_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS } from '#lib/ui/cord_errors.ts';
+import { cord_error_text } from './cord_error_text.ts';
 
 const CORD_ID = '11111111-1111-4111-8111-111111111111' as Uuid;
 const INVITE_ID = '33333333-3333-4333-8333-333333333333' as Uuid;
@@ -200,7 +202,7 @@ describe('CordInvitesState', () => {
 			await state.create_invite({ cord_id: CORD_ID, admits_newcomers: true, max_uses: 1 })
 		);
 		assert.isNull(state.minted);
-		assert.match(state.create.error!, /Only instance admins/);
+		assert.match(cord_error_text(state.create.error)!, /Only instance admins/);
 	});
 
 	test('revoke_invite updates the link in place', async () => {
@@ -246,7 +248,10 @@ describe('CordInvitesState', () => {
 		});
 		await state.fetch(CORD_ID);
 		assert.isFalse(await state.revoke_invite(INVITE_ID));
-		assert.strictEqual(state.revoke.error(INVITE_ID), "That link's already gone.");
+		assert.strictEqual(
+			cord_error_text(state.revoke.error(INVITE_ID), CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS),
+			"That link's already gone."
+		);
 		assert.strictEqual(lists, 2);
 		assert.deepEqual(state.invites, []);
 	});

@@ -6,6 +6,7 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { ERROR_CORD_MEMBER_FORBIDDEN, type CordBanJson } from '#lib/cord_action_specs.ts';
 import { CordBansState } from '#lib/ui/cord_bans_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { cord_error_text } from './cord_error_text.ts';
 
 const CORD_ID = '11111111-1111-4111-8111-111111111111' as Uuid;
 const OTHER_CORD_ID = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -57,7 +58,7 @@ describe('CordBansState', () => {
 		});
 		await state.fetch(CORD_ID);
 		assert.isFalse(await state.lift(BOB));
-		assert.match(state.unban.error(BOB)!, /can't make that change/);
+		assert.match(cord_error_text(state.unban.error(BOB))!, /can't make that change/);
 	});
 
 	test("a fetch for another cord drops the last one's bans", async () => {

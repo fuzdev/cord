@@ -22,6 +22,13 @@
 		to_cord_invite_minter,
 		to_cord_join_url
 	} from './cord_invites_state.svelte.ts';
+	import {
+		CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS,
+		use_format_cord_error
+	} from './cord_errors.ts';
+
+	const format_error = use_format_cord_error();
+	const format_revoke_error = use_format_cord_error(CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS);
 
 	const {
 		invites_state,
@@ -106,7 +113,9 @@
 
 	<h3>links</h3>
 	{#if invites_state.list.failed && invites_state.invites.length === 0}
-		<Alert status="error"><p>Couldn't load the links: {invites_state.list.error}</p></Alert>
+		<Alert status="error">
+			<p>Couldn't load the links: {format_error(invites_state.list.error)}</p>
+		</Alert>
 	{:else if !invites_state.list.succeeded && invites_state.invites.length === 0}
 		<p class="text_50">loading links...</p>
 	{:else if invites_state.invites.length === 0}
@@ -188,13 +197,15 @@
 						</p>
 					{/if}
 					{#if revoke_error}
-						<p class="color_c_50 font_size_sm mt_0 mb_0">{revoke_error}</p>
+						<p class="color_c_50 font_size_sm mt_0 mb_0">{format_revoke_error(revoke_error)}</p>
 					{/if}
 				</li>
 			{/each}
 		</ul>
 		{#if invites_state.list.failed}
-			<p class="color_c_50 font_size_sm">Couldn't refresh the links: {invites_state.list.error}</p>
+			<p class="color_c_50 font_size_sm">
+				Couldn't refresh the links: {format_error(invites_state.list.error)}
+			</p>
 		{/if}
 	{/if}
 </section>

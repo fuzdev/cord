@@ -11,6 +11,7 @@ import {
 import type { CordRole } from '#lib/cord_roles.ts';
 import { CordMembersState } from '#lib/ui/cord_members_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { cord_error_text } from './cord_error_text.ts';
 
 const CORD_ID = '11111111-1111-4111-8111-111111111111' as Uuid;
 const OTHER_CORD_ID = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -163,7 +164,7 @@ describe('CordMembersState', () => {
 		});
 		await state.fetch(CORD_ID);
 		assert.isFalse(await state.set_role(ALICE, 'cord_member'));
-		assert.match(state.role_set.error(ALICE)!, /always keeps an owner/);
+		assert.match(cord_error_text(state.role_set.error(ALICE))!, /always keeps an owner/);
 		assert.strictEqual(lists, 2);
 	});
 
@@ -188,7 +189,7 @@ describe('CordMembersState', () => {
 		});
 		await refused.fetch(CORD_ID);
 		assert.isFalse(await refused.remove_member(BOB));
-		assert.match(refused.remove.error(BOB)!, /can't make that change/);
+		assert.match(cord_error_text(refused.remove.error(BOB))!, /can't make that change/);
 		assert.isNull(refused.remove.error(ALICE));
 	});
 
@@ -231,7 +232,7 @@ describe('CordMembersState', () => {
 		});
 		await refused.fetch(CORD_ID);
 		assert.isFalse(await refused.ban_member(BOB));
-		assert.match(refused.ban.error(BOB)!, /can't make that change/);
+		assert.match(cord_error_text(refused.ban.error(BOB))!, /can't make that change/);
 	});
 
 	test('leave_cord leaves', async () => {
@@ -251,7 +252,7 @@ describe('CordMembersState', () => {
 		});
 		await state.fetch(CORD_ID);
 		assert.isFalse(await state.leave_cord());
-		assert.match(state.leave.error!, /always keeps an owner/);
+		assert.match(cord_error_text(state.leave.error)!, /always keeps an owner/);
 	});
 
 	test('does nothing before a cord is loaded', async () => {

@@ -27,6 +27,7 @@ import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { AsyncSlot } from '@fuzdev/fuz_app/ui/async_slot.svelte.ts';
 import { KeyedAsyncSlot } from '@fuzdev/fuz_app/ui/keyed_async_slot.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import type { RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
@@ -39,7 +40,7 @@ import {
 	type CordKindMounts,
 	type CordSpaceUpdateOutput
 } from '../cord_action_specs.ts';
-import { rpc_error_reason, to_cord_error_message } from './cord_errors.ts';
+import { rpc_error_reason } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
 export interface CordSpacesStateOptions extends CordsStateOptions {
@@ -52,18 +53,12 @@ export class CordSpacesState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #mounts: CordKindMounts;
 
-	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
-	readonly create: AsyncSlot<CordSpaceCreateOutput> = new AsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly list: AsyncSlot = new AsyncSlot();
+	readonly create: AsyncSlot<CordSpaceCreateOutput> = new AsyncSlot();
 	/** Renames, by space id. */
-	readonly rename: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly rename: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot();
 	/** Deletions, by space id. */
-	readonly delete: KeyedAsyncSlot<Uuid, CordSpaceDeleteOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly delete: KeyedAsyncSlot<Uuid, CordSpaceDeleteOutput> = new KeyedAsyncSlot();
 
 	/** The cord whose spaces the state is for, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);
@@ -144,7 +139,7 @@ export class CordSpacesState {
 	 * another cord's. A failed refresh keeps the loaded list, so the error
 	 * may show beside it.
 	 */
-	list_error_for(cord_id: Uuid): string | null {
+	list_error_for(cord_id: Uuid): RequestError | null {
 		return this.cord_id === cord_id ? this.list.error : null;
 	}
 

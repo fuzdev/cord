@@ -34,6 +34,9 @@
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
 	import CordMessageLog, { type CordMessageLogEntry } from './CordMessageLog.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
+	import { use_format_cord_error } from './cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const {
 		space
@@ -132,7 +135,7 @@
 </p>
 {#if !loaded}
 	{#if chat.list.error}
-		<Alert status="error"><p>Couldn't load the messages: {chat.list.error}</p></Alert>
+		<Alert status="error"><p>Couldn't load the messages: {format_error(chat.list.error)}</p></Alert>
 		<button type="button" onclick={() => chat.fetch(cord_id, space_id)}>try again</button>
 	{:else}
 		<p class="text_50">loading messages…</p>
@@ -193,7 +196,7 @@
 		</button>
 		{#if chat.earlier.error}
 			<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">
-				Couldn't load earlier messages: {chat.earlier.error}
+				Couldn't load earlier messages: {format_error(chat.earlier.error)}
 			</p>
 		{/if}
 	</div>

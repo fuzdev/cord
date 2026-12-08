@@ -42,6 +42,9 @@
 	import Tabs from '#lib/ui/Tabs.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
 	import CordSpaceTabStrip from '#lib/ui/CordSpaceTabStrip.svelte';
+	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const { children }: { children: Snippet } = $props();
 
@@ -140,7 +143,9 @@
 		<h1>cord not found</h1>
 		<p>There's no cord here, or you're not in it.</p>
 	{:else if cord_page.load_failed}
-		<Alert status="error"><p>Couldn't load the cord: {cord_state.load.error}</p></Alert>
+		<Alert status="error">
+			<p>Couldn't load the cord: {format_error(cord_state.load.error)}</p>
+		</Alert>
 	{:else if !cord_page.cord}
 		<p class="text_50">loading cord...</p>
 	{:else if cord_page.role}

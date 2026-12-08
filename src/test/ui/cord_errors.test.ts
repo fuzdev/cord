@@ -1,28 +1,33 @@
 import { assert, describe, test } from 'vitest';
-import {
-	ERROR_ROOM_FULL,
-	ERROR_ROOM_SEAT_MOVED
-} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import { ERROR_ROOM_FULL } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import {
 	JSONRPC_ERROR_CODES,
 	jsonrpc_error_messages
 } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { FUZ_APP_TEXTS_EN } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
+import { ERROR_AUTHENTICATION_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
+import { to_request_error } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 import type { CordCallEnded, CordLine } from '#lib/ui/cord_call_state.svelte.ts';
 import {
-	CORD_ERROR_MESSAGES,
+	CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS,
+	CORD_SEAT_MOVED_MESSAGE,
+	CORD_SIGNED_OUT_MESSAGE,
+	CORD_SOCKET_LOST_MESSAGE,
 	CORD_SOCKET_ACCOUNT_CHANGED_REASON,
 	CORD_SOCKET_LOST_REASON,
 	CORD_SOCKET_WAIT_TIMEOUT_REASON,
+	format_cord_error,
 	is_cord_connection_failure,
 	to_cord_call_ended_message,
 	to_cord_watch_ended_message
 } from '#lib/ui/cord_errors.ts';
 import {
 	CORD_LINE_MEMBER_MAX,
-	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+	ERROR_CORD_INVITE_NOT_FOUND
 } from '#lib/cord_action_specs.ts';
 
 const CORD = 'c0000000-0000-4000-8000-000000000000' as Uuid;
@@ -46,53 +51,116 @@ const ended = (
 
 const no_names = (): string | null => null;
 
+/** A thrown RPC error in the words a page shows it in. */
+const words = (e: unknown, reasons?: Parameters<typeof format_cord_error>[2]): string =>
+	format_cord_error(to_request_error(e), FUZ_APP_TEXTS_EN, reasons);
+
+describe('format_cord_error', () => {
+	test('a reason cord knows reads in its words', () => {
+		assert.strictEqual(words(FULL), FULL_MESSAGE);
+		assert.strictEqual(
+			words(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable)),
+			CORD_SOCKET_LOST_MESSAGE
+		);
+	});
+
+	test('no session, with no reason or the spines’ own, reads as signed out', () => {
+		assert.strictEqual(
+			words(rpc_error('', JSONRPC_ERROR_CODES.unauthenticated)),
+			CORD_SIGNED_OUT_MESSAGE
+		);
+		assert.strictEqual(
+			words(
+				jsonrpc_error_messages.unauthenticated('unauthenticated', {
+					reason: ERROR_AUTHENTICATION_REQUIRED
+				})
+			),
+			CORD_SIGNED_OUT_MESSAGE
+		);
+	});
+
+	test('a reason cord has no words for reads as its category, with its code', () => {
+		assert.strictEqual(
+			words(rpc_error('some_new_reason')),
+			FUZ_APP_TEXTS_EN.error_with_code({
+				message: FUZ_APP_TEXTS_EN.request_forbidden(),
+				code: 'some_new_reason'
+			})
+		);
+	});
+
+	test('a rate limit reads as fuz_app words it, by its wait', () => {
+		assert.strictEqual(
+			words(rpc_error('', JSONRPC_ERROR_CODES.rate_limited)),
+			FUZ_APP_TEXTS_EN.rate_limited()
+		);
+	});
+
+	test('a revoke words a missing link as already gone, unlike a join', () => {
+		const missing = rpc_error(ERROR_CORD_INVITE_NOT_FOUND, JSONRPC_ERROR_CODES.not_found);
+		assert.strictEqual(
+			words(missing, CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS),
+			"That link's already gone."
+		);
+		assert.strictEqual(words(missing), "This link doesn't work anymore.");
+	});
+});
+
 describe('to_cord_call_ended_message', () => {
 	test('a move names the line it went to when the tab knows it, asking for `moved_to`', () => {
 		const asked: Array<string> = [];
 		const names: Record<string, string> = { [KITCHEN]: 'kitchen' };
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('moved', { moved_to: KITCHEN }), (space_id) => {
-				asked.push(space_id);
-				return names[space_id] ?? null;
-			}),
+			to_cord_call_ended_message(
+				ended('moved', { moved_to: KITCHEN }),
+				(space_id) => {
+					asked.push(space_id);
+					return names[space_id] ?? null;
+				},
+				FUZ_APP_TEXTS_EN
+			),
 			"You joined kitchen from another tab or device, so you've left this line here."
 		);
 		assert.deepEqual(asked, [KITCHEN]);
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('moved', { moved_to: KITCHEN }), no_names),
+			to_cord_call_ended_message(ended('moved', { moved_to: KITCHEN }), no_names, FUZ_APP_TEXTS_EN),
 			"You joined another line from another tab or device, so you've left this one here."
 		);
 	});
 
 	test('a move to the same line, and one the server didn’t place', () => {
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('moved', { moved_to: PORCH }), () => 'porch'),
+			to_cord_call_ended_message(
+				ended('moved', { moved_to: PORCH }),
+				() => 'porch',
+				FUZ_APP_TEXTS_EN
+			),
 			"You're on this line from another tab or device now, so you've left it here."
 		);
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('moved'), no_names),
-			CORD_ERROR_MESSAGES[ERROR_ROOM_SEAT_MOVED]
+			to_cord_call_ended_message(ended('moved'), no_names, FUZ_APP_TEXTS_EN),
+			CORD_SEAT_MOVED_MESSAGE
 		);
 	});
 
 	test('an eviction and a deleted line', () => {
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('evicted'), no_names),
+			to_cord_call_ended_message(ended('evicted'), no_names, FUZ_APP_TEXTS_EN),
 			"You're not in this cord anymore, so the call ended."
 		);
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('room_closed'), no_names),
+			to_cord_call_ended_message(ended('room_closed'), no_names, FUZ_APP_TEXTS_EN),
 			'This line was deleted, so the call ended.'
 		);
 	});
 
 	test('a refusal says why, or that the join failed', () => {
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('refused', { error: FULL }), no_names),
+			to_cord_call_ended_message(ended('refused', { error: FULL }), no_names, FUZ_APP_TEXTS_EN),
 			FULL_MESSAGE
 		);
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('refused'), no_names),
+			to_cord_call_ended_message(ended('refused'), no_names, FUZ_APP_TEXTS_EN),
 			"Couldn't join the line."
 		);
 	});
@@ -101,15 +169,18 @@ describe('to_cord_call_ended_message', () => {
 describe('to_cord_watch_ended_message', () => {
 	test('why the server ended a watch comes before any refusal', () => {
 		assert.strictEqual(
-			to_cord_watch_ended_message('evicted', FULL),
+			to_cord_watch_ended_message('evicted', FULL, FUZ_APP_TEXTS_EN),
 			"You're not in this cord anymore."
 		);
-		assert.strictEqual(to_cord_watch_ended_message('room_closed', null), 'This line was deleted.');
+		assert.strictEqual(
+			to_cord_watch_ended_message('room_closed', null, FUZ_APP_TEXTS_EN),
+			'This line was deleted.'
+		);
 	});
 
 	test('a refusal says why, and nothing to say is null', () => {
-		assert.strictEqual(to_cord_watch_ended_message(null, FULL), FULL_MESSAGE);
-		assert.isNull(to_cord_watch_ended_message(null, null));
+		assert.strictEqual(to_cord_watch_ended_message(null, FULL, FUZ_APP_TEXTS_EN), FULL_MESSAGE);
+		assert.isNull(to_cord_watch_ended_message(null, null, FUZ_APP_TEXTS_EN));
 	});
 });
 

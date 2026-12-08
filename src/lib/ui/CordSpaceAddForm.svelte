@@ -11,6 +11,7 @@
 	 */
 
 	import { untrack } from 'svelte';
+	import type { RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 	import { CordSpaceName, type CordSpaceKind } from '../cord_action_specs.ts';
 	import CordNameForm from './CordNameForm.svelte';
@@ -35,7 +36,7 @@
 		/** True while the submitted request runs. */
 		pending?: boolean;
 		/** The server's error for the last submit, if any. */
-		error?: string | null;
+		error?: RequestError | null;
 	} = $props();
 
 	// the first kind offered, chosen once: the overview keys no form to a

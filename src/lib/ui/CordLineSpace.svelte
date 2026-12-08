@@ -18,6 +18,7 @@
 
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+	import { fuz_app_texts_context } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
 
 	import { CORD_LINE_MEMBER_MAX, type CordSpaceJson } from '../cord_action_specs.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
@@ -40,6 +41,7 @@
 	const cord_page = cord_page_state_context.get();
 	const spaces_state = cord_spaces_state_context.get();
 	const call_state = cord_call_state_context.get();
+	const get_texts = fuz_app_texts_context.get();
 
 	// who's on the line, before you join and after
 	const line_id = $derived(space.id);
@@ -52,7 +54,7 @@
 	const watch_note = $derived(
 		!line_room || line_room.watching || line_room.want_watch
 			? null
-			: to_cord_watch_ended_message(line_room.watch_ended, line_room.error)
+			: to_cord_watch_ended_message(line_room.watch_ended, line_room.error, get_texts())
 	);
 	const other_call = $derived(!on_line ? call_state.call : null);
 	const full = $derived(call_state.is_full(line_id, cord_page.self_actor_id));
@@ -114,7 +116,7 @@
 {:else}
 	{#if ended}
 		<Alert status={ended.reason === 'refused' ? 'error' : 'inform'}>
-			<p>{to_cord_call_ended_message(ended, line_name)}</p>
+			<p>{to_cord_call_ended_message(ended, line_name, get_texts())}</p>
 		</Alert>
 	{/if}
 	<p>

@@ -86,8 +86,7 @@ import {
 	CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE,
 	CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE,
 	is_cord_connection_failure,
-	to_cord_chat_send_failure,
-	to_cord_error_message
+	to_cord_chat_send_failure
 } from './cord_errors.ts';
 import { CORD_SOCKET_WAIT_TIMEOUT } from './cord_socket.svelte.ts';
 import type { CordTextSent, CordTextSettled } from './cord_text_draft.svelte.ts';
@@ -220,9 +219,9 @@ export class CordChatState {
 	readonly #log: Logger | null;
 
 	/** The newest page's load. */
-	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
+	readonly list: AsyncSlot = new AsyncSlot();
 	/** An earlier page's load. */
-	readonly earlier: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
+	readonly earlier: AsyncSlot = new AsyncSlot();
 
 	/** The cord of the space the state is for, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);

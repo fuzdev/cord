@@ -47,6 +47,7 @@
 import { untrack } from 'svelte';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { AsyncSlot } from '@fuzdev/fuz_app/ui/async_slot.svelte.ts';
+import type { RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
 import { Password, PASSWORD_LENGTH_MIN } from '@fuzdev/fuz_app/auth/password.ts';
 import { is, nullable, object, parse, string, type Infer } from '@fuzdev/fuz_schema/schema.ts';
 import { Username } from '@fuzdev/fuz_app/primitive_schemas.ts';
@@ -69,12 +70,17 @@ import {
 	type CordJson
 } from '../cord_action_specs.ts';
 import {
-	CORD_ERROR_MESSAGES,
 	CORD_USERNAME_RULE,
-	rpc_error_reason,
-	to_cord_error_message
+	CORD_USERNAME_TAKEN_MESSAGE,
+	rpc_error_reason
 } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
+
+/**
+ * What a failure answers when its slot holds none (a newcomer step after an
+ * abort): something other than the request went wrong.
+ */
+const UNEXPECTED_FAILURE: RequestError = { kind: 'unexpected', message: null };
 
 /** The `sessionStorage` key the join page keeps its link under. */
 export const CORD_JOIN_STORAGE_KEY = 'cord_join';
@@ -196,7 +202,7 @@ export const is_dead_link_error = (e: unknown): boolean => {
 export type CordJoinView =
 	| { kind: 'checking' }
 	| { kind: 'dead' }
-	| { kind: 'error'; message: string }
+	| { kind: 'error'; error: RequestError }
 	| { kind: 'member'; cord: CordInviteCordJson }
 	| { kind: 'join'; cord: CordInviteCordJson }
 	| { kind: 'newcomer'; cord: CordInviteCordJson }
@@ -221,7 +227,9 @@ export interface CordJoinViewInput {
 	preview_status: AsyncStatus;
 	/** The preview's data; while a re-preview is pending, the last one, for the same identity. */
 	preview: CordInvitePreviewOutput | undefined;
-	/** The preview's thrown error, when it failed. */
+	/** The preview's failure, when it failed. */
+	preview_error: RequestError | null;
+	/** The preview's thrown error, when it failed, for its refusal's reason. */
 	preview_error_data: unknown;
 	/** True once redeem or accept has refused the link as dead, whatever the preview said. */
 	dead: boolean;
@@ -274,7 +282,7 @@ export const to_cord_join_view = (input: CordJoinViewInput): CordJoinView => {
 	if (input.preview_status === 'failure') {
 		if (is_dead_link_error(input.preview_error_data)) return { kind: 'dead' };
 		if (!preview) {
-			return { kind: 'error', message: to_cord_error_message(input.preview_error_data) };
+			return { kind: 'error', error: input.preview_error ?? UNEXPECTED_FAILURE };
 		}
 	} else if (!preview || input.preview_status === 'initial') {
 		return { kind: 'checking' };
@@ -303,14 +311,14 @@ export const to_cord_join_view = (input: CordJoinViewInput): CordJoinView => {
  * link (a flaky network), or `null`. The view keeps its form and input; the
  * note says the link couldn't be checked again just now.
  *
- * @returns the failure's message, or `null` when the view is current
+ * @returns the failure, or `null` when the view is current
  */
-export const to_cord_join_recheck_error = (input: CordJoinViewInput): string | null => {
+export const to_cord_join_recheck_error = (input: CordJoinViewInput): RequestError | null => {
 	if (input.preview_status !== 'failure' || !input.preview) return null;
 	if (is_dead_link_error(input.preview_error_data)) return null;
 	const identity = input.signed_in ? input.account_id : null;
 	if (input.preview_for !== identity) return null;
-	return to_cord_error_message(input.preview_error_data);
+	return input.preview_error;
 };
 
 /** The newcomer form's fields. */
@@ -362,9 +370,9 @@ export type CordNewcomerOutcome =
 	| { kind: 'username'; message: string }
 	| { kind: 'dead' }
 	| { kind: 'busy' }
-	| { kind: 'redeem_failed'; message: string }
+	| { kind: 'redeem_failed'; error: RequestError }
 	| { kind: 'signup_failed' }
-	| { kind: 'accept_failed'; message: string };
+	| { kind: 'accept_failed'; error: RequestError };
 
 /** Signs up and in with a username and password; `AuthState.signup` fits. */
 export type CordJoinSignup = (username: string, password: string) => Promise<boolean>;
@@ -380,15 +388,9 @@ export class CordJoinState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #storage: CordJoinStorage | null;
 
-	readonly preview: AsyncSlot<CordInvitePreviewOutput> = new AsyncSlot({
-		map_error: to_cord_error_message
-	});
-	readonly redeem: AsyncSlot<CordInviteRedeemOutput> = new AsyncSlot({
-		map_error: to_cord_error_message
-	});
-	readonly accept: AsyncSlot<CordInviteAcceptOutput> = new AsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly preview: AsyncSlot<CordInvitePreviewOutput> = new AsyncSlot();
+	readonly redeem: AsyncSlot<CordInviteRedeemOutput> = new AsyncSlot();
+	readonly accept: AsyncSlot<CordInviteAcceptOutput> = new AsyncSlot();
 
 	/** Whether the token has been read, from the fragment or storage. */
 	token_loaded: boolean = $state.raw(false);
@@ -557,13 +559,19 @@ export class CordJoinState {
 						this.redeemed = null;
 						save_cord_join(this.#storage, { token, redeemed: null });
 					}
-					return { kind: 'username', message: CORD_ERROR_MESSAGES[reason]! };
+					return {
+						kind: 'username',
+						message:
+							reason === ERROR_CORD_INVITE_USERNAME_UNAVAILABLE
+								? CORD_USERNAME_TAKEN_MESSAGE
+								: CORD_USERNAME_RULE
+					};
 				}
 				if (is_dead_link_error(e)) {
 					this.dead = true;
 					return { kind: 'dead' };
 				}
-				return { kind: 'redeem_failed', message: this.redeem.error ?? 'Something went wrong.' };
+				return { kind: 'redeem_failed', error: this.redeem.error ?? UNEXPECTED_FAILURE };
 			}
 			this.redeemed = { cord: redeemed.cord, username: redeemed.username };
 			save_cord_join(this.#storage, { token, redeemed: this.redeemed });
@@ -571,7 +579,7 @@ export class CordJoinState {
 			const cord = await this.accept_invite();
 			if (!cord) {
 				if (this.dead) return { kind: 'dead' };
-				return { kind: 'accept_failed', message: this.accept.error ?? 'Something went wrong.' };
+				return { kind: 'accept_failed', error: this.accept.error ?? UNEXPECTED_FAILURE };
 			}
 			joined = true;
 			return { kind: 'joined', cord };

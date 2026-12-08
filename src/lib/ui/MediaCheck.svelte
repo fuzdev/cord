@@ -635,9 +635,8 @@
 						<p class="text_50">none found</p>
 					{:else}
 						<ul class="font_size_sm">
-							{#each [...audio_inputs, ...video_inputs, ...audio_outputs] as d, i (d.kind +
-								d.deviceId +
-								i
+							{#each [...audio_inputs, ...video_inputs, ...audio_outputs] as d, i (
+								d.kind + d.deviceId + i
 							)}
 								<li>
 									<span class="text_50">{d.kind}</span>

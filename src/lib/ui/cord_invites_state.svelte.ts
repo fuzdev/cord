@@ -33,11 +33,7 @@ import {
 	type CordMemberJson
 } from '../cord_action_specs.ts';
 import { cord_role_can_manage } from '../cord_roles.ts';
-import {
-	rpc_error_reason,
-	to_cord_error_message,
-	to_cord_invite_revoke_error_message
-} from './cord_errors.ts';
+import { rpc_error_reason } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
 const HOUR = 60 * 60;
@@ -180,14 +176,10 @@ export interface CordInviteMinted {
 export class CordInvitesState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
-	readonly create: AsyncSlot<CordInviteCreateOutput> = new AsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly list: AsyncSlot = new AsyncSlot();
+	readonly create: AsyncSlot<CordInviteCreateOutput> = new AsyncSlot();
 	/** Revokes, by the link's id. */
-	readonly revoke: KeyedAsyncSlot<Uuid, CordInviteRevokeOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_invite_revoke_error_message
-	});
+	readonly revoke: KeyedAsyncSlot<Uuid, CordInviteRevokeOutput> = new KeyedAsyncSlot();
 
 	/** The cord whose links are loaded, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);

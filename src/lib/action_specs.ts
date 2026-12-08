@@ -21,12 +21,12 @@ import type { ActionSpecUnion } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import { protocol_action_specs } from '@fuzdev/fuz_app/actions/protocol.ts';
 import {
 	room_notification_action_specs,
-	room_watch_ended_notification_spec
+	room_watch_ended_action_spec
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import { all_account_action_specs } from '@fuzdev/fuz_app/auth/account_action_specs.ts';
 import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
-import { role_grant_offer_notification_actions } from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
+import { role_grant_offer_notification_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
 
 import {
 	all_cord_domain_action_specs,
@@ -39,19 +39,12 @@ import {
 } from './cord_action_specs.ts';
 
 /**
- * The notifications the spine pushes to an account's sockets as its role
- * grants and offers change. fuz_app exports them as handler-less actions.
- */
-export const role_grant_offer_notification_action_specs: Array<ActionSpecUnion> =
-	role_grant_offer_notification_actions.map((action) => action.spec);
-
-/**
  * The room notifications only a line's rooms send: every one but
  * `room_watch_ended`, which the cords' push rooms send too, when a member
  * taken out of a cord stops hearing it, so it mounts whatever the kinds.
  */
 const line_room_notification_action_specs: Array<ActionSpecUnion> =
-	room_notification_action_specs.filter((spec) => spec !== room_watch_ended_notification_spec);
+	room_notification_action_specs.filter((spec) => spec !== room_watch_ended_action_spec);
 
 /**
  * Every action spec the cord server mounts with every kind, and the
@@ -77,7 +70,7 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...all_cord_domain_action_specs,
 	...cord_chat_notification_action_specs,
 	...cord_subscription_action_specs,
-	room_watch_ended_notification_spec,
+	room_watch_ended_action_spec,
 	...cord_room_action_specs,
 	...line_room_notification_action_specs
 ];

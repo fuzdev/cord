@@ -20,6 +20,9 @@
 	import type { CordBanJson } from '../cord_action_specs.ts';
 	import { CORD_OWNER, type CordRole } from '../cord_roles.ts';
 	import type { CordBansState } from './cord_bans_state.svelte.ts';
+	import { use_format_cord_error } from './cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const {
 		bans_state,
@@ -70,7 +73,9 @@
 <section>
 	<h3 tabindex="-1" bind:this={heading_el}>banned</h3>
 	{#if bans_state.list.failed && bans_state.bans.length === 0}
-		<Alert status="error"><p>Couldn't load the bans: {bans_state.list.error}</p></Alert>
+		<Alert status="error">
+			<p>Couldn't load the bans: {format_error(bans_state.list.error)}</p>
+		</Alert>
 	{:else if !bans_state.list.succeeded && bans_state.bans.length === 0}
 		<p class="text_50">loading bans...</p>
 	{:else if bans_state.bans.length === 0}
@@ -114,13 +119,15 @@
 						{/if}
 					</div>
 					{#if unban_error}
-						<p class="color_c_50 font_size_sm mt_0 mb_0">{unban_error}</p>
+						<p class="color_c_50 font_size_sm mt_0 mb_0">{format_error(unban_error)}</p>
 					{/if}
 				</li>
 			{/each}
 		</ul>
 		{#if bans_state.list.failed}
-			<p class="color_c_50 font_size_sm">Couldn't refresh the bans: {bans_state.list.error}</p>
+			<p class="color_c_50 font_size_sm">
+				Couldn't refresh the bans: {format_error(bans_state.list.error)}
+			</p>
 		{/if}
 	{/if}
 </section>

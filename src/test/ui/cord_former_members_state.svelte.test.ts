@@ -10,6 +10,7 @@ import {
 } from '#lib/cord_action_specs.ts';
 import { CordFormerMembersState } from '#lib/ui/cord_former_members_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { cord_error_text } from './cord_error_text.ts';
 
 const CORD_ID = '11111111-1111-4111-8111-111111111111' as Uuid;
 const OTHER_CORD_ID = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -70,7 +71,7 @@ describe('CordFormerMembersState', () => {
 		});
 		await state.fetch(CORD_ID);
 		assert.isFalse(await state.ban_former_member(BOB));
-		assert.match(state.ban.error(BOB)!, /can't make that change/);
+		assert.match(cord_error_text(state.ban.error(BOB))!, /can't make that change/);
 		assert.strictEqual(state.former_members.length, 1);
 	});
 

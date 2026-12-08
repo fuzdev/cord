@@ -12,6 +12,9 @@
 	import CordNameForm from '#lib/ui/CordNameForm.svelte';
 	import { CORD_ROLE_LABELS } from '#lib/cord_roles.ts';
 	import { logo_cord } from '#routes/logos.ts';
+	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const site = site_context.get();
 	const auth_state = cord_auth_state_context.get();
@@ -59,7 +62,9 @@
 			<!-- a refresh keeps the loaded list up, and a failure keeps its error
 				through a retry -->
 			{#if cords_state.list.error !== null}
-				<Alert status="error"><p>Couldn't load your cords: {cords_state.list.error}</p></Alert>
+				<Alert status="error">
+					<p>Couldn't load your cords: {format_error(cords_state.list.error)}</p>
+				</Alert>
 			{/if}
 			{#if !cords_state.loaded}
 				{#if cords_state.list.error === null}

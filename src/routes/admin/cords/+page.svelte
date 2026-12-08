@@ -4,6 +4,9 @@
 
 	import { cord_rpc_context } from '#lib/ui/rpc.ts';
 	import { AdminCordsState } from '#lib/ui/cords_state.svelte.ts';
+	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const { api } = cord_rpc_context.get();
 
@@ -23,7 +26,9 @@
 		but as this instance's operator you can read everything in its database.
 	</p>
 	{#if admin_cords_state.list.failed}
-		<Alert status="error"><p>Couldn't load the cords: {admin_cords_state.list.error}</p></Alert>
+		<Alert status="error">
+			<p>Couldn't load the cords: {format_error(admin_cords_state.list.error)}</p>
+		</Alert>
 	{:else if !admin_cords_state.list.succeeded}
 		<p class="text_50">loading cords...</p>
 	{:else if admin_cords_state.cords.length === 0}

@@ -28,6 +28,9 @@
 	import CordNameForm from '#lib/ui/CordNameForm.svelte';
 	import CordLineSpace from '#lib/ui/CordLineSpace.svelte';
 	import CordChatSpace from '#lib/ui/CordChatSpace.svelte';
+	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	// the layout mounts this page only for a loaded cord and the viewer's role
 	// in it, and loads the cord's spaces
@@ -91,7 +94,7 @@
 	<p>There's no space here. It may have been deleted.</p>
 {:else if !space}
 	{#if list_error !== null}
-		<Alert status="error"><p>Couldn't load the spaces: {list_error}</p></Alert>
+		<Alert status="error"><p>Couldn't load the spaces: {format_error(list_error)}</p></Alert>
 	{:else}
 		<p class="text_50">loading space...</p>
 	{/if}
@@ -144,7 +147,9 @@
 				{/snippet}
 			</ConfirmButton>
 			{#if spaces_state.delete.error(space.id)}
-				<p class="color_c_50 font_size_sm">{spaces_state.delete.error(space.id)}</p>
+				<p class="color_c_50 font_size_sm">
+					{format_error(spaces_state.delete.error(space.id))}
+				</p>
 			{/if}
 		</section>
 	{/if}

@@ -19,6 +19,9 @@
 		type CordJoinViewInput
 	} from '#lib/ui/cord_join_state.svelte.ts';
 	import CordNewcomerForm from '#lib/ui/CordNewcomerForm.svelte';
+	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const auth_state = cord_auth_state_context.get();
 	const { api } = cord_rpc_context.get();
@@ -64,6 +67,7 @@
 		preview_for: join_state.preview_for,
 		preview_status: join_state.preview.status,
 		preview: join_state.preview.data,
+		preview_error: join_state.preview.error,
 		preview_error_data: join_state.preview.error_data,
 		dead: join_state.dead,
 		newcomer_running: join_state.newcomer_running,
@@ -127,7 +131,7 @@
 		<p>Ask whoever sent it for a new one.</p>
 	{:else if view.kind === 'error'}
 		<h1>join a cord</h1>
-		<Alert status="error"><p>Couldn't check this link: {view.message}</p></Alert>
+		<Alert status="error"><p>Couldn't check this link: {format_error(view.error)}</p></Alert>
 		<button type="button" onclick={() => void join_state.fetch_preview(account_id)}>
 			try again
 		</button>
@@ -150,7 +154,7 @@
 			join
 		</PendingButton>
 		{#if join_state.accept.error}
-			<p class="color_c_50 font_size_sm">Couldn't join: {join_state.accept.error}</p>
+			<p class="color_c_50 font_size_sm">Couldn't join: {format_error(join_state.accept.error)}</p>
 		{/if}
 		<p>Not you? <LogoutButton /></p>
 	{:else if view.kind === 'newcomer'}
@@ -201,6 +205,8 @@
 		<LoginForm username_label="username" redirect_on_login={resolve('/join')} />
 	{/if}
 	{#if recheck_error !== null && view.kind !== 'dead' && view.kind !== 'checking'}
-		<p class="text_50 font_size_sm" title={recheck_error}>Couldn't re-check this link just now.</p>
+		<p class="text_50 font_size_sm" title={format_error(recheck_error)}>
+			Couldn't re-check this link just now.
+		</p>
 	{/if}
 </main>

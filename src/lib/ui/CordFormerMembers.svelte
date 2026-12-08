@@ -21,6 +21,9 @@
 	import type { CordFormerMemberJson } from '../cord_action_specs.ts';
 	import { CORD_ROLE_LABELS, type CordRole, cord_role_can_remove } from '../cord_roles.ts';
 	import type { CordFormerMembersState } from './cord_former_members_state.svelte.ts';
+	import { use_format_cord_error } from './cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const {
 		former_members_state,
@@ -68,7 +71,7 @@
 	<h3 tabindex="-1" bind:this={heading_el}>former members</h3>
 	{#if former_members_state.list.failed && former_members_state.former_members.length === 0}
 		<Alert status="error">
-			<p>Couldn't load the former members: {former_members_state.list.error}</p>
+			<p>Couldn't load the former members: {format_error(former_members_state.list.error)}</p>
 		</Alert>
 	{:else if !former_members_state.list.succeeded &&
 		former_members_state.former_members.length === 0
@@ -121,14 +124,14 @@
 						{/if}
 					</div>
 					{#if ban_error}
-						<p class="color_c_50 font_size_sm mt_0 mb_0">{ban_error}</p>
+						<p class="color_c_50 font_size_sm mt_0 mb_0">{format_error(ban_error)}</p>
 					{/if}
 				</li>
 			{/each}
 		</ul>
 		{#if former_members_state.list.failed}
 			<p class="color_c_50 font_size_sm">
-				Couldn't refresh the former members: {former_members_state.list.error}
+				Couldn't refresh the former members: {format_error(former_members_state.list.error)}
 			</p>
 		{/if}
 	{/if}

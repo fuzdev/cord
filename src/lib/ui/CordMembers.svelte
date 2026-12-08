@@ -41,6 +41,9 @@
 		cord_role_can_set_member_roles
 	} from '../cord_roles.ts';
 	import type { CordMembersState } from './cord_members_state.svelte.ts';
+	import { use_format_cord_error } from './cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	const {
 		members_state,
@@ -168,7 +171,9 @@
 <section>
 	<h2 tabindex="-1" bind:this={heading_el}>members</h2>
 	{#if members_state.list.failed && members_state.members.length === 0}
-		<Alert status="error"><p>Couldn't load the members: {members_state.list.error}</p></Alert>
+		<Alert status="error">
+			<p>Couldn't load the members: {format_error(members_state.list.error)}</p>
+		</Alert>
 	{:else if !members_state.list.succeeded && members_state.members.length === 0}
 		<p class="text_50">loading members...</p>
 	{:else}
@@ -317,14 +322,16 @@
 						</div>
 					{/if}
 					{#if role_error ?? remove_error}
-						<p class="color_c_50 font_size_sm mt_0 mb_0">{role_error ?? remove_error}</p>
+						<p class="color_c_50 font_size_sm mt_0 mb_0">
+							{format_error(role_error ?? remove_error)}
+						</p>
 					{/if}
 				</li>
 			{/each}
 		</ul>
 		{#if members_state.list.failed}
 			<p class="color_c_50 font_size_sm">
-				Couldn't refresh the members: {members_state.list.error}
+				Couldn't refresh the members: {format_error(members_state.list.error)}
 			</p>
 		{/if}
 
@@ -354,7 +361,7 @@
 				{/snippet}
 			</ConfirmButton>
 			{#if members_state.leave.error}
-				<p class="color_c_50 font_size_sm">{members_state.leave.error}</p>
+				<p class="color_c_50 font_size_sm">{format_error(members_state.leave.error)}</p>
 			{/if}
 		{/if}
 	{/if}

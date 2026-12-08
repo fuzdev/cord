@@ -826,17 +826,22 @@ wasn't open, linked to the line; a call the server ended says why there until
 dismissed.
 
 The state classes hold fuz_app `AsyncSlot`s (`KeyedAsyncSlot` for per-row
-writes) over the `api`. The member, former-member, ban, invite, space, and
-join states map errors through `ui/cord_errors.ts`, and so does every slot in
-`cords_state.svelte.ts` (`map_error: to_cord_error_message`); the socket's
-reasons and words live there too, and its errors carry the words as their
-messages. Per-cord states drop responses for a cord they've moved off, and
-their `fetch` is safe to call from an `$effect`; so is a `reset`, which
-reads nothing trackably (a keyed slot's reset reads its entries, and the
-root layout's reset effect would otherwise rerun on every write).
-`CordSpacesState` (`ui/cord_spaces_state.svelte.ts`) answers by cord
-(`loaded_spaces`, `get_space`), so a list left from another cord answers for
-none; a delete of a space the server no longer has counts as done.
+writes) over the `api`, each keeping its failure as fuz_app's `RequestError`
+(the slots' default). A component words one where it renders, through
+`use_format_cord_error` in `ui/cord_errors.ts` over fuz_app's
+`format_request_error` and the texts in `fuz_app_texts_context`: a reason code
+cord knows reads in cord's words (`CORD_REQUEST_ERROR_REASONS`; a revoke's own
+in `CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS`), any other failure as fuz_app's
+words for its category. Never render a slot's `error` bare. The socket's
+reasons and words live there too; a line text's and a chat message's sends
+settle in their state classes, so their words are set there, over fuz_app's
+English texts. Per-cord states drop responses for a cord they've moved off,
+and their `fetch` is safe to call from an `$effect`; so is a `reset`, which
+reads nothing trackably (a keyed slot's reset reads its entries, and the root
+layout's reset effect would otherwise rerun on every write). `CordSpacesState`
+(`ui/cord_spaces_state.svelte.ts`) answers by cord (`loaded_spaces`,
+`get_space`), so a list left from another cord answers for none; a delete of a
+space the server no longer has counts as done.
 
 A cord's pages share a layout that owns one `CordPageState`
 (`ui/cord_page_state.svelte.ts`: the cord, its members, and the viewer's
@@ -1101,23 +1106,26 @@ dev-dependency for its database suites, an edge the audit ignores).
 ## Testing
 
 `gro test` runs the in-process vitest `unit` project: the twins
-(`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`),
-the generated surface (`action_specs.test.ts`; `to_cord_action_specs` in
+(`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`), the
+generated surface (`action_specs.test.ts`; `to_cord_action_specs` in
 `cord_action_specs.test.ts`), and the state classes (a chat space's paging,
 its `seq` order, its sends, and its live merge among them: pushes, nonces,
 retries, catch-up, and the held gap; the subscriptions, over a fake of their
-verbs and over the socket; and the spaces list leaving out an unmounted
-kind), the text draft, the call's wire
-(`cord_line_wire.test.ts`), the words for a call's or a watch's end
-(`cord_errors.test.ts`), the socket (its re-checks, reopens, and waiting
-requests), and the RPC client's routing and push dispatch (`src/test/ui/`:
-the socket over real `FrontendWebsocketClient`s on fuz_app's mock sockets,
-`socket_clients.ts`, and `FakeTimers`; the state classes over fuz_app's
-`create_stub_api`). Its setup file, `src/test/logged_error_gate.ts`, installs
-fuz_app's logged-error gate: a test fails on any error it logs unless it
-declares it (`expect_logged_error` for one it provokes, `allow_logged_error`
-with a reason for one it tolerates). A test file is named for its module,
-`.svelte.` included (`ui/cords_state.svelte.test.ts`).
+verbs and over the socket; and the spaces list leaving out an unmounted kind),
+the text draft, the call's wire (`cord_line_wire.test.ts`), the words for a
+failure and for a call's or a watch's end (`cord_errors.test.ts`;
+`src/test/ui/cord_error_text.ts` words a slot's failure for a state class's
+test), the socket (its re-checks, reopens, and waiting requests), and the RPC
+client's routing and push dispatch (`src/test/ui/`: the socket over real
+`FrontendWebsocketClient`s on fuz_app's mock sockets, `socket_clients.ts`, and
+`FakeTimers`; the state classes over fuz_app's `create_stub_api`). Its setup
+files are `src/test/log_off.ts`, which turns every `Logger` off so a run's
+output is the tests', and `src/test/logged_error_gate.ts`, which installs
+fuz_app's logged-error gate: a test fails on any error it logs, through a
+`Logger` that's off included, unless it declares it (`expect_logged_error` for
+one it provokes, `allow_logged_error` with a reason for one it tolerates). A
+test file is named for its module, `.svelte.` included
+(`ui/cords_state.svelte.test.ts`).
 
 Every database test opens a database of its own through the spine's
 `fuz_testing::fresh_test_db`: an in-process pglet server by default, so

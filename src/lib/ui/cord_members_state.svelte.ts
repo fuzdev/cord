@@ -31,27 +31,20 @@ import type {
 	CordMemberRoleSetOutput
 } from '../cord_action_specs.ts';
 import { CORD_OWNER, type CordRole } from '../cord_roles.ts';
-import { to_cord_error_message } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
 /** One cord's members, and the changes its members can make to them. */
 export class CordMembersState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
+	readonly list: AsyncSlot = new AsyncSlot();
 	/** Role changes, by the member's actor id. */
-	readonly role_set: KeyedAsyncSlot<Uuid, CordMemberRoleSetOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly role_set: KeyedAsyncSlot<Uuid, CordMemberRoleSetOutput> = new KeyedAsyncSlot();
 	/** Removals, by the member's actor id. */
-	readonly remove: KeyedAsyncSlot<Uuid, CordMemberRemoveOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly remove: KeyedAsyncSlot<Uuid, CordMemberRemoveOutput> = new KeyedAsyncSlot();
 	/** Bans, by the member's actor id. */
-	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_error_message
-	});
-	readonly leave: AsyncSlot<CordLeaveOutput> = new AsyncSlot({ map_error: to_cord_error_message });
+	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot();
+	readonly leave: AsyncSlot<CordLeaveOutput> = new AsyncSlot();
 
 	/** The cord whose members are loaded, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);

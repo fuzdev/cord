@@ -20,18 +20,15 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type { CordFormerMemberJson, CordMemberBanOutput } from '../cord_action_specs.ts';
-import { to_cord_error_message } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
 /** One cord's former members, and banning them. */
 export class CordFormerMembersState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
+	readonly list: AsyncSlot = new AsyncSlot();
 	/** Bans, by the former member's actor id. */
-	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot({
-		map_error: to_cord_error_message
-	});
+	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot();
 
 	/** The cord whose former members are loaded, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);

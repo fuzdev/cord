@@ -11,6 +11,7 @@
 
 	import PendingButton from '@fuzdev/fuz_ui/PendingButton.svelte';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+	import type { RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 	import { CORD_INVITE_MAX_USES_MAX } from '../cord_action_specs.ts';
 	import {
@@ -20,6 +21,7 @@
 		to_cord_invite_create_request,
 		type CordInviteCreateRequest
 	} from './cord_invites_state.svelte.ts';
+	import { use_format_cord_error } from './cord_errors.ts';
 
 	const {
 		cord_id,
@@ -36,8 +38,10 @@
 		/** True while the mint request runs. */
 		pending?: boolean;
 		/** The server's error for the last mint, if any. */
-		error?: string | null;
+		error?: RequestError | null;
 	} = $props();
+
+	const format_error = use_format_cord_error();
 
 	let expires_in_seconds: number | null = $state.raw(CORD_INVITE_EXPIRES_IN_SECONDS_DEFAULT);
 	let max_uses: number | null | undefined = $state.raw(null);
@@ -134,6 +138,6 @@
 		</PendingButton>
 	</div>
 	{#if invalid ?? error}
-		<p class="color_c_50 font_size_sm mt_xs mb_0">{invalid ?? error}</p>
+		<p class="color_c_50 font_size_sm mt_xs mb_0">{invalid ?? format_error(error)}</p>
 	{/if}
 </form>

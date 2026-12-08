@@ -13,8 +13,10 @@
 	import type { Snippet } from 'svelte';
 	import PendingButton from '@fuzdev/fuz_ui/PendingButton.svelte';
 	import { parse, type Schema } from '@fuzdev/fuz_schema/schema.ts';
+	import type { RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 	import { CordName } from '../cord_action_specs.ts';
+	import { use_format_cord_error } from './cord_errors.ts';
 
 	const {
 		onsubmit,
@@ -43,12 +45,14 @@
 		/** True while the submitted request runs. */
 		pending?: boolean;
 		/** The server's error for the last submit, if any. */
-		error?: string | null;
+		error?: RequestError | null;
 		/** More fields, before the name, submitted with it. */
 		fields?: Snippet;
 		/** More buttons, after the submit button. */
 		actions?: Snippet;
 	} = $props();
+
+	const format_error = use_format_cord_error();
 
 	// svelte-ignore state_referenced_locally
 	let name = $state.raw(initial_name);
@@ -89,6 +93,6 @@
 		{@render actions?.()}
 	</div>
 	{#if invalid ?? error}
-		<p class="color_c_50 font_size_sm mt_xs mb_0">{invalid ?? error}</p>
+		<p class="color_c_50 font_size_sm mt_xs mb_0">{invalid ?? format_error(error)}</p>
 	{/if}
 </form>

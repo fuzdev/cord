@@ -1,12 +1,13 @@
 import { afterEach, assert, describe, test, vi } from 'vitest';
 import { expect_logged_error } from '@fuzdev/fuz_app/testing/logged_errors.ts';
+import { to_request_error } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 import type { FrontendActionHandlers } from '#lib/frontend_action_types.ts';
 import { CORD_KIND_MOUNTS_ALL, type CordKindMounts } from '#lib/cord_action_specs.ts';
 import { CORD_SOCKET_WAIT_TIMEOUT, CordSocket } from '#lib/ui/cord_socket.svelte.ts';
-import { to_cord_error_message } from '#lib/ui/cord_errors.ts';
 import { create_cord_rpc } from '#lib/ui/rpc.ts';
 
+import { cord_error_text } from './cord_error_text.ts';
 import { FakeTimers } from './fake_timers.ts';
 import { install_socket_clients, type SocketClients } from './socket_clients.ts';
 
@@ -123,7 +124,6 @@ describe('create_cord_rpc', () => {
 	});
 
 	test('a sign-out drops a waiting request rather than sending it over HTTP', async () => {
-		expect_logged_error('[peer] send request failed: cord_list');
 		const urls = stub_http();
 		const { rpc, socket, client } = create_rpc();
 		const listed = rpc.api.cord_list({}).catch((e: unknown) => e);
@@ -131,7 +131,7 @@ describe('create_cord_rpc', () => {
 		socket.set_account(null);
 		const error = await listed;
 		assert.strictEqual(
-			to_cord_error_message(error),
+			cord_error_text(to_request_error(error)),
 			"You're signed out now, so this didn't go through."
 		);
 		assert.deepEqual(urls, [], 'the dropped request isn’t retried over HTTP');
@@ -145,7 +145,7 @@ describe('create_cord_rpc', () => {
 		const listed = rpc.api.cord_list({}).catch((e: unknown) => e);
 		await settle();
 		timers.advance(CORD_SOCKET_WAIT_TIMEOUT);
-		assert.match(to_cord_error_message(await listed), /wasn't sent/);
+		assert.match(cord_error_text(to_request_error(await listed))!, /wasn't sent/);
 	});
 
 	test('a request lost with the connection says it may have gone through', async () => {
@@ -157,7 +157,7 @@ describe('create_cord_rpc', () => {
 		await settle();
 		client.close(1001);
 		assert.strictEqual(
-			to_cord_error_message(await created),
+			cord_error_text(to_request_error(await created)),
 			'The connection dropped before the server answered, so this may or may not have gone through. Check before trying again.'
 		);
 	});
@@ -218,7 +218,8 @@ describe('create_cord_rpc', () => {
 				})
 			)
 			.catch((e: unknown) => e);
-		assert.match(to_cord_error_message(error), /rpc method not found: cord_chat_message_list/);
+		assert.instanceOf(error, Error);
+		assert.match(error.message, /rpc method not found: cord_chat_message_list/);
 		await settle();
 		assert.strictEqual(client.requests.length, 0, 'nothing is sent');
 	});

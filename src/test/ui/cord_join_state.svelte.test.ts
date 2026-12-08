@@ -2,6 +2,8 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { is } from '@fuzdev/fuz_schema/schema.ts';
+import { FUZ_APP_TEXTS_EN } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
+import { to_request_error, type RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 import {
 	CORD_INVITE_TOKEN_LENGTH_MAX,
@@ -33,8 +35,9 @@ import {
 	to_cord_join_view
 } from '#lib/ui/cord_join_state.svelte.ts';
 
-import { CORD_RATE_LIMITED_MESSAGE } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+
+import { cord_error_text } from './cord_error_text.ts';
 
 const CORD = {
 	id: '11111111-1111-4111-8111-111111111111',
@@ -42,6 +45,8 @@ const CORD = {
 } as CordInviteCordJson;
 const ACCOUNT = '44444444-4444-4444-8444-444444444444';
 const TOKEN = 'tok_abc';
+/** What a `fetch` that couldn't reach the server fails as. */
+const FETCH_FAILED: RequestError = { kind: 'connection', message: 'fetch failed' };
 
 const memory_storage = (initial: CordJoinStored | null = null) => {
 	const map = new Map<string, string>();
@@ -149,23 +154,31 @@ describe('to_cord_join_view', () => {
 	});
 
 	/** A signed-out visitor whose preview has loaded. */
-	const signed_out = (overrides: Partial<CordJoinViewInput> = {}): CordJoinViewInput => ({
-		token_loaded: true,
-		token: TOKEN,
-		session_checked: true,
-		verified: false,
-		signed_in: false,
-		account_id: null,
-		account_username: null,
-		preview_for: null,
-		preview_status: 'success',
-		preview: preview(),
-		preview_error_data: null,
-		dead: false,
-		newcomer_running: false,
-		redeemed: null,
-		...overrides
-	});
+	const signed_out = (overrides: Partial<CordJoinViewInput> = {}): CordJoinViewInput => {
+		const input: Omit<CordJoinViewInput, 'preview_error'> = {
+			token_loaded: true,
+			token: TOKEN,
+			session_checked: true,
+			verified: false,
+			signed_in: false,
+			account_id: null,
+			account_username: null,
+			preview_for: null,
+			preview_status: 'success',
+			preview: preview(),
+			preview_error_data: null,
+			dead: false,
+			newcomer_running: false,
+			redeemed: null,
+			...overrides
+		};
+		// the slot keeps both: its failure, and what was thrown
+		const { preview_error_data } = input;
+		return {
+			preview_error: preview_error_data == null ? null : to_request_error(preview_error_data),
+			...input
+		};
+	};
 
 	/** A signed-in visitor whose preview has loaded. */
 	const signed_in = (overrides: Partial<CordJoinViewInput> = {}): CordJoinViewInput =>
@@ -226,7 +239,10 @@ describe('to_cord_join_view', () => {
 				preview: undefined,
 				preview_error_data: Object.assign(new Error('invalid params'), { code: -32602 })
 			}),
-			{ kind: 'error', message: 'invalid params' }
+			{
+				kind: 'error',
+				error: { kind: 'response', status: 400, code: 'invalid_params', message: 'invalid params' }
+			}
 		],
 		[
 			'with a revoked link',
@@ -256,7 +272,7 @@ describe('to_cord_join_view', () => {
 				preview: undefined,
 				preview_error_data: new TypeError('fetch failed')
 			}),
-			{ kind: 'error', message: 'fetch failed' }
+			{ kind: 'error', error: FETCH_FAILED }
 		],
 		// a failed re-preview keeps the last preview for the same identity
 		[
@@ -514,7 +530,7 @@ describe('to_cord_join_view', () => {
 
 	describe('to_cord_join_recheck_error', () => {
 		const stale = preview({ admits_newcomers: true, newcomers_open: true, cord: CORD });
-		const recheck_cases: Array<[string, CordJoinViewInput, string | null]> = [
+		const recheck_cases: Array<[string, CordJoinViewInput, RequestError | null]> = [
 			['with a current preview', signed_out({ preview: stale }), null],
 			['while a re-preview loads', signed_out({ preview_status: 'pending', preview: stale }), null],
 			[
@@ -524,7 +540,7 @@ describe('to_cord_join_view', () => {
 					preview: stale,
 					preview_error_data: new TypeError('fetch failed')
 				}),
-				'fetch failed'
+				FETCH_FAILED
 			],
 			[
 				'when a first preview fails (the error view says so)',
@@ -557,7 +573,7 @@ describe('to_cord_join_view', () => {
 		];
 		for (const [name, input, expected] of recheck_cases) {
 			test(name, () => {
-				assert.strictEqual(to_cord_join_recheck_error(input), expected);
+				assert.deepEqual(to_cord_join_recheck_error(input), expected);
 			});
 		}
 	});
@@ -771,7 +787,7 @@ describe('CordJoinState', () => {
 		const outcome = await state.join_as_newcomer('newcomer', password, password, () =>
 			Promise.resolve(true)
 		);
-		assert.deepEqual(outcome, { kind: 'accept_failed', message: 'fetch failed' });
+		assert.deepEqual(outcome, { kind: 'accept_failed', error: FETCH_FAILED });
 		assert.isFalse(state.dead);
 		assert.isFalse(state.newcomer_running);
 		assert.deepEqual(state.redeemed?.cord, CORD, 'the signed-in view can still offer to join');
@@ -793,6 +809,7 @@ describe('CordJoinState', () => {
 		preview_for: state.preview_for,
 		preview_status: state.preview.status,
 		preview: state.preview.data,
+		preview_error: state.preview.error,
 		preview_error_data: state.preview.error_data,
 		dead: state.dead,
 		newcomer_running: state.newcomer_running,
@@ -1022,13 +1039,13 @@ describe('CordJoinState', () => {
 		const outcome = await state.join_as_newcomer('newcomer', password, password, () => {
 			throw new Error('no signup expected');
 		});
-		assert.deepEqual(outcome, { kind: 'redeem_failed', message: 'fetch failed' });
+		assert.deepEqual(outcome, { kind: 'redeem_failed', error: FETCH_FAILED });
 		// what the page's effect does once `newcomer_running` flips false
 		await state.fetch_preview(null);
 		assert.strictEqual(state.preview.status, 'failure');
 		assert.deepEqual(view_of(state), { kind: 'newcomer', cord: CORD }, 'the form stays');
-		assert.strictEqual(to_cord_join_recheck_error(view_input_of(state)), 'fetch failed');
-		assert.strictEqual(state.redeem.error, 'fetch failed', 'the form keeps its error');
+		assert.deepEqual(to_cord_join_recheck_error(view_input_of(state)), FETCH_FAILED);
+		assert.deepEqual(state.redeem.error, FETCH_FAILED, 'the form keeps its error');
 		// a later re-preview that finds the link dead still ends it
 		await state.fetch_preview(null);
 		assert.deepEqual(view_of(state), { kind: 'dead' });
@@ -1054,7 +1071,14 @@ describe('CordJoinState', () => {
 		const outcome = await state.join_as_newcomer(REDEEMED.username, password, password, () => {
 			throw new Error('no signup expected');
 		});
-		assert.deepEqual(outcome, { kind: 'redeem_failed', message: CORD_RATE_LIMITED_MESSAGE });
+		assert.deepEqual(outcome, {
+			kind: 'redeem_failed',
+			error: { kind: 'rate_limited', retry_after: 600 }
+		});
+		assert.strictEqual(
+			cord_error_text(state.redeem.error),
+			FUZ_APP_TEXTS_EN.rate_limited_minutes({ count: 10 })
+		);
 		assert.isFalse(is_dead_link_error(rate_limited));
 		assert.isFalse(state.dead);
 		assert.deepEqual(view_of(state), { kind: 'newcomer', cord: REDEEMED.cord });

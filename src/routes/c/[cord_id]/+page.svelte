@@ -13,6 +13,9 @@
 	} from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { cord_rpc_context } from '#lib/ui/rpc.ts';
 	import CordSpaceAddForm from '#lib/ui/CordSpaceAddForm.svelte';
+	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+
+	const format_error = use_format_cord_error();
 
 	// the layout mounts this page only for a loaded cord and the viewer's role in it
 	const cord_page = cord_page_state_context.get();
@@ -75,7 +78,7 @@
 	<h2>spaces</h2>
 	<!-- a refresh keeps the loaded list up, and its error shows beside it -->
 	{#if list_error !== null}
-		<Alert status="error"><p>Couldn't load the spaces: {list_error}</p></Alert>
+		<Alert status="error"><p>Couldn't load the spaces: {format_error(list_error)}</p></Alert>
 	{/if}
 	{#if !cord_id || !spaces}
 		{#if list_error === null}

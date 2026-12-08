@@ -7,6 +7,7 @@ import { ERROR_CORD_NAME_INVALID, type CordJson } from '#lib/cord_action_specs.t
 import { AdminCordsState, CordState, CordsState } from '#lib/ui/cords_state.svelte.ts';
 import { CORD_SOCKET_LOST_MESSAGE, CORD_SOCKET_LOST_REASON } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { cord_error_text } from './cord_error_text.ts';
 
 const cord = (name: string, role: CordJson['role'] = 'cord_owner'): CordJson =>
 	({
@@ -81,7 +82,7 @@ describe('CordsState', () => {
 			})
 		});
 		assert.isUndefined(await state.create_cord('the porch'));
-		assert.strictEqual(state.create.error, 'forbidden');
+		assert.deepEqual(state.create.error, { kind: 'unexpected', message: 'forbidden' });
 	});
 
 	test('a create refused for its name shows the name rules', async () => {
@@ -91,7 +92,7 @@ describe('CordsState', () => {
 			})
 		});
 		assert.isUndefined(await state.create_cord('the porch'));
-		assert.match(state.create.error!, /A cord name is 1 to/);
+		assert.match(cord_error_text(state.create.error)!, /A cord name is 1 to/);
 	});
 
 	test('put_cord replaces the cord with its id in place and leaves out one the list lacks', async () => {
@@ -173,7 +174,7 @@ describe('CordsState', () => {
 		retrying = true;
 		const retry = state.fetch();
 		assert.isTrue(state.list.loading);
-		assert.strictEqual(state.list.error, 'unreachable');
+		assert.deepEqual(state.list.error, { kind: 'unexpected', message: 'unreachable' });
 		resolve_retry({ cords: [cord('the stoop')] });
 		await retry;
 		assert.isNull(state.list.error);
@@ -223,7 +224,7 @@ describe('CordState', () => {
 		});
 		await state.fetch(cord('x').id);
 		assert.isFalse(await state.rename_cord('the stoop'));
-		assert.match(state.rename.error!, /A cord name is 1 to/);
+		assert.match(cord_error_text(state.rename.error)!, /A cord name is 1 to/);
 	});
 
 	test('a failed fetch leaves no cord', async () => {
@@ -329,7 +330,7 @@ describe('the cord read slots', () => {
 		const admin = new AdminCordsState({ api });
 		await admin.fetch();
 		assert.deepEqual(
-			[cords.list.error, one.load.error, admin.list.error],
+			[cords.list.error, one.load.error, admin.list.error].map((error) => cord_error_text(error)),
 			[CORD_SOCKET_LOST_MESSAGE, CORD_SOCKET_LOST_MESSAGE, CORD_SOCKET_LOST_MESSAGE]
 		);
 	});

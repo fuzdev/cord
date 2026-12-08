@@ -103,7 +103,7 @@ export default defineConfig(({ mode }) => {
 						name: 'unit',
 						include: ['src/test/**/*.test.ts'],
 						exclude: ['src/test/**/*.cross.test.ts'],
-						setupFiles: ['./src/test/logged_error_gate.ts'],
+						setupFiles: ['./src/test/log_off.ts', './src/test/logged_error_gate.ts'],
 						sequence: { groupOrder: 1 }
 					}
 				},
