@@ -21,10 +21,9 @@ as you move around. Text on a line works too: whoever's on it can write to
 the others, relayed by the server without storing it, each person's copy
 gone when they leave. Chat spaces work: a cord's members write to one and
 read back through its messages, kept in order, earlier ones loading as they
-scroll up. The server pushes each new message to the sockets subscribed to
-its cord, but the client doesn't subscribe yet, so a message someone else
-writes shows when you open the space again. Don't describe planned features
-as working.
+scroll up, and new ones arriving as they're written: each tab hears every
+cord in its rail, catching up on what it missed when it reconnects. Don't
+describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -76,24 +75,28 @@ Skill(fuz-stack).
   wire: the slots, the member state, the text envelope, and a join's ICE
   servers, and the mesh over them), `cord_text_draft.svelte.ts` (a text
   form's draft, a line's and a chat space's, and the shape their sends
-  answer in), `cord_chat_state.svelte.ts` (an open chat space's messages
-  and sending), `cord_errors.ts` (refusal reasons to words, the
-  socket's and the room verbs' included, a call's or a watch's end, and a
-  line text's and a chat message's refusals), `route_params.ts`,
-  `double_click.ts`, the `*_state.svelte.ts` classes, and the components
-  (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a cord's space tabs
-  among them, which `CordSpaceTabStrip` renders; `CordNameForm`, for cord and
-  space names; `CordMembers`, `CordFormerMembers`, `CordBans`, `CordInvites`,
-  `CordInviteForm`, `CordNewcomerForm`; `CordLineSpace` and
-  `CordChatSpace`, each kind's part of a space's page; `CordMessageLog`
-  and `CordMessageForm`, the log and the form a line's text and a chat
-  space share; `CordCallControls`, the mic, camera, share, and leave buttons
-  the call bar and the line's page share, `CordLineMember`, a row of the
-  line's page, `CordLineTile`, a camera on it, `CordLineStage`, the peers'
-  shared screens on it, and `CordLineText`, the call's text and its form, in
-  the line's words; `MediaCheck` and its `Media*` parts, the a/v check, over
-  fuz_ui's browser media: `LocalMedia` for the mic, camera, and screen,
-  `MediaDevicesState`, and `create_audio_output` for the chosen output)
+  answer in), `cord_chat_state.svelte.ts` (an open chat space's messages,
+  sending, and the pushed ones merged in), `cord_subscriptions_state.svelte.ts`
+  (the cords the tab hears live, the rail's, on the socket's current
+  connection, and the routing of their pushes), `cord_errors.ts` (refusal
+  reasons to words, the socket's and the room verbs' included, a call's
+  or a watch's end, and a line text's and a chat message's refusals),
+  `route_params.ts`, `double_click.ts`, the `*_state.svelte.ts` classes,
+  and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route
+  tabs, a cord's space tabs among them, which `CordSpaceTabStrip`
+  renders; `CordNameForm`, for cord and space names; `CordMembers`,
+  `CordFormerMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
+  `CordNewcomerForm`; `CordLineSpace` and `CordChatSpace`, each kind's
+  part of a space's page; `CordMessageLog` and `CordMessageForm`, the
+  log and the form a line's text and a chat space share;
+  `CordCallControls`, the mic, camera, share, and leave buttons the call
+  bar and the line's page share, `CordLineMember`, a row of the line's
+  page, `CordLineTile`, a camera on it, `CordLineStage`, the peers'
+  shared screens on it, and `CordLineText`, the call's text and its
+  form, in the line's words; `MediaCheck` and its `Media*` parts, the
+  a/v check, over fuz_ui's browser media: `LocalMedia` for the mic,
+  camera, and screen, `MediaDevicesState`, and `create_audio_output` for
+  the chosen output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
 - `crates/cord_server/` — the server library and `cordd`, plus the
   `/ready` fixtures (`expected_schema.json`, the base chain's column map,
@@ -715,14 +718,51 @@ before the earliest as the top of the log comes into view (fuz_ui's
 `intersect`, rooted on the log; an "earlier messages" button there is the
 keyboard path and the retry), the log keeping its distance from the bottom
 so the reader's place holds. Messages are ordered by `seq` always, never by
-time, one entry per `seq` however often a page or a send brings it, and
-where two loaded neighbours' `seq`s aren't consecutive the log says some
-messages are missing there. `send` answers as `send_text` does (a
-`CordTextSent`: blank and over `CORD_CHAT_MESSAGE_MAX` refused with words,
-`cord_text.ts`'s rules), shows a taken one as pending after the loaded
-messages, and settles it as sent, joining the messages by the `seq` the
-server gave it under the key it was first shown with, or as failed or
-unknown with words (`to_cord_chat_send_failure`). The log is the same
+time, one entry per `seq` however often a page, a send, or a push brings it.
+`send` answers as `send_text` does (a `CordTextSent`: blank and over
+`CORD_CHAT_MESSAGE_MAX` refused with words, `cord_text.ts`'s rules), shows a
+taken one as pending after the loaded messages, and settles it as sent,
+joining the messages by the `seq` the server gave it under the key it was
+first shown with, or as failed or unknown with words
+(`to_cord_chat_send_failure`). Sends go one at a time, each once the last is
+answered, so a burst is numbered in the order written; one that fails for
+the connection fails those queued behind it at once, unsent; a queued one
+fails unsent once it has waited `CORD_CHAT_SEND_DEADLINE` from when it was
+written, and one on the wire holds the queue at most
+`CORD_CHAT_SEND_STALL_MARGIN` past its own, so the socket's give-up at the
+same moment fails the queue first, in its words. Each carries a fresh
+nonce (`crypto.randomUUID()`), kept on the pending entry: a message the
+signed-in actor wrote that arrives, pushed or paged, with a pending send's
+nonce is that send, settled as sent under its first key, so the author's
+tab, which hears its own push before the answer, shows it once, and a
+catch-up resolves an unknown one. Only the signed-in actor's: every reader
+sees the nonces, so another member's message repeating one is theirs.
+"try again" in the log resends a failed or unknown one under the same nonce,
+which the server answers with the message it already wrote, if it did.
+
+Messages arrive live. The root layout holds one `CordSubscriptionsState`
+(`ui/cord_subscriptions_state.svelte.ts`, whose module doc has the detail),
+which follows the socket's connection as the call state's room client does
+and subscribes every cord in the rail (`CordsState`'s) on each new
+connection in one `cord_subscribe`, then the difference as the rail changes,
+one request at a time; a cord the answer leaves out isn't marked subscribed
+and stays in the rail for its page to drop, and a `room_watch_ended` for a
+cord ends its subscription and drops it from the rail, as leaving does. Its
+`receive` handlers (`cord_chat_event`, `room_watch_ended`) are merged with
+the room client's (`merge_frontend_action_handlers` in `ui/rpc.ts`) whatever
+kinds the build mounts. A chat space's page listens there for its space's
+pushes and hands the state its cord's subscription token
+(`subscribed_since`): once the cord is subscribed on the current connection
+and the newest page has loaded, the state reads every message after the last
+it holds without a break, page by page (a newest page read after the
+subscription already covers it), trying a failed read again on a backoff
+while the page is open; closing the page stops it, with its timers and
+queued sends. Pushes race by a commit's few
+milliseconds, so a gap past that edge is held back for
+`CORD_CHAT_GAP_GRACE`, then read to fill it; only a gap left after that
+shows in the log, which says some messages haven't loaded yet, and a hold
+hides only gaps newer than the log showed, so a marker showing stays.
+Pushes for a space nobody has open are dropped for now. The log is the same
 `CordMessageLog` with `live_from`: the messages written before the space
 opened sit in a list marked `aria-live="off"` inside the log, which ARIA's
 nearest-ancestor rule takes out of the live region, so opening the space or
@@ -732,10 +772,8 @@ earlier page loads. Each message names its author from the cord's member
 list, which opening the space refreshes (your own as "you", a
 purged author's as a deleted account, someone no longer in the cord's as a
 former member), with a relative time (fuz_app's `format_relative_time`, in
-a `<time>` titled with the full time). The page doesn't subscribe to the
-cord yet, and says so: others' new messages show when the space opens
-again. Each send carries a fresh nonce (`crypto.randomUUID()`). The rail
-shows no count for chat spaces.
+a `<time>` titled with the full time). The rail shows no count for chat
+spaces.
 
 Signed in, every request goes over the account's WebSocket on `/api/ws`;
 signed out (an invite link's preview and redemption), over HTTP on
@@ -1054,8 +1092,10 @@ dev-dependency for its database suites, an edge the audit ignores).
 (`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`),
 the generated surface (`action_specs.test.ts`; `to_cord_action_specs` in
 `cord_action_specs.test.ts`), and the state classes (a chat space's paging,
-its `seq` order, and its sends among them, and the spaces list leaving out
-an unmounted kind), the text draft, the call's wire
+its `seq` order, its sends, and its live merge among them: pushes, nonces,
+retries, catch-up, and the held gap; the subscriptions, over a fake of their
+verbs and over the socket; and the spaces list leaving out an unmounted
+kind), the text draft, the call's wire
 (`cord_line_wire.test.ts`), the words for a call's or a watch's end
 (`cord_errors.test.ts`), the socket (its re-checks, reopens, and waiting
 requests), and the RPC client's routing and push dispatch (`src/test/ui/`:
@@ -1183,7 +1223,9 @@ the cap, and eviction), `cord_subscriptions` the cord rooms over `/api/ws`
 (two members' sockets each hearing a message once, the author's included, a
 cord not theirs left out, a token refused, a removed member told
 `room_watch_ended` and hearing nothing after, a nonce's repeat pushing
-nothing, and an unsubscribe), and `cord_socket` cord verbs over
+nothing, an unsubscribe, and the client's `CordSubscriptionsState` and
+`CordChatState` over a socket catching up on a message written before the
+subscription and taking one pushed after), and `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds
 `all_cord_action_specs` to the registry `testing_cordd` mounts (each

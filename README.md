@@ -104,7 +104,7 @@ database.
 - chat: a cord's members write to a chat space and read back through
   everything said there, loading earlier messages as they scroll up; the
   messages are kept on the instance, where its operator can read them
-  too, and one someone else writes shows when you open the space again
+  too, and new ones arrive as they're written
 - an a/v check page, for anyone: your camera, mic, screen share, and
   output, a recording, and a WebRTC call to itself, all local to the
   browser

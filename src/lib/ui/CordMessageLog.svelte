@@ -53,7 +53,8 @@
 	 * top keep the reader's place: the log holds its distance from the bottom
 	 * across the update. `top` renders above the messages, out of the live
 	 * region, as the place earlier messages load from, and `busy` marks the
-	 * log `aria-busy` meanwhile.
+	 * log `aria-busy` meanwhile. With `retry`, a message that failed or whose
+	 * outcome is unknown offers to be sent again.
 	 *
 	 * @module
 	 */
@@ -67,7 +68,8 @@
 		live_from,
 		busy = false,
 		now,
-		top
+		top,
+		retry
 	}: {
 		entries: ReadonlyArray<CordMessageLogEntry>;
 		/** The log's accessible name. */
@@ -83,6 +85,11 @@
 		now?: number;
 		/** Above the messages, out of the live region: where earlier ones load. */
 		top?: Snippet<[log_el: HTMLElement | undefined]>;
+		/**
+		 * Sends a `failed` or `unknown` message again; absent, the log offers
+		 * no retry.
+		 */
+		retry?: (key: string | number) => void;
 	} = $props();
 
 	/** How near the bottom, in pixels, still counts as at the bottom, for the pin. */
@@ -185,6 +192,9 @@
 				<span class="color_c_50 font_size_sm">not sent: {entry.error}</span>
 			{:else if entry.status === 'unknown'}
 				<span class="color_c_50 font_size_sm">{entry.error}</span>
+			{/if}
+			{#if retry && (entry.status === 'failed' || entry.status === 'unknown')}
+				<button type="button" class="sized_sm" onclick={() => retry(entry.key)}>try again</button>
 			{/if}
 		</li>
 	{/if}

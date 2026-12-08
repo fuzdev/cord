@@ -15,6 +15,8 @@ import {
 	type WsTransportClient
 } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 import type { RoomWatchEndedParams } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
+import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
 	CordChatEventParams,
@@ -32,6 +34,12 @@ import {
 	type Caller,
 	type Fixture
 } from './cord_cross_helpers.ts';
+import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { CordChatState } from '#lib/ui/cord_chat_state.svelte.ts';
+import {
+	CordSubscriptionsState,
+	type CordSubscriptionsRpc
+} from '#lib/ui/cord_subscriptions_state.svelte.ts';
 
 /**
  * A cord's push room end to end against a spawned `testing_cordd`: a socket
@@ -40,7 +48,10 @@ import {
  * caller isn't in is left out of the answer; an API token can't subscribe;
  * a member removed from the cord is told `room_watch_ended` and hears
  * nothing written after; a send repeating its nonce answers the same message
- * and pushes nothing more; and an unsubscribe stops the stream. Each test
+ * and pushes nothing more; an unsubscribe stops the stream; and the
+ * client's own states over a socket (`CordSubscriptionsState` subscribing,
+ * `CordChatState` catching up and taking pushes) show another member's
+ * message as it's written. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`, which drops
  * every subscription too).
  */
@@ -116,6 +127,43 @@ const chat_events = (socket: WsTransportClient): Array<CordChatEventParams> =>
 	socket.messages
 		.filter(is_notification('cord_chat_event'))
 		.map((frame) => parse_or_throw(CordChatEventParams, (frame as { params: unknown }).params));
+
+/** Wait until `done` holds, polling, failing after `WAIT_MS`. */
+const until = async (done: () => boolean, what: string): Promise<void> => {
+	const end = Date.now() + WAIT_MS;
+	while (!done()) {
+		if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+};
+
+/** The subscription verbs over `socket`, for `CordSubscriptionsState`; its connection never changes. */
+const socket_subscriptions_rpc = (socket: WsTransportClient): CordSubscriptionsRpc => ({
+	connection: socket,
+	cord_subscribe: async (cord_ids) => ({
+		ok: true,
+		value: parse_or_throw(
+			CordSubscribeOutput,
+			await socket.request(`subscribe_${++next_id}`, 'cord_subscribe', { cord_ids }, WAIT_MS)
+		)
+	}),
+	cord_unsubscribe: async (cord_ids) => ({
+		ok: true,
+		value: parse_or_throw(
+			CordUnsubscribeOutput,
+			await socket.request(`unsubscribe_${++next_id}`, 'cord_unsubscribe', { cord_ids }, WAIT_MS)
+		)
+	})
+});
+
+/** The chat verbs `CordChatState` calls, over `socket`, as the RPC client sends them. */
+const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActionsApi> =>
+	({
+		cord_chat_message_list: (input: unknown) =>
+			socket.request(`list_${++next_id}`, 'cord_chat_message_list', input, WAIT_MS),
+		cord_chat_message_create: (input: unknown) =>
+			socket.request(`create_${++next_id}`, 'cord_chat_message_create', input, WAIT_MS)
+	}) as unknown as ThrowingApi<FrontendActionsApi>;
 
 /** Close every socket, ignoring the ones already closed. */
 const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
@@ -273,6 +321,55 @@ describe("a cord's push room over the WebSocket", () => {
 			await send(fixture, fixture, cord.id, table, 'anyone?');
 			await settle(socket);
 			assert.deepEqual(chat_events(socket), []);
+		} finally {
+			await socket.close();
+		}
+	});
+
+	test("an open chat space catches up on what it missed, then shows another member's message as it's written", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_chat(fixture, cord.id, 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const socket = await open(bea);
+		try {
+			await send(fixture, ada, cord.id, table, 'before');
+			const chat = new CordChatState({ api: socket_chat_api(socket) });
+			const bodies = (): Array<string> =>
+				chat.entries.map((e) => (e.kind === 'gap' ? 'gap' : e.body));
+			// the page is read before the cord is subscribed, so what's written
+			// in between reaches neither: the catch-up after the subscribe reads it
+			await chat.fetch(cord.id, table as Uuid);
+			await send(fixture, ada, cord.id, table, 'between');
+
+			const subscriptions = new CordSubscriptionsState({
+				rpc: socket_subscriptions_rpc(socket),
+				get_cord_ids: () => [cord.id]
+			});
+			subscriptions.listen_chat(table as Uuid, (params) => chat.receive(params));
+			subscriptions.sync();
+			await until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscribe');
+			chat.set_subscribed(subscriptions.subscribed_since(cord.id));
+			await until(() => bodies().includes('between'), 'the catch-up');
+
+			const live = await send(fixture, ada, cord.id, table, 'live');
+			// the test plays the RPC client's routing: the frame to the subscriptions
+			const frame = await socket.wait_for(
+				is_notification_with<CordChatEventParams>(
+					'cord_chat_event',
+					(p) => p.message.id === live.id
+				),
+				WAIT_MS
+			);
+			subscriptions.receive_chat_event(parse_or_throw(CordChatEventParams, frame.params));
+			assert.deepEqual(bodies(), ['before', 'between', 'live']);
+			assert.deepEqual(
+				chat.messages.map((e) => e.message.seq),
+				[1, 2, 3]
+			);
 		} finally {
 			await socket.close();
 		}

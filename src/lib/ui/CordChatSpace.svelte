@@ -11,9 +11,13 @@
 	 * is meant to be announced, and the form a `CordMessageForm` over
 	 * `CordChatState.send`. Each message names its author from the cord's
 	 * member list, which opening the space refreshes, your own as "you", with
-	 * when it was written. The page doesn't subscribe to its cord yet, so it
-	 * says that others' new messages show when the space opens again, and
-	 * marks the places in the log where some are missing.
+	 * when it was written. Messages arrive as they're written: the page
+	 * listens on the root's `CordSubscriptionsState` for its space's pushes
+	 * and tells the chat state when its cord's subscription changes, so it
+	 * catches up on what it could have missed. A place in the log where
+	 * messages are still missing once a read to fill it settles is marked,
+	 * and a message that failed or may not have gone through can be sent
+	 * again.
 	 *
 	 * @module
 	 */
@@ -25,6 +29,7 @@
 	import { CORD_CHAT_MESSAGE_MAX, type CordSpaceJson } from '../cord_action_specs.ts';
 	import { cord_rpc_context } from './rpc.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
+	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { CordChatState, type CordChatLogEntry } from './cord_chat_state.svelte.ts';
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
 	import CordMessageLog, { type CordMessageLogEntry } from './CordMessageLog.svelte';
@@ -42,12 +47,22 @@
 
 	const { api } = cord_rpc_context.get();
 	const cord_page = cord_page_state_context.get();
+	const subscriptions = cord_subscriptions_state_context.get_maybe();
 
-	const chat = new CordChatState({ api });
+	// the signed-in actor's messages are yours, and only theirs settle a send
+	const chat = new CordChatState({ api, get_self_actor_id: () => cord_page.self_actor_id });
+	// closing the page stops its timers, catch-up, and queued sends
+	$effect(() => () => chat.reset());
 	// keyed on the ids, so a rename or a reload of the space list, which
 	// replaces `space`, doesn't fetch again
 	const cord_id = $derived(space.cord_id);
 	const space_id = $derived(space.id);
+	// the space's pushes, and its cord's subscription, ahead of the first
+	// fetch, so a page read after the subscription needs no catch-up
+	$effect(() => subscriptions?.listen_chat(space_id, (params) => chat.receive(params)));
+	$effect(() => {
+		chat.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
+	});
 	$effect(() => {
 		void chat.fetch(cord_id, space_id);
 	});
@@ -77,7 +92,7 @@
 			? {
 					kind: 'note',
 					key: entry.key,
-					text: 'Some messages were written here meanwhile. They show when you open the space again.'
+					text: "Some messages written here haven't loaded yet."
 				}
 			: {
 					kind: 'message',
@@ -113,7 +128,7 @@
 
 <p class="text_50 font_size_sm">
 	Messages here are kept: everyone in the cord can read back through them, and so can the instance's
-	operator. New ones from others show when you open the space again.
+	operator.
 </p>
 {#if !loaded}
 	{#if chat.list.error}
@@ -133,6 +148,7 @@
 		busy={chat.earlier.loading}
 		{now}
 		top={chat.has_earlier ? earlier : undefined}
+		retry={(key) => void chat.retry(String(key))}
 		bind:this={log}
 	/>
 	<CordMessageForm

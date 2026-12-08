@@ -1,0 +1,470 @@
+import { afterEach, assert, describe, test, vi } from 'vitest';
+import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import {
+	JSONRPC_ERROR_CODES,
+	jsonrpc_error_messages
+} from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import { ERROR_ROOM_WATCH_LIMIT } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import { RoomClient, create_room_rpc } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
+
+import {
+	CORD_SUBSCRIBE_RETRY_DELAY,
+	CORD_SUBSCRIBE_RETRY_DELAY_MAX,
+	CordSubscriptionsState,
+	create_cord_subscription_handlers,
+	create_cord_subscriptions_rpc,
+	type CordSubscriptionsRpc,
+	type CordSubscriptionsRpcResult
+} from '#lib/ui/cord_subscriptions_state.svelte.ts';
+import { CordSocket } from '#lib/ui/cord_socket.svelte.ts';
+import { create_cord_rpc, merge_frontend_action_handlers } from '#lib/ui/rpc.ts';
+import { create_cord_room_handlers } from '#lib/ui/cord_call_state.svelte.ts';
+import {
+	CORD_KIND_MOUNTS_ALL,
+	type CordChatEventParams,
+	type CordChatMessageJson
+} from '#lib/cord_action_specs.ts';
+
+import { FakeTimers } from './fake_timers.ts';
+import { install_socket_clients, type SocketClients } from './socket_clients.ts';
+
+// fuz_app's client opens no socket off the browser (`esm-env`'s `BROWSER`, no seam)
+vi.mock('esm-env', () => ({ BROWSER: true, DEV: true, NODE: true }));
+
+const ADA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' as Uuid;
+const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
+const BARN = 'c0000000-0000-4000-8000-000000000002' as Uuid;
+const MILL = 'c0000000-0000-4000-8000-000000000003' as Uuid;
+const HEARTH = '10000000-0000-4000-8000-000000000001' as Uuid;
+const YARD = '10000000-0000-4000-8000-000000000002' as Uuid;
+
+/** A subscription verb the test answers as the server. */
+interface SubscriptionCall {
+	method: 'cord_subscribe' | 'cord_unsubscribe';
+	cord_ids: Array<Uuid>;
+	resolve: (result: CordSubscriptionsRpcResult<{ cord_ids: Array<Uuid> }>) => void;
+	/** Answer with every cord named, as the server does for a member of them all. */
+	answer_all: () => void;
+}
+
+/** The subscription verbs, answered by the test; `connection` changes as the test opens and drops it. */
+class FakeSubscriptionsRpc implements CordSubscriptionsRpc {
+	connection: object | null = {};
+	readonly calls: Array<SubscriptionCall> = [];
+
+	cord_subscribe = (cord_ids: Array<Uuid>) => this.#call('cord_subscribe', cord_ids);
+	cord_unsubscribe = (cord_ids: Array<Uuid>) => this.#call('cord_unsubscribe', cord_ids);
+
+	/** The calls as `method: ids`. */
+	shapes(): Array<string> {
+		return this.calls.map((c) => `${c.method}: ${c.cord_ids.join(',')}`);
+	}
+
+	last(): SubscriptionCall {
+		const call = this.calls.at(-1);
+		assert.ok(call, 'nothing sent');
+		return call;
+	}
+
+	#call(
+		method: SubscriptionCall['method'],
+		cord_ids: Array<Uuid>
+	): Promise<CordSubscriptionsRpcResult<{ cord_ids: Array<Uuid> }>> {
+		return new Promise((resolve) =>
+			this.calls.push({
+				method,
+				cord_ids,
+				resolve,
+				answer_all: () => resolve({ ok: true, value: { cord_ids } })
+			})
+		);
+	}
+}
+
+/** Lets an answer's continuation run. */
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** Short names for the cords, for readable shapes. */
+const create = (cord_ids: Array<Uuid> = [PORCH, BARN]) => {
+	const rpc = new FakeSubscriptionsRpc();
+	const timers = new FakeTimers();
+	const rail = { cord_ids };
+	const ended: Array<Uuid> = [];
+	const subscriptions = new CordSubscriptionsState({
+		rpc,
+		get_cord_ids: () => rail.cord_ids,
+		on_ended: (cord_id) => {
+			ended.push(cord_id);
+			rail.cord_ids = rail.cord_ids.filter((id) => id !== cord_id);
+		},
+		timers
+	});
+	return { rpc, timers, rail, ended, subscriptions };
+};
+
+const message = (seq: number, space_id: Uuid = HEARTH): CordChatMessageJson => ({
+	id: `00000000-0000-4000-8000-0000000000${String(seq).padStart(2, '0')}` as Uuid,
+	space_id,
+	seq,
+	author_id: ADA,
+	body: `m${seq}`,
+	created_at: '2026-01-01T00:00:00Z',
+	edited_at: null,
+	deleted_at: null,
+	nonce: `n${seq}`
+});
+
+describe('CordSubscriptionsState', () => {
+	test('a connection subscribes the whole rail in one call', async () => {
+		const { rpc, subscriptions } = create();
+		subscriptions.sync();
+		assert.deepEqual(rpc.shapes(), [`cord_subscribe: ${PORCH},${BARN}`]);
+		assert.isNull(subscriptions.subscribed_since(PORCH), 'not until it answers');
+		rpc.last().answer_all();
+		await settle();
+		const since = subscriptions.subscribed_since(PORCH);
+		assert.isNotNull(since);
+		assert.strictEqual(subscriptions.subscribed_since(BARN), since, 'one answer, one token');
+		subscriptions.sync();
+		assert.strictEqual(rpc.calls.length, 1, 'nothing more to send');
+	});
+
+	test('nothing goes out while the socket is down', async () => {
+		const { rpc, subscriptions } = create();
+		rpc.connection = null;
+		subscriptions.sync();
+		await settle();
+		assert.deepEqual(rpc.calls, []);
+		rpc.connection = {};
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.calls.length, 1);
+	});
+
+	test('the rail’s changes send only the difference, one request at a time', async () => {
+		const { rpc, rail, subscriptions } = create();
+		subscriptions.sync();
+		rail.cord_ids = [PORCH, MILL];
+		subscriptions.sync();
+		assert.strictEqual(rpc.calls.length, 1, 'waits for the first answer');
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.shapes().slice(1), [`cord_unsubscribe: ${BARN}`], 'what it lost first');
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.shapes().slice(2), [`cord_subscribe: ${MILL}`]);
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual([...subscriptions.subscribed.keys()], [PORCH, MILL]);
+		assert.isTrue(
+			subscriptions.subscribed_since(MILL)! > subscriptions.subscribed_since(PORCH)!,
+			'a later subscription, a later token'
+		);
+	});
+
+	test('a cord left and back while its subscribe is in flight ends subscribed, in order', async () => {
+		const { rpc, rail, subscriptions } = create([PORCH]);
+		subscriptions.sync();
+		rail.cord_ids = [];
+		subscriptions.sync();
+		rail.cord_ids = [PORCH];
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		assert.strictEqual(rpc.calls.length, 1, 'the rail wants what the answer gave');
+		assert.isNotNull(subscriptions.subscribed_since(PORCH));
+		rail.cord_ids = [];
+		subscriptions.sync();
+		rail.cord_ids = [PORCH];
+		subscriptions.sync();
+		assert.deepEqual(rpc.shapes().slice(1), [`cord_unsubscribe: ${PORCH}`]);
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.shapes().slice(2), [`cord_subscribe: ${PORCH}`], 'then back, in order');
+	});
+
+	test('a new connection subscribes the rail again, with a new token', async () => {
+		const { rpc, subscriptions } = create();
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		const first = subscriptions.subscribed_since(PORCH)!;
+		rpc.connection = null;
+		subscriptions.sync();
+		assert.isNull(subscriptions.subscribed_since(PORCH), 'gone with the connection');
+		await settle();
+		rpc.connection = {};
+		subscriptions.sync();
+		await settle();
+		assert.deepEqual(rpc.shapes().slice(1), [`cord_subscribe: ${PORCH},${BARN}`]);
+		rpc.last().answer_all();
+		await settle();
+		assert.isTrue(subscriptions.subscribed_since(PORCH)! > first);
+	});
+
+	test('an answer for a connection since replaced is dropped', async () => {
+		const { rpc, subscriptions } = create();
+		subscriptions.sync();
+		const stale = rpc.last();
+		rpc.connection = {};
+		subscriptions.sync();
+		stale.answer_all();
+		await settle();
+		assert.isNull(subscriptions.subscribed_since(PORCH));
+		assert.strictEqual(rpc.calls.length, 2, 'the new connection asks again');
+		rpc.last().answer_all();
+		await settle();
+		assert.isNotNull(subscriptions.subscribed_since(PORCH));
+	});
+
+	test('a cord the answer leaves out isn’t subscribed or asked again, and stays in the rail', async () => {
+		const { rpc, ended, subscriptions } = create();
+		subscriptions.sync();
+		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH] } });
+		await settle();
+		assert.isNotNull(subscriptions.subscribed_since(PORCH));
+		assert.isNull(subscriptions.subscribed_since(BARN));
+		subscriptions.sync();
+		assert.strictEqual(rpc.calls.length, 1, 'not asked again on this connection');
+		assert.deepEqual(ended, [], 'the rail is the cord page’s to correct');
+	});
+
+	test('room_watch_ended for a cord ends it and drops it from the rail; a line’s is ignored', async () => {
+		const { rpc, rail, ended, subscriptions } = create();
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		subscriptions.receive_watch_ended({ room_id: YARD, reason: 'evicted' } as any);
+		assert.deepEqual(ended, []);
+		subscriptions.receive_watch_ended({ room_id: BARN, reason: 'evicted' } as any);
+		assert.deepEqual(ended, [BARN]);
+		assert.isNull(subscriptions.subscribed_since(BARN));
+		subscriptions.sync();
+		assert.deepEqual(rail.cord_ids, [PORCH]);
+		assert.strictEqual(rpc.calls.length, 1, 'no unsubscribe for a watch the server ended');
+	});
+
+	test('a refused subscribe is retried on a growing backoff; the cap isn’t', async () => {
+		const { rpc, timers, subscriptions } = create([PORCH]);
+		subscriptions.sync();
+		rpc.last().resolve({ ok: false, error: jsonrpc_error_messages.rate_limited() });
+		await settle();
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.calls.length, 1, 'waits out the delay');
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY);
+		await settle();
+		assert.strictEqual(rpc.calls.length, 2);
+		rpc.last().resolve({ ok: false, error: jsonrpc_error_messages.rate_limited() });
+		await settle();
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY);
+		await settle();
+		assert.strictEqual(rpc.calls.length, 2, 'the second wait is longer');
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY);
+		await settle();
+		assert.strictEqual(rpc.calls.length, 3);
+		assert.isAtLeast(CORD_SUBSCRIBE_RETRY_DELAY_MAX, CORD_SUBSCRIBE_RETRY_DELAY * 2);
+
+		rpc.last().resolve({
+			ok: false,
+			error: {
+				code: JSONRPC_ERROR_CODES.conflict,
+				message: 'too many subscriptions',
+				data: { reason: ERROR_ROOM_WATCH_LIMIT }
+			}
+		});
+		await settle();
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY_MAX);
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.calls.length, 3, 'at the cap, not asked again on this connection');
+	});
+
+	test('a refused subscribe’s backoff doesn’t hold up the next connection', async () => {
+		const { rpc, timers, subscriptions } = create([PORCH]);
+		subscriptions.sync();
+		rpc.last().resolve({ ok: false, error: jsonrpc_error_messages.rate_limited() });
+		await settle();
+		assert.strictEqual(timers.pending_count, 1, 'waiting to retry');
+		rpc.connection = {};
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.calls.length, 2, 'the new connection subscribes at once');
+		assert.strictEqual(timers.pending_count, 0, 'the old retry is gone');
+	});
+
+	test('a connection replaced mid-unsubscribe subscribes the rail afresh once the old request settles', async () => {
+		const { rpc, rail, subscriptions } = create([PORCH, BARN]);
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		rail.cord_ids = [PORCH];
+		subscriptions.sync();
+		const stale = rpc.last();
+		assert.strictEqual(stale.method, 'cord_unsubscribe');
+		rpc.connection = {};
+		subscriptions.sync();
+		assert.isNull(subscriptions.subscribed_since(PORCH), 'gone with the old connection');
+		// the runner waits on the request in flight (on a real socket, the close fails it)
+		stale.resolve({ ok: false, error: jsonrpc_error_messages.internal_error() });
+		await settle();
+		assert.deepEqual(rpc.shapes().slice(2), [`cord_subscribe: ${PORCH}`], 'the rail, afresh');
+		rpc.last().answer_all();
+		await settle();
+		assert.isNotNull(subscriptions.subscribed_since(PORCH));
+		assert.strictEqual(rpc.calls.length, 3);
+	});
+
+	test('a watch ended mid-run isn’t subscribed again before the rail lets go of it', async () => {
+		const rpc = new FakeSubscriptionsRpc();
+		const subscriptions = new CordSubscriptionsState({
+			rpc,
+			get_cord_ids: () => [PORCH, BARN],
+			// the rail drops it later, as a page's effect would
+			on_ended: () => {}
+		});
+		subscriptions.sync();
+		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH] } });
+		await settle();
+		subscriptions.receive_watch_ended({ room_id: PORCH, reason: 'evicted' } as any);
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.calls.length, 1, 'neither asked again');
+		assert.isNull(subscriptions.subscribed_since(PORCH));
+	});
+
+	test('an unsubscribe refused is forgotten', async () => {
+		const { rpc, rail, subscriptions } = create([PORCH]);
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		rail.cord_ids = [];
+		subscriptions.sync();
+		rpc.last().resolve({ ok: false, error: jsonrpc_error_messages.internal_error() });
+		await settle();
+		assert.isNull(subscriptions.subscribed_since(PORCH));
+		assert.strictEqual(rpc.calls.length, 2);
+	});
+
+	test('reset forgets the subscriptions and subscribes the rail afresh', async () => {
+		const { rpc, subscriptions } = create([PORCH]);
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		subscriptions.reset();
+		assert.isNull(subscriptions.subscribed_since(PORCH));
+		await settle();
+		assert.deepEqual(rpc.shapes().slice(1), [`cord_subscribe: ${PORCH}`]);
+	});
+
+	test('a chat event goes to the listeners on its space only', () => {
+		const { subscriptions } = create();
+		const heard: Array<[string, number]> = [];
+		const stop = subscriptions.listen_chat(HEARTH, (p) => heard.push(['a', p.message.seq]));
+		subscriptions.listen_chat(HEARTH, (p) => heard.push(['b', p.message.seq]));
+		subscriptions.listen_chat(YARD, (p) => heard.push(['yard', p.message.seq]));
+		const event = (seq: number): CordChatEventParams => ({
+			cord_id: PORCH,
+			space_id: HEARTH,
+			message: message(seq)
+		});
+		subscriptions.receive_chat_event(event(1));
+		stop();
+		subscriptions.receive_chat_event(event(2));
+		assert.deepEqual(heard, [
+			['a', 1],
+			['b', 1],
+			['b', 2]
+		]);
+	});
+});
+
+describe('over the socket', () => {
+	let installed: SocketClients | null = null;
+	afterEach(() => {
+		installed?.restore();
+		installed = null;
+	});
+
+	const open_socket = () => {
+		installed = install_socket_clients();
+		const socket = new CordSocket({
+			probe_session: () => Promise.resolve('valid'),
+			end_session: () => Promise.resolve(),
+			create_client: installed.create_client,
+			browser: true,
+			timers: new FakeTimers()
+		});
+		socket.set_account(ADA);
+		return { socket, client: installed.clients[0]! };
+	};
+
+	test('the verbs go straight over the open socket, never queued for the next', async () => {
+		const { socket, client } = open_socket();
+		const rpc = create_cord_subscriptions_rpc(socket);
+		assert.isNull(rpc.connection, 'down until it opens');
+		const early = await rpc.cord_subscribe([PORCH]);
+		assert.isFalse(early.ok, 'a request while down fails at once');
+		client.open();
+		assert.isNotNull(rpc.connection);
+		const subscribed = rpc.cord_subscribe([PORCH, BARN]);
+		await settle();
+		const request = client.requests.at(-1)!;
+		assert.strictEqual(request.method, 'cord_subscribe');
+		assert.deepEqual(request.params, { cord_ids: [PORCH, BARN] });
+		request.resolve({ cord_ids: [PORCH], added_later: true });
+		const answer = await subscribed;
+		assert.ok(answer.ok);
+		assert.deepEqual(answer.value, { cord_ids: [PORCH] }, 'a newer server’s keys are dropped');
+	});
+
+	test('a push reaches the subscriptions, and room_watch_ended both them and the room client', async () => {
+		const { socket, client } = open_socket();
+		const rooms = new RoomClient(create_room_rpc(socket));
+		const room_receive = vi.spyOn(rooms, 'receive');
+		const rail = { cord_ids: [PORCH] };
+		const subscriptions = new CordSubscriptionsState({
+			rpc: create_cord_subscriptions_rpc(socket),
+			get_cord_ids: () => rail.cord_ids,
+			on_ended: (cord_id) => (rail.cord_ids = rail.cord_ids.filter((id) => id !== cord_id))
+		});
+		create_cord_rpc({
+			socket,
+			mounts: CORD_KIND_MOUNTS_ALL,
+			handlers: merge_frontend_action_handlers(
+				create_cord_subscription_handlers(subscriptions),
+				create_cord_room_handlers((method, params) => rooms.receive(method, params))
+			)
+		});
+		client.open();
+		subscriptions.sync();
+		await settle();
+		client.requests.at(-1)!.resolve({ cord_ids: [PORCH] });
+		await settle();
+		assert.isNotNull(subscriptions.subscribed_since(PORCH));
+
+		const heard: Array<number> = [];
+		subscriptions.listen_chat(HEARTH, (p) => heard.push(p.message.seq));
+		client.push({
+			jsonrpc: '2.0',
+			method: 'cord_chat_event',
+			params: { cord_id: PORCH, space_id: HEARTH, message: message(7) }
+		});
+		await settle();
+		assert.deepEqual(heard, [7]);
+
+		client.push({
+			jsonrpc: '2.0',
+			method: 'room_watch_ended',
+			params: { room_id: PORCH, reason: 'evicted' }
+		});
+		await settle();
+		assert.deepEqual(rail.cord_ids, [], 'dropped from the rail');
+		assert.isNull(subscriptions.subscribed_since(PORCH));
+		assert.isTrue(
+			room_receive.mock.calls.some(([method]) => method === 'room_watch_ended'),
+			'the room client heard it too, and holds no such room'
+		);
+		assert.strictEqual(rooms.rooms.size, 0);
+	});
+});

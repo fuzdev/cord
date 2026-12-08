@@ -3,11 +3,13 @@
  * they've loaded, and sending.
  *
  * A chat space's page (`CordChatSpace.svelte`) builds one. `fetch` loads the
- * newest page, `load_earlier` the page before the earliest loaded, and
- * `send` writes a message. Messages are ordered by their `seq` always, the
- * order they committed in, never by time; a message seen twice (pages that
- * overlap, a send a later page also holds) is one entry, keeping the key it
- * was first shown under, so a log doesn't redraw it.
+ * newest page, `load_earlier` the page before the earliest loaded, `send`
+ * writes a message, and `receive` takes one pushed as it's written
+ * (`cord_chat_event`, routed by the root's `CordSubscriptionsState`).
+ * Messages are ordered by their `seq` always, the order they committed in,
+ * never by time; a message seen twice (pages that overlap, a send a later
+ * page or a push also holds) is one entry, keeping the key it was first
+ * shown under, so a log doesn't redraw it.
  *
  * `send` answers at once whether it took the text (`CordTextSent`, as
  * `CordCallState.send_text` does): it refuses a blank one or one over
@@ -15,13 +17,44 @@
  * opened. A taken one shows at once in `unsent` as `pending`, after every
  * message with a `seq`, and settles as `sent`, joining the messages by the
  * `seq` the server gave it, or as `failed` or `unknown` (the connection
- * dropped on its way) with words, staying in `unsent`.
+ * dropped on its way) with words, staying in `unsent`. Sends go one at a
+ * time, each once the one before it is answered, so a burst is numbered in
+ * the order it was written (the server runs a socket's requests
+ * concurrently, and numbers messages as they commit); one that fails for
+ * the connection fails the ones waiting behind it at once, unsent. No
+ * queued send waits past `CORD_CHAT_SEND_DEADLINE` from when it was
+ * written, and a send on the wire holds the ones behind it at most
+ * `CORD_CHAT_SEND_STALL_MARGIN` past its own. Each send carries a nonce of its
+ * own, which the message keeps: a message the signed-in actor wrote
+ * (`get_self_actor_id`) that comes in by a push or a page with the nonce
+ * of one still in `unsent` is that send, settling it as sent under its
+ * first key. Only theirs: every reader sees the nonces, so another member
+ * could repeat one, and with no actor known nothing settles by nonce. A
+ * message is `own` when the signed-in actor wrote it. So the author's tab,
+ * which hears its own message pushed before its send is answered, shows
+ * it once, and a send the connection lost (`unknown`) settles once a
+ * catch-up finds it.
+ * `retry` sends a `failed` or `unknown` one again with the same nonce, which
+ * the server answers with the message it already wrote, if it did.
  *
- * The page doesn't subscribe to its cord yet, so it hears no pushes: a
- * message someone else writes shows only when the space loads again. A
- * `seq` leaves no gap a committed message doesn't fill, so where two
- * loaded messages' `seq`s aren't consecutive, `entries` puts a `gap`:
- * messages are missing there, written while the space was open.
+ * **Catching up.** A push reaches the space only while its cord is
+ * subscribed on the socket's current connection, so whatever was written
+ * before that is read: once the cord's subscription is answered
+ * (`set_subscribed`, the token `CordSubscriptionsState.subscribed_since`
+ * gives, which changes on every new connection), and the newest page has
+ * loaded, the state reads every message after the last one it holds
+ * without a break, page by page until there are no more. A newest page
+ * read after that subscription was answered already covers it.
+ *
+ * **Gaps.** A `seq` leaves no gap a committed message doesn't fill, so
+ * where two loaded messages' `seq`s aren't consecutive, messages are
+ * missing there. Pushes can arrive out of order (the server sends each
+ * once its write commits, and two commits' pushes race), so a gap past the
+ * messages held without a break is held back for `CORD_CHAT_GAP_GRACE`
+ * (`gaps_held`), then read to fill it; `entries` puts a `gap` marker only
+ * where one is left once that read settles (it failed, or more is still on
+ * its way). A hold hides only gaps newer than the log showed when it
+ * began, so a marker already showing stays through a later push.
  *
  * `fetch` reads no reactive state trackably, so a component may call it
  * from an `$effect`. Moving to another space forgets this one's messages,
@@ -36,16 +69,27 @@ import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { AsyncSlot } from '@fuzdev/fuz_app/ui/async_slot.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
+import type { Logger } from '@fuzdev/fuz_util/log.ts';
+
 import type { FrontendActionsApi } from '../action_metatypes.ts';
-import { CORD_CHAT_MESSAGE_MAX, type CordChatMessageJson } from '../cord_action_specs.ts';
+import {
+	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
+	CORD_CHAT_MESSAGE_MAX,
+	type CordChatEventParams,
+	type CordChatMessageJson
+} from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import {
+	CORD_CHAT_MESSAGE_DEADLINE_MESSAGE,
 	CORD_CHAT_MESSAGE_EMPTY_MESSAGE,
+	CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE,
 	CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE,
 	CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE,
+	is_cord_connection_failure,
 	to_cord_chat_send_failure,
 	to_cord_error_message
 } from './cord_errors.ts';
+import { CORD_SOCKET_WAIT_TIMEOUT } from './cord_socket.svelte.ts';
 import type { CordTextSent, CordTextSettled } from './cord_text_draft.svelte.ts';
 
 /**
@@ -66,8 +110,55 @@ interface CordChatEntryBase {
 	status: CordChatMessageStatus;
 	/** The words for a `failed` or `unknown` send, else `null`. */
 	error: string | null;
-	/** Whether this tab sent it. */
+	/** Whether the signed-in actor wrote it: this tab's sends, and their messages from anywhere else. */
 	own: boolean;
+}
+
+/**
+ * How long a gap past the messages held without a break waits for the
+ * messages that fill it to be pushed, before they're read instead, in
+ * milliseconds. Pushes race only by a commit's few milliseconds, so this is
+ * short.
+ */
+export const CORD_CHAT_GAP_GRACE = 300;
+
+/**
+ * How long a send may wait, from when it was written, behind the ones
+ * before it to go out, in milliseconds: a queued send still waiting then
+ * fails unsent. The socket's own wait for a connection, so a send written
+ * offline fails about when the socket would give up on it. One on the wire
+ * still unanswered then holds the ones behind it for
+ * `CORD_CHAT_SEND_STALL_MARGIN` more, so the socket's own give-up at the
+ * same moment lands first and fails them together, with its words; only a
+ * send still unanswered after that stops holding them.
+ */
+export const CORD_CHAT_SEND_DEADLINE = CORD_SOCKET_WAIT_TIMEOUT;
+
+/**
+ * How long past its deadline a send still on the wire holds the ones
+ * behind it, in milliseconds (`CORD_CHAT_SEND_DEADLINE`).
+ */
+export const CORD_CHAT_SEND_STALL_MARGIN = 1_000;
+
+/** How long after a failed catch-up it's tried again, at first, in milliseconds. */
+export const CORD_CHAT_CATCH_UP_RETRY_DELAY = 2_000;
+
+/** The longest wait between tries of a catch-up that keeps failing, in milliseconds. */
+export const CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX = 60_000;
+
+/** A send waiting its turn, or on the wire. */
+interface CordChatQueuedSend {
+	cord_id: Uuid;
+	space_id: Uuid;
+	key: string;
+	body: string;
+	nonce: string;
+	/** When it was written (or retried), by `CordChatTimers.now`. */
+	written_at: number;
+	/** Whether its deadline came while it was on the wire, starting the stall margin. */
+	stalled: boolean;
+	deadline: unknown;
+	settle: (settled: CordTextSettled) => void;
 }
 
 /** A message the server has, with its row: one loaded, or this tab's own come back as sent. */
@@ -78,12 +169,14 @@ export interface CordChatMessageEntry extends CordChatEntryBase {
 /** One of this tab's sends that hasn't come back as sent: pending, failed, or unknown. */
 export interface CordChatUnsentEntry extends CordChatEntryBase {
 	message: null;
+	/** The send's key for the server, which a retry repeats and the written message keeps. */
+	nonce: string;
 }
 
 /** A chat message in the log: one the server has, or one of this tab's not yet sent. */
 export type CordChatEntry = CordChatMessageEntry | CordChatUnsentEntry;
 
-/** A place in the log where messages are missing: they were written while the space was open. */
+/** A place in the log where messages are missing: written while the space was open, and not loaded. */
 export interface CordChatGap {
 	kind: 'gap';
 	key: string;
@@ -92,14 +185,39 @@ export interface CordChatGap {
 /** One entry in a chat space's log. */
 export type CordChatLogEntry = CordChatEntry | CordChatGap;
 
+/** The clock and timers a gap, a catch-up's retry, and a send's deadline wait on. */
+export interface CordChatTimers {
+	now: () => number;
+	set_timeout: (callback: () => void, ms: number) => unknown;
+	clear_timeout: (handle: unknown) => void;
+}
+
+const default_timers: CordChatTimers = {
+	now: () => Date.now(),
+	set_timeout: (callback, ms) => setTimeout(callback, ms),
+	clear_timeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+};
+
 /** What `CordChatState` needs. */
 export interface CordChatStateOptions {
 	api: ThrowingApi<FrontendActionsApi>;
+	timers?: CordChatTimers;
+	/**
+	 * The signed-in actor: a message of theirs is this tab's own, and only one
+	 * of theirs settles a send by its nonce, since every reader sees the
+	 * nonces. `null` while unknown; then nothing settles by nonce.
+	 */
+	get_self_actor_id?: () => Uuid | null;
+	/** Where a failed catch-up goes; `null` or omitted, nowhere. */
+	log?: Logger | null;
 }
 
 /** An open chat space's messages, and sending. See the module doc. */
 export class CordChatState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
+	readonly #timers: CordChatTimers;
+	readonly #get_self_actor_id: () => Uuid | null;
+	readonly #log: Logger | null;
 
 	/** The newest page's load. */
 	readonly list: AsyncSlot = new AsyncSlot({ map_error: to_cord_error_message });
@@ -124,10 +242,21 @@ export class CordChatState {
 	 * ones after it joined since.
 	 */
 	opened_seq = $state.raw(0);
+	/**
+	 * Whether a gap past the messages held without a break is being held
+	 * back, waiting for its messages to be pushed or read (the module doc).
+	 */
+	gaps_held = $state.raw(false);
+	/**
+	 * While `gaps_held`, the newest `seq` the log showed when the hold began
+	 * (`0` before the first page): a gap at or below it was showing then,
+	 * and stays marked.
+	 */
+	#gaps_shown_to = $state.raw(0);
 
-	/** The log: the messages in `seq` order with their gaps, then `unsent`. */
+	/** The log: the messages in `seq` order with their gaps, unless held, then `unsent`. */
 	readonly entries: ReadonlyArray<CordChatLogEntry> = $derived.by(() =>
-		to_cord_chat_log(this.messages, this.unsent)
+		to_cord_chat_log(this.messages, this.unsent, this.gaps_held ? this.#gaps_shown_to : Infinity)
 	);
 
 	/** The first entry of `entries` that joined after the space opened, as a log's `live_from`. */
@@ -140,9 +269,30 @@ export class CordChatState {
 	});
 
 	#local_keys = 0;
+	/** Bumped each time the state forgets a space, so a catch-up for it stops. */
+	#epoch = 0;
+	/** The token of the cord's subscription on the current connection, else `null`. */
+	#subscribed_since: number | null = null;
+	/** The subscription token the messages are caught up to. */
+	#caught_up_since: number | null = null;
+	/** The subscription token the running catch-up reads for. */
+	#catching_up_since: number | null = null;
+	#catch_up_promise: Promise<void> | null = null;
+	#catch_up_again = false;
+	#catch_up_retry_timer: unknown = null;
+	#catch_up_retry_delay = CORD_CHAT_CATCH_UP_RETRY_DELAY;
+	#gap_timer: unknown = null;
+	#filling = false;
+	/** The sends waiting their turn, oldest first. */
+	#queue: Array<CordChatQueuedSend> = [];
+	/** The send on the wire the queue waits on, `null` with none. */
+	#in_flight: CordChatQueuedSend | null = null;
 
 	constructor(options: CordChatStateOptions) {
 		this.#api = options.api;
+		this.#timers = options.timers ?? default_timers;
+		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
+		this.#log = options.log ?? null;
 	}
 
 	/** Whether the newest page of `space_id` has loaded. */
@@ -156,21 +306,52 @@ export class CordChatState {
 	 */
 	async fetch(cord_id: Uuid, space_id: Uuid): Promise<void> {
 		// untracked: an effect calling this must not depend on what it writes
-		untrack(() => {
+		// the subscription this page is read under: a page read after it covers it
+		const since = untrack(() => {
 			if (this.space_id !== space_id || this.cord_id !== cord_id) this.#forget();
 			this.cord_id = cord_id;
 			this.space_id = space_id;
+			return this.#subscribed_since;
 		});
 		await this.list.run(async (signal) => {
 			const page = await this.#api.cord_chat_message_list({ cord_id, space_id }, { signal });
 			if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
 			const first = this.loaded_space_id !== space_id;
-			this.#merge(page.messages);
 			if (first) {
 				this.has_earlier = page.has_more;
 				this.opened_seq = page.messages.reduce((max, m) => Math.max(max, m.seq), 0);
 				this.loaded_space_id = space_id;
 			}
+			if (since !== null && since === this.#subscribed_since) this.#caught_up_since = since;
+			// before its first page the log showed nothing, so every gap is held
+			this.#merge(page.messages, undefined, first ? 0 : undefined);
+			this.#maybe_catch_up();
+		});
+	}
+
+	/**
+	 * Take a message pushed as it was written (`cord_chat_event`): merged by
+	 * its `seq` when it's for the open space, else dropped. Untracked.
+	 */
+	receive(params: CordChatEventParams): void {
+		untrack(() => {
+			if (!this.#is_on(params.cord_id, params.space_id)) return;
+			if (params.message.space_id !== params.space_id) return;
+			this.#merge([params.message]);
+		});
+	}
+
+	/**
+	 * Say whether the space's cord is subscribed on the socket's current
+	 * connection: `since` is `CordSubscriptionsState.subscribed_since`, a
+	 * token that changes with each new subscription, or `null`. A new token
+	 * catches the space up once its newest page has loaded (the module doc).
+	 * Untracked, so a component may call it from an `$effect`.
+	 */
+	set_subscribed(since: number | null): void {
+		untrack(() => {
+			this.#subscribed_since = since;
+			this.#maybe_catch_up();
 		});
 	}
 
@@ -216,32 +397,175 @@ export class CordChatState {
 			const { cord_id, space_id } = this;
 			if (!cord_id || !space_id) return { ok: false, message: CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE };
 			const key = `local:${++this.#local_keys}`;
+			// fresh per message, and kept: a retry repeats it, finding the first
+			const nonce = crypto.randomUUID();
 			this.unsent = [
 				...this.unsent,
-				{ kind: 'message', key, message: null, body, status: 'pending', error: null, own: true }
-			];
-			// fresh per message: a retry of this send would repeat it, finding the first
-			const nonce = crypto.randomUUID();
-			const settled = this.#api.cord_chat_message_create({ cord_id, space_id, body, nonce }).then(
-				({ message }): CordTextSettled => {
-					if (this.#is_on(cord_id, space_id)) {
-						this.unsent = this.unsent.filter((e) => e.key !== key);
-						this.#merge([message], key);
-					}
-					return { ok: true };
-				},
-				(error: unknown): CordTextSettled => {
-					const failure = to_cord_chat_send_failure(error);
-					if (this.#is_on(cord_id, space_id)) {
-						this.unsent = this.unsent.map((e) =>
-							e.key === key ? { ...e, status: failure.status, error: failure.message } : e
-						);
-					}
-					return { ok: false, ...failure };
+				{
+					kind: 'message',
+					key,
+					message: null,
+					body,
+					status: 'pending',
+					error: null,
+					own: true,
+					nonce
 				}
-			);
-			return { ok: true, settled };
+			];
+			return { ok: true, settled: this.#post(cord_id, space_id, key, body, nonce) };
 		});
+	}
+
+	/**
+	 * Send a `failed` or `unknown` message again, under the same nonce, so
+	 * one that did go through is answered rather than written twice. It shows
+	 * as `pending` again meanwhile.
+	 *
+	 * @param key - the unsent entry's key
+	 * @returns how it settles, or `null` when there's no such send to retry
+	 */
+	retry(key: string): Promise<CordTextSettled> | null {
+		return untrack(() => {
+			const { cord_id, space_id } = this;
+			const entry = this.unsent.find((e) => e.key === key);
+			if (!cord_id || !space_id || !entry || entry.status === 'pending') return null;
+			this.unsent = this.unsent.map((e) =>
+				e.key === key ? { ...e, status: 'pending', error: null } : e
+			);
+			return this.#post(cord_id, space_id, key, entry.body, entry.nonce);
+		});
+	}
+
+	/**
+	 * Queue the unsent entry `key` to be written, settling it by the answer.
+	 * Sends go one at a time, each once the last is answered: the server runs
+	 * a socket's requests concurrently, so two in flight could commit, and be
+	 * numbered, in either order. One that fails for the connection while it
+	 * still holds the queue fails the ones queued behind it at once, unsent,
+	 * and each waits at most
+	 * `CORD_CHAT_SEND_DEADLINE` from when it was written.
+	 */
+	#post(
+		cord_id: Uuid,
+		space_id: Uuid,
+		key: string,
+		body: string,
+		nonce: string
+	): Promise<CordTextSettled> {
+		return new Promise((settle) => {
+			const send: CordChatQueuedSend = {
+				cord_id,
+				space_id,
+				key,
+				body,
+				nonce,
+				written_at: this.#timers.now(),
+				stalled: false,
+				deadline: null,
+				settle
+			};
+			send.deadline = this.#timers.set_timeout(
+				() => this.#send_deadline(send),
+				CORD_CHAT_SEND_DEADLINE
+			);
+			this.#queue.push(send);
+			this.#pump();
+		});
+	}
+
+	/** Put the oldest queued send on the wire, unless one is there. */
+	#pump(): void {
+		if (this.#in_flight) return;
+		let send = this.#queue.shift();
+		// one whose deadline has come fails unsent rather than going out late
+		while (send && this.#timers.now() - send.written_at >= CORD_CHAT_SEND_DEADLINE) {
+			this.#mark_unsent(send, 'failed', CORD_CHAT_MESSAGE_DEADLINE_MESSAGE);
+			this.#finish(send, {
+				ok: false,
+				status: 'failed',
+				message: CORD_CHAT_MESSAGE_DEADLINE_MESSAGE
+			});
+			send = this.#queue.shift();
+		}
+		if (!send) return;
+		this.#in_flight = send;
+		const { cord_id, space_id, body, nonce } = send;
+		this.#api.cord_chat_message_create({ cord_id, space_id, body, nonce }).then(
+			({ message }) => {
+				if (this.#is_on(cord_id, space_id)) {
+					this.unsent = this.unsent.filter((e) => e.key !== send.key);
+					// a push may have settled it first: then this merges nothing new
+					this.#merge([message], send.key);
+				}
+				this.#finish(send, { ok: true });
+			},
+			(error: unknown) => {
+				// a push or a catch-up found it written while this was failing
+				if (this.#is_on(cord_id, space_id) && this.messages.some((e) => e.key === send.key)) {
+					this.#finish(send, { ok: true });
+					return;
+				}
+				const failure = to_cord_chat_send_failure(error);
+				this.#mark_unsent(send, failure.status, failure.message);
+				if (is_cord_connection_failure(error) && this.#in_flight === send) {
+					// what waits behind it would meet the same, so it fails now, unsent
+					const words =
+						failure.status === 'unknown' ? CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE : failure.message;
+					for (const queued of this.#queue.splice(0)) {
+						this.#mark_unsent(queued, 'failed', words);
+						this.#finish(queued, { ok: false, status: 'failed', message: words });
+					}
+				}
+				this.#finish(send, { ok: false, ...failure });
+			}
+		);
+	}
+
+	/**
+	 * A send's deadline: one still queued fails unsent; one on the wire stops
+	 * holding the queue once `CORD_CHAT_SEND_STALL_MARGIN` more has passed.
+	 */
+	#send_deadline(send: CordChatQueuedSend): void {
+		send.deadline = null;
+		const index = this.#queue.indexOf(send);
+		if (index !== -1) {
+			this.#queue.splice(index, 1);
+			this.#mark_unsent(send, 'failed', CORD_CHAT_MESSAGE_DEADLINE_MESSAGE);
+			send.settle({ ok: false, status: 'failed', message: CORD_CHAT_MESSAGE_DEADLINE_MESSAGE });
+			return;
+		}
+		if (this.#in_flight !== send) return;
+		if (!send.stalled) {
+			// the socket gives up on a send it never sent at this same moment,
+			// failing the queue with its words; wait a moment for that first
+			send.stalled = true;
+			send.deadline = this.#timers.set_timeout(
+				() => this.#send_deadline(send),
+				CORD_CHAT_SEND_STALL_MARGIN
+			);
+			return;
+		}
+		// still unanswered: it stops holding the queue, and its answer still
+		// settles it, whenever it comes
+		this.#in_flight = null;
+		this.#pump();
+	}
+
+	/** Settle `send`, and let the next one go if it held the queue. */
+	#finish(send: CordChatQueuedSend, settled: CordTextSettled): void {
+		if (send.deadline !== null) this.#timers.clear_timeout(send.deadline);
+		send.deadline = null;
+		send.settle(settled);
+		if (this.#in_flight === send) {
+			this.#in_flight = null;
+			this.#pump();
+		}
+	}
+
+	/** Show the unsent entry of `send` as `status` with `error`, if its space is still open. */
+	#mark_unsent(send: CordChatQueuedSend, status: CordChatMessageStatus, error: string): void {
+		if (!this.#is_on(send.cord_id, send.space_id)) return;
+		this.unsent = this.unsent.map((e) => (e.key === send.key ? { ...e, status, error } : e));
 	}
 
 	/** Forget the space, as when the page closes or the account changes. Untracked. */
@@ -258,6 +582,7 @@ export class CordChatState {
 	}
 
 	#forget(): void {
+		this.#epoch++;
 		this.list.reset();
 		this.earlier.reset();
 		this.loaded_space_id = null;
@@ -265,29 +590,214 @@ export class CordChatState {
 		this.unsent = [];
 		this.has_earlier = false;
 		this.opened_seq = 0;
+		this.gaps_held = false;
+		if (this.#gap_timer !== null) this.#timers.clear_timeout(this.#gap_timer);
+		this.#gap_timer = null;
+		this.#filling = false;
+		this.#caught_up_since = null;
+		this.#catching_up_since = null;
+		this.#catch_up_promise = null;
+		this.#catch_up_again = false;
+		if (this.#catch_up_retry_timer !== null) this.#timers.clear_timeout(this.#catch_up_retry_timer);
+		this.#catch_up_retry_timer = null;
+		this.#catch_up_retry_delay = CORD_CHAT_CATCH_UP_RETRY_DELAY;
+		// the sends not yet on the wire stop; one on it settles by its answer
+		for (const queued of this.#queue.splice(0)) {
+			if (queued.deadline !== null) this.#timers.clear_timeout(queued.deadline);
+			queued.deadline = null;
+			queued.settle({ ok: false, status: 'failed', message: CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE });
+		}
+		if (this.#in_flight) {
+			if (this.#in_flight.deadline !== null) this.#timers.clear_timeout(this.#in_flight.deadline);
+			this.#in_flight.deadline = null;
+			this.#in_flight = null;
+		}
 	}
 
 	/**
 	 * Merge messages into `messages` by `seq`: one already there keeps its
-	 * key and takes the new row; a new one is keyed by its id, or by
-	 * `own_key` for this tab's own send.
+	 * key and takes the new row; a new one is keyed by its id, by `own_key`
+	 * for this tab's own send, or, when the signed-in actor wrote it with
+	 * the nonce of a send still in `unsent`, by that send's key, settling
+	 * it. Then hold or fill a gap it opened, hiding only gaps above
+	 * `shown_to`, by default the newest `seq` before the merge.
 	 */
-	#merge(incoming: ReadonlyArray<CordChatMessageJson>, own_key?: string): void {
+	#merge(
+		incoming: ReadonlyArray<CordChatMessageJson>,
+		own_key?: string,
+		shown_to = this.messages.at(-1)?.message.seq ?? 0
+	): void {
 		if (!incoming.length) return;
 		const by_seq = new Map(this.messages.map((e) => [e.message.seq, e]));
+		const self = this.#get_self_actor_id();
+		let unsent = this.unsent;
 		for (const message of incoming) {
 			const existing = by_seq.get(message.seq);
+			// only the signed-in actor's own message settles a send by its nonce:
+			// every reader sees the nonces, so anyone could repeat one
+			const by_self = self !== null && message.author_id === self;
+			const sent = existing || !by_self ? undefined : unsent.find((e) => e.nonce === message.nonce);
+			if (sent) unsent = unsent.filter((e) => e !== sent);
 			by_seq.set(message.seq, {
 				kind: 'message',
-				key: existing?.key ?? own_key ?? message.id,
+				key: existing?.key ?? own_key ?? sent?.key ?? message.id,
 				message,
 				body: message.body,
 				status: 'sent',
 				error: null,
-				own: (existing?.own ?? false) || own_key !== undefined
+				own: (existing?.own ?? false) || own_key !== undefined || by_self
 			});
 		}
+		if (unsent !== this.unsent) this.unsent = unsent;
 		this.messages = Array.from(by_seq.values()).sort((a, b) => a.message.seq - b.message.seq);
+		this.#check_gaps(shown_to);
+	}
+
+	/**
+	 * The newest `seq` held with every one before it, down to the earliest
+	 * loaded (or down to the first, once nothing lies earlier): what a
+	 * catch-up reads after. `0` when that's none.
+	 */
+	#edge(): number {
+		const { messages } = this;
+		let edge = this.has_earlier ? (messages[0]?.message.seq ?? 1) - 1 : 0;
+		for (const entry of messages) {
+			const { seq } = entry.message;
+			if (seq === edge + 1) edge = seq;
+			else if (seq > edge + 1) break;
+		}
+		return edge;
+	}
+
+	/** Whether messages are missing past the edge. */
+	#has_gap(): boolean {
+		return (this.messages.at(-1)?.message.seq ?? 0) > this.#edge();
+	}
+
+	/**
+	 * Hold a gap past the edge back for `CORD_CHAT_GAP_GRACE`, then read to
+	 * fill it; let go once none is left. Only once the newest page has loaded.
+	 * A hold hides only the gaps above `shown_to`, the newest `seq` the log
+	 * showed before, so a marker already showing stays.
+	 */
+	#check_gaps(shown_to: number): void {
+		if (!this.space_id || !this.is_loaded(this.space_id)) return;
+		if (!this.#has_gap()) {
+			if (this.#gap_timer !== null) this.#timers.clear_timeout(this.#gap_timer);
+			this.#gap_timer = null;
+			this.gaps_held = false;
+			return;
+		}
+		if (this.#gap_timer !== null || this.#filling) return;
+		this.#gaps_shown_to = shown_to;
+		this.gaps_held = true;
+		const epoch = this.#epoch;
+		this.#gap_timer = this.#timers.set_timeout(() => {
+			if (epoch !== this.#epoch) return;
+			this.#gap_timer = null;
+			if (!this.#has_gap()) {
+				this.gaps_held = false;
+				return;
+			}
+			this.#filling = true;
+			const newest = this.messages.at(-1)?.message.seq ?? 0;
+			void this.#catch_up().then(() => {
+				if (epoch !== this.#epoch) return;
+				this.#filling = false;
+				this.gaps_held = false;
+				// a gap past what the fill set out to reach (pushed meanwhile) is
+				// held afresh; one it couldn't fill shows until a later push or
+				// catch-up does, so a gap that stays never loops
+				if ((this.messages.at(-1)?.message.seq ?? 0) > newest) this.#check_gaps(newest);
+			});
+		}, CORD_CHAT_GAP_GRACE);
+	}
+
+	/** Catch up when the cord's subscription is newer than what the messages cover. */
+	#maybe_catch_up(): void {
+		const since = this.#subscribed_since;
+		if (since === null || since === this.#caught_up_since) return;
+		if (this.#catch_up_promise && since === this.#catching_up_since) return;
+		if (!this.space_id || !this.is_loaded(this.space_id)) return;
+		void this.#catch_up();
+	}
+
+	/**
+	 * Read every message after the edge, page by page, until there are no
+	 * more. One runs at a time: asked while one runs, it reads again once
+	 * that one ends, whether it failed or not. A read that succeeds marks
+	 * the messages caught up to the subscription it began under; one that
+	 * fails is logged and tried again on a backoff
+	 * (`CORD_CHAT_CATCH_UP_RETRY_DELAY` up to
+	 * `CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX`) until the space closes.
+	 *
+	 * @returns resolves once no catch-up is running; never rejects
+	 */
+	#catch_up(): Promise<void> {
+		if (this.#catch_up_promise) {
+			this.#catch_up_again = true;
+			return this.#catch_up_promise;
+		}
+		if (this.#catch_up_retry_timer !== null) {
+			this.#timers.clear_timeout(this.#catch_up_retry_timer);
+			this.#catch_up_retry_timer = null;
+		}
+		const epoch = this.#epoch;
+		let done!: () => void;
+		const promise = new Promise<void>((resolve) => (done = resolve));
+		this.#catch_up_promise = promise;
+		void (async () => {
+			let failed = false;
+			do {
+				this.#catch_up_again = false;
+				const since = this.#subscribed_since;
+				this.#catching_up_since = since;
+				try {
+					await this.#catch_up_pages(epoch);
+					failed = false;
+					if (epoch === this.#epoch && since !== null) this.#caught_up_since = since;
+				} catch (error) {
+					failed = true;
+					this.#log?.warn('[cord_chat] catching up failed:', error);
+				}
+			} while (this.#catch_up_again && epoch === this.#epoch);
+			if (this.#catch_up_promise === promise) {
+				this.#catch_up_promise = null;
+				this.#catching_up_since = null;
+			}
+			if (epoch === this.#epoch) {
+				if (failed) {
+					const delay = this.#catch_up_retry_delay;
+					this.#catch_up_retry_delay = Math.min(delay * 2, CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX);
+					this.#catch_up_retry_timer = this.#timers.set_timeout(() => {
+						this.#catch_up_retry_timer = null;
+						if (epoch === this.#epoch) void this.#catch_up();
+					}, delay);
+				} else {
+					this.#catch_up_retry_delay = CORD_CHAT_CATCH_UP_RETRY_DELAY;
+				}
+			}
+			done();
+		})();
+		return promise;
+	}
+
+	async #catch_up_pages(epoch: number): Promise<void> {
+		for (;;) {
+			const { cord_id, space_id } = this;
+			if (epoch !== this.#epoch || !cord_id || !space_id || !this.is_loaded(space_id)) return;
+			const after_seq = this.#edge();
+			const page = await this.#api.cord_chat_message_list({
+				cord_id,
+				space_id,
+				after_seq,
+				limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX
+			});
+			if (epoch !== this.#epoch) return;
+			this.#merge(page.messages);
+			// a page that moved nothing ends it, whatever it says lies past it
+			if (!page.has_more || this.#edge() <= after_seq) return;
+		}
 	}
 }
 
@@ -297,16 +807,21 @@ export class CordChatState {
  *
  * @param messages - the messages with a `seq`, in `seq` order
  * @param unsent - this tab's sends without one
+ * @param show_gaps_to - mark only the gaps before a `seq` at most this; all
+ *   by default, fewer while some are held back
  */
 export const to_cord_chat_log = (
 	messages: ReadonlyArray<CordChatMessageEntry>,
-	unsent: ReadonlyArray<CordChatUnsentEntry>
+	unsent: ReadonlyArray<CordChatUnsentEntry>,
+	show_gaps_to = Infinity
 ): Array<CordChatLogEntry> => {
 	const log: Array<CordChatLogEntry> = [];
 	let previous: number | null = null;
 	for (const entry of messages) {
 		const seq = entry.message.seq;
-		if (previous !== null && seq > previous + 1) log.push({ kind: 'gap', key: `gap:${seq}` });
+		if (seq <= show_gaps_to && previous !== null && seq > previous + 1) {
+			log.push({ kind: 'gap', key: `gap:${seq}` });
+		}
 		log.push(entry);
 		previous = seq;
 	}

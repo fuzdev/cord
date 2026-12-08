@@ -3,16 +3,27 @@ import {
 	ERROR_ROOM_FULL,
 	ERROR_ROOM_SEAT_MOVED
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
-import { jsonrpc_error_messages } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import {
+	JSONRPC_ERROR_CODES,
+	jsonrpc_error_messages
+} from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import { rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type { CordCallEnded, CordLine } from '#lib/ui/cord_call_state.svelte.ts';
 import {
 	CORD_ERROR_MESSAGES,
+	CORD_SOCKET_ACCOUNT_CHANGED_REASON,
+	CORD_SOCKET_LOST_REASON,
+	CORD_SOCKET_WAIT_TIMEOUT_REASON,
+	is_cord_connection_failure,
 	to_cord_call_ended_message,
 	to_cord_watch_ended_message
 } from '#lib/ui/cord_errors.ts';
-import { CORD_LINE_MEMBER_MAX } from '#lib/cord_action_specs.ts';
+import {
+	CORD_LINE_MEMBER_MAX,
+	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+} from '#lib/cord_action_specs.ts';
 
 const CORD = 'c0000000-0000-4000-8000-000000000000' as Uuid;
 const PORCH = '10000000-0000-4000-8000-000000000001' as Uuid;
@@ -99,5 +110,28 @@ describe('to_cord_watch_ended_message', () => {
 	test('a refusal says why, and nothing to say is null', () => {
 		assert.strictEqual(to_cord_watch_ended_message(null, FULL), FULL_MESSAGE);
 		assert.isNull(to_cord_watch_ended_message(null, null));
+	});
+});
+
+describe('is_cord_connection_failure', () => {
+	test('a send the connection failed, or that never found one', () => {
+		for (const error of [
+			rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable),
+			rpc_error(CORD_SOCKET_WAIT_TIMEOUT_REASON, JSONRPC_ERROR_CODES.timeout),
+			rpc_error(CORD_SOCKET_ACCOUNT_CHANGED_REASON, JSONRPC_ERROR_CODES.unauthenticated),
+			// signed out, and no socket: no reason, only the code
+			rpc_error('', JSONRPC_ERROR_CODES.unauthenticated),
+			rpc_error('', JSONRPC_ERROR_CODES.service_unavailable)
+		]) {
+			assert.isTrue(is_cord_connection_failure(error), String(error));
+		}
+	});
+
+	test('a refusal of the message itself is not', () => {
+		assert.isFalse(is_cord_connection_failure(rpc_error(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID)));
+		assert.isFalse(
+			is_cord_connection_failure(rpc_error('rate_limited', JSONRPC_ERROR_CODES.rate_limited))
+		);
+		assert.isFalse(is_cord_connection_failure(new Error('a bug')));
 	});
 });

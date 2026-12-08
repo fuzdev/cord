@@ -22,8 +22,12 @@
  * `FrontendActionHandlers` map; a listed notification with no handler is
  * parsed and dropped. The server pushes the room notifications to a socket
  * seated on or watching a line, which the root layout hands to the call
- * state's room client (`create_cord_room_handlers`), and the spine's
- * role-grant and offer notifications, which cord lists but doesn't handle.
+ * state's room client (`create_cord_room_handlers`); `cord_chat_event` and
+ * `room_watch_ended` to a socket subscribed to a cord, which it hands to the
+ * subscriptions (`create_cord_subscription_handlers`, merged with the room
+ * handlers by `merge_frontend_action_handlers`, since both hear
+ * `room_watch_ended`); and the spine's role-grant and offer notifications,
+ * which cord lists but doesn't handle.
  * The room verbs don't go through `api`: the call state's room client sends
  * them straight over the socket (fuz_app's `create_room_rpc`).
  *
@@ -106,3 +110,50 @@ const lookup_handler = (
 	(handlers as Record<string, Partial<Record<ActionEventPhase, (event: any) => any>> | undefined>)[
 		method
 	]?.[phase];
+
+/**
+ * Merge handler maps: where several handle the same method and phase, each
+ * runs, in the order given, even when one before it throws, so two views of
+ * one notification (the call state's room client and the subscriptions, for
+ * `room_watch_ended`) both hear it.
+ *
+ * @param handler_maps - the maps to merge
+ * @returns one map with every handler
+ */
+export const merge_frontend_action_handlers = (
+	...handler_maps: Array<FrontendActionHandlers>
+): FrontendActionHandlers => {
+	const merged: Record<string, Partial<Record<ActionEventPhase, Array<(event: any) => any>>>> = {};
+	for (const handlers of handler_maps) {
+		for (const [method, phases] of Object.entries(handlers)) {
+			const target = (merged[method] ??= {});
+			for (const [phase, handler] of Object.entries(phases ?? {})) {
+				if (handler)
+					(target[phase as ActionEventPhase] ??= []).push(handler as (event: any) => any);
+			}
+		}
+	}
+	const result: Record<string, Partial<Record<ActionEventPhase, (event: any) => any>>> = {};
+	for (const [method, phases] of Object.entries(merged)) {
+		const entry: Partial<Record<ActionEventPhase, (event: any) => any>> = {};
+		for (const [phase, list] of Object.entries(phases)) {
+			entry[phase as ActionEventPhase] =
+				list.length === 1
+					? list[0]
+					: async (event: any) => {
+							// each runs even when one before it throws, and the first failure surfaces
+							let failure: { error: unknown } | null = null;
+							for (const handler of list) {
+								try {
+									await handler(event);
+								} catch (error) {
+									failure ??= { error };
+								}
+							}
+							if (failure) throw failure.error;
+						};
+		}
+		result[method] = entry;
+	}
+	return result as FrontendActionHandlers;
+};

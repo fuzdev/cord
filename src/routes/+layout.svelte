@@ -10,7 +10,11 @@
 	import pkg_json from 'virtual:pkg.json';
 	import { PUBLIC_CORD_SITE } from '$app/env/public';
 
-	import { create_cord_rpc, cord_rpc_context } from '#lib/ui/rpc.ts';
+	import {
+		create_cord_rpc,
+		cord_rpc_context,
+		merge_frontend_action_handlers
+	} from '#lib/ui/rpc.ts';
 	import { CordAuthState, cord_auth_state_context } from '#lib/ui/cord_auth_state.svelte.ts';
 	import { CordSocket } from '#lib/ui/cord_socket.svelte.ts';
 	import { cord_join_session_storage, forget_cord_join } from '#lib/ui/cord_join_state.svelte.ts';
@@ -26,8 +30,15 @@
 		cord_call_state_context,
 		create_cord_room_handlers
 	} from '#lib/ui/cord_call_state.svelte.ts';
+	import {
+		CordSubscriptionsState,
+		cord_subscriptions_state_context,
+		create_cord_subscription_handlers,
+		create_cord_subscriptions_rpc
+	} from '#lib/ui/cord_subscriptions_state.svelte.ts';
 	import CordNav from '#lib/ui/CordNav.svelte';
 	import { CORD_KIND_MOUNTS_ALL } from '#lib/cord_action_specs.ts';
+	import type { FrontendActionHandlers } from '#lib/frontend_action_types.ts';
 	import { logo_cord } from '#routes/logos.ts';
 
 	const {
@@ -66,15 +77,10 @@
 	const call_state = mounts.line
 		? cord_call_state_context.set(new CordCallState({ socket }))
 		: null;
-	const { api } = cord_rpc_context.set(
-		create_cord_rpc({
-			socket,
-			mounts,
-			handlers: call_state
-				? create_cord_room_handlers((method, params) => call_state.rooms.receive(method, params))
-				: undefined
-		})
-	);
+	// the pushes' handlers, filled in below once the subscriptions exist; the
+	// client reads them at each dispatch
+	const handlers: FrontendActionHandlers = {};
+	const { api } = cord_rpc_context.set(create_cord_rpc({ socket, mounts, handlers }));
 
 	// a join link and its redemption stored in this tab belong to whoever was
 	// signed in or signing up, so a logout through `auth_state.logout` on any
@@ -86,6 +92,27 @@
 	// the signed-in account's cords, shared by the rail and the home page:
 	// forgotten whenever the account changes, then loaded for whoever signed in
 	const cords_state = cords_state_context.set(new CordsState({ api }));
+	// the cords this tab hears live, every cord in the rail, on the socket's
+	// current connection, whatever kinds the build mounts; a cord the server
+	// took this account out of leaves the rail, as leaving does
+	const subscriptions = cord_subscriptions_state_context.set(
+		new CordSubscriptionsState({
+			rpc: create_cord_subscriptions_rpc(socket),
+			get_cord_ids: () => cords_state.cords.map((c) => c.id),
+			on_ended: (cord_id) => cords_state.remove_cord(cord_id)
+		})
+	);
+	// both hear `room_watch_ended`: the room client for a line, the
+	// subscriptions for a cord, each ignoring the other's
+	Object.assign(
+		handlers,
+		merge_frontend_action_handlers(
+			create_cord_subscription_handlers(subscriptions),
+			call_state
+				? create_cord_room_handlers((method, params) => call_state.rooms.receive(method, params))
+				: {}
+		)
+	);
 	// the spaces of the cord you're on, and its space tabs, live here rather
 	// than in the cord layout because the rail nests them; the cord layout
 	// keys both to the route's cord
@@ -106,6 +133,7 @@
 		spaces_state.reset();
 		space_tabs.reset();
 		call_state?.reset();
+		subscriptions.reset();
 		if (account_id) void cords_state.fetch();
 	});
 	// a 4001 close, or reconnects that keep failing: ask whether the session

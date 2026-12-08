@@ -129,7 +129,15 @@ export const CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE = "This space isn't open yet, so
 
 /** What a chat space's log says for a message on the wire when the connection dropped. */
 export const CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE =
-	"The connection dropped while this was on its way, so it may or may not have been sent. If it was, it's here when you open the space again.";
+	"The connection dropped while this was on its way, so it may or may not have been sent. If it was, it shows here once you're back, and trying again won't send it twice.";
+
+/** What a chat space's log says for a send queued behind one the connection lost: it never went out. */
+export const CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE =
+	"The connection dropped before this went out, so it wasn't sent.";
+
+/** What a chat space's log says for a send that waited too long behind another to go out. */
+export const CORD_CHAT_MESSAGE_DEADLINE_MESSAGE =
+	"This waited too long behind the one before it, so it wasn't sent.";
 
 /** The words for a request with no session behind it, whichever action it was. */
 export const CORD_SIGNED_OUT_MESSAGE = "You're signed out now, so this didn't go through.";
@@ -318,3 +326,24 @@ export const to_cord_chat_send_failure = (error: unknown): CordTextFailure =>
 	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
 		? { status: 'unknown', message: CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE }
 		: { status: 'failed', message: to_cord_error_message(error) };
+
+/**
+ * Whether a send failed for the connection rather than the message: lost on
+ * the wire, never sent for want of a socket (the wait timed out, there was
+ * none, or the session ended or moved to another account). A send queued
+ * behind one that failed this way would meet the same.
+ */
+export const is_cord_connection_failure = (error: unknown): boolean => {
+	const reason = rpc_error_reason(error);
+	if (
+		reason === CORD_SOCKET_LOST_REASON ||
+		reason === CORD_SOCKET_WAIT_TIMEOUT_REASON ||
+		reason === CORD_SOCKET_ACCOUNT_CHANGED_REASON
+	) {
+		return true;
+	}
+	const code = rpc_error_code(error);
+	return (
+		code === JSONRPC_ERROR_CODES.unauthenticated || code === JSONRPC_ERROR_CODES.service_unavailable
+	);
+};
