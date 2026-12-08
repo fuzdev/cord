@@ -85,8 +85,9 @@ database.
   recording, and a WebRTC call to itself, all local to the browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
   sessions, invite-gated signup, first-account bootstrap, the cord,
-  invite, member, and space actions, a JSON-RPC endpoint, a WebSocket
-  endpoint, and health and readiness checks
+  invite, member, and space actions, the room actions a line's call will
+  run on (nothing in the app joins a line yet), a JSON-RPC endpoint, a
+  WebSocket endpoint, and health and readiness checks
 
 The live room comes first, since hanging out is the point; chat, forums, and
 feeds layer on after it.

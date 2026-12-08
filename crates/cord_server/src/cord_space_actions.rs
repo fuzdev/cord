@@ -8,7 +8,8 @@
 //! - `cord_space_update`: the cord's owner or stewards. Renames a space, then
 //!   audits `cord_space_update`.
 //! - `cord_space_delete`: the cord's owner or stewards. Deletes a space, then
-//!   audits `cord_space_delete`.
+//!   audits `cord_space_delete`; once that commits, the space's line closes
+//!   for everyone on it ([`crate::cord_lines`]).
 //!
 //! Every verb names the cord, and a space by its cord and its id. Anyone
 //! outside the cord gets `cord_not_found`, as for a cord that doesn't exist,
@@ -18,6 +19,8 @@
 //! caller's role afresh in their transaction ([`crate::cord_space_queries`]).
 //! Instance admins get no implicit access.
 
+use std::sync::Arc;
+
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
@@ -25,11 +28,13 @@ use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
     invalid_input_params, not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
 };
+use fuz_realtime::RoomRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
+use crate::cord_lines::queue_cord_line_close;
 use crate::cord_member_actions::require_member;
 use crate::cord_space_queries::{
     CordSpaceError, CordSpaceKind, CordSpaceRow, query_cord_space_create, query_cord_space_delete,
@@ -266,6 +271,7 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordSpaceDeleteInput,
+    lines: &Arc<RoomRegistry>,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let space = query_cord_space_delete(client, input.cord_id, input.space_id, auth.actor.id)
@@ -279,13 +285,15 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
         json!({ "cord_id": space.cord_id, "space_id": space.id, "name": space.name }),
     )
     .await?;
+    queue_cord_line_close(ctx.post_commit_effects, lines, space.id);
     Ok(json!({ "ok": true }))
 }
 
 // -- Specs --------------------------------------------------------------------
 
-/// The space action specs.
-pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
+/// The space action specs; delete closes the space's line in `lines` after
+/// it commits.
+pub(crate) fn cord_space_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSpec> {
     vec![
         ActionSpec::read_only(
             "cord_space_list",
@@ -335,13 +343,20 @@ pub(crate) fn cord_space_action_specs() -> Vec<ActionSpec> {
             "cord_space_delete",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            action_handler(|params, ctx| {
-                Box::pin(async move {
-                    let auth = ctx.auth.require_actor()?;
-                    let input: CordSpaceDeleteInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_delete(auth, &input))
+            {
+                let lines = Arc::clone(lines);
+                action_handler(move |params, ctx| {
+                    let lines = Arc::clone(&lines);
+                    Box::pin(async move {
+                        let auth = ctx.auth.require_actor()?;
+                        let input: CordSpaceDeleteInput = parse_strict_params(params)?;
+                        fuz_db::action_db_call_ctx!(
+                            ctx,
+                            handle_cord_space_delete(auth, &input, &lines)
+                        )
+                    })
                 })
-            }),
+            },
         )
         .with_id_access(&[
             ("cord_id", IdAccess::Manage),
@@ -362,7 +377,9 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let specs = cord_space_action_specs();
+        let lines =
+            crate::cord_lines::CordLines::new(Arc::new(fuz_realtime::ConnectionRegistry::new()));
+        let specs = cord_space_action_specs(&lines.registry);
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
             assert!(spec.auth.needs_actor(), "{}", spec.method);

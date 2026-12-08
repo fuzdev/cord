@@ -161,6 +161,12 @@ export const CORD_SPACE_NAME_LENGTH_MAX = 100;
 export const CORD_SPACE_COUNT_MAX = 50;
 
 /**
+ * The most members a line seats, the full mesh's voice size; the twin of the
+ * server's constant. A join past it is refused `room_full`.
+ */
+export const CORD_LINE_MEMBER_MAX = 8;
+
+/**
  * The most former members `cord_former_member_list` answers, the most recent
  * leavers; the twin of the server's constant.
  */

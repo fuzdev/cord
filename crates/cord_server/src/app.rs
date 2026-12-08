@@ -6,7 +6,11 @@
 //! [`fuz_actions::ActionDispatch`], [`fuz_actions::WsRouteState`], and
 //! friends), built once from `CordApp` in [`crate::router`].
 
+use std::sync::Arc;
+
 use fuz_actions::server::AppBackend;
+
+use crate::cord_lines::CordLines;
 
 /// Long-lived state composed once at startup.
 ///
@@ -21,12 +25,17 @@ pub struct CordApp {
     /// `GET /api/admin/audit/stream`. Its [`AppBackend::connection_closer`]
     /// closes both.
     pub backend: AppBackend,
+    /// The lines' rooms ([`crate::cord_lines`]), over the backend's WebSocket
+    /// registry: the room verbs run on them and the member and space verbs
+    /// evict from them.
+    pub lines: CordLines,
 }
 
 impl CordApp {
     /// Compose cord's state over a spine core.
     #[must_use]
-    pub const fn new(backend: AppBackend) -> Self {
-        Self { backend }
+    pub fn new(backend: AppBackend) -> Self {
+        let lines = CordLines::new(Arc::clone(&backend.realtime));
+        Self { backend, lines }
     }
 }

@@ -12,12 +12,13 @@
 //!   them, GET only
 //!   side-effect-free reads. The registry also holds the protocol actions,
 //!   which work only over `/api/ws`.
-//! - `/api/ws` — the realtime WebSocket over the same registry
+//! - `/api/ws` — the realtime WebSocket over the same registry, and the
+//!   only transport for the room verbs a cord's lines run on
 //! - `/api/admin/audit/stream` — the audit log as server-sent events, for
 //!   instance admins over a cookie session
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
-//! `fuz_actions::server::AppBackend`; [`router`]
+//! `fuz_actions::server::AppBackend` and the lines' room registry; [`router`]
 //! carves narrow route states out of it; [`runtime::run_app`] owns the process
 //! lifecycle, over the spine's server toolkit (`fuz_actions::server`, whose
 //! boot refuses a database not at READ COMMITTED, which the membership
@@ -31,12 +32,14 @@
 //! in [`cord_space_queries`] and [`cord_space_actions`]; invite links, in
 //! [`invite`], over cord's own `cord_invite` and `cord_invite_redemption`
 //! tables ([`migrations`]); bans, in [`cord_ban_queries`] over `cord_ban`,
-//! with their verbs in [`cord_member_actions`].
+//! with their verbs in [`cord_member_actions`]; a cord's lines as the
+//! spine's rooms, in [`cord_lines`].
 
 pub mod app;
 pub mod cord_actions;
 pub mod cord_authz;
 pub mod cord_ban_queries;
+pub mod cord_lines;
 pub mod cord_member_actions;
 pub mod cord_member_queries;
 pub mod cord_queries;

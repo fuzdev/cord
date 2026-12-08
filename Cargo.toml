@@ -20,6 +20,7 @@ fuz_auth = { path = "../fuz/crates/fuz_auth" }
 fuz_cell = { path = "../fuz/crates/fuz_cell" }
 fuz_db = { path = "../fuz/crates/fuz_db" }
 fuz_http = { path = "../fuz/crates/fuz_http" }
+fuz_realtime = { path = "../fuz/crates/fuz_realtime" }
 fuz_sys = { path = "../fuz/crates/fuz_sys" }
 # Dev tooling: the `cargo xtask check-release` production-binary audit.
 fuz_audit = { path = "../fuz/crates/fuz_audit" }

@@ -14,6 +14,7 @@ import { peer_ping_action_spec } from '@fuzdev/fuz_app/actions/peer_ping.ts';
 import { all_account_action_specs } from '@fuzdev/fuz_app/auth/account_action_specs.ts';
 import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
+import { all_room_action_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import { all_cord_domain_action_specs } from './cord_action_specs.ts';
 import { role_grant_offer_notification_action_specs } from './action_specs.ts';
@@ -78,6 +79,11 @@ export const gen: Gen = ({ origin_path }) => {
 				ns: 'cord_specs',
 				module: './cord_action_specs.ts',
 				specs: all_cord_domain_action_specs
+			},
+			{
+				ns: 'room_specs',
+				module: '@fuzdev/fuz_app/actions/room_action_specs.ts',
+				specs: all_room_action_specs
 			}
 		],
 		imports

@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use cord_server::cord_lines::CordLines;
 use cord_server::router::{CORD_BACKEND_SPEC, cord_server_action_specs};
 use fuz_testing::{PoolCensusOptions, TestEngine, TestingDbOptions};
 
@@ -17,8 +18,9 @@ const CORD_POOL_CENSUS_EXEMPTIONS: &[(&str, &str)] = &[];
 /// A well-formed v4 UUID no row holds.
 const ABSENT_ID: &str = "00000000-0000-4000-8000-000000000000";
 
-/// The params that carry each cord verb past its input checks. Ids name
-/// nothing, so a verb answers from its lookup or its membership gate.
+/// The params that carry each cord verb past its input checks, and the room
+/// verbs that read cord's database. Ids name nothing, so a verb answers from
+/// its lookup or its membership gate.
 fn inputs() -> Vec<(&'static str, serde_json::Value)> {
     use serde_json::json;
     let id = ABSENT_ID;
@@ -60,6 +62,10 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             json!({"cord_id": id, "space_id": id, "name": "pool census"}),
         ),
         ("cord_space_delete", json!({"cord_id": id, "space_id": id})),
+        // a space id, so cord's line authorizer reads the database (the
+        // spine's rows name a key it denies unread)
+        ("room_join", json!({"room_id": id})),
+        ("room_watch", json!({"room_id": id})),
     ]
 }
 
@@ -82,7 +88,9 @@ async fn cord_passes_the_pool_census() {
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
                 None,
+                &CordLines::new(Arc::clone(&backend.realtime)),
             )
+            .expect("the specs build")
         },
         &PoolCensusOptions {
             exemptions: CORD_POOL_CENSUS_EXEMPTIONS,

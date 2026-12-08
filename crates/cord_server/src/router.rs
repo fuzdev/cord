@@ -7,7 +7,8 @@
 //! - `fuz_auth::signup_routes::signup_router` → `/api/account/signup`
 //! - `fuz_actions::create_rpc_router` → `/api/rpc` (GET + POST)
 //! - `fuz_actions::register_action_ws` → `/api/ws`, over the same registry;
-//!   the protocol actions in it work only here, not over `/api/rpc`
+//!   the protocol actions and the room verbs (a cord's lines,
+//!   [`crate::cord_lines`]) in it work only here, not over `/api/rpc`
 //! - `fuz_realtime::audit_stream_router` → `/api/admin/audit/stream`
 //! - `fuz_http::ready_router` → `/ready`
 //!
@@ -56,6 +57,7 @@ use fuz_http::{
 };
 
 use crate::app::CordApp;
+use crate::cord_lines::CordLines;
 use crate::runtime::{ExtraActionSpecsFactory, SERVER_NAME};
 
 /// Session cookie name for cord.
@@ -235,21 +237,29 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
     )
 }
 
-/// The action specs `cordd` mounts: the spine's protocol actions, its
-/// account, instance-admin, and role-grant-offer actions over cord's role
-/// registry and cord's offer gate, then cord's own actions.
+/// The action specs `cordd` mounts.
+///
+/// The spine's protocol actions, its account, instance-admin, and
+/// role-grant-offer actions over cord's role registry and cord's offer gate,
+/// then cord's own actions, then the room verbs over `lines`
+/// (WebSocket-only, [`crate::cord_lines`]).
 ///
 /// `audit`, `connection_closer` and `login_account_rate_limiter` are the
 /// backend's (`AppBackend::audit_emitter`, `AppBackend::connection_closer`,
 /// `AppBackend::login_account_rate_limiter`); the rate census
 /// (`tests/rate_limit_census.rs`) builds the same set over inert ones, and the
 /// pool census (`tests/pool_census.rs`) over a pool of one client.
-#[must_use]
+///
+/// # Errors
+///
+/// [`StartupError::Internal`] when the room verbs' limiter can't cover what
+/// the lines' registry admits (a build defect).
 pub fn cord_server_action_specs(
     audit: Arc<fuz_auth::AuditEmitter>,
     connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
     login_account_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
-) -> Vec<fuz_actions::ActionSpec> {
+    lines: &CordLines,
+) -> Result<Vec<fuz_actions::ActionSpec>, StartupError> {
     let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
     specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
         audit,
@@ -258,8 +268,13 @@ pub fn cord_server_action_specs(
         Arc::clone(crate::roles::cord_role_registry()),
         login_account_rate_limiter,
     ));
-    specs.extend(crate::cord_actions::cord_action_specs());
-    specs
+    specs.extend(crate::cord_actions::cord_action_specs(&lines.registry));
+    specs.extend(
+        lines
+            .action_specs()
+            .map_err(|e| StartupError::Internal(format!("room verbs: {e}")))?,
+    );
+    Ok(specs)
 }
 
 /// Compile the action registry: the spine's protocol actions, its account,
@@ -278,7 +293,8 @@ fn build_action_registry(
         Arc::clone(&app.backend.audit_emitter),
         app.backend.connection_closer(),
         app.backend.login_account_rate_limiter.clone(),
-    );
+        &app.lines,
+    )?;
     assemble_action_registry(
         specs,
         &app.backend,
@@ -644,7 +660,7 @@ mod tests {
             assert!(registry.get(method).is_some(), "missing action {method}");
         }
         // every cord spec, however the list grows
-        for spec in crate::cord_actions::cord_action_specs() {
+        for spec in crate::cord_actions::cord_action_specs(&lazy_app().lines.registry) {
             assert!(
                 registry.get(spec.method).is_some(),
                 "missing action {}",

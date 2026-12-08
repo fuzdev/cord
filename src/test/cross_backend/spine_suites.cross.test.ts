@@ -44,7 +44,8 @@ const overrides: SuiteOverrides = {
 const NO_CELL_VERBS =
 	"cord mounts its own verbs over cells, not the spine's cell verbs (cell_crud, cell_relations, cell_gated_create)";
 const NO_FACT_STORE = 'cord runs no fact store (fact_serving, fact_serving_admin_hash)';
-const NO_ROOMS = 'testing_cordd mounts no room verbs yet (rooms)';
+const ROOMS_OVER_CORDS_AUTHORIZER =
+	'cord mounts the room verbs over its own line authorizer, not the test room authorizer the rooms suite drives (rooms); cord_lines covers them';
 const NO_ROLE_GATED_WS =
 	'testing_cordd mounts no role-gated WS endpoint beside /api/ws (ws_role_gated)';
 const CONFERRAL_IS_ADMIN =
@@ -81,7 +82,7 @@ describe_spine_cross_suites(handle, {
 		cell_gated_create: NO_CELL_VERBS,
 		fact_serving: NO_FACT_STORE,
 		fact_serving_admin_hash: NO_FACT_STORE,
-		rooms: NO_ROOMS,
+		rooms: ROOMS_OVER_CORDS_AUTHORIZER,
 		ws_role_gated: NO_ROLE_GATED_WS
 	},
 	expected_skips: {

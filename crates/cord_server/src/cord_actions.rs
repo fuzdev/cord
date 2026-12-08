@@ -25,6 +25,8 @@
 //! grant: the dispatcher's role gate admits only a global grant, and the
 //! handlers check it again with `has_scoped_role(ROLE_ADMIN, None)`.
 
+use std::sync::Arc;
+
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{
@@ -35,6 +37,7 @@ use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
     not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
 };
+use fuz_realtime::RoomRegistry;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -419,15 +422,17 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
-/// Cord's action specs, folded into the registry beside the spine's: the
-/// cord verbs, then the invite verbs, then the member verbs, then the space
-/// verbs.
+/// Cord's action specs, folded into the registry beside the spine's.
+///
+/// The cord verbs, then the invite verbs, then the member verbs, then the
+/// space verbs. The member and space verbs that end someone's place in a
+/// line evict from `lines` after they commit ([`crate::cord_lines`]).
 #[must_use]
-pub fn cord_action_specs() -> Vec<ActionSpec> {
+pub fn cord_action_specs(lines: &Arc<RoomRegistry>) -> Vec<ActionSpec> {
     let mut specs = cord_domain_action_specs();
     specs.extend(crate::invite::actions::cord_invite_action_specs());
-    specs.extend(crate::cord_member_actions::cord_member_action_specs());
-    specs.extend(crate::cord_space_actions::cord_space_action_specs());
+    specs.extend(crate::cord_member_actions::cord_member_action_specs(lines));
+    specs.extend(crate::cord_space_actions::cord_space_action_specs(lines));
     specs
 }
 

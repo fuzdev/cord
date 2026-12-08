@@ -18,3 +18,21 @@ export const CORD_ID_ACCESS_EXEMPTIONS: Readonly<Record<string, string>> = {};
  */
 export const CORD_ID_ACCESS_OVERRIDES: Readonly<Record<string, IdAccessOverride>> =
 	DEFAULT_OFFER_AUTHORIZE_ID_ACCESS_OVERRIDES;
+
+/**
+ * The kinds cord's line authorizer gives the room verbs' `delegated` room ids:
+ * a room id is a line's space id, and the authorizer admits a live member of
+ * the space's live cord. The room verbs are WebSocket-only, off the RPC
+ * surface the cross call's census reads, so only the in-process census
+ * (`id_access_census.test.ts`) takes these.
+ */
+export const CORD_LINE_ID_ACCESS_OVERRIDES: Readonly<Record<string, IdAccessOverride>> = {
+	'room_join.room_id': {
+		access: { kind: 'member' },
+		reason: "cord's line authorizer admits a live member of the line's live cord"
+	},
+	'room_watch.room_id': {
+		access: { kind: 'member' },
+		reason: "cord's line authorizer admits a live member of the line's live cord"
+	}
+};

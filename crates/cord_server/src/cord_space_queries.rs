@@ -57,10 +57,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::cord_member_queries::{query_cord_lock, query_cord_member_role};
+use crate::cord_member_queries::{live_cord_grant_sql, query_cord_lock, query_cord_member_role};
 use crate::cord_queries::{
-    CordNameError, query_cord_cell_grants_stamp, validate_name_under_cord_rules,
+    CORD_CELL_KIND, CordNameError, query_cord_cell_grants_stamp, validate_name_under_cord_rules,
 };
+use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
 
 /// The `cell.kind` of a space.
 pub const CORD_SPACE_CELL_KIND: &str = "space";
@@ -223,6 +224,62 @@ async fn query_cord_space_count<C: GenericClient + ?Sized>(
         .query_one(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND])
         .await?;
     Ok(row.get(0))
+}
+
+/// The cord of the line `space_id`, when the actor `actor_id` may be on it
+/// now.
+///
+/// The space is a live line, a direct child of a live cord, and the actor
+/// holds a live grant on that cord (`live_cord_grant_sql`: a live actor of a
+/// live account). `None` for anything else, a space of a kind this build
+/// doesn't know included.
+///
+/// A plain read with no lock, the room authorizer's
+/// ([`crate::cord_lines`]): it runs inside the room registry's reserve
+/// window, under READ COMMITTED, so a membership change or a delete that
+/// commits before it is seen, and one that commits after it evicts the join
+/// in flight. It checks the cord's own liveness, which the space verbs
+/// don't (nothing soft-deletes a cord yet), so no one joins or watches a
+/// line of a deleted cord; a cord teardown, once built, must also evict the
+/// cord's scope after it commits.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub async fn query_cord_line_cord_for_member<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Option<Uuid>, CellError> {
+    let member = live_cord_grant_sql("1", "rg.scope_id = s.parent_id AND rg.actor_id = $4");
+    let sql = format!(
+        "SELECT {cols} FROM cell s
+         JOIN cell cord ON cord.id = s.parent_id
+         WHERE s.id = $3 AND s.kind = $5 AND s.root_id = s.parent_id
+           AND s.deleted_at IS NULL
+           AND cord.kind = $6 AND cord.deleted_at IS NULL
+           AND EXISTS ({member})",
+        cols = space_columns("s"),
+    );
+    let Some(row) = client
+        .query_opt(
+            &sql,
+            &[
+                &CORD_SCOPE_KIND,
+                &CORD_ROLES.as_slice(),
+                &space_id,
+                &actor_id,
+                &CORD_SPACE_CELL_KIND,
+                &CORD_CELL_KIND,
+            ],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(decode_space_row(&row)?
+        .filter(|space| space.kind == CordSpaceKind::Line)
+        .map(|space| space.cord_id))
 }
 
 /// Lock the live space `space_id` under the cord `cord_id` until the

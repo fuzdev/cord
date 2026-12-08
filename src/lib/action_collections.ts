@@ -7,6 +7,7 @@ import * as account_specs from '@fuzdev/fuz_app/auth/account_action_specs.ts';
 import * as admin_specs from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import * as role_grant_offer_specs from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
 import * as cord_specs from './cord_action_specs.ts';
+import * as room_specs from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import * as role_grant_notifications from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
 import type { ActionSpecUnion } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import type { Infer, InferInput } from '@fuzdev/fuz_schema/schema.ts';
@@ -76,6 +77,12 @@ export const ActionSpecs: ActionSpecs = {
 	cord_space_create: cord_specs.cord_space_create_action_spec,
 	cord_space_update: cord_specs.cord_space_update_action_spec,
 	cord_space_delete: cord_specs.cord_space_delete_action_spec,
+	room_join: room_specs.room_join_action_spec,
+	room_leave: room_specs.room_leave_action_spec,
+	room_send: room_specs.room_send_action_spec,
+	room_state_set: room_specs.room_state_set_action_spec,
+	room_watch: room_specs.room_watch_action_spec,
+	room_unwatch: room_specs.room_unwatch_action_spec,
 	role_grant_offer_received: role_grant_notifications.role_grant_offer_received_notification_spec,
 	role_grant_offer_retracted: role_grant_notifications.role_grant_offer_retracted_notification_spec,
 	role_grant_offer_accepted: role_grant_notifications.role_grant_offer_accepted_notification_spec,
@@ -140,6 +147,12 @@ export type ActionSpecs = {
 	readonly cord_space_create: typeof cord_specs.cord_space_create_action_spec;
 	readonly cord_space_update: typeof cord_specs.cord_space_update_action_spec;
 	readonly cord_space_delete: typeof cord_specs.cord_space_delete_action_spec;
+	readonly room_join: typeof room_specs.room_join_action_spec;
+	readonly room_leave: typeof room_specs.room_leave_action_spec;
+	readonly room_send: typeof room_specs.room_send_action_spec;
+	readonly room_state_set: typeof room_specs.room_state_set_action_spec;
+	readonly room_watch: typeof room_specs.room_watch_action_spec;
+	readonly room_unwatch: typeof room_specs.room_unwatch_action_spec;
 	readonly role_grant_offer_received: typeof role_grant_notifications.role_grant_offer_received_notification_spec;
 	readonly role_grant_offer_retracted: typeof role_grant_notifications.role_grant_offer_retracted_notification_spec;
 	readonly role_grant_offer_accepted: typeof role_grant_notifications.role_grant_offer_accepted_notification_spec;
@@ -227,6 +240,12 @@ export interface ActionInputs {
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.input>;
 	cord_space_update: Infer<typeof cord_specs.cord_space_update_action_spec.input>;
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.input>;
+	room_join: Infer<typeof room_specs.room_join_action_spec.input>;
+	room_leave: Infer<typeof room_specs.room_leave_action_spec.input>;
+	room_send: Infer<typeof room_specs.room_send_action_spec.input>;
+	room_state_set: Infer<typeof room_specs.room_state_set_action_spec.input>;
+	room_watch: Infer<typeof room_specs.room_watch_action_spec.input>;
+	room_unwatch: Infer<typeof room_specs.room_unwatch_action_spec.input>;
 	role_grant_offer_received: Infer<
 		typeof role_grant_notifications.role_grant_offer_received_notification_spec.input
 	>;
@@ -326,6 +345,12 @@ export interface ActionCallInputs {
 	cord_space_create: InferInput<typeof cord_specs.cord_space_create_action_spec.input>;
 	cord_space_update: InferInput<typeof cord_specs.cord_space_update_action_spec.input>;
 	cord_space_delete: InferInput<typeof cord_specs.cord_space_delete_action_spec.input>;
+	room_join: InferInput<typeof room_specs.room_join_action_spec.input>;
+	room_leave: InferInput<typeof room_specs.room_leave_action_spec.input>;
+	room_send: InferInput<typeof room_specs.room_send_action_spec.input>;
+	room_state_set: InferInput<typeof room_specs.room_state_set_action_spec.input>;
+	room_watch: InferInput<typeof room_specs.room_watch_action_spec.input>;
+	room_unwatch: InferInput<typeof room_specs.room_unwatch_action_spec.input>;
 	role_grant_offer_received: InferInput<
 		typeof role_grant_notifications.role_grant_offer_received_notification_spec.input
 	>;
@@ -423,6 +448,12 @@ export interface ActionOutputs {
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.output>;
 	cord_space_update: Infer<typeof cord_specs.cord_space_update_action_spec.output>;
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.output>;
+	room_join: Infer<typeof room_specs.room_join_action_spec.output>;
+	room_leave: Infer<typeof room_specs.room_leave_action_spec.output>;
+	room_send: Infer<typeof room_specs.room_send_action_spec.output>;
+	room_state_set: Infer<typeof room_specs.room_state_set_action_spec.output>;
+	room_watch: Infer<typeof room_specs.room_watch_action_spec.output>;
+	room_unwatch: Infer<typeof room_specs.room_unwatch_action_spec.output>;
 	role_grant_offer_received: Infer<
 		typeof role_grant_notifications.role_grant_offer_received_notification_spec.output
 	>;
@@ -724,6 +755,36 @@ export interface ActionEventDatas {
 		'cord_space_delete',
 		ActionInputs['cord_space_delete'],
 		ActionOutputs['cord_space_delete']
+	>;
+	room_join: ActionEventRequestResponseData<
+		'room_join',
+		ActionInputs['room_join'],
+		ActionOutputs['room_join']
+	>;
+	room_leave: ActionEventRequestResponseData<
+		'room_leave',
+		ActionInputs['room_leave'],
+		ActionOutputs['room_leave']
+	>;
+	room_send: ActionEventRequestResponseData<
+		'room_send',
+		ActionInputs['room_send'],
+		ActionOutputs['room_send']
+	>;
+	room_state_set: ActionEventRequestResponseData<
+		'room_state_set',
+		ActionInputs['room_state_set'],
+		ActionOutputs['room_state_set']
+	>;
+	room_watch: ActionEventRequestResponseData<
+		'room_watch',
+		ActionInputs['room_watch'],
+		ActionOutputs['room_watch']
+	>;
+	room_unwatch: ActionEventRequestResponseData<
+		'room_unwatch',
+		ActionInputs['room_unwatch'],
+		ActionOutputs['room_unwatch']
 	>;
 	role_grant_offer_received: ActionEventRemoteNotificationData<
 		'role_grant_offer_received',

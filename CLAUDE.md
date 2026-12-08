@@ -10,8 +10,10 @@ SvelteKit static frontend over `cordd`, an API-only Rust server on the fuz
 spine, with accounts, cords, their members, and invite links (including ones
 that bring someone new onto the instance), and a cord's spaces (each a line,
 by kind), which its owners and stewards add, rename, and delete, shown in the
-rail and as tabs. Nothing happens inside a space yet: no live room. Don't
-describe planned features as working.
+rail and as tabs. The server mounts the spine's room verbs over a cord's
+lines, so a member can be seated on one, but nothing in the app joins a
+line yet: no live room, no voice. Don't describe planned features as
+working.
 
 ## Vocabulary and voice
 
@@ -105,6 +107,8 @@ Skill(fuz-stack).
 - `cord_ban_queries.rs` — the `cord_ban` table
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap
+- `cord_lines.rs` — the lines as the spine's rooms: `CordLines` (the room
+  registry and limiter, on `CordApp`), the authorizer, and the evictions
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
   redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
 - `migrations.rs` — the `cord` namespace and its column projections
@@ -156,6 +160,24 @@ The load-bearing rules. Each module named holds the full reasoning.
   that isn't a live space of that cord is `cord_space_not_found`, but only
   after the IDOR mask. Space names share the cord name rules and
   validator, with their own length. (`cord_space_queries.rs`)
+- **Lines are rooms.** `cordd` mounts the spine's room verbs
+  (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
+  member sits on one line across the instance, the newest join winning,
+  and a line seats at most `CORD_LINE_MEMBER_MAX`, the voice mesh's size. A
+  line's room key is its space id in the wire's lowercase hyphenated form
+  and no other, so a space is one room. A line's membership is checked at
+  join and watch: the authorizer admits a live member (a live grant on a
+  live actor and account) of a live cord into a live line of that cord,
+  under the cord as the room scope, reading the database inside the
+  registry's reserve window, never the request's grants; anything else is
+  `room_not_found`, as a missing room is (the IDOR mask). It checks the
+  cord's own liveness, which the space verbs don't. Seats and watches are
+  evicted after commit, from each verb's `post_commit_effects`: remove,
+  leave, and ban (every actor of the account it takes out) evict the
+  actor's seats, joins in flight, and watches under the cord's scope, and
+  a space delete closes the space's room; a role change evicts no one.
+  Rooms live in memory, so a restart empties every line.
+  (`cord_lines.rs`, `cord_space_queries.rs`)
 - **Serialization.** Every membership change (role set, remove, leave, ban,
   lifting a ban, accept) takes the cord's scope lock shared (the spine's
   `query_scope_lock_shared`, keyed by the cord id), holding no row, then
@@ -326,6 +348,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_invite_accept`
 - `cord_space_actions.rs`: `cord_space_list`, `cord_space_create`,
   `cord_space_update`, `cord_space_delete`
+- the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
+  `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
+  `room_unwatch`
 
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
@@ -334,8 +359,11 @@ The verbs that confer or strip a role or mint a credential
 only, so a leaked API token reaches none of them; a token gets the spine's
 `credential_type_required`.
 The rest take any credential: `cord_invite_revoke` and `cord_leave` confer
-nothing, and `cord_create` is gated on the instance `admin` grant, as the
-spine's admin-gated `role_grant_assign` is.
+nothing, `cord_create` is gated on the instance `admin` grant, as the
+spine's admin-gated `role_grant_assign` is, and the room verbs confer
+nothing and run only on a socket. `room_join` and `room_watch` draw on the
+spine's per-account budget (they read the database), and join, send, and
+state set on the spine's per-connection room limiter, at its default.
 
 ## Recipes
 
@@ -454,8 +482,9 @@ spaces the cord no longer has drop whenever its list loads or changes. The
 overview refreshes the space list when it opens.
 
 The typed surface is generated: `action_specs.ts` lists every spec the
-server mounts (the protocol actions work only over `/api/ws`) and the
-notifications it pushes, and `action_collections.gen.ts` /
+server mounts (the protocol actions and the room verbs work only over
+`/api/ws`) and the notifications it pushes (the room notifications aside
+until the app joins a line), and `action_collections.gen.ts` /
 `action_metatypes.gen.ts` / `frontend_action_types.gen.ts` generate the
 typed modules, the last the `FrontendActionHandlers` map. A new spec group
 goes in `action_specs.ts` and as a source row in
@@ -625,9 +654,11 @@ in `CORD_SITE_PATHS` and needs a link the crawler can follow.
 ## testing_cordd
 
 The same `run_app` with the test-only pieces: `fuz_testing`'s fast hasher,
-disabled rate limiters, a daemon token under `CORD_DAEMON_TOKEN_DIR`
+disabled rate limiters (the room limiter aside), a daemon token under
+`CORD_DAEMON_TOKEN_DIR`
 (required), `_testing_reset` (a fresh keeper, then a truncate of cord's
-tables and the cell tables), `_testing_drain_effects` (a real barrier, since
+tables and the cell tables, and every line's seats and watches dropped
+unannounced), `_testing_drain_effects` (a real barrier, since
 every spine audit emitter tracks its in-flight writes),
 `_testing_db_invariants` (the auth schema's invariants, which the
 cross-process setup checks after each test),
@@ -675,7 +706,9 @@ live in `#[cfg(test)]` modules; `router.rs`'s redeem-budget test drives the
 dispatcher over a bare database. The suites in `crates/cord_server/tests/`
 are `schema_ready.rs` (the fixture's drift guard), `columns.rs` (the column
 projections), `cords.rs`, `cord_members.rs`, `cord_invites.rs`,
-`cord_newcomers.rs`, `cord_spaces.rs`, and `cord_rpc.rs` (every cord verb
+`cord_newcomers.rs`, `cord_spaces.rs`, `cord_lines.rs` (the line
+authorizer, and the evictions through the dispatcher), and `cord_rpc.rs`
+(every cord verb
 through `build_router`'s assembled router: its auth spec, its params, and
 per family an admitted caller and the IDOR mask), sharing `tests/common/`
 (the fresh database, the actor and grant seeding, `in_tx!`, the lock-wait
@@ -740,7 +773,9 @@ dropped after the run. It's gated behind `FUZ_TEST_CROSS_BACKEND`, so a bare
 `gro test` skips it. `spine_suites` runs fuz_app's shipped spine suites in
 one `describe_spine_cross_suites` call, gated on the mount flags
 `cord_backend_config.ts` states, with the suites cord can't run excluded
-with their reasons, and the rate census over the live manifest, its
+with their reasons (the rooms suite among the capability skips: it drives
+the spine's test room authorizer, which cord doesn't mount, so `rooms` is
+`false` and `testing_cordd` mounts no `_testing_room_evict`), and the rate census over the live manifest, its
 `rate_limit_exemptions` the same table as `rate_limit_census.rs`'s, and the
 id-access census over the declared surface, its tables in
 `cord_id_access_tables.ts` (`src/test/id_access_census.test.ts` runs the same
@@ -749,11 +784,14 @@ census in `gro check`), and the seeded-foreign id runner over
 covers what those leave out (the one-shot bootstrap, the instance-admin RPC
 and audit stream gates for a member and a bearer token), `cords` the cord
 verbs, `cord_members` invite links and members, `cord_newcomers` newcomer
-links, `cord_spaces` the space verbs, and `cord_socket` cord verbs over
+links, `cord_spaces` the space verbs, `cord_lines` the room verbs over a
+cord's lines (joining, the mask, the cap, and eviction), and
+`cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds
 `all_cord_action_specs` to the registry `testing_cordd` mounts (each
-method's input shape, auth, side effects, rate-limit class, and id access), the
+method's input shape, auth, side effects, rate-limit class, id access, and
+transport, the room verbs `ws`), the
 protocol and `_testing_*` actions aside. The config is
 `cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`, the
 shared steps `cord_cross_helpers.ts`.

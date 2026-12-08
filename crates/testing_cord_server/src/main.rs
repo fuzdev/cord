@@ -24,6 +24,11 @@
 //! It requires `CORD_DAEMON_TOKEN_DIR`: the daemon token written under it is
 //! the keeper credential `_testing_reset` authenticates with.
 //!
+//! Its `_testing_reset` also drops every line's seats and watches, telling
+//! no one, so none outlives its test. It mounts no `_testing_room_evict`:
+//! the spine's rooms suite, the one that drives it, runs over the spine's
+//! test room authorizer, and `testing_cordd` mounts cord's own.
+//!
 //! Beside the spine's `_testing_reset` it registers `_testing_drain_effects`,
 //! the barrier that awaits in-flight fire-and-forget audit writes (a
 //! signup's, or a failure audit from an RPC verb), `_testing_db_invariants`,
@@ -54,7 +59,7 @@ use cord_server::runtime::{ExtraActionSpecsFactory, RunAppOptions, run_app, star
 use fuz_actions::FinalActionSpecsFactory;
 use fuz_actions::server::{ServerInvocation, SpineRunOptions, StartCommand, server_invocation};
 use fuz_testing::{
-    require_daemon_token_from_env, testing_backend_options, testing_reset_specs,
+    ResetStateFn, require_daemon_token_from_env, testing_backend_options, testing_reset_specs,
     truncate_reset_state,
 };
 
@@ -103,13 +108,16 @@ async fn main() -> ExitCode {
         Err(e) => return fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code()),
     };
 
-    let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |_app, runtime| {
-        let mut specs = testing_reset_specs(
-            &runtime,
-            Some(truncate_reset_state(
-                &[fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat(),
-            )),
-        )?;
+    let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, runtime| {
+        // the reset drops every line's seats and watches too, telling no one,
+        // so none outlives its test
+        let truncate = truncate_reset_state(&[fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat());
+        let lines = Arc::clone(&app.lines.registry);
+        let reset_state: ResetStateFn = Arc::new(move |db| {
+            lines.clear();
+            truncate(db)
+        });
+        let mut specs = testing_reset_specs(&runtime, Some(reset_state))?;
         specs.extend([
             fuz_testing::create_testing_shorten_credential_expiry_action_spec(),
             fuz_testing::create_testing_credential_read_action_spec(

@@ -47,7 +47,8 @@ export const CORD_CARGO_BINARY: CargoBinaryOptions = {
  *
  * Every mount flag is stated against `crates/cord_server/src/router.rs`: one
  * action registry (protocol + `build_auth_spec_set` + cord's verbs) on both
- * `/api/rpc` and `/api/ws`, the admin audit SSE stream, and `/ready`. Cords
+ * `/api/rpc` and `/api/ws`, the room verbs on `/api/ws` alone (over cord's
+ * line authorizer), the admin audit SSE stream, and `/ready`. Cords
  * are cells, but cord mounts its own verbs over them, not the cell verbs, and
  * no fact store.
  *
@@ -76,7 +77,8 @@ export const rust_backend_config = (database_url: string): BackendConfig =>
 			ws_account_actions: true,
 			// no role-gated WS endpoint beside `/api/ws`
 			ws_role_gated: false,
-			// no room verbs mounted yet
+			// the room verbs are mounted (WS-only), but over cord's own line
+			// authorizer, not the test policy this flag declares
 			rooms: false,
 			// the spine backdoors `testing_cordd` mounts; cord's own
 			// `_testing_cord_invite_expire` is the spine suites' `extra_methods`
