@@ -77,7 +77,7 @@ database.
   ones that welcome someone new to the instance, and the cord's members
   can be given roles, removed, banned and unbanned, or leave, as long as
   the cord keeps an owner
-- spaces: a cord's owners and stewards add spaces to it (lines, so far),
+- spaces: a cord's owners and stewards add spaces to it (lines and chats),
   rename them, and delete them; its members see them in the rail and open
   them as tabs on the cord's page, a preview tab and the ones they keep (remembered in the
   browser)
@@ -101,14 +101,17 @@ database.
   of it; each person's copy is gone when they leave, and nobody who joins
   later sees it; the call bar
   counts messages that came while the line's page wasn't open
+- chat: a cord's members write to a chat space and read back through
+  everything said there, loading earlier messages as they scroll up; the
+  messages are kept on the instance, where its operator can read them
+  too, and one someone else writes shows when you open the space again
 - an a/v check page, for anyone: your camera, mic, screen share, and
   output, a recording, and a WebRTC call to itself, all local to the
   browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
   sessions, invite-gated signup, first-account bootstrap, the cord,
   invite, member, and space actions, the actions that write to a chat
-  space and page through its messages (the frontend doesn't offer chat
-  spaces or show their messages yet), the room actions a line's call runs
+  space and page through its messages, the room actions a line's call runs
   on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 

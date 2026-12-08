@@ -8,21 +8,21 @@
 **Status: early.** The design is settled and implementation is underway: a
 SvelteKit static frontend over `cordd`, an API-only Rust server on the fuz
 spine, with accounts, cords, their members, and invite links (including ones
-that bring someone new onto the instance), and a cord's spaces (each a line,
-by kind), which its owners and stewards add, rename, and delete, shown in the
-rail and as tabs. Voice, camera, and screenshare on a line work: members
-join a line from its page, talk, turn their cameras on (each a tile on the
-line's page), and share a screen (on a stage above the tiles, with its sound),
-browser to browser over WebRTC (a full mesh, over the STUN and
-TURN servers the operator configures; with none, browsers connect only
-where they reach each other directly, as on one network); the rail shows
-how many are on each line of the cord you're on, and a call bar keeps the
-call as you move around. Text on a line works too: whoever's on it can
-write to the others, relayed by the server without storing it, each
-person's copy gone when they leave. Chat spaces exist on the server: a
-cord's members write to one and page through its messages, kept in order;
-the frontend doesn't offer them yet, and a chat space's page shows none of
-its messages. Don't describe planned features as working.
+that bring someone new onto the instance), and a cord's spaces (each a line
+or a chat, by kind), which its owners and stewards add, rename, and delete,
+shown in the rail and as tabs. Voice, camera, and screenshare on a line
+work: members join a line from its page, talk, turn their cameras on (each a
+tile on the line's page), and share a screen (on a stage above the tiles,
+with its sound), browser to browser over WebRTC (a full mesh, over the STUN
+and TURN servers the operator configures; with none, browsers connect only
+where they reach each other directly, as on one network); the rail shows how
+many are on each line of the cord you're on, and a call bar keeps the call
+as you move around. Text on a line works too: whoever's on it can write to
+the others, relayed by the server without storing it, each person's copy
+gone when they leave. Chat spaces work: a cord's members write to one and
+read back through its messages, kept in order, earlier ones loading as they
+scroll up; nothing is pushed yet, so a message someone else writes shows
+when you open the space again. Don't describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -73,19 +73,24 @@ Skill(fuz-stack).
   `cord_call_state.svelte.ts` (the call state: the line you're on and the
   lines watched), `cord_line_wire.ts` (what a call reads and writes on the
   wire: the slots, the member state, the text envelope, and a join's ICE
-  servers, and the mesh over them), `cord_line_text_draft.svelte.ts` (the
-  text form's draft), `cord_errors.ts` (refusal reasons to words, the
+  servers, and the mesh over them), `cord_text_draft.svelte.ts` (a text
+  form's draft, a line's and a chat space's, and the shape their sends
+  answer in), `cord_chat_state.svelte.ts` (an open chat space's messages
+  and sending), `cord_errors.ts` (refusal reasons to words, the
   socket's and the room verbs' included, a call's or a watch's end, and a
-  line text's refusals), `route_params.ts`,
+  line text's and a chat message's refusals), `route_params.ts`,
   `double_click.ts`, the `*_state.svelte.ts` classes, and the components
   (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a cord's space tabs
   among them, which `CordSpaceTabStrip` renders; `CordNameForm`, for cord and
   space names; `CordMembers`, `CordFormerMembers`, `CordBans`, `CordInvites`,
-  `CordInviteForm`, `CordNewcomerForm`; `CordCallControls`, the mic, camera,
+  `CordInviteForm`, `CordNewcomerForm`; `CordLineSpace` and
+  `CordChatSpace`, each kind's part of a space's page; `CordMessageLog`
+  and `CordMessageForm`, the log and the form a line's text and a chat
+  space share; `CordCallControls`, the mic, camera,
   share, and leave buttons the call bar and the line's page share,
   `CordLineMember`, a row of the line's page, `CordLineTile`, a camera on it,
   `CordLineStage`, the peers' shared screens on it, and `CordLineText`, the
-  call's text and its form; `MediaCheck`
+  call's text and its form, in the line's words; `MediaCheck`
   and its `Media*` parts, the a/v check, over fuz_ui's browser media:
   `LocalMedia` for the mic, camera, and screen, `MediaDevicesState`, and
   `create_audio_output` for the chosen output)
@@ -596,13 +601,43 @@ not seated), which shows as pending and settles as sent, failed, or unknown
 sender's actor as the room's members said on arrival, named at display time from the member list. A rejoin keeps
 them, marking the gap; the call's end clears them. `unread` counts what
 arrived while no view held `view_texts`, as the line's page does while it
-shows the call; the call bar shows it. `CordLineText` renders the log
-(`role="log"`, pinned to the bottom while you're there, plain text with the
-name and the text each in a bidi isolate, each message's height capped, no
-links) and the form (Enter sends, Shift+Enter a new line; the draft,
-`CordLineTextDraft`, clears once taken and comes back on a failure while the
-field is empty; a counter only near the cap), below the
-stage and tiles and above who's on the line, only while you're on the call.
+shows the call; the call bar shows it. `CordLineText` renders the log, a
+`CordMessageLog` (`role="log"`, pinned to the bottom while you're there,
+plain text with the name and the text each in a bidi isolate, each
+message's height capped, no links), and the form, a `CordMessageForm`
+(Enter sends, Shift+Enter a new line; the draft, `CordTextDraft`, clears
+once taken and comes back on a failure while the field is empty; a counter
+only near the cap), below the stage and tiles and above who's on the line,
+only while you're on the call.
+
+A chat space's page (`CordChatSpace`, keyed by the space) builds its own
+`CordChatState` (`ui/cord_chat_state.svelte.ts`, whose module doc has the
+detail), which loads the newest page of messages as it opens and the page
+before the earliest as the top of the log comes into view (fuz_ui's
+`intersect`, rooted on the log; an "earlier messages" button there is the
+keyboard path and the retry), the log keeping its distance from the bottom
+so the reader's place holds. Messages are ordered by `seq` always, never by
+time, one entry per `seq` however often a page or a send brings it, and
+where two loaded neighbours' `seq`s aren't consecutive the log says some
+messages are missing there. `send` answers as `send_text` does (a
+`CordTextSent`: blank and over `CORD_CHAT_MESSAGE_MAX` refused with words,
+`cord_text.ts`'s rules), shows a taken one as pending after the loaded
+messages, and settles it as sent, joining the messages by the `seq` the
+server gave it under the key it was first shown with, or as failed or
+unknown with words (`to_cord_chat_send_failure`). The log is the same
+`CordMessageLog` with `live_from`: the messages written before the space
+opened sit in a list marked `aria-live="off"` inside the log, which ARIA's
+nearest-ancestor rule takes out of the live region, so opening the space or
+loading earlier pages isn't meant to read anything aloud, only messages sent
+since (not yet checked with a screen reader); it's `aria-busy` while an
+earlier page loads. Each
+message names its author from the cord's member list, which opening the
+space refreshes (your own as "you", a
+purged author's as a deleted account, someone no longer in the cord's as a
+former member), with a relative time (fuz_app's `format_relative_time`, in
+a `<time>` titled with the full time). Nothing is pushed yet, and the page
+says so: others' new messages show when the space opens again. The rail
+shows no count for chat spaces.
 
 Signed in, every request goes over the account's WebSocket on `/api/ws`;
 signed out (an invite link's preview and redemption), over HTTP on
@@ -719,8 +754,9 @@ Routes, prerendered anonymous and filled in client-side:
   it, the call's status, the mic, the camera, sharing your screen, leave,
   the stage while someone else shares, a tile for each camera on, the
   call's text, and who's speaking; renaming and deleting it for owners and
-  stewards; a chat space's page shows its name and those managing
-  sections only; an id the loaded list lacks shows the not-found view);
+  stewards; a chat space's page: its messages, earlier ones as you scroll
+  up, and the form to write one, with renaming and deleting it for owners
+  and stewards; an id the loaded list lacks shows the not-found view);
   the one
   section not prerendered, so the web server must fall back to the build's
   `spa.html` for all of it
@@ -919,7 +955,8 @@ dev-dependency for its database suites, an edge the audit ignores).
 `gro test` runs the in-process vitest `unit` project: the twins
 (`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`),
 the generated surface
-(`action_specs.test.ts`), and the state classes, the call's wire
+(`action_specs.test.ts`), and the state classes (a chat space's paging,
+its `seq` order, and its sends among them), the text draft, the call's wire
 (`cord_line_wire.test.ts`), the words for a call's or a watch's end
 (`cord_errors.test.ts`), the socket (its re-checks, reopens, and waiting
 requests), and the RPC client's routing and push dispatch (`src/test/ui/`:

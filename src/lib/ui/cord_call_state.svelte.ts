@@ -112,11 +112,10 @@ import {
 } from '@fuzdev/fuz_ui/audio_level.svelte.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
-import type { Result } from '@fuzdev/fuz_util/result.ts';
-
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 import { CORD_LINE_MEMBER_MAX } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
+import type { CordTextSent, CordTextSettled } from './cord_text_draft.svelte.ts';
 import {
 	CORD_LINE_MEMBER_STATE_OFF,
 	CORD_LINE_TEXT_KEPT,
@@ -312,28 +311,6 @@ export interface CordLineRejoinMarker {
 
 /** One entry in a call's text. */
 export type CordLineTextEntry = CordLineMessage | CordLineRejoinMarker;
-
-/** Why `send_text` refused a text, or why one it took didn't settle as sent, in words. */
-export interface CordLineTextRefusal {
-	message: string;
-}
-
-/** Why a text `send_text` took didn't settle as sent. */
-export interface CordLineTextFailure extends CordLineTextRefusal {
-	status: 'failed' | 'unknown';
-}
-
-/** How a text `send_text` took settled: sent, else `failed` or `unknown` with its words. */
-export type CordLineTextSettled = Result<object, CordLineTextFailure>;
-
-/**
- * What `send_text` answers at once: whether it took the text, and if so,
- * how it will settle.
- */
-export type CordLineTextSent = Result<
-	{ settled: Promise<CordLineTextSettled> },
-	CordLineTextRefusal
->;
 
 /** The line this tab is on. */
 export interface CordCall {
@@ -697,8 +674,8 @@ export class CordCallState {
 	 * @returns at once, whether it took the text, so a form clears its draft
 	 * then, and how it will settle, so a form can give the draft back
 	 */
-	send_text(text: string): CordLineTextSent {
-		return untrack((): CordLineTextSent => {
+	send_text(text: string): CordTextSent {
+		return untrack((): CordTextSent => {
 			const trimmed = cord_text_trim(text);
 			if (cord_text_is_blank(trimmed)) {
 				return { ok: false, message: CORD_LINE_TEXT_EMPTY_MESSAGE };
@@ -719,14 +696,14 @@ export class CordCallState {
 				status: 'pending',
 				error: null
 			});
-			const fail = (error: unknown): CordLineTextSettled => {
+			const fail = (error: unknown): CordTextSettled => {
 				const failure = to_cord_line_text_failure(error);
 				this.#settle_text(id, failure.status, failure.message);
 				return { ok: false, ...failure };
 			};
 			const settled = call.room
 				.send(null, encode_cord_line_text(trimmed))
-				.then((result): CordLineTextSettled => {
+				.then((result): CordTextSettled => {
 					if (!result.ok) return fail(result.error);
 					this.#settle_text(id, 'sent', null);
 					return { ok: true };

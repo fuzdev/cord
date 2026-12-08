@@ -32,9 +32,9 @@ import {
 	to_cord_screen_audio_id,
 	type CordCallMesh,
 	type CordCallSocket,
-	type CordLine,
-	type CordLineTextSent
+	type CordLine
 } from '#lib/ui/cord_call_state.svelte.ts';
+import type { CordTextSent } from '#lib/ui/cord_text_draft.svelte.ts';
 import { encode_rtc_signal } from '@fuzdev/fuz_app/rtc/rtc_signal.ts';
 
 import {
@@ -1811,7 +1811,7 @@ describe('CordCallState text', () => {
 	});
 
 	/** How a text `send_text` took will settle. */
-	const settled_of = (sent: CordLineTextSent) => {
+	const settled_of = (sent: CordTextSent) => {
 		assert.ok(sent.ok, 'taken');
 		return sent.settled;
 	};

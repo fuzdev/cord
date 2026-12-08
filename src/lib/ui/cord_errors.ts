@@ -11,7 +11,8 @@
  * live here with the rest, and the socket's errors carry the words as their
  * own messages too. So do the room verbs' refusals, a line's, and the words
  * for a call the server ended (`to_cord_call_ended_message`) and for a
- * line's watch it ended (`to_cord_watch_ended_message`).
+ * line's watch it ended (`to_cord_watch_ended_message`), and how a chat
+ * message's send settles (`to_cord_chat_send_failure`).
  *
  * @module
  */
@@ -64,7 +65,8 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	ERROR_CORD_UPDATE_FORBIDDEN
 } from '../cord_action_specs.ts';
-import type { CordCallEnded, CordLineTextFailure } from './cord_call_state.svelte.ts';
+import type { CordCallEnded } from './cord_call_state.svelte.ts';
+import type { CordTextFailure } from './cord_text_draft.svelte.ts';
 import { CORD_LINE_TEXT_MAX } from './cord_line_wire.ts';
 
 /**
@@ -115,6 +117,19 @@ export const CORD_LINE_TEXT_TOO_LONG_MESSAGE = `That's too long to send. A messa
 /** What a line's text form says for a message sent while this tab isn't seated (joining, or reconnecting). */
 export const CORD_LINE_TEXT_NOT_SEATED_MESSAGE =
 	"You're not connected to the line right now, so this wasn't sent.";
+
+/** What a chat space's form says for a message with nothing in it. */
+export const CORD_CHAT_MESSAGE_EMPTY_MESSAGE = "There's nothing to send.";
+
+/** What a chat space's form says for a message over `CORD_CHAT_MESSAGE_MAX`. */
+export const CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE = `That's too long to send. A message is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
+
+/** What a chat space's form says for a message sent before the space has opened. */
+export const CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE = "This space isn't open yet, so this wasn't sent.";
+
+/** What a chat space's log says for a message on the wire when the connection dropped. */
+export const CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE =
+	"The connection dropped while this was on its way, so it may or may not have been sent. If it was, it's here when you open the space again.";
 
 /** The words for a request with no session behind it, whichever action it was. */
 export const CORD_SIGNED_OUT_MESSAGE = "You're signed out now, so this didn't go through.";
@@ -280,7 +295,7 @@ export const to_cord_watch_ended_message = (
  * dropped, else `failed`, each with the line's own words for the reasons a
  * line meets and the shared ones otherwise.
  */
-export const to_cord_line_text_failure = (error: unknown): CordLineTextFailure => {
+export const to_cord_line_text_failure = (error: unknown): CordTextFailure => {
 	const reason = rpc_error_reason(error);
 	if (reason === CORD_SOCKET_LOST_REASON) {
 		return { status: 'unknown', message: CORD_LINE_TEXT_UNKNOWN_MESSAGE };
@@ -293,3 +308,13 @@ export const to_cord_line_text_failure = (error: unknown): CordLineTextFailure =
 	}
 	return { status: 'failed', message: to_cord_error_message(error) };
 };
+
+/**
+ * How a chat message the server refused, or that the connection lost,
+ * shows in the space's log: `unknown` for a send on the wire when the
+ * connection dropped, else `failed`, with the shared words for its reason.
+ */
+export const to_cord_chat_send_failure = (error: unknown): CordTextFailure =>
+	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
+		? { status: 'unknown', message: CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE }
+		: { status: 'failed', message: to_cord_error_message(error) };

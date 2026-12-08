@@ -40,7 +40,9 @@
 		line: {
 			description: 'a live room for voice, video, and screenshare, with text that isn’t kept'
 		},
-		chat: null
+		chat: {
+			description: 'messages that are kept, for everyone in the cord to read back through'
+		}
 	};
 	const kinds = CordSpaceKind.def.filter((k) => SPACE_KINDS[k] !== null);
 

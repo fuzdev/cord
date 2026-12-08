@@ -1,14 +1,17 @@
 import { assert, describe, test } from 'vitest';
 
-import { CordLineTextDraft } from '#lib/ui/cord_line_text_draft.svelte.ts';
-import type { CordLineTextSent, CordLineTextSettled } from '#lib/ui/cord_call_state.svelte.ts';
+import {
+	CordTextDraft,
+	type CordTextSent,
+	type CordTextSettled
+} from '#lib/ui/cord_text_draft.svelte.ts';
 
-/** A `send_text` that takes every text, each settling when the test says. */
+/** A send that takes every text, each settling when the test says. */
 const create_send = () => {
-	const sent: Array<{ text: string; settle: (settled: CordLineTextSettled) => void }> = [];
-	const send = (text: string): CordLineTextSent => {
-		let settle!: (settled: CordLineTextSettled) => void;
-		const settled = new Promise<CordLineTextSettled>((resolve) => (settle = resolve));
+	const sent: Array<{ text: string; settle: (settled: CordTextSettled) => void }> = [];
+	const send = (text: string): CordTextSent => {
+		let settle!: (settled: CordTextSettled) => void;
+		const settled = new Promise<CordTextSettled>((resolve) => (settle = resolve));
 		sent.push({ text, settle });
 		return { ok: true, settled };
 	};
@@ -18,9 +21,9 @@ const create_send = () => {
 /** Let a settle's `then` run. */
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-describe('CordLineTextDraft', () => {
+describe('CordTextDraft', () => {
 	test('a taken text clears the draft at once, so the next Enter starts the next one', () => {
-		const draft = new CordLineTextDraft();
+		const draft = new CordTextDraft();
 		const { sent, send } = create_send();
 		draft.text = 'one';
 		assert.isTrue(draft.submit(send));
@@ -34,7 +37,7 @@ describe('CordLineTextDraft', () => {
 	});
 
 	test('a refusal that never reached the log keeps the draft, with its words', () => {
-		const draft = new CordLineTextDraft();
+		const draft = new CordTextDraft();
 		draft.text = 'too long';
 		assert.isFalse(draft.submit(() => ({ ok: false, message: 'nope' })));
 		assert.strictEqual(draft.text, 'too long');
@@ -47,7 +50,7 @@ describe('CordLineTextDraft', () => {
 	});
 
 	test('a failed send comes back to an empty draft', async () => {
-		const draft = new CordLineTextDraft();
+		const draft = new CordTextDraft();
 		const { sent, send } = create_send();
 		draft.text = 'one';
 		draft.submit(send);
@@ -58,7 +61,7 @@ describe('CordLineTextDraft', () => {
 	});
 
 	test('a failed send never overwrites what you typed since', async () => {
-		const draft = new CordLineTextDraft();
+		const draft = new CordTextDraft();
 		const { sent, send } = create_send();
 		draft.text = 'one';
 		draft.submit(send);
@@ -69,7 +72,7 @@ describe('CordLineTextDraft', () => {
 	});
 
 	test('a sent text, and one whose outcome is unknown, stay gone', async () => {
-		const draft = new CordLineTextDraft();
+		const draft = new CordTextDraft();
 		const { sent, send } = create_send();
 		draft.text = 'one';
 		draft.submit(send);

@@ -1,0 +1,194 @@
+<script lang="ts">
+	/**
+	 * A chat space's own part of its page: its messages and the form to
+	 * write one. It builds the space's `CordChatState`, so the page keys it by
+	 * the space, and loads the newest messages as it opens; earlier ones load
+	 * as the top of the log comes into view (the "earlier messages" button
+	 * there is the keyboard path, and the retry), keeping the reader's place.
+	 *
+	 * The log is a `CordMessageLog` with the messages already written when the
+	 * space opened kept out of its live region, so only what's sent from here
+	 * is meant to be announced, and the form a `CordMessageForm` over
+	 * `CordChatState.send`. Each message names its author from the cord's
+	 * member list, which opening the space refreshes, your own as "you", with
+	 * when it was written. Nothing is pushed yet, so the page says that
+	 * others' new messages show when the space opens again, and marks the
+	 * places in the log where some are missing.
+	 *
+	 * @module
+	 */
+
+	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
+	import { intersect } from '@fuzdev/fuz_ui/intersect.svelte.ts';
+	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+
+	import { CORD_CHAT_MESSAGE_MAX, type CordSpaceJson } from '../cord_action_specs.ts';
+	import { cord_rpc_context } from './rpc.ts';
+	import { cord_page_state_context } from './cord_page_state.svelte.ts';
+	import { CordChatState, type CordChatLogEntry } from './cord_chat_state.svelte.ts';
+	import { CordTextDraft } from './cord_text_draft.svelte.ts';
+	import CordMessageLog, { type CordMessageLogEntry } from './CordMessageLog.svelte';
+	import CordMessageForm from './CordMessageForm.svelte';
+
+	const {
+		space
+	}: {
+		/** The chat space; the page keys this component by its id. */
+		space: CordSpaceJson;
+	} = $props();
+
+	/** How often the relative times catch up, in milliseconds. */
+	const NOW_INTERVAL = 30_000;
+
+	const { api } = cord_rpc_context.get();
+	const cord_page = cord_page_state_context.get();
+
+	const chat = new CordChatState({ api });
+	// keyed on the ids, so a rename or a reload of the space list, which
+	// replaces `space`, doesn't fetch again
+	const cord_id = $derived(space.cord_id);
+	const space_id = $derived(space.id);
+	$effect(() => {
+		void chat.fetch(cord_id, space_id);
+	});
+	// the member list names the authors, so opening the space refreshes it,
+	// as the members page does: someone who joined since the cord loaded is
+	// a member here, not a former one
+	$effect(() => {
+		void cord_page.fetch_members(cord_id);
+	});
+
+	let now = $state.raw(Date.now());
+	$effect(() => {
+		const interval = setInterval(() => (now = Date.now()), NOW_INTERVAL);
+		return () => clearInterval(interval);
+	});
+
+	const author_name = (author_id: Uuid | null): string => {
+		if (author_id === null) return 'a deleted account';
+		if (author_id === cord_page.self_actor_id) return 'you';
+		if (!cord_page.members_loaded) return 'someone';
+		const member = cord_page.members_state.get_member(author_id);
+		return member ? (member.display_name ?? member.username) : 'a former member';
+	};
+
+	const to_entry = (entry: CordChatLogEntry): CordMessageLogEntry =>
+		entry.kind === 'gap'
+			? {
+					kind: 'note',
+					key: entry.key,
+					text: 'Some messages were written here meanwhile. They show when you open the space again.'
+				}
+			: {
+					kind: 'message',
+					key: entry.key,
+					name: entry.own ? 'you' : author_name(entry.message?.author_id ?? null),
+					body: entry.body,
+					status: entry.status,
+					error: entry.error,
+					created_at: entry.message?.created_at ?? null
+				};
+	const entries = $derived(chat.entries.map(to_entry));
+	const loaded = $derived(chat.is_loaded(space_id));
+	const earliest_key = $derived(chat.messages[0]?.key);
+
+	const draft = new CordTextDraft();
+
+	let log: ReturnType<typeof CordMessageLog> | undefined = $state.raw();
+
+	// the button stays put through a load, so focus stays on it; when the
+	// last page lands it goes, and focus there moves to the log rather than
+	// falling to the page, whichever started the load
+	let earlier_el: HTMLElement | undefined = $state.raw();
+	let refocus_log = false;
+	$effect.pre(() => {
+		if (!chat.has_earlier && earlier_el?.contains(document.activeElement)) refocus_log = true;
+	});
+	$effect(() => {
+		if (chat.has_earlier || !refocus_log) return;
+		refocus_log = false;
+		log?.focus();
+	});
+</script>
+
+<p class="text_50 font_size_sm">
+	Messages here are kept: everyone in the cord can read back through them, and so can the instance's
+	operator. New ones from others show when you open the space again.
+</p>
+{#if !loaded}
+	{#if chat.list.error}
+		<Alert status="error"><p>Couldn't load the messages: {chat.list.error}</p></Alert>
+		<button type="button" onclick={() => chat.fetch(cord_id, space_id)}>try again</button>
+	{:else}
+		<p class="text_50">loading messages…</p>
+	{/if}
+{:else}
+	{#if !entries.length}
+		<p class="text_50">Nothing's been said here yet.</p>
+	{/if}
+	<CordMessageLog
+		{entries}
+		label="messages in {space.name}"
+		live_from={chat.joined_from}
+		busy={chat.earlier.loading}
+		{now}
+		top={chat.has_earlier ? earlier : undefined}
+		bind:this={log}
+	/>
+	<CordMessageForm
+		{draft}
+		send={(text) => chat.send(text)}
+		max={CORD_CHAT_MESSAGE_MAX}
+		placeholder="say something here"
+		onsent={() => log?.pin()}
+	/>
+{/if}
+
+<!-- where earlier messages load: as it comes into view, or on its button -->
+{#snippet earlier(log_el: HTMLElement | undefined)}
+	<div class="earlier" bind:this={earlier_el}>
+		<!-- remade after each page, so a new observer sees whether it's still in view;
+		     only this, so the button keeps its focus -->
+		{#key earliest_key}
+			<div
+				class="sentinel"
+				{@attach intersect(() =>
+					log_el
+						? {
+								onintersect: ({ intersecting }) => {
+									if (intersecting && !chat.earlier.failed) void chat.load_earlier();
+								},
+								options: { root: log_el }
+							}
+						: null
+				)}
+			></div>
+		{/key}
+		<!-- aria-disabled, not disabled, so a load doesn't take focus off it -->
+		<button
+			type="button"
+			class="sized_sm"
+			aria-disabled={chat.earlier.loading}
+			onclick={() => {
+				if (!chat.earlier.loading) void chat.load_earlier();
+			}}
+		>
+			{chat.earlier.loading ? 'loading earlier messages…' : 'earlier messages'}
+		</button>
+		{#if chat.earlier.error}
+			<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">
+				Couldn't load earlier messages: {chat.earlier.error}
+			</p>
+		{/if}
+	</div>
+{/snippet}
+
+<style>
+	.earlier {
+		padding-bottom: var(--space_sm);
+	}
+	/* a sliver at the top, so the observer has an area to see */
+	.sentinel {
+		height: 1px;
+	}
+</style>
