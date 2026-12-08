@@ -11,8 +11,9 @@
 
 	import { onDestroy } from 'svelte';
 	import { to_error_message } from '@fuzdev/fuz_util/error.ts';
+	import { set_media_element_sink } from '@fuzdev/fuz_ui/audio_output.ts';
+	import { to_media_access_error } from '@fuzdev/fuz_ui/media_errors.ts';
 
-	import { set_media_sink } from './media_output.ts';
 	import MediaSparkline from './MediaSparkline.svelte';
 
 	const {
@@ -248,8 +249,8 @@
 	$effect(() => {
 		if (!remote_el) return;
 		sink_error = null;
-		set_media_sink(remote_el, sink_id).catch((err: unknown) => {
-			sink_error = to_error_message(err);
+		set_media_element_sink(remote_el, sink_id).catch((err: unknown) => {
+			sink_error = to_media_access_error(err, 'output').message;
 		});
 	});
 

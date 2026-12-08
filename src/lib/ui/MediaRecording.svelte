@@ -10,8 +10,8 @@
 
 	import { onDestroy } from 'svelte';
 	import { to_error_message } from '@fuzdev/fuz_util/error.ts';
-
-	import { set_media_sink } from './media_output.ts';
+	import { set_media_element_sink } from '@fuzdev/fuz_ui/audio_output.ts';
+	import { to_media_access_error } from '@fuzdev/fuz_ui/media_errors.ts';
 
 	const {
 		stream,
@@ -37,8 +37,8 @@
 	let playback_el: HTMLMediaElement | undefined = $state();
 	$effect(() => {
 		if (!playback_el) return;
-		set_media_sink(playback_el, sink_id).catch((err: unknown) => {
-			error = to_error_message(err);
+		set_media_element_sink(playback_el, sink_id).catch((err: unknown) => {
+			error = to_media_access_error(err, 'output').message;
 		});
 	});
 

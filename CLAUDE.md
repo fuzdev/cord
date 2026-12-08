@@ -73,7 +73,9 @@ Skill(fuz-stack).
   `CordNewcomerForm`; `CordCallControls`, the mic and leave buttons the
   call bar and the line's page share, and `CordLineMember`, a row of the
   line's page; `MediaCheck` and its `Media*` parts, the a/v check,
-  with `media_output.ts` routing sound to a chosen output)
+  over fuz_ui's browser media: `LocalMedia` for the mic, camera, and
+  screen, `MediaDevicesState`, and `create_audio_output` for the chosen
+  output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
 - `crates/cord_server/` — the server library and `cordd`, plus the
   `expected_schema.json` fixture; `tests/` holds the database suites

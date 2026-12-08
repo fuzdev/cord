@@ -8,9 +8,8 @@
 	 */
 
 	import { onDestroy } from 'svelte';
-	import { to_error_message } from '@fuzdev/fuz_util/error.ts';
-
-	import { create_media_output } from './media_output.ts';
+	import { create_audio_output } from '@fuzdev/fuz_ui/audio_output.ts';
+	import { to_media_access_error } from '@fuzdev/fuz_ui/media_errors.ts';
 
 	const {
 		sink_id
@@ -38,7 +37,7 @@
 		const next = new AudioContext();
 		ctx = next;
 		try {
-			const output = await create_media_output(next, sink_id);
+			const output = await create_audio_output(next, sink_id);
 			const osc = next.createOscillator();
 			osc.frequency.value = TONE_HZ;
 			const panner = next.createStereoPanner();
@@ -62,7 +61,7 @@
 				}
 			});
 		} catch (err) {
-			error = to_error_message(err);
+			error = to_media_access_error(err, 'output').message;
 			void next.close();
 			if (ctx === next) {
 				ctx = null;

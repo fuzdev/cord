@@ -8,9 +8,9 @@
 	 */
 
 	import { onMount } from 'svelte';
-	import { to_error_message } from '@fuzdev/fuz_util/error.ts';
+	import { create_audio_output, type AudioOutput } from '@fuzdev/fuz_ui/audio_output.ts';
+	import { to_media_access_error } from '@fuzdev/fuz_ui/media_errors.ts';
 
-	import { create_media_output, type MediaOutput } from './media_output.ts';
 	import MediaSpectrum from './MediaSpectrum.svelte';
 
 	const {
@@ -220,17 +220,17 @@
 		const gain = monitor_gain;
 		const id = sink_id;
 		if (!ctx || !gain) return;
-		let output: MediaOutput | null = null;
+		let output: AudioOutput | null = null;
 		let cancelled = false;
 		output_error = null;
-		create_media_output(ctx, id).then(
+		create_audio_output(ctx, id).then(
 			(next) => {
 				if (cancelled) return next.close();
 				output = next;
 				gain.connect(next.node);
 			},
 			(err: unknown) => {
-				if (!cancelled) output_error = to_error_message(err);
+				if (!cancelled) output_error = to_media_access_error(err, 'output').message;
 			}
 		);
 		return () => {

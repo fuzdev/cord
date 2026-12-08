@@ -5,6 +5,12 @@
 	 * itself, the devices the browser offers, and what each track actually
 	 * got. Nothing leaves the browser, so it needs no account.
 	 *
+	 * The mic, the camera, and the screen are each a fuz_ui `LocalMedia`,
+	 * and the devices, permissions, and picks a `MediaDevicesState`; the
+	 * failures read through fuz_ui's media error words. The mic's level and
+	 * the recording and loopback read the mic's and camera's tracks as one
+	 * stream.
+	 *
 	 * Browser APIs run only from the mount and the buttons, so the page
 	 * prerenders.
 	 *
@@ -12,13 +18,15 @@
 	 */
 
 	import { onMount } from 'svelte';
-	import { to_error_message } from '@fuzdev/fuz_util/error.ts';
+	import { can_choose_audio_output } from '@fuzdev/fuz_ui/audio_output.ts';
+	import { LocalMedia, LOCAL_MEDIA_SILENT_MESSAGE } from '@fuzdev/fuz_ui/local_media.svelte.ts';
+	import { MediaDevicesState } from '@fuzdev/fuz_ui/media_devices.svelte.ts';
+	import { to_media_access_error } from '@fuzdev/fuz_ui/media_errors.ts';
 
 	import MediaMic from './MediaMic.svelte';
 	import MediaRecording from './MediaRecording.svelte';
 	import MediaLoopback from './MediaLoopback.svelte';
 	import MediaSpeakerTest from './MediaSpeakerTest.svelte';
-	import { can_choose_output } from './media_output.ts';
 
 	const RESOLUTIONS = [
 		{ label: '640×480', width: 640, height: 480 },
@@ -38,20 +46,16 @@
 	let has_display_media = $state.raw(false);
 	let has_webrtc = $state.raw(false);
 	let can_output = $state.raw(false);
-	let can_pick_output = $state.raw(false);
 	let browser_rows: Array<[string, string]> = $state.raw([]);
 
+	// the devices on offer, the permissions, and the picks; it reads nothing
+	// until the mount listens
+	const devices = new MediaDevicesState();
+	const { audio_inputs, video_inputs, audio_outputs } = $derived(devices);
 	// the output device for everything this page plays, empty for the default
-	let sink_id = $state('');
+	const sink_id = $derived(devices.selection.audiooutput);
 	let output_error: string | null = $state.raw(null);
 
-	let devices: Array<MediaDeviceInfo> = $state.raw([]);
-	const audio_inputs = $derived(devices.filter((d) => d.kind === 'audioinput'));
-	const video_inputs = $derived(devices.filter((d) => d.kind === 'videoinput'));
-	const audio_outputs = $derived(devices.filter((d) => d.kind === 'audiooutput'));
-
-	let audio_input_id = $state('');
-	let video_input_id = $state('');
 	let want_audio = $state(true);
 	let want_video = $state(true);
 	let echo_cancellation = $state(true);
@@ -63,25 +67,40 @@
 	let frame_rate = $state(0);
 	let video_error: string | null = $state.raw(null);
 
-	let mic_permission: PermissionState | 'unknown' = $state.raw('unknown');
-	let camera_permission: PermissionState | 'unknown' = $state.raw('unknown');
+	// each off until started, and released by stop; the processing and the
+	// picked devices are read at each start
+	const mic = new LocalMedia({
+		kind: 'mic',
+		track_constraints: () => ({
+			deviceId: devices.to_device_constraint('audioinput'),
+			echoCancellation: echo_cancellation,
+			noiseSuppression: noise_suppression,
+			autoGainControl: auto_gain_control
+		})
+	});
+	const camera = new LocalMedia({
+		kind: 'camera',
+		track_constraints: () => to_video_constraints()
+	});
+	const screen = new LocalMedia({
+		kind: 'screen',
+		display_options: () => ({ video: true, audio: true })
+	});
 
+	// the mic's and camera's tracks as one stream, for the recording and the
+	// loopback: made once per start, so they mount once, and kept through a
+	// device's unplug, so a recording in progress isn't lost
 	let stream: MediaStream | null = $state.raw(null);
 	let starting = $state.raw(false);
 	let error: string | null = $state.raw(null);
-
-	let audio_track_info: TrackInfo | null = $state.raw(null);
-	let video_track_info: TrackInfo | null = $state.raw(null);
+	const start_error = $derived(error ?? mic.error?.message ?? camera.error?.message ?? null);
 
 	// the camera's measured frames
 	let video_el: HTMLVideoElement | undefined = $state();
 	let video_size = $state.raw('');
 	let fps: number | null = $state.raw(null);
 
-	let screen_stream: MediaStream | null = $state.raw(null);
 	let screen_el: HTMLVideoElement | undefined = $state();
-	let screen_info: TrackInfo | null = $state.raw(null);
-	let screen_error: string | null = $state.raw(null);
 
 	// the camera's average brightness, 0 to 1
 	let brightness: number | null = $state.raw(null);
@@ -111,14 +130,26 @@
 			.filter(([key]) => !HIDDEN_KEYS.has(key))
 			.map(([key, value]) => [key, format_setting(value)]);
 
-	const to_track_info = (track: MediaStreamTrack): TrackInfo => ({
+	const to_track_info = (track: MediaStreamTrack, muted: boolean): TrackInfo => ({
 		label: track.label,
 		state: track.readyState,
-		muted: track.muted,
+		muted,
 		settings: to_rows(track.getSettings()),
 		// Firefox has no `getCapabilities`
 		capabilities: 'getCapabilities' in track ? to_rows(track.getCapabilities()) : []
 	});
+
+	// bumped when a track's settings change in place, so its table reads them again
+	let settings_version = $state.raw(0);
+	const audio_track_info = $derived(
+		settings_version >= 0 && mic.track ? to_track_info(mic.track, mic.track_muted) : null
+	);
+	const video_track_info = $derived(
+		settings_version >= 0 && camera.track ? to_track_info(camera.track, camera.track_muted) : null
+	);
+	const screen_info = $derived(
+		screen.track ? to_track_info(screen.track, screen.track_muted) : null
+	);
 
 	// Linux lists a "Monitor of" input for every output: it records what plays
 	const is_output_monitor = (d: MediaDeviceInfo): boolean => d.label.startsWith('Monitor of ');
@@ -127,7 +158,7 @@
 		const resolution = RESOLUTIONS[resolution_index];
 		const aspect = ASPECT_RATIOS[aspect_index];
 		return {
-			deviceId: video_input_id ? { exact: video_input_id } : undefined,
+			deviceId: devices.to_device_constraint('videoinput'),
 			width: resolution ? { ideal: resolution.width } : undefined,
 			height: resolution ? { ideal: resolution.height } : undefined,
 			aspectRatio: aspect ? { ideal: aspect.value } : undefined,
@@ -137,40 +168,27 @@
 
 	// the camera's size and rate change live, without a restart
 	const apply_video_constraints = async (): Promise<void> => {
-		const track = stream?.getVideoTracks()[0];
+		const track = camera.track;
 		if (!track) return;
 		video_error = null;
 		const { deviceId: _, ...constraints } = to_video_constraints();
 		try {
 			await track.applyConstraints(constraints);
 		} catch (err) {
-			video_error = to_media_error_message(err);
+			video_error = to_media_access_error(err, 'camera').message;
 		}
 		fps = null;
-		update_track_info();
+		settings_version++;
 	};
 
-	const refresh_devices = async (): Promise<void> => {
-		devices = await navigator.mediaDevices.enumerateDevices();
-	};
-
-	const refresh_permissions = async (): Promise<void> => {
-		// not every browser can query these, so a refusal just stays unknown
-		const query = async (name: string): Promise<PermissionState | 'unknown'> => {
-			try {
-				return (await navigator.permissions.query({ name: name as PermissionName })).state;
-			} catch {
-				return 'unknown';
-			}
-		};
-		[mic_permission, camera_permission] = await Promise.all([query('microphone'), query('camera')]);
-	};
+	// bumped by each stop, so a start a stop overtook acquires nothing more
+	let generation = 0;
 
 	const stop = (): void => {
-		for (const track of stream?.getTracks() ?? []) track.stop();
+		generation++;
+		mic.stop();
+		camera.stop();
 		stream = null;
-		audio_track_info = null;
-		video_track_info = null;
 		video_error = null;
 		video_size = '';
 		fps = null;
@@ -186,97 +204,34 @@
 			return;
 		}
 		starting = true;
+		// read after this start's own stop above
+		const current = generation;
 		try {
-			const next = await navigator.mediaDevices.getUserMedia({
-				audio: want_audio
-					? {
-							deviceId: audio_input_id ? { exact: audio_input_id } : undefined,
-							echoCancellation: echo_cancellation,
-							noiseSuppression: noise_suppression,
-							autoGainControl: auto_gain_control
-						}
-					: false,
-				video: want_video ? to_video_constraints() : false
-			});
-			stream = next;
-			const audio_track = next.getAudioTracks()[0];
-			const video_track = next.getVideoTracks()[0];
-			if (audio_track) audio_input_id = audio_track.getSettings().deviceId ?? '';
-			if (video_track) video_input_id = video_track.getSettings().deviceId ?? '';
-			for (const track of next.getTracks()) {
-				// a device unplugged, or a permission pulled, ends the track
-				track.addEventListener('ended', update_track_info);
-				track.addEventListener('mute', update_track_info);
-				track.addEventListener('unmute', update_track_info);
-			}
-			update_track_info();
+			// one after the other, so a refusal of one still leaves the other to ask
+			if (want_audio) await mic.start();
+			if (current !== generation) return;
+			if (want_video) await camera.start();
+			if (current !== generation) return;
+			const tracks = [...(mic.stream?.getTracks() ?? []), ...(camera.stream?.getTracks() ?? [])];
+			stream = tracks.length ? new MediaStream(tracks) : null;
 			// labels arrive only once a permission is granted
-			await Promise.all([refresh_devices(), refresh_permissions()]);
-		} catch (err) {
-			error = to_media_error_message(err);
-			await refresh_permissions();
+			await devices.refresh();
 		} finally {
 			starting = false;
 		}
 	};
 
-	const update_track_info = (): void => {
-		const audio_track = stream?.getAudioTracks()[0];
-		const video_track = stream?.getVideoTracks()[0];
-		audio_track_info = audio_track ? to_track_info(audio_track) : null;
-		video_track_info = video_track ? to_track_info(video_track) : null;
-	};
-
-	const to_media_error_message = (err: unknown): string => {
-		if (!(err instanceof DOMException)) return to_error_message(err);
-		switch (err.name) {
-			case 'NotAllowedError':
-				return 'Permission was refused. Allow the mic and camera for this site in the browser, then try again.';
-			case 'NotFoundError':
-				return 'No matching device was found.';
-			case 'NotReadableError':
-				return 'The device is there but couldn’t be opened; another app may be holding it.';
-			case 'OverconstrainedError':
-				return 'The chosen device couldn’t be opened with these settings; try another.';
-			default:
-				return `${err.name}: ${err.message}`;
-		}
-	};
-
-	const start_screen = async (): Promise<void> => {
-		stop_screen();
-		screen_error = null;
-		try {
-			const next = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-			screen_stream = next;
-			const track = next.getVideoTracks()[0];
-			if (track) {
-				screen_info = to_track_info(track);
-				// the browser's own "stop sharing" ends the track
-				track.addEventListener('ended', stop_screen);
-			}
-		} catch (err) {
-			screen_error = to_media_error_message(err);
-		}
-	};
-
-	const stop_screen = (): void => {
-		for (const track of screen_stream?.getTracks() ?? []) track.stop();
-		screen_stream = null;
-		screen_info = null;
-	};
-
 	$effect(() => {
-		if (video_el) video_el.srcObject = stream;
+		if (video_el) video_el.srcObject = camera.stream;
 	});
 	$effect(() => {
-		if (screen_el) screen_el.srcObject = screen_stream;
+		if (screen_el) screen_el.srcObject = screen.stream;
 	});
 
 	// counts the frames the camera actually delivers, where the browser can
 	$effect(() => {
 		const el = video_el;
-		if (!el || !stream?.getVideoTracks().length) return;
+		if (!el || !camera.track) return;
 		if (!('requestVideoFrameCallback' in el)) return;
 		let handle: number;
 		let window_start = 0;
@@ -300,27 +255,16 @@
 		list.find((d) => d.deviceId === id)?.label || '(unnamed)';
 
 	// Firefox asks the viewer for an output it hasn't listed yet
-	type PickOutput = () => Promise<MediaDeviceInfo>;
-	const to_pick_output = (): PickOutput | undefined => {
-		const devices = navigator.mediaDevices as MediaDevices & { selectAudioOutput?: PickOutput };
-		return devices.selectAudioOutput?.bind(devices);
-	};
 	const pick_output = async (): Promise<void> => {
 		output_error = null;
-		try {
-			const device = await to_pick_output()?.();
-			if (!device) return;
-			await refresh_devices();
-			sink_id = device.deviceId;
-		} catch (err) {
-			output_error = to_media_error_message(err);
-		}
+		const picked = await devices.pick_audio_output();
+		if (!picked.ok) output_error = picked.error.message;
 	};
 
 	// samples a tiny copy of the frame twice a second
 	$effect(() => {
 		const el = video_el;
-		if (!el || !stream?.getVideoTracks().length) return;
+		if (!el || !camera.track) return;
 		const canvas = document.createElement('canvas');
 		canvas.width = 32;
 		canvas.height = 18;
@@ -386,21 +330,17 @@
 
 	onMount(() => {
 		secure = window.isSecureContext;
-		can_output = can_choose_output();
-		can_pick_output = !!to_pick_output();
+		can_output = can_choose_audio_output();
 		browser_rows = to_browser_rows();
 		supported = !!navigator.mediaDevices?.getUserMedia;
 		has_display_media = !!navigator.mediaDevices?.getDisplayMedia;
 		has_webrtc = 'RTCPeerConnection' in window;
 		if (!supported) return;
-		void refresh_devices();
-		void refresh_permissions();
-		const on_device_change = (): void => void refresh_devices();
-		navigator.mediaDevices.addEventListener('devicechange', on_device_change);
+		const unlisten = devices.listen();
 		return () => {
-			navigator.mediaDevices.removeEventListener('devicechange', on_device_change);
+			unlisten();
 			stop();
-			stop_screen();
+			screen.stop();
 		};
 	});
 </script>
@@ -458,11 +398,14 @@
 						</div>
 					{/if}
 				</section>
-				{#if audio_track_info && stream}
+				{#if audio_track_info && mic.stream}
 					<section class="panel p_md">
 						<h2 class="mb_lg">mic</h2>
 						<p class="text_50">{audio_track_info.label}</p>
-						<MediaMic {stream} {sink_id} />
+						{#if mic.silent}<p class="font_size_sm">{LOCAL_MEDIA_SILENT_MESSAGE}</p>{/if}
+						{#key mic.stream}
+							<MediaMic stream={mic.stream} {sink_id} />
+						{/key}
 					</section>
 				{/if}
 			</div>
@@ -489,7 +432,11 @@
 						<div class="fields">
 							<label>
 								<div class="title">mic</div>
-								<select bind:value={audio_input_id} disabled={!!stream || !want_audio}>
+								<select
+									value={devices.selection.audioinput}
+									onchange={(e) => devices.select('audioinput', e.currentTarget.value)}
+									disabled={!!stream || !want_audio}
+								>
 									<option value="">default</option>
 									{#each audio_inputs as d, i (d.deviceId)}
 										<option value={d.deviceId}>
@@ -502,7 +449,11 @@
 							</label>
 							<label>
 								<div class="title">camera</div>
-								<select bind:value={video_input_id} disabled={!!stream || !want_video}>
+								<select
+									value={devices.selection.videoinput}
+									onchange={(e) => devices.select('videoinput', e.currentTarget.value)}
+									disabled={!!stream || !want_video}
+								>
 									<option value="">default</option>
 									{#each video_inputs as d, i (d.deviceId)}
 										<option value={d.deviceId}>{d.label || `camera ${i + 1}`}</option>
@@ -511,7 +462,11 @@
 							</label>
 							<label>
 								<div class="title">speakers</div>
-								<select bind:value={sink_id} disabled={!can_output}>
+								<select
+									value={sink_id}
+									onchange={(e) => devices.select('audiooutput', e.currentTarget.value)}
+									disabled={!can_output}
+								>
 									<option value="">default</option>
 									{#each audio_outputs as d, i (d.deviceId)}
 										{#if d.deviceId !== 'default'}
@@ -525,7 +480,7 @@
 							<p class="text_50 font_size_sm">
 								This browser plays through the system’s default output only.
 							</p>
-						{:else if can_pick_output}
+						{:else if devices.can_pick_audio_output}
 							<p class="font_size_sm">
 								Not listed?
 								<button type="button" class="inline" onclick={pick_output}>choose an output</button>
@@ -596,7 +551,7 @@
 						</div>
 						<p class="text_50 font_size_sm">These take effect on the next start.</p>
 					</fieldset>
-					{#if error}<p class="color_c_50">{error}</p>{/if}
+					{#if start_error}<p class="color_c_50">{start_error}</p>{/if}
 				</section>
 				{#if stream}
 					<section class="panel p_md">
@@ -613,14 +568,16 @@
 				{/if}
 				<section class="panel p_md">
 					<h2 class="mb_lg">screen share</h2>
-					{#if screen_stream}
+					{#if screen.stream}
 						<video bind:this={screen_el} class="preview" autoplay playsinline muted></video>
-						<button type="button" onclick={stop_screen}>stop sharing</button>
+						<button type="button" onclick={() => screen.stop()}>stop sharing</button>
 						{#if screen_info}{@render track_table(screen_info)}{/if}
 					{:else}
-						<button type="button" onclick={start_screen}>share a screen or window</button>
+						<button type="button" onclick={() => void screen.start()}>
+							share a screen or window
+						</button>
 					{/if}
-					{#if screen_error}<p class="color_c_50">{screen_error}</p>{/if}
+					{#if screen.error}<p class="color_c_50">{screen.error.message}</p>{/if}
 				</section>
 				{#if stream}
 					<section class="panel p_md">
@@ -639,11 +596,11 @@
 							</tr>
 							<tr>
 								<th scope="row">mic permission</th>
-								<td>{mic_permission}</td>
+								<td>{devices.microphone_permission}</td>
 							</tr>
 							<tr>
 								<th scope="row">camera permission</th>
-								<td>{camera_permission}</td>
+								<td>{devices.camera_permission}</td>
 							</tr>
 							<tr>
 								<th scope="row">screen share</th>
@@ -659,22 +616,22 @@
 									<td>{value}</td>
 								</tr>
 							{/each}
-							{#if stream && audio_input_id}
+							{#if mic.device_id}
 								<tr>
 									<th scope="row">using mic</th>
-									<td>{selected_label(audio_inputs, audio_input_id)}</td>
+									<td>{selected_label(audio_inputs, mic.device_id)}</td>
 								</tr>
 							{/if}
-							{#if stream && video_input_id}
+							{#if camera.device_id}
 								<tr>
 									<th scope="row">using camera</th>
-									<td>{selected_label(video_inputs, video_input_id)}</td>
+									<td>{selected_label(video_inputs, camera.device_id)}</td>
 								</tr>
 							{/if}
 						</tbody>
 					</table>
 					<h3 class="mb_lg">devices</h3>
-					{#if !devices.length}
+					{#if !devices.devices.length}
 						<p class="text_50">none found</p>
 					{:else}
 						<ul class="font_size_sm">
