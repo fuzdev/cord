@@ -41,6 +41,13 @@
 //! which then denies, or reaches the join in flight. A commit step that
 //! fails runs none of these, so a change that landed regardless leaves its
 //! seats until their sockets close.
+//!
+//! **ICE servers.** Every admitted join answers the spine's
+//! [`IceEnv::join_extra`] as its `extra`, `{ice_servers: [...]}`: the
+//! operator's STUN and TURN servers, with a TURN credential minted for the
+//! seat, or an empty list when none are configured (host candidates only, so
+//! a call connects only within one network). The client hands the list to
+//! its peer connections.
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -48,7 +55,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use fuz_actions::room::{
-    DEFAULT_ROOM_RATE_LIMIT, ROOM_JOIN_METHOD, ROOM_WATCH_METHOD, RoomAuthorize,
+    DEFAULT_ROOM_RATE_LIMIT, IceEnv, ROOM_JOIN_METHOD, ROOM_WATCH_METHOD, RoomAuthorize,
     RoomAuthorizeInput, RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions, RoomVerdict,
     build_room_spec_set,
 };
@@ -109,12 +116,15 @@ pub struct CordLines {
     pub registry: Arc<RoomRegistry>,
     /// The per-connection room limiter, at the spine's default.
     pub limiter: Arc<RoomRateLimiter>,
+    /// The ICE servers each join answers (module doc).
+    pub ice: IceEnv,
 }
 
 impl CordLines {
-    /// The lines over `connections`, the registry `/api/ws` serves.
+    /// The lines over `connections`, the registry `/api/ws` serves, their
+    /// joins answering `ice`'s servers.
     #[must_use]
-    pub fn new(connections: Arc<ConnectionRegistry>) -> Self {
+    pub fn new(connections: Arc<ConnectionRegistry>, ice: IceEnv) -> Self {
         Self {
             registry: Arc::new(RoomRegistry::new(
                 connections,
@@ -126,11 +136,13 @@ impl CordLines {
                 },
             )),
             limiter: Arc::new(RoomRateLimiter::new(DEFAULT_ROOM_RATE_LIMIT)),
+            ice,
         }
     }
 
     /// The spine's room verbs over these lines, decided by
-    /// [`CordLineAuthorize`], with join and watch restated as
+    /// [`CordLineAuthorize`], each join answering the ICE servers as its
+    /// `extra`, with join and watch restated as
     /// [`CORD_LINE_SESSION_ONLY_METHODS`] (module doc).
     ///
     /// # Errors
@@ -143,7 +155,7 @@ impl CordLines {
             registry: Arc::clone(&self.registry),
             authorizer: Arc::new(CordLineAuthorize),
             limiter: Some(Arc::clone(&self.limiter)),
-            join_extra: None,
+            join_extra: Some(self.ice.clone().join_extra()),
         })?;
         for method in CORD_LINE_SESSION_ONLY_METHODS {
             let spec = specs
@@ -271,7 +283,7 @@ mod tests {
 
     #[test]
     fn the_registry_is_exclusive_and_seats_a_voice_mesh() {
-        let lines = CordLines::new(Arc::new(ConnectionRegistry::new()));
+        let lines = CordLines::new(Arc::new(ConnectionRegistry::new()), IceEnv::default());
         let options = lines.registry.options();
         assert!(options.exclusive);
         assert_eq!(options.max_members_per_room.get(), CORD_LINE_MEMBER_MAX);
@@ -293,7 +305,7 @@ mod tests {
 
     #[test]
     fn join_and_watch_take_a_cookie_session_only() {
-        let lines = CordLines::new(Arc::new(ConnectionRegistry::new()));
+        let lines = CordLines::new(Arc::new(ConnectionRegistry::new()), IceEnv::default());
         for spec in lines.action_specs().expect("the room verbs build") {
             let gate = if CORD_LINE_SESSION_ONLY_METHODS.contains(&spec.method) {
                 CredentialGate::SESSION_ONLY

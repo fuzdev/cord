@@ -1754,9 +1754,10 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
                 Arc::clone(&audit),
                 Arc::new(fuz_auth::NoopConnectionCloser),
                 None,
-                &cord_server::cord_lines::CordLines::new(Arc::new(
-                    fuz_realtime::ConnectionRegistry::new(),
-                )),
+                &cord_server::cord_lines::CordLines::new(
+                    Arc::new(fuz_realtime::ConnectionRegistry::new()),
+                    fuz_actions::room::IceEnv::default(),
+                ),
             )
             .expect("the specs build"),
         )

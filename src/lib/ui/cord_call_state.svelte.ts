@@ -17,6 +17,13 @@
  * a member coming or going can't remake it. Joining another line leaves the
  * one you're on first.
  *
+ * **ICE servers** come from the server: each join answers them in its
+ * `extra` (`{ice_servers}`, a TURN credential minted for the seat), which
+ * `parse_cord_ice_servers` reads on each seat, so a rejoin uses fresh
+ * credentials. An answer it can't read is the mesh's `error`, and the call
+ * connects no one; `connect_failed` says so in the call's controls, and the
+ * mesh's own detail goes to the log.
+ *
  * **The mic** is one fuz_ui `LocalMedia`, off until `toggle_mic`, released
  * when turned off or when the call ends. Its level probe runs on the call's
  * context. `sync`, which an effect the state owns calls whenever what it
@@ -57,7 +64,17 @@ import {
 } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
 import type { MemberId, RoomMember } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import { RtcMesh, type RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
-import { create_rtc_peer_deps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
+import { create_rtc_peer_deps, type RtcPeerDeps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
+import {
+	array,
+	loose_object,
+	min_length,
+	optional,
+	parse_or_throw,
+	pipe,
+	string,
+	type Infer
+} from '@fuzdev/fuz_schema/schema.ts';
 import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
 import { create_local_media_deps, LocalMedia } from '@fuzdev/fuz_ui/local_media.svelte.ts';
 import {
@@ -129,6 +146,54 @@ export interface CordCallEnded {
 	error: JsonrpcErrorObject | null;
 }
 
+/**
+ * One ICE server, as a line join's `extra` lists it: an `RTCIceServer`, its
+ * `username` and `credential` set only on a TURN relay's entry. Keys a newer
+ * server adds are ignored.
+ */
+export const CordIceServer = loose_object({
+	urls: pipe(array(string), min_length(1)),
+	username: optional(string),
+	credential: optional(string)
+});
+export type CordIceServer = Infer<typeof CordIceServer>;
+
+/**
+ * A line join's `extra`: the ICE servers the instance runs, an empty list when
+ * it runs none (`crates/cord_server/src/cord_lines.rs`).
+ */
+export const CordLineJoinExtra = loose_object({ ice_servers: array(CordIceServer) });
+export type CordLineJoinExtra = Infer<typeof CordLineJoinExtra>;
+
+/**
+ * Read the ICE servers from a line join's `extra`, as `RTCIceServer`s with
+ * only the keys the browser takes.
+ *
+ * @param extra - the join answer's `extra`
+ * @returns the servers, in the server's order
+ * @throws SchemaError when `extra` isn't a `CordLineJoinExtra`
+ */
+export const parse_cord_ice_servers = (extra: unknown): Array<RTCIceServer> =>
+	parse_or_throw(CordLineJoinExtra, extra).ice_servers.map(({ urls, username, credential }) => {
+		const server: RTCIceServer = { urls: [...urls] };
+		if (username !== undefined) server.username = username;
+		if (credential !== undefined) server.credential = credential;
+		return server;
+	});
+
+/**
+ * The mesh a call makes by default: an `RtcMesh` over `room`, its ICE servers
+ * read from each seat's join answer (`parse_cord_ice_servers`).
+ *
+ * @param room - the call's room
+ * @param deps - the peers' WebRTC; defaults to the browser's own
+ */
+export const create_cord_call_mesh = (
+	room: RtcMeshRoom,
+	deps: RtcPeerDeps = create_rtc_peer_deps()
+): RtcMesh =>
+	new RtcMesh(deps, { room, ice_servers: (seat) => parse_cord_ice_servers(seat.extra) });
+
 /** What a call needs of its mesh: `RtcMesh`'s surface. */
 export interface CordCallMesh {
 	readonly peers: ReadonlyMap<
@@ -168,7 +233,7 @@ export interface CordCallStateOptions {
 	socket: CordCallSocket;
 	/** Builds the room verbs over the socket; defaults to `create_room_rpc`. */
 	create_room_rpc?: (socket: RoomRpcSocket) => RoomRpc;
-	/** Builds a call's mesh; defaults to an `RtcMesh` on the browser's own WebRTC. */
+	/** Builds a call's mesh; defaults to `create_cord_call_mesh`, on the browser's own WebRTC. */
 	create_mesh?: (room: RtcMeshRoom) => CordCallMesh;
 	/** Defaults to one over the browser's Web Audio. */
 	remote_audio?: RemoteAudio;
@@ -178,7 +243,7 @@ export interface CordCallStateOptions {
 	create_stream?: (track: MediaStreamTrack) => MediaStream;
 	/** Defaults to the global timers. */
 	timers?: CordCallTimers;
-	/** Where the room client's diagnostics go; `null` or omitted, nowhere. */
+	/** Where the room client's and the mesh's diagnostics go; `null` or omitted, nowhere. */
 	log?: Logger | null;
 }
 
@@ -266,7 +331,8 @@ export class CordCallState {
 		this.#socket = options.socket;
 		this.#create_room_rpc = options.create_room_rpc ?? create_room_rpc;
 		this.#create_mesh =
-			options.create_mesh ?? ((room) => new RtcMesh(create_rtc_peer_deps(), { room }));
+			options.create_mesh ??
+			((room) => create_cord_call_mesh(room, create_rtc_peer_deps(this.#log)));
 		this.#create_stream = options.create_stream ?? ((track) => new MediaStream([track]));
 		this.#timers = options.timers ?? default_timers;
 		this.#log = options.log ?? null;
@@ -279,6 +345,15 @@ export class CordCallState {
 		$effect.root(() => {
 			$effect(() => this.sync());
 		});
+	}
+
+	/**
+	 * Whether this tab's call can't connect: its mesh has an error (the ICE
+	 * servers the join answered couldn't be read, or a peer couldn't be made).
+	 * The detail is the mesh's, logged; the controls show cord's words.
+	 */
+	get connect_failed(): boolean {
+		return this.call !== null && this.call.mesh.error !== null;
 	}
 
 	/** Whether this tab is on `space_id`'s line, or joining it. */

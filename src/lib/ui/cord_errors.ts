@@ -87,6 +87,10 @@ export const CORD_SOCKET_ACCOUNT_CHANGED_REASON = 'account_changed';
 export const CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE =
 	"You're signed in as someone else now, so this didn't go through.";
 
+/** What a call whose mesh can't connect shows; the mesh's own detail goes to the log. */
+export const CORD_CALL_CONNECT_FAILED_MESSAGE =
+	"Couldn't connect this call. Leave and join again; if it keeps happening, the instance's connection settings may need a look.";
+
 /** The words for a request with no session behind it, whichever action it was. */
 export const CORD_SIGNED_OUT_MESSAGE = "You're signed out now, so this didn't go through.";
 

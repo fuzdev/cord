@@ -11,12 +11,12 @@ spine, with accounts, cords, their members, and invite links (including ones
 that bring someone new onto the instance), and a cord's spaces (each a line,
 by kind), which its owners and stewards add, rename, and delete, shown in the
 rail and as tabs. Voice on a line works: members join a line from its page
-and talk, browser to browser over WebRTC (a full mesh with no ICE servers
-yet, so browsers connect only where they reach each other directly, as on
-one network); the rail shows how many are on each line of the cord you're
-on, and a call bar keeps the call as you move around. No camera,
-screenshare, or line text yet. Don't describe planned features as
-working.
+and talk, browser to browser over WebRTC (a full mesh, over the STUN and
+TURN servers the operator configures; with none, browsers connect only
+where they reach each other directly, as on one network); the rail shows
+how many are on each line of the cord you're on, and a call bar keeps the
+call as you move around. No camera, screenshare, or line text yet. Don't
+describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -43,9 +43,9 @@ working.
   Members control their own presence visibility, and the instance is honest
   about what it can see.
 - **Backend**: the API-only server, this frontend served by nginx,
-  Postgres, and, for calls beyond one network (not yet), coturn for WebRTC
-  TURN (full mesh). The live room is built first; persisted spaces layer
-  on it.
+  Postgres, and, for calls beyond one network, STUN and TURN servers
+  (coturn) the operator runs (full mesh). The live room is built first;
+  persisted spaces layer on it.
 - **Self-hosting**: one instance hosts several cords; deployed by zap,
   with docker compose planned. Not federation, not a hosted service, not
   engagement-driven: never streaks, scores, or reputation, and no push
@@ -118,8 +118,9 @@ Skill(fuz-stack).
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap
 - `cord_lines.rs` — the lines as the spine's rooms: `CordLines` (the room
-  registry and limiter, on `CordApp`), the room verbs with join and watch
-  restated session-only, the authorizer, and the evictions
+  registry and limiter, on `CordApp`, and the ICE servers its joins
+  answer), the room verbs with join and watch restated session-only, the
+  authorizer, and the evictions
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
   redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
 - `migrations.rs` — the `cord` namespace and its column projections
@@ -188,8 +189,14 @@ The load-bearing rules. Each module named holds the full reasoning.
   leave, and ban (every actor of the account it takes out) evict the
   actor's seats, joins in flight, and watches under the cord's scope, and
   a space delete closes the space's room; a role change evicts no one.
-  Rooms live in memory, so a restart empties every line.
-  (`cord_lines.rs`, `cord_space_queries.rs`)
+  Rooms live in memory, so a restart empties every line. Every admitted
+  join answers the ICE servers as its `extra` (`{ice_servers: [...]}`, the
+  spine's `IceEnv::join_extra`, an empty list when none are configured),
+  with a TURN credential minted for the seat (username
+  `<expiry>:<member_id>`, so the relay's logs name no account); the
+  client's mesh reads them on each seat (`parse_cord_ice_servers`), so a
+  rejoin gets fresh credentials. (`cord_lines.rs`, `cord_space_queries.rs`,
+  `ui/cord_call_state.svelte.ts`)
 - **Serialization.** Every membership change (role set, remove, leave, ban,
   lifting a ban, accept) takes the cord's scope lock shared (the spine's
   `query_scope_lock_shared`, keyed by the cord id), holding no row, then
@@ -595,7 +602,11 @@ is required always, boot-only included, and validated entry by entry
 refuses the boot, naming each; a wildcard entry boots only with
 `FUZ_ALLOW_ORIGIN_WILDCARDS=true`, boot-only included); with a database, `SECRET_FUZ_COOKIE_KEYS` is required
 too, migrations run before serving, and `cordd` refuses to serve unless
-Postgres's `default_transaction_isolation` is `read committed`. The
+Postgres's `default_transaction_isolation` is `read committed`. The ICE
+vars (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, `FUZ_TURN_TTL_SECONDS`)
+are optional, read by the spine's `IceEnv` in the same env read
+(`runtime::read_env`), boot-only included, so a malformed one refuses the
+boot (exit `2`) even where no line is mounted; unset lists no servers. The
 README's table lists every variable; spine-wide names stay unprefixed and
 cord-only ones take `CORD_`. `CORD_TRUSTED_PROXIES`
 names the reverse proxy whose `X-Forwarded-For` is believed, and is always
@@ -827,7 +838,8 @@ covers what those leave out (the one-shot bootstrap, the instance-admin RPC
 and audit stream gates for a member and a bearer token), `cords` the cord
 verbs, `cord_members` invite links and members, `cord_newcomers` newcomer
 links, `cord_spaces` the space verbs, `cord_lines` the room verbs over a
-cord's lines (joining, a token refused, the mask, the cap, and eviction), and
+cord's lines (joining, the ICE servers a join answers, which the config's
+`extra_env` sets, a token refused, the mask, the cap, and eviction), and
 `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds

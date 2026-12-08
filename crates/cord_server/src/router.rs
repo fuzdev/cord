@@ -44,6 +44,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use fuz_actions::room::IceEnv;
 use fuz_actions::server::{
     AppBackendSpec, BootedAppBackend, SpineBackendOptions, StartupError, assemble_action_registry,
     boot_only, create_app_backend, fallback_group, probe_router,
@@ -119,9 +120,11 @@ pub enum BuiltRouter {
 /// revocation listeners (sockets and admin audit streams), the audit-row
 /// fan-out to those streams, and `/ready` — then composes cord over it.
 ///
+/// The lines' joins answer `ice`'s servers ([`crate::cord_lines`]).
+///
 /// Falls back to a boot-only router (`/health` and `/` only) when
 /// `DATABASE_URL` is absent, so the binary can be smoke-tested without a live
-/// Postgres.
+/// Postgres; it mounts no rooms, so `ice` goes unused there.
 ///
 /// # Errors
 ///
@@ -129,6 +132,7 @@ pub enum BuiltRouter {
 /// isolation, migrations) or the action registry doesn't compile.
 pub async fn build_router(
     env: &BaseServerEnv,
+    ice: IceEnv,
     backend: SpineBackendOptions,
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
     final_action_specs_factory: Option<FinalActionSpecsFactory>,
@@ -151,7 +155,7 @@ pub async fn build_router(
     {
         tracing::info!("bootstrap is open: POST /api/account/bootstrap creates the first account");
     }
-    let app = CordApp::new(backend);
+    let app = CordApp::new(backend, ice);
 
     let router = compose_full_router(
         &app,
@@ -388,14 +392,17 @@ mod tests {
     /// The spine core built without booting (its pool is lazy), over
     /// `database_url` and `rate_limiters`, allowing `test_env`'s origins.
     fn lazy_app_over(database_url: &str, rate_limiters: RateLimiterMode) -> CordApp {
-        CordApp::new(fuz_testing::test_app_backend(
-            &CORD_BACKEND_SPEC,
-            fuz_testing::TestAppBackendOptions {
-                database_url,
-                rate_limiters,
-                ..fuz_testing::TestAppBackendOptions::inert(test_env(None).allowed_origins)
-            },
-        ))
+        CordApp::new(
+            fuz_testing::test_app_backend(
+                &CORD_BACKEND_SPEC,
+                fuz_testing::TestAppBackendOptions {
+                    database_url,
+                    rate_limiters,
+                    ..fuz_testing::TestAppBackendOptions::inert(test_env(None).allowed_origins)
+                },
+            ),
+            IceEnv::default(),
+        )
     }
 
     fn full_router() -> GatedRouter {
@@ -430,11 +437,12 @@ mod tests {
             )
         };
         // `test_env`'s allowlist is `http://localhost:*`, with no opt-in
-        let message = match build_router(&test_env(None), options(), None, None).await {
-            Err(StartupError::Config(message)) => message,
-            Err(other) => other.to_string(),
-            Ok(_) => String::new(),
-        };
+        let message =
+            match build_router(&test_env(None), IceEnv::default(), options(), None, None).await {
+                Err(StartupError::Config(message)) => message,
+                Err(other) => other.to_string(),
+                Ok(_) => String::new(),
+            };
         assert!(
             message.starts_with("FUZ_ALLOWED_ORIGINS holds a wildcard entry"),
             "{message:?}"
@@ -443,7 +451,7 @@ mod tests {
             allow_origin_wildcards: true,
             ..test_env(None)
         };
-        let built = build_router(&opted_in, options(), None, None).await;
+        let built = build_router(&opted_in, IceEnv::default(), options(), None, None).await;
         assert!(matches!(built, Ok(BuiltRouter::BootOnly(_))));
     }
 

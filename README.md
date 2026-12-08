@@ -85,9 +85,11 @@ database.
   on, and your mic stays off until you turn it on; the sound goes from
   browser to browser, and the server only passes along how each can reach
   the others; the rail shows how many are on each line of the cord you're
-  on, and a call bar keeps the call going as you move around. For now a
-  call connects only where browsers can reach each other directly, as on
-  one network; camera, screenshare, and the line's text come later
+  on, and a call bar keeps the call going as you move around. A call can
+  cross networks through the STUN and TURN servers the operator
+  configures; with none, it connects only where browsers can reach each
+  other directly, as on one network. Camera, screenshare, and the line's
+  text come later
 - an a/v check page, for anyone: your camera, mic, and output, a
   recording, and a WebRTC call to itself, all local to the browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
@@ -178,18 +180,29 @@ cargo run -p cord_server                       # cordd, on 127.0.0.1:4061
 
 `cordd` reads only its process environment:
 
-| Variable                           | Purpose                                                                 |
-| ---------------------------------- | ----------------------------------------------------------------------- |
-| `DATABASE_URL`                     | Postgres connection; unset runs a boot-only server (`/health` and `/`)  |
-| `FUZ_ALLOWED_ORIGINS`              | always required: comma-separated origins (`http://localhost:5161`)      |
-| `FUZ_ALLOW_ORIGIN_WILDCARDS`       | `true` lets a wildcard origin boot (refused otherwise); `true`/`false`  |
-| `SECRET_FUZ_COOKIE_KEYS`           | required with a database: cookie-signing keys, 32+ characters each      |
-| `FUZ_BOOTSTRAP_TOKEN_PATH`         | token file that opens first-account bootstrap                           |
-| `FUZ_DB_CHECKOUT_TIMEOUT_MS`       | a request's pool checkout bound in ms (default 5000); failing it is 503 |
-| `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS` | an audit write's pool checkout bound in ms (default 30000)              |
-| `HOST`, `PORT`                     | bind address, default `127.0.0.1:4061`                                  |
-| `CORD_TRUSTED_PROXIES`             | required: proxy IPs/CIDRs trusted for `X-Forwarded-For`; `,` for none   |
-| `NO_COLOR`                         | set, logs are plain text (production sets it for journald)              |
+| Variable                           | Purpose                                                                  |
+| ---------------------------------- | ------------------------------------------------------------------------ |
+| `DATABASE_URL`                     | Postgres connection; unset runs a boot-only server (`/health` and `/`)   |
+| `FUZ_ALLOWED_ORIGINS`              | always required: comma-separated origins (`http://localhost:5161`)       |
+| `FUZ_ALLOW_ORIGIN_WILDCARDS`       | `true` lets a wildcard origin boot (refused otherwise); `true`/`false`   |
+| `SECRET_FUZ_COOKIE_KEYS`           | required with a database: cookie-signing keys, 32+ characters each       |
+| `FUZ_BOOTSTRAP_TOKEN_PATH`         | token file that opens first-account bootstrap                            |
+| `FUZ_DB_CHECKOUT_TIMEOUT_MS`       | a request's pool checkout bound in ms (default 5000); failing it is 503  |
+| `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS` | an audit write's pool checkout bound in ms (default 30000)               |
+| `HOST`, `PORT`                     | bind address, default `127.0.0.1:4061`                                   |
+| `CORD_TRUSTED_PROXIES`             | required: proxy IPs/CIDRs trusted for `X-Forwarded-For`; `,` for none    |
+| `NO_COLOR`                         | set, logs are plain text (production sets it for journald)               |
+| `FUZ_ICE_URLS`                     | comma-separated `stun:`/`turn:`/`turns:` URLs a call's browsers use      |
+| `SECRET_FUZ_TURN_SECRET`           | required when a TURN URL is listed: the relay's shared secret, 32+ bytes |
+| `FUZ_TURN_TTL_SECONDS`             | a TURN credential's life, 600 to 604800 (default 43200, 12 hours)        |
+
+The ICE variables are optional. Unset, a call's browsers connect only
+where they reach each other directly, as on one network, which is all local
+development needs. `FUZ_ICE_URLS` lists the STUN and TURN servers each join
+answers; a TURN URL needs `SECRET_FUZ_TURN_SECRET`, the secret the relay
+shares (coturn's `static-auth-secret`), from which `cordd` mints each seat a
+credential that expires after `FUZ_TURN_TTL_SECONDS`. A malformed value, or a
+secret or TTL set without a TURN URL, refuses the boot.
 
 It runs its migrations on start. With the server up, the frontend dev
 server proxies `/api` (WebSocket included) and `/health` to port 4061, so

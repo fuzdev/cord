@@ -11,12 +11,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use fuz_actions::FinalActionSpecsFactory;
+use fuz_actions::room::IceEnv;
 use fuz_actions::server::{
     ServeOptions, SpineRunOptions, StartupError, UpkeepTask, serve_until_shutdown,
 };
 use fuz_auth::AuditEmitter;
 use fuz_db::Pool;
-use fuz_http::{BaseServerEnv, ServerEnvOptions};
+use fuz_http::{BaseServerEnv, EnvLookup, ServerEnvError, ServerEnvOptions};
 
 use crate::invite::sweep::{CordInviteSweepSchedule, spawn_cord_invite_sweep};
 use crate::router::{BuiltRouter, build_router};
@@ -43,6 +44,26 @@ pub const DEFAULT_ADDR: SocketAddr =
 pub const ENV_OPTIONS: ServerEnvOptions = ServerEnvOptions {
     trusted_proxies_var: "CORD_TRUSTED_PROXIES",
 };
+
+/// Read cord's env through `get`: the spine's base vars ([`ENV_OPTIONS`]) and
+/// the ICE servers the lines' joins answer ([`IceEnv::from_vars`]).
+///
+/// The ICE vars are read in every mode, boot-only included, though only a
+/// database mounts the lines: as with `FUZ_ALLOWED_ORIGINS`, a malformed
+/// value refuses the boot wherever it's set, so a smoke test without a
+/// database catches it before a deploy does.
+///
+/// # Errors
+///
+/// [`ServerEnvError`] naming the first var refused.
+pub fn read_env(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<(BaseServerEnv, IceEnv), ServerEnvError> {
+    Ok((
+        BaseServerEnv::from_vars(get, ENV_OPTIONS)?,
+        IceEnv::from_vars(get)?,
+    ))
+}
 
 /// The hint printed under a start failure: for a configuration error, where
 /// cord's env vars are listed; otherwise the spine's.
@@ -104,7 +125,7 @@ pub fn extra_upkeep(
 
 /// Run the server to completion.
 ///
-/// Reads the env, installs the SIGINT/SIGTERM handler, builds the router via
+/// Reads the env ([`read_env`]), installs the SIGINT/SIGTERM handler, builds the router via
 /// [`build_router`] (which refuses a database not at READ COMMITTED before
 /// migrating), and serves until the signal
 /// ([`fuz_actions::server::serve_until_shutdown`]): every live WebSocket is
@@ -116,7 +137,8 @@ pub fn extra_upkeep(
 ///
 /// # Errors
 ///
-/// [`StartupError`] for env or config failures, database connectivity or
+/// [`StartupError`] for env or config failures (a malformed ICE var
+/// included, boot-only too), database connectivity or
 /// migration failures, a `default_transaction_isolation` other than
 /// `read committed`, and bind or serve failures.
 pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
@@ -132,12 +154,13 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         invite_sweep,
     } = options;
 
-    let env = BaseServerEnv::from_process(ENV_OPTIONS)?;
+    let (env, ice) = EnvLookup::read_process(|get| read_env(&get))?;
     let addr = env.bind_addr(default_addr)?;
     let shutdown = fuz_http::shutdown_token();
 
     let built = build_router(
         &env,
+        ice,
         backend,
         extra_action_specs_factory,
         final_action_specs_factory,
@@ -176,12 +199,20 @@ mod tests {
 
     use super::*;
 
-    fn read(pairs: &[(&str, &str)]) -> Result<BaseServerEnv, fuz_http::ServerEnvError> {
+    fn read(pairs: &[(&str, &str)]) -> Result<BaseServerEnv, ServerEnvError> {
         let map: HashMap<String, String> = pairs
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         BaseServerEnv::from_vars(&|k| map.get(k).cloned(), ENV_OPTIONS)
+    }
+
+    fn read_all(pairs: &[(&str, &str)]) -> Result<(BaseServerEnv, IceEnv), ServerEnvError> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        read_env(&|k| map.get(k).cloned())
     }
 
     const ORIGINS: (&str, &str) = ("FUZ_ALLOWED_ORIGINS", "http://localhost");
@@ -246,6 +277,59 @@ mod tests {
                 .bind_addr(DEFAULT_ADDR)
                 .expect("binds"),
             DEFAULT_ADDR
+        );
+    }
+
+    /// The ICE vars are optional: unset lists no servers.
+    #[test]
+    fn unset_ice_vars_list_no_servers() {
+        let (_, ice) = read_all(&[ORIGINS, PROXIES]).expect("reads");
+        assert!(ice.stun_urls.is_empty());
+        assert!(ice.turn.is_none());
+    }
+
+    /// The ICE vars are read beside the base ones, a STUN URL and a relay
+    /// with its secret.
+    #[test]
+    fn ice_vars_are_read_with_the_rest() {
+        let (_, ice) = read_all(&[
+            ORIGINS,
+            PROXIES,
+            (
+                "FUZ_ICE_URLS",
+                "stun:cord.example:3478,turn:cord.example:3478?transport=udp",
+            ),
+            (
+                "SECRET_FUZ_TURN_SECRET",
+                "a-relay-secret-that-is-long-enough-to-pass",
+            ),
+        ])
+        .expect("reads");
+        assert_eq!(ice.stun_urls, ["stun:cord.example:3478"]);
+        let turn = ice.turn.expect("a relay");
+        assert_eq!(turn.urls, ["turn:cord.example:3478?transport=udp"]);
+    }
+
+    /// A malformed ICE var refuses the boot as a config error, exit `2`,
+    /// even with no database (boot-only).
+    #[test]
+    fn a_malformed_ice_var_refuses_the_boot() {
+        let error = StartupError::from(
+            read_all(&[ORIGINS, PROXIES, ("FUZ_ICE_URLS", "http://cord.example")])
+                .expect_err("not an ICE scheme"),
+        );
+        assert_eq!(error.exit_code(), 2);
+        assert!(error.to_string().contains("FUZ_ICE_URLS: "), "{error}");
+        let error = StartupError::from(
+            read_all(&[ORIGINS, PROXIES, ("FUZ_ICE_URLS", "turn:cord.example:3478")])
+                .expect_err("a relay without its secret"),
+        );
+        assert_eq!(error.exit_code(), 2);
+        assert!(
+            error
+                .to_string()
+                .contains("SECRET_FUZ_TURN_SECRET: required"),
+            "{error}"
         );
     }
 }

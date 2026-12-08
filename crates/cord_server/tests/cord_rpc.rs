@@ -205,9 +205,15 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             fuz_auth::AuthCleanupSchedule::Off,
         )
     };
-    let built = build_router(&env, options, None, None)
-        .await
-        .expect("the router builds");
+    let built = build_router(
+        &env,
+        fuz_actions::room::IceEnv::default(),
+        options,
+        None,
+        None,
+    )
+    .await
+    .expect("the router builds");
     let BuiltRouter::Live { router, .. } = built else {
         panic!("a database URL builds the live router");
     };
@@ -378,8 +384,10 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         }
     }
     // every mounted cord verb has its row
-    let lines =
-        cord_server::cord_lines::CordLines::new(Arc::new(fuz_realtime::ConnectionRegistry::new()));
+    let lines = cord_server::cord_lines::CordLines::new(
+        Arc::new(fuz_realtime::ConnectionRegistry::new()),
+        fuz_actions::room::IceEnv::default(),
+    );
     for spec in cord_action_specs(&lines.registry) {
         let Some((_, admits, ..)) = verbs.iter().find(|(m, ..)| *m == spec.method) else {
             failures.push(format!("{} has no row", spec.method));

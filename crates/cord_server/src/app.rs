@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use fuz_actions::room::IceEnv;
 use fuz_actions::server::AppBackend;
 
 use crate::cord_lines::CordLines;
@@ -26,16 +27,17 @@ pub struct CordApp {
     /// closes both.
     pub backend: AppBackend,
     /// The lines' rooms ([`crate::cord_lines`]), over the backend's WebSocket
-    /// registry: the room verbs run on them and the member and space verbs
-    /// evict from them.
+    /// registry: the room verbs run on them, their joins answering the ICE
+    /// servers, and the member and space verbs evict from them.
     pub lines: CordLines,
 }
 
 impl CordApp {
-    /// Compose cord's state over a spine core.
+    /// Compose cord's state over a spine core, the lines' joins answering
+    /// `ice`'s servers.
     #[must_use]
-    pub fn new(backend: AppBackend) -> Self {
-        let lines = CordLines::new(Arc::clone(&backend.realtime));
+    pub fn new(backend: AppBackend, ice: IceEnv) -> Self {
+        let lines = CordLines::new(Arc::clone(&backend.realtime), ice);
         Self { backend, lines }
     }
 }

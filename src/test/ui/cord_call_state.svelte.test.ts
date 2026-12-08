@@ -2,7 +2,8 @@ import { assert, describe, test, vi } from 'vitest';
 import type {
 	RoomRpc,
 	RoomRpcResult,
-	RoomRpcSocket
+	RoomRpcSocket,
+	RoomSeat
 } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
 import {
 	ERROR_ROOM_FULL,
@@ -12,6 +13,7 @@ import {
 	type RoomJoinOutput
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
+import type { RtcPeerDeps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
 import { LocalMedia, type LocalMediaDeps } from '@fuzdev/fuz_ui/local_media.svelte.ts';
 import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
@@ -20,9 +22,11 @@ import { jsonrpc_error_messages } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import {
 	CORD_LINE_WATCH_LINGER,
 	CordCallState,
+	create_cord_call_mesh,
 	create_cord_mic_level_probe,
 	create_cord_room_handlers,
 	encode_cord_line_member_state,
+	parse_cord_ice_servers,
 	parse_cord_line_member_state,
 	type CordCallMesh,
 	type CordCallSocket,
@@ -183,7 +187,7 @@ const join_answer = (
 	seq = 1
 ): RoomRpcResult<RoomJoinOutput> => ({
 	ok: true,
-	value: { room_id: PORCH, member_id, seq, members, topology: 'mesh', extra: null }
+	value: { room_id: PORCH, member_id, seq, members, topology: 'mesh', extra: { ice_servers: [] } }
 });
 
 const create_call_state = (options: { superseded?: boolean } = {}) => {
@@ -287,6 +291,17 @@ describe('CordCallState join and leave', () => {
 		assert.strictEqual(h.call_state.call!.room.seat_status, 'joined');
 		assert.strictEqual(h.call_state.occupancy(PORCH)!.length, 1);
 		assert.strictEqual(h.call_state.mic.status, 'off', 'joining turns nothing on');
+	});
+
+	test("a mesh error is the call's connect failure, until the call ends", async () => {
+		const h = create_call_state();
+		assert.isFalse(h.call_state.connect_failed, 'no call');
+		await join_porch(h);
+		assert.isFalse(h.call_state.connect_failed);
+		h.meshes[0]!.error = "the ICE servers couldn't be read: invalid";
+		assert.isTrue(h.call_state.connect_failed);
+		h.call_state.leave();
+		assert.isFalse(h.call_state.connect_failed, 'leaving clears it');
 	});
 
 	test('leave ends the call here at once, sends the leave, and releases the mic', async () => {
@@ -747,5 +762,111 @@ describe('the member state', () => {
 		assert.deepEqual(parse_cord_line_member_state(encode_cord_line_member_state({ mic: true })), {
 			mic: true
 		});
+	});
+});
+
+/** A line join's `extra` with a STUN entry and a TURN relay's, as `cordd` answers it. */
+const ICE_EXTRA = {
+	ice_servers: [
+		{ urls: ['stun:cord.test.invalid:3478'] },
+		{
+			urls: ['turn:cord.test.invalid:3478?transport=udp', 'turns:cord.test.invalid:5349'],
+			username: '1700000000:e0000000-0000-4000-8000-000000000001',
+			credential: 'c2VjcmV0'
+		}
+	]
+};
+
+describe('parse_cord_ice_servers', () => {
+	test('reads the servers in order, a credential only where the server set one', () => {
+		assert.deepEqual(parse_cord_ice_servers(ICE_EXTRA), ICE_EXTRA.ice_servers);
+		assert.deepEqual(parse_cord_ice_servers({ ice_servers: [] }), []);
+	});
+
+	test('ignores keys a newer server adds, and passes none of them on', () => {
+		const servers = parse_cord_ice_servers({
+			ice_servers: [{ urls: ['stun:cord.test.invalid'], region: 'here' }],
+			relay_hint: true
+		});
+		assert.deepEqual(servers, [{ urls: ['stun:cord.test.invalid'] }]);
+	});
+
+	test('refuses an answer it cannot read', () => {
+		for (const extra of [
+			null,
+			undefined,
+			'stun:cord.test.invalid',
+			{},
+			{ ice_servers: null },
+			{ ice_servers: [{}] },
+			{ ice_servers: [{ urls: [] }] },
+			{ ice_servers: [{ urls: 'stun:cord.test.invalid' }] },
+			{ ice_servers: [{ urls: [3478] }] },
+			{ ice_servers: [{ urls: ['turn:cord.test.invalid'], username: 1 }] },
+			{ ice_servers: [{ urls: ['turn:cord.test.invalid'], credential: null }] }
+		]) {
+			assert.throws(
+				() => parse_cord_ice_servers(extra),
+				undefined,
+				undefined,
+				JSON.stringify(extra)
+			);
+		}
+	});
+});
+
+describe('create_cord_call_mesh', () => {
+	/** A room seated as `SEAT_1` with `PEER` on it, its join answering `extra`. */
+	const seated_room = (extra: unknown): RtcMeshRoom => {
+		const seat: RoomSeat = { room_id: PORCH, member_id: SEAT_1, topology: 'mesh', extra };
+		return {
+			seat,
+			members: [
+				{ member_id: SEAT_1, actor_id: ADA, state: null },
+				{ member_id: PEER, actor_id: BEA, state: null }
+			],
+			add_listener: () => () => undefined,
+			send: () => Promise.resolve({ ok: true, value: null })
+		};
+	};
+
+	/** Peer deps whose connections record the configuration they were made with. */
+	const recording_deps = (configurations: Array<RTCConfiguration>): RtcPeerDeps => ({
+		create_peer_connection: (configuration) => {
+			configurations.push(configuration);
+			return {
+				addEventListener: () => undefined,
+				addTransceiver: () => ({}),
+				close: () => undefined
+			} as unknown as RTCPeerConnection;
+		},
+		set_timeout: () => null,
+		clear_timeout: () => undefined
+	});
+
+	test("each peer connects over the ICE servers the seat's join answered", () => {
+		const configurations: Array<RTCConfiguration> = [];
+		const mesh = create_cord_call_mesh(seated_room(ICE_EXTRA), recording_deps(configurations));
+		try {
+			assert.isNull(mesh.error);
+			assert.strictEqual(configurations.length, 1, 'one peer, for the other member');
+			assert.deepEqual(configurations[0]!.iceServers, ICE_EXTRA.ice_servers);
+		} finally {
+			mesh.close();
+		}
+	});
+
+	test('an answer it cannot read is the mesh error, and no peer is made', () => {
+		const configurations: Array<RTCConfiguration> = [];
+		const mesh = create_cord_call_mesh(
+			seated_room({ ice_servers: 'stun:cord.test.invalid' }),
+			recording_deps(configurations)
+		);
+		try {
+			assert.include(mesh.error, "the ICE servers couldn't be read");
+			assert.strictEqual(configurations.length, 0);
+		} finally {
+			mesh.close();
+		}
 	});
 });

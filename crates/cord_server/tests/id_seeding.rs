@@ -211,7 +211,10 @@ async fn cord_passes_id_seeding() {
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
                 None,
-                &CordLines::new(Arc::clone(&backend.realtime)),
+                &CordLines::new(
+                    Arc::clone(&backend.realtime),
+                    fuz_actions::room::IceEnv::default(),
+                ),
             )
             .expect("the specs build")
         },

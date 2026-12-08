@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
@@ -30,7 +31,13 @@ import {
 	CordSpaceCreateOutput,
 	type CordSpaceJson
 } from '#lib/cord_action_specs.ts';
+import { parse_cord_ice_servers } from '#lib/ui/cord_call_state.svelte.ts';
 import { call, create_cord, mint, setup_test, type Fixture } from './cord_cross_helpers.ts';
+import {
+	CORD_TEST_ICE_URLS,
+	CORD_TEST_TURN_SECRET,
+	CORD_TEST_TURN_TTL_SECONDS
+} from './cord_backend_config.ts';
 
 /**
  * A cord's lines over `/api/ws` against a spawned `testing_cordd`: the
@@ -40,7 +47,9 @@ import { call, create_cord, mint, setup_test, type Fixture } from './cord_cross_
  * room that doesn't exist; a line seats `CORD_LINE_MEMBER_MAX`; and a
  * member's removal or the line's delete ends their seats and watches, each
  * told why. Joining and watching take a cookie session: a member's API
- * token opens a socket but is refused both.
+ * token opens a socket but is refused both. A join answers the instance's
+ * ICE servers (`cord_backend_config.ts`'s) in its `extra`, with a TURN
+ * credential minted for the seat.
  * The verbs themselves (relay, state, exclusivity, the limiter) are the
  * spine's rooms suite's, run against its own test authorizer. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`, which drops
@@ -183,6 +192,43 @@ describe('a cord line over the WebSocket', () => {
 			);
 		} finally {
 			await close_all(sockets);
+		}
+	});
+
+	test('a join answers the ICE servers, with a TURN credential for the seat', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const line = await create_line(fixture, cord.id, 'the den');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const socket = await open(ada);
+		try {
+			const before = Math.floor(Date.now() / 1000);
+			const joined = await join(socket, line.id);
+			const after = Math.ceil(Date.now() / 1000);
+			const servers = parse_cord_ice_servers(joined.extra);
+			assert.strictEqual(servers.length, 2, 'the STUN entry, then the relay');
+			const [stun, turn] = servers as [RTCIceServer, RTCIceServer];
+			assert.deepEqual(stun, { urls: CORD_TEST_ICE_URLS.filter((u) => u.startsWith('stun:')) });
+			assert.deepEqual(
+				turn.urls,
+				CORD_TEST_ICE_URLS.filter((u) => !u.startsWith('stun:'))
+			);
+			// the TURN REST username, `<expiry>:<member_id>`, the expiry one TTL out
+			const [expiry, user, ...rest] = (turn.username ?? '').split(':');
+			assert.deepEqual(rest, []);
+			assert.strictEqual(user, joined.member_id, "the seat's member id, naming no account");
+			const expires_at = Number(expiry);
+			assert.isAtLeast(expires_at, before + CORD_TEST_TURN_TTL_SECONDS);
+			assert.isAtMost(expires_at, after + CORD_TEST_TURN_TTL_SECONDS);
+			// coturn's `use-auth-secret` check, on `node:crypto`: the installed
+			// fuz_app has no `turn_credential` twin yet
+			assert.strictEqual(
+				turn.credential,
+				createHmac('sha1', CORD_TEST_TURN_SECRET).update(turn.username!).digest('base64')
+			);
+		} finally {
+			await socket.close();
 		}
 	});
 

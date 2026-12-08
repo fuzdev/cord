@@ -2,7 +2,8 @@
 	/**
 	 * The call's controls, shared by the rail's call bar and the line's page:
 	 * the mic toggle, leave, and, while the browser has paused the call's
-	 * sound, a button to hear it again. The mic reads "starting" from the
+	 * sound, a button to hear it again, and a note when the call can't
+	 * connect (`connect_failed`). The mic reads "starting" from the
 	 * press until its first sound, so nobody thinks they're heard before they
 	 * are, and turning it off releases the device.
 	 *
@@ -12,6 +13,7 @@
 	import { LOCAL_MEDIA_SILENT_MESSAGE } from '@fuzdev/fuz_ui/local_media.svelte.ts';
 
 	import { cord_call_state_context } from './cord_call_state.svelte.ts';
+	import { CORD_CALL_CONNECT_FAILED_MESSAGE } from './cord_errors.ts';
 
 	const { size }: { size?: 'sm' } = $props();
 
@@ -45,6 +47,9 @@
 		</button>
 	{/if}
 </div>
+{#if call_state.connect_failed}
+	<p class="color_c_50 font_size_sm mb_0">{CORD_CALL_CONNECT_FAILED_MESSAGE}</p>
+{/if}
 {#if mic.error}
 	<p class="color_c_50 font_size_sm mb_0">{mic.error.message}</p>
 {:else if mic.silent}

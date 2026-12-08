@@ -43,6 +43,23 @@ export const CORD_CARGO_BINARY: CargoBinaryOptions = {
 };
 
 /**
+ * The ICE servers `testing_cordd` lists (`FUZ_ICE_URLS`): one STUN URL, then
+ * a relay over two transports. The hosts are `.invalid`, so nothing ever
+ * connects; the lines suite checks the join's answer against them.
+ */
+export const CORD_TEST_ICE_URLS = [
+	'stun:stun.cord.test.invalid:3478',
+	'turn:turn.cord.test.invalid:3478?transport=udp',
+	'turns:turn.cord.test.invalid:5349?transport=tcp'
+] as const;
+
+/** The test relay's shared secret (`SECRET_FUZ_TURN_SECRET`), at least the spine's 32 bytes. */
+export const CORD_TEST_TURN_SECRET = 'cord-testing-turn-secret-0123456789';
+
+/** The test relay's credential life in seconds (`FUZ_TURN_TTL_SECONDS`). */
+export const CORD_TEST_TURN_TTL_SECONDS = 3600;
+
+/**
  * `testing_cordd` over real HTTP.
  *
  * Every mount flag is stated against `crates/cord_server/src/router.rs`: one
@@ -99,6 +116,13 @@ export const rust_backend_config = (database_url: string): BackendConfig =>
 		rust_log: 'info,cord_server=info,testing_cord_server=info',
 		// the keeper credential `_testing_reset` authenticates with
 		daemon_token_dir_env: 'CORD_DAEMON_TOKEN_DIR',
-		// required; the loopback hop, as production names it
-		extra_env: { CORD_TRUSTED_PROXIES: '127.0.0.1,::1' }
+		extra_env: {
+			// required; the loopback hop, as production names it
+			CORD_TRUSTED_PROXIES: '127.0.0.1,::1',
+			// read through `run_app`'s own env read, so the lines suite pins
+			// what a configured instance's joins answer
+			FUZ_ICE_URLS: CORD_TEST_ICE_URLS.join(','),
+			SECRET_FUZ_TURN_SECRET: CORD_TEST_TURN_SECRET,
+			FUZ_TURN_TTL_SECONDS: String(CORD_TEST_TURN_TTL_SECONDS)
+		}
 	});

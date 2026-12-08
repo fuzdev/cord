@@ -836,8 +836,11 @@ mod tests {
     use super::*;
 
     fn test_lines() -> Arc<RoomRegistry> {
-        crate::cord_lines::CordLines::new(Arc::new(fuz_realtime::ConnectionRegistry::new()))
-            .registry
+        crate::cord_lines::CordLines::new(
+            Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            fuz_actions::room::IceEnv::default(),
+        )
+        .registry
     }
 
     #[test]

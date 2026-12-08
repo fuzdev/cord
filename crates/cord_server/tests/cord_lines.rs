@@ -59,7 +59,10 @@ struct World {
 impl World {
     fn new(pool: Pool) -> Self {
         let connections = Arc::new(ConnectionRegistry::new());
-        let lines = CordLines::new(Arc::clone(&connections));
+        let lines = CordLines::new(
+            Arc::clone(&connections),
+            fuz_actions::room::IceEnv::default(),
+        );
         let options = dispatch_options(
             &pool,
             cord_server_action_specs(

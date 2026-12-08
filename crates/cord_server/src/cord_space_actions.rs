@@ -377,8 +377,10 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let lines =
-            crate::cord_lines::CordLines::new(Arc::new(fuz_realtime::ConnectionRegistry::new()));
+        let lines = crate::cord_lines::CordLines::new(
+            Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            fuz_actions::room::IceEnv::default(),
+        );
         let specs = cord_space_action_specs(&lines.registry);
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
