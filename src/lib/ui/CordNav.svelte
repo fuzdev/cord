@@ -42,7 +42,7 @@
 	import { cord_space_tabs_context } from './cord_space_tabs.svelte.ts';
 	import { cord_rpc_context } from './rpc.ts';
 	import { CORD_SOCKET_RECONNECTING_DELAY } from './cord_socket.svelte.ts';
-	import { cord_call_state_context } from './cord_call_state.svelte.ts';
+	import { cord_call_state_context, type CordCallPhase } from './cord_call_state.svelte.ts';
 	import { to_cord_call_ended_message } from './cord_errors.ts';
 	import CordCallControls from './CordCallControls.svelte';
 	import { prevent_double_click_selection } from './double_click.ts';
@@ -101,9 +101,7 @@
 
 	// a line deleted while it shows ends its watch, so the list catches up
 	const shown_line_closed = $derived(
-		shown_line_ids.some(
-			(space_id) => call_state.rooms.rooms.get(space_id)?.watch_ended === 'room_closed'
-		)
+		shown_line_ids.some((space_id) => call_state.line_room(space_id)?.watch_ended === 'room_closed')
 	);
 	$effect(() => {
 		if (shown_line_closed && selected_cord_id) void spaces_state.refresh(selected_cord_id);
@@ -122,19 +120,17 @@
 					call.line.space_name)
 			: ''
 	);
-	const call_status = $derived(
-		!call
-			? ''
-			: call.room.seat_status === 'joined'
-				? call_state.mic.status === 'live'
-					? 'on the line, your mic is on'
-					: call_state.mic.status === 'starting'
-						? 'on the line, your mic is starting…'
-						: 'on the line, your mic is off'
-				: call.room.seat_status === 'rejoining'
-					? 'reconnecting…'
-					: 'joining…'
-	);
+	const call_status_words: Record<CordCallPhase, string> = {
+		joining: 'joining…',
+		reconnecting: 'reconnecting…',
+		mic_off: 'on the line, your mic is off',
+		mic_starting: 'on the line, your mic is starting…',
+		mic_live: 'on the line, your mic is on'
+	};
+	const call_status = $derived.by(() => {
+		const { phase } = call_state;
+		return phase ? call_status_words[phase] : '';
+	});
 	// a line by its name in whichever cord's list is loaded; a seat is
 	// instance-wide, so a move may go to another cord's line
 	const line_name = (space_id: string): string | null =>
@@ -217,7 +213,7 @@
 					>
 						<span class="ellipsis min-width:0">{cord.name}</span>
 					</a>
-					{#if is_selected(href)}
+					{#if cord.id === selected_cord_id}
 						{@const spaces = spaces_state.loaded_spaces(cord.id)}
 						{#if spaces?.length}
 							<ul class="unstyled pl_md">

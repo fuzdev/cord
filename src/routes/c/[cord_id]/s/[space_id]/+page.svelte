@@ -27,8 +27,8 @@
 	import { cord_space_tabs_context } from '#lib/ui/cord_space_tabs.svelte.ts';
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import CordNameForm from '#lib/ui/CordNameForm.svelte';
-	import { cord_call_state_context } from '#lib/ui/cord_call_state.svelte.ts';
-	import { to_cord_call_ended_message, to_cord_error_message } from '#lib/ui/cord_errors.ts';
+	import { cord_call_state_context, type CordCallPhase } from '#lib/ui/cord_call_state.svelte.ts';
+	import { to_cord_call_ended_message, to_cord_watch_ended_message } from '#lib/ui/cord_errors.ts';
 	import CordCallControls from '#lib/ui/CordCallControls.svelte';
 	import CordLineMember from '#lib/ui/CordLineMember.svelte';
 
@@ -69,42 +69,35 @@
 	const call = $derived(on_line ? call_state.call : null);
 	const members = $derived(line_id ? call_state.occupancy(line_id) : null);
 	// a watch the server ended or refused shows no one, and says why
-	const line_room = $derived(line_id ? call_state.rooms.rooms.get(line_id) : undefined);
+	const line_room = $derived(line_id ? call_state.line_room(line_id) : undefined);
 	const watch_note = $derived(
 		!line_room || line_room.watching || line_room.want_watch
 			? null
-			: line_room.watch_ended === 'evicted'
-				? "You're not in this cord anymore."
-				: line_room.watch_ended === 'room_closed'
-					? 'This line was deleted.'
-					: line_room.error
-						? to_cord_error_message(line_room.error)
-						: null
+			: to_cord_watch_ended_message(line_room.watch_ended, line_room.error)
 	);
 	const other_call = $derived(!on_line ? call_state.call : null);
 	const full = $derived(!!line_id && call_state.is_full(line_id, cord_page.self_actor_id));
 	const ended = $derived(
 		line_id && call_state.ended?.line.space_id === line_id ? call_state.ended : null
 	);
-	const line_status = $derived(
-		!call
-			? null
-			: call.room.seat_status === 'joined'
-				? call_state.mic.status === 'live'
-					? "Your mic is on: everyone on this line who's connected to you hears you."
-					: call_state.mic.status === 'starting'
-						? "Your mic is starting. Nobody hears you until it's on."
-						: 'Your mic is off: you hear the line, and nobody hears you.'
-				: call.room.seat_status === 'rejoining'
-					? 'The connection dropped. Reconnecting…'
-					: 'Joining…'
-	);
+	const line_status_words: Record<CordCallPhase, string> = {
+		joining: 'Joining…',
+		reconnecting: 'The connection dropped. Reconnecting…',
+		mic_off: 'Your mic is off: you hear the line, and nobody hears you.',
+		mic_starting: "Your mic is starting. Nobody hears you until it's on.",
+		mic_live: "Your mic is on: everyone on this line who's connected to you hears you."
+	};
+	// the page shows it only while it's on this line's call
+	const line_status = $derived.by(() => {
+		const { phase } = call_state;
+		return phase ? line_status_words[phase] : null;
+	});
 	const member_name = (actor_id: Uuid): string => {
 		const member = cord_page.members_state.get_member(actor_id);
 		return member ? (member.display_name ?? member.username) : 'someone';
 	};
-	const line_name = (id: string): string | null =>
-		(cord ? spaces_state.loaded_spaces(cord.id)?.find((s) => s.id === id)?.name : null) ?? null;
+	const line_name = (space_id: string): string | null =>
+		spaces_state.find_loaded_space(space_id)?.name ?? null;
 
 	const join = (): void => {
 		const s = space;

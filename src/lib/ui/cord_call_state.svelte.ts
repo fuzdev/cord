@@ -19,10 +19,11 @@
  *
  * **ICE servers** come from the server: each join answers them in its
  * `extra` (`{ice_servers}`, a TURN credential minted for the seat), which
- * `parse_cord_ice_servers` reads on each seat, so a rejoin uses fresh
- * credentials. An answer it can't read is the mesh's `error`, and the call
- * connects no one; `connect_failed` says so in the call's controls, and the
- * mesh's own detail goes to the log.
+ * the mesh reads on each seat (`ui/cord_line_wire.ts`, with the member
+ * state's encoding), so a rejoin uses fresh credentials. An answer it
+ * can't read is the mesh's `error`, and the call connects no one;
+ * `connect_failed` says so in the call's controls, and the mesh's own
+ * detail goes to the log.
  *
  * **The mic** is one fuz_ui `LocalMedia`, off until `toggle_mic`, released
  * when turned off or when the call ends. Its level probe runs on the call's
@@ -63,18 +64,8 @@ import {
 	type RoomState
 } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
 import type { MemberId, RoomMember } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
-import { RtcMesh, type RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
-import { create_rtc_peer_deps, type RtcPeerDeps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
-import {
-	array,
-	loose_object,
-	min_length,
-	optional,
-	parse_or_throw,
-	pipe,
-	string,
-	type Infer
-} from '@fuzdev/fuz_schema/schema.ts';
+import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
+import { create_rtc_peer_deps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
 import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
 import { create_local_media_deps, LocalMedia } from '@fuzdev/fuz_ui/local_media.svelte.ts';
 import {
@@ -85,6 +76,7 @@ import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 import { CORD_LINE_MEMBER_MAX } from '../cord_action_specs.ts';
+import { create_cord_call_mesh, encode_cord_line_member_state } from './cord_line_wire.ts';
 
 /**
  * How long a watch nobody holds any more stays up, in ms, so a page that
@@ -100,35 +92,6 @@ export interface CordLine {
 	cord_name: string;
 	space_name: string;
 }
-
-/**
- * A member's state on a line, as the room relays it: whether their mic is
- * live. Encoded as JSON in the room's member state string.
- */
-export interface CordLineMemberState {
-	mic: boolean;
-}
-
-/** Encode a member state for the room. */
-export const encode_cord_line_member_state = (state: CordLineMemberState): string =>
-	JSON.stringify({ mic: state.mic });
-
-/**
- * Read a member's state, leniently: a member that set none, or one this
- * client can't read (a newer client's fields are ignored), reads as mic off.
- */
-export const parse_cord_line_member_state = (state: string | null): CordLineMemberState => {
-	if (state === null) return { mic: false };
-	try {
-		const parsed: unknown = JSON.parse(state);
-		return {
-			mic:
-				parsed !== null && typeof parsed === 'object' && (parsed as { mic?: unknown }).mic === true
-		};
-	} catch {
-		return { mic: false };
-	}
-};
 
 /** Why the server ended this tab's call, or refused it. */
 export interface CordCallEnded {
@@ -146,54 +109,6 @@ export interface CordCallEnded {
 	error: JsonrpcErrorObject | null;
 }
 
-/**
- * One ICE server, as a line join's `extra` lists it: an `RTCIceServer`, its
- * `username` and `credential` set only on a TURN relay's entry. Keys a newer
- * server adds are ignored.
- */
-export const CordIceServer = loose_object({
-	urls: pipe(array(string), min_length(1)),
-	username: optional(string),
-	credential: optional(string)
-});
-export type CordIceServer = Infer<typeof CordIceServer>;
-
-/**
- * A line join's `extra`: the ICE servers the instance runs, an empty list when
- * it runs none (`crates/cord_server/src/cord_lines.rs`).
- */
-export const CordLineJoinExtra = loose_object({ ice_servers: array(CordIceServer) });
-export type CordLineJoinExtra = Infer<typeof CordLineJoinExtra>;
-
-/**
- * Read the ICE servers from a line join's `extra`, as `RTCIceServer`s with
- * only the keys the browser takes.
- *
- * @param extra - the join answer's `extra`
- * @returns the servers, in the server's order
- * @throws SchemaError when `extra` isn't a `CordLineJoinExtra`
- */
-export const parse_cord_ice_servers = (extra: unknown): Array<RTCIceServer> =>
-	parse_or_throw(CordLineJoinExtra, extra).ice_servers.map(({ urls, username, credential }) => {
-		const server: RTCIceServer = { urls: [...urls] };
-		if (username !== undefined) server.username = username;
-		if (credential !== undefined) server.credential = credential;
-		return server;
-	});
-
-/**
- * The mesh a call makes by default: an `RtcMesh` over `room`, its ICE servers
- * read from each seat's join answer (`parse_cord_ice_servers`).
- *
- * @param room - the call's room
- * @param deps - the peers' WebRTC; defaults to the browser's own
- */
-export const create_cord_call_mesh = (
-	room: RtcMeshRoom,
-	deps: RtcPeerDeps = create_rtc_peer_deps()
-): RtcMesh =>
-	new RtcMesh(deps, { room, ice_servers: (seat) => parse_cord_ice_servers(seat.extra) });
-
 /** What a call needs of its mesh: `RtcMesh`'s surface. */
 export interface CordCallMesh {
 	readonly peers: ReadonlyMap<
@@ -207,6 +122,14 @@ export interface CordCallMesh {
 	set_track: (slot: string, track: MediaStreamTrack | null) => Promise<void>;
 	close: () => void;
 }
+
+/**
+ * Where this tab's call stands, as the rail and the line's page say it: the
+ * seat first (`joining`, `reconnecting` while a dropped connection rejoins),
+ * then, once seated, the mic (`mic_off`, `mic_starting` until its first sound,
+ * `mic_live`).
+ */
+export type CordCallPhase = 'joining' | 'reconnecting' | 'mic_off' | 'mic_starting' | 'mic_live';
 
 /** The line this tab is on. */
 export interface CordCall {
@@ -356,6 +279,35 @@ export class CordCallState {
 		return this.call !== null && this.call.mesh.error !== null;
 	}
 
+	/**
+	 * Where this tab's call stands, `null` with no call. A getter, since the
+	 * room's `seat_status` is one.
+	 */
+	get phase(): CordCallPhase | null {
+		const { call } = this;
+		if (!call) return null;
+		switch (call.room.seat_status) {
+			case 'joined':
+				return this.mic.status === 'live'
+					? 'mic_live'
+					: this.mic.status === 'starting'
+						? 'mic_starting'
+						: 'mic_off';
+			case 'rejoining':
+				return 'reconnecting';
+			default:
+				return 'joining';
+		}
+	}
+
+	/**
+	 * `space_id`'s room, while a watch or this tab's seat has made it. Makes
+	 * no room, so a template may call it before the watch does.
+	 */
+	line_room(space_id: Uuid): RoomState | undefined {
+		return this.rooms.rooms.get(space_id);
+	}
+
 	/** Whether this tab is on `space_id`'s line, or joining it. */
 	is_on(space_id: Uuid): boolean {
 		return this.call?.line.space_id === space_id;
@@ -367,7 +319,7 @@ export class CordCallState {
 	 * call it before the watch does.
 	 */
 	occupancy(space_id: Uuid): ReadonlyArray<RoomMember> | null {
-		const room = this.rooms.rooms.get(space_id);
+		const room = this.line_room(space_id);
 		return room && (room.watching || room.seat) ? room.members : null;
 	}
 
@@ -470,7 +422,11 @@ export class CordCallState {
 		});
 	}
 
-	/** The lines watched now, lingering ones included. */
+	/**
+	 * The lines watched now, lingering ones included. No view reads it: it's
+	 * the counted watches as this state holds them, apart from the room
+	 * client's, for the tests to check a linger and a reset against.
+	 */
 	get watched(): Array<string> {
 		return [...this.#watches.keys()];
 	}

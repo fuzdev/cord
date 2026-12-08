@@ -31,7 +31,7 @@ import {
 	CordSpaceCreateOutput,
 	type CordSpaceJson
 } from '#lib/cord_action_specs.ts';
-import { parse_cord_ice_servers } from '#lib/ui/cord_call_state.svelte.ts';
+import { parse_cord_ice_servers } from '#lib/ui/cord_line_wire.ts';
 import { call, create_cord, mint, setup_test, type Fixture } from './cord_cross_helpers.ts';
 import {
 	CORD_TEST_ICE_URLS,

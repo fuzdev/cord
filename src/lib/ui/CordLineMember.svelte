@@ -11,10 +11,8 @@
 	import type { RoomMember } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 	import { AudioLevelState, create_stream_level_probe } from '@fuzdev/fuz_ui/audio_level.svelte.ts';
 
-	import {
-		cord_call_state_context,
-		parse_cord_line_member_state
-	} from './cord_call_state.svelte.ts';
+	import { cord_call_state_context } from './cord_call_state.svelte.ts';
+	import { parse_cord_line_member_state } from './cord_line_wire.ts';
 
 	const {
 		member,

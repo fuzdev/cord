@@ -63,8 +63,10 @@ Skill(fuz-stack).
   the generated `action_*` and `frontend_action_types` modules; `ui/` holds
   `rpc.ts`, `cord_socket.svelte.ts` (the signed-in account's WebSocket),
   `cord_call_state.svelte.ts` (the call state: the line you're on and the
-  lines watched), `cord_errors.ts` (refusal reasons to words, the socket's
-  and the room verbs' included),
+  lines watched), `cord_line_wire.ts` (what a call reads and writes on the
+  wire: the member state and a join's ICE servers, and the mesh over them),
+  `cord_errors.ts` (refusal reasons to words, the socket's and the room
+  verbs' included, and a call's or a watch's end),
   `route_params.ts`, `double_click.ts`, the `*_state.svelte.ts` classes,
   and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a
   cord's space tabs among them, which `CordSpaceTabStrip` renders;
@@ -196,7 +198,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   `<expiry>:<member_id>`, so the relay's logs name no account); the
   client's mesh reads them on each seat (`parse_cord_ice_servers`), so a
   rejoin gets fresh credentials. (`cord_lines.rs`, `cord_space_queries.rs`,
-  `ui/cord_call_state.svelte.ts`)
+  `ui/cord_call_state.svelte.ts`, `ui/cord_line_wire.ts`)
 - **Serialization.** Every membership change (role set, remove, leave, ban,
   lifting a ban, accept) takes the cord's scope lock shared (the spine's
   `query_scope_lock_shared`, keyed by the cord id), holding no row, then
@@ -438,7 +440,9 @@ the device. A seat lost to a dropped connection rejoins, naming the seat it
 held; one moved to a newer join (another tab or device), evicted (out of
 the cord), or closed (the line deleted) ends the call, and `ended` says
 why, in the rail and on the line's page, naming the line a move went to
-when the tab knows it. Watches are counted, so the rail and a line's page
+when the tab knows it. Its `phase` says where the call stands (the seat,
+then the mic), which the rail and the line's page each put in their own
+words. Watches are counted, so the rail and a line's page
 share one, and a released watch lingers before it goes, so moving between
 pages doesn't re-watch the lines in view. While a call is wanted, the call
 state reopens a socket closed as superseded on its own.
@@ -751,9 +755,11 @@ dev-dependency for its database suites, an edge the audit ignores).
 
 `gro test` runs the in-process vitest `unit` project: the twins
 (`cord_action_specs.test.ts`, `cord_roles.test.ts`), the generated surface
-(`action_specs.test.ts`), and the state classes, the socket (its
-re-checks, reopens, and waiting requests), and the RPC client's routing and
-push dispatch (`src/test/ui/`: the socket over real
+(`action_specs.test.ts`), and the state classes, the call's wire
+(`cord_line_wire.test.ts`), the words for a call's or a watch's end
+(`cord_errors.test.ts`), the socket (its re-checks, reopens, and waiting
+requests), and the RPC client's routing and push dispatch (`src/test/ui/`:
+the socket over real
 `FrontendWebsocketClient`s on fuz_app's mock sockets, `socket_clients.ts`,
 and `FakeTimers`; the state classes over fuz_app's `create_stub_api`).
 Its setup file, `src/test/logged_error_gate.ts`, installs fuz_app's

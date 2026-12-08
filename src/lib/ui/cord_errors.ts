@@ -10,7 +10,8 @@
  * dropped because another account signed in. Those, and the words for them,
  * live here with the rest, and the socket's errors carry the words as their
  * own messages too. So do the room verbs' refusals, a line's, and the words
- * for a call the server ended (`to_cord_call_ended_message`).
+ * for a call the server ended (`to_cord_call_ended_message`) and for a
+ * line's watch it ended (`to_cord_watch_ended_message`).
  *
  * @module
  */
@@ -27,7 +28,8 @@ import {
 	ERROR_ROOM_PAYLOAD_TOO_LARGE,
 	ERROR_ROOM_SEAT_MOVED,
 	ERROR_ROOM_STATE_TOO_LARGE,
-	ERROR_ROOM_WATCH_LIMIT
+	ERROR_ROOM_WATCH_LIMIT,
+	type RoomEvictReason
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
@@ -60,6 +62,8 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	ERROR_CORD_UPDATE_FORBIDDEN
 } from '../cord_action_specs.ts';
+import type { CordCallEnded } from './cord_call_state.svelte.ts';
+
 /**
  * The `data.reason` of a request that was on the wire when the connection
  * dropped, before the server answered: it may or may not have run.
@@ -197,22 +201,15 @@ export const to_cord_invite_revoke_error_message = (e: unknown): string =>
 		? "That link's already gone."
 		: to_cord_error_message(e);
 
-/** What `to_cord_call_ended_message` reads of a call the server ended: `CordCallEnded`'s shape. */
-export interface CordCallEndedWords {
-	line: { space_id: string };
-	reason: 'moved' | 'evicted' | 'room_closed' | 'refused';
-	moved_to: string | null;
-	error: unknown;
-}
-
 /**
  * The words for a call the server ended or refused.
  *
  * @param ended - why it ended
- * @param line_name - the name of a line by its space id, when this tab knows it
+ * @param line_name - the name of a line by its space id, when this tab knows
+ * it; asked for a move's `moved_to`, which may be a line of another cord
  */
 export const to_cord_call_ended_message = (
-	ended: CordCallEndedWords,
+	ended: CordCallEnded,
 	line_name: (space_id: string) => string | null
 ): string => {
 	switch (ended.reason) {
@@ -234,4 +231,20 @@ export const to_cord_call_ended_message = (
 		case 'refused':
 			return ended.error ? to_cord_error_message(ended.error) : "Couldn't join the line.";
 	}
+};
+
+/**
+ * The words for a line's watch that isn't up: why the server ended it, or
+ * its refusal, else `null` (no word yet, or none to give).
+ *
+ * @param watch_ended - why the server ended the watch, if it did
+ * @param error - the room's last refusal
+ */
+export const to_cord_watch_ended_message = (
+	watch_ended: RoomEvictReason | null,
+	error: unknown
+): string | null => {
+	if (watch_ended === 'evicted') return "You're not in this cord anymore.";
+	if (watch_ended === 'room_closed') return 'This line was deleted.';
+	return error ? to_cord_error_message(error) : null;
 };
