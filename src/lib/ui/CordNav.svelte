@@ -135,10 +135,10 @@
 					? 'reconnecting…'
 					: 'joining…'
 	);
+	// a line by its name in whichever cord's list is loaded; a seat is
+	// instance-wide, so a move may go to another cord's line
 	const line_name = (space_id: string): string | null =>
-		(selected_cord_id
-			? spaces_state.loaded_spaces(selected_cord_id)?.find((s) => s.id === space_id)?.name
-			: null) ?? null;
+		spaces_state.find_loaded_space(space_id)?.name ?? null;
 
 	let logging_out = $state.raw(false);
 

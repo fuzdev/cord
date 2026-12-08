@@ -195,9 +195,10 @@
 			</ul>
 		{/if}
 		<p class="text_50 font_size_sm">
-			Calls connect your browser straight to each person on the line, so they can see your IP
-			address, and you theirs. The server keeps nothing from a call. For now a call connects only
-			where browsers can reach each other directly, as on one network.
+			Calls connect your browser to each person on the line, so they can see your IP address, and
+			you theirs. The server keeps nothing from a call. To reach across networks, calls use the STUN
+			and TURN servers the instance runs, if any; some networks connect only through a relay, so a
+			call there needs the instance to run one.
 		</p>
 		{#if preview}
 			<button type="button" class="sized_sm" onclick={keep_tab}>keep as a permanent tab</button>

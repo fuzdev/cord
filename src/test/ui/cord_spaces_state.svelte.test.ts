@@ -90,6 +90,17 @@ describe('CordSpacesState', () => {
 		assert.isUndefined(state.get_space(YARD, HEARTH));
 	});
 
+	test('find_loaded_space looks in whichever cord’s list is loaded', async () => {
+		const { api } = create_spaces_api({ [PORCH]: [space(HEARTH, 'hearth')] });
+		const state = new CordSpacesState({ api });
+		assert.isUndefined(state.find_loaded_space(HEARTH), 'nothing loaded yet');
+		await state.fetch(PORCH);
+		assert.strictEqual(state.find_loaded_space(HEARTH)?.name, 'hearth');
+		assert.isUndefined(state.find_loaded_space(YARD));
+		state.reset();
+		assert.isUndefined(state.find_loaded_space(HEARTH));
+	});
+
 	test('a response for a cord the state moved off is dropped', async () => {
 		const finish: Record<string, () => void> = {};
 		const state = new CordSpacesState({

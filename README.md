@@ -6,8 +6,8 @@
 
 > ⚠️ **Not ready to be used.** There is no release and no supported install.
 > The server runs, an instance admin can create cords, and people can be
-> invited in and add spaces, but nothing happens inside a space yet, so the
-> features described below don't work. APIs, wire shapes, and the database
+> invited in, add spaces, and talk on a line by voice, but most of the
+> features described below don't work yet. APIs, wire shapes, and the database
 > schema break without notice, and its security is not ready to be trusted.
 
 _plug unplug_
@@ -90,8 +90,9 @@ database.
   configures; with none, it connects only where browsers can reach each
   other directly, as on one network. Camera, screenshare, and the line's
   text come later
-- an a/v check page, for anyone: your camera, mic, and output, a
-  recording, and a WebRTC call to itself, all local to the browser
+- an a/v check page, for anyone: your camera, mic, screen share, and
+  output, a recording, and a WebRTC call to itself, all local to the
+  browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
   sessions, invite-gated signup, first-account bootstrap, the cord,
   invite, member, and space actions, the room actions a line's call runs
@@ -108,8 +109,9 @@ feeds layer on after it.
   database, actions, realtime).
 - **Frontend**: a SvelteKit static build, served by the instance's nginx.
 - **Storage**: Postgres.
-- **Calls**: WebRTC in a full mesh, which suits small groups, with a TURN
-  server (coturn) the operator runs.
+- **Calls**: WebRTC in a full mesh, which suits small groups, over coturn
+  on the instance: it answers STUN, and relays as TURN where the operator
+  configures it.
 - **Self-hosting**: one instance can host several cords, each invite-gated.
   A zap config for a single Debian host is here today (see
   [Deploying](#deploying)); docker compose behind your own reverse proxy

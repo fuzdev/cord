@@ -542,9 +542,9 @@ Routes, prerendered anonymous and filled in client-side:
 - `/` — the intro; signed in, your cords, and a create form for instance
   admins
 - `/about` — about the project, with the fuz ecosystem links
-- `/av` — the a/v check, for anyone: camera, mic level and spectrum, output
-  and test tone, a recording, a WebRTC call to itself with its stats, and
-  what the browser offers; all local, no server
+- `/av` — the a/v check, for anyone: camera, mic level and spectrum, screen
+  share, output and test tone, a recording, a WebRTC call to itself with its
+  stats, and what the browser offers; all local, no server
 - `/c/[cord_id]` — a cord's pages, as tabs: the overview (your role, and
   the cord's spaces; for owners and stewards, the add-a-space form, its
   kind chosen, open while the cord has none and behind a button after),

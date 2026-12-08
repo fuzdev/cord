@@ -85,7 +85,7 @@
 			{/each}
 		</ul>
 	{:else if cord_page.can_manage}
-		<p>No spaces yet. Add one to begin, though nothing happens inside a space yet.</p>
+		<p>No spaces yet. Add one to begin: a line is a live room for voice.</p>
 		<CordSpaceAddForm
 			onsubmit={add_space}
 			pending={spaces_state.create.loading}

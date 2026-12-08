@@ -135,6 +135,16 @@ export class CordSpacesState {
 		return this.cord_id === cord_id ? this.list.error : null;
 	}
 
+	/**
+	 * The space `space_id` in whichever cord's list is loaded, if it has it.
+	 * Space ids are unique across cords, so this names a space a room names
+	 * (a seat's `moved_to`, which may be another cord's line) without knowing
+	 * its cord.
+	 */
+	find_loaded_space(space_id: string): CordSpaceJson | undefined {
+		return this.loaded_cord_id ? this.spaces.find((s) => s.id === space_id) : undefined;
+	}
+
 	/** The space `space_id` of `cord_id`, if the loaded list has it. */
 	get_space(cord_id: Uuid, space_id: Uuid): CordSpaceJson | undefined {
 		return this.loaded_spaces(cord_id)?.find((s) => s.id === space_id);
