@@ -14,19 +14,38 @@ import { peer_ping_action_spec } from '@fuzdev/fuz_app/actions/peer_ping.ts';
 import { all_account_action_specs } from '@fuzdev/fuz_app/auth/account_action_specs.ts';
 import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
-import { all_room_action_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import {
+	all_room_action_specs,
+	room_notification_action_specs
+} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import { all_cord_domain_action_specs } from './cord_action_specs.ts';
 import { role_grant_offer_notification_action_specs } from './action_specs.ts';
 
 /**
- * The module fuz_app's role-grant notification specs live in, and the
- * namespace the generated file imports it as. Those specs are exported as
+ * The notification specs, each with its module and the namespace the
+ * generated file imports it as (the room notifications share their verbs'
+ * module and namespace). fuz_app exports them as
  * `<method>_notification_spec`, not the `<method>_action_spec` that
- * `create_namespace_qualifier` names every spec by, so they are qualified here.
+ * `create_namespace_qualifier` names every spec by, so they are qualified
+ * here.
  */
-const NOTIFICATION_SPECS_MODULE = '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
-const NOTIFICATION_SPECS_NS = 'role_grant_notifications';
+const NOTIFICATION_SOURCES: ReadonlyArray<{
+	ns: string;
+	module: string;
+	specs: ReadonlyArray<ActionSpecUnion>;
+}> = [
+	{
+		ns: 'role_grant_notifications',
+		module: '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts',
+		specs: role_grant_offer_notification_action_specs
+	},
+	{
+		ns: 'room_specs',
+		module: '@fuzdev/fuz_app/actions/room_action_specs.ts',
+		specs: room_notification_action_specs
+	}
+];
 
 /**
  * Generates `action_collections.ts`: the spec record, input/output types, and
@@ -36,8 +55,8 @@ const NOTIFICATION_SPECS_NS = 'role_grant_notifications';
  * identifier resolves from the module that defines it. The protocol specs are
  * one source per module because fuz_app's `actions/protocol.ts` exports them
  * only bundled. `include_protocol_actions: true` keeps them in the typed maps.
- * The role-grant notifications sit outside the qualifier, which can't name
- * them. Add a row when the server mounts a new spec group.
+ * The notifications (the role-grant ones and the rooms') sit outside the
+ * qualifier, which can't name them. Add a row when the server mounts a new spec group.
  *
  * @nodocs
  */
@@ -88,15 +107,16 @@ export const gen: Gen = ({ origin_path }) => {
 		],
 		imports
 	);
-	imports.add(NOTIFICATION_SPECS_MODULE, `* as ${NOTIFICATION_SPECS_NS}`);
-	const notification_methods = new Set(
-		role_grant_offer_notification_action_specs.map((spec) => spec.method)
-	);
-	const qualify_spec = (spec: ActionSpecUnion): string =>
-		notification_methods.has(spec.method)
-			? `${NOTIFICATION_SPECS_NS}.${spec.method}_notification_spec`
-			: qualify_source_spec(spec);
-	const all_specs = [...source_specs, ...role_grant_offer_notification_action_specs];
+	const notification_ns: Map<string, string> = new Map();
+	for (const { ns, module, specs } of NOTIFICATION_SOURCES) {
+		imports.add(module, `* as ${ns}`);
+		for (const spec of specs) notification_ns.set(spec.method, ns);
+	}
+	const qualify_spec = (spec: ActionSpecUnion): string => {
+		const ns = notification_ns.get(spec.method);
+		return ns ? `${ns}.${spec.method}_notification_spec` : qualify_source_spec(spec);
+	};
+	const all_specs = [...source_specs, ...NOTIFICATION_SOURCES.flatMap((source) => source.specs)];
 	const options = { qualify_spec, include_protocol_actions: true };
 	return compose_gen_file({
 		origin_path,

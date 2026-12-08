@@ -13,13 +13,24 @@
 	 *
 	 * Signed in, a quiet line under the home link says the socket is
 	 * reconnecting, once it has been down for `CORD_SOCKET_RECONNECTING_DELAY`;
-	 * requests wait for it meanwhile. A socket closed as superseded isn't
-	 * trying until the next request reopens it, so it gets no line.
+	 * requests wait for it meanwhile. A socket closed as superseded (the
+	 * account opened more sockets than the server keeps) isn't trying, so the
+	 * line says the tab is paused, with a button that reopens it; a call
+	 * reopens it on its own.
+	 *
+	 * While this tab is on a line, the call bar sits under the home link: the
+	 * line and its cord, where the call stands, and its controls, so the call
+	 * carries on as you move around. A call the server ended says why there
+	 * until dismissed, whatever page you're on. The lines nested under the
+	 * cord you're on show how many are on each, from a watch the rail holds
+	 * while the line shows (`CordCallState.watch`); a line deleted meanwhile
+	 * ends its watch, and the cord's spaces load again.
 	 *
 	 * @module
 	 */
 
 	import { goto } from '$app/navigation';
+	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import Svg from '@fuzdev/fuz_ui/Svg.svelte';
@@ -31,6 +42,9 @@
 	import { cord_space_tabs_context } from './cord_space_tabs.svelte.ts';
 	import { cord_rpc_context } from './rpc.ts';
 	import { CORD_SOCKET_RECONNECTING_DELAY } from './cord_socket.svelte.ts';
+	import { cord_call_state_context } from './cord_call_state.svelte.ts';
+	import { to_cord_call_ended_message } from './cord_errors.ts';
+	import CordCallControls from './CordCallControls.svelte';
 	import { prevent_double_click_selection } from './double_click.ts';
 
 	const site = site_context.get();
@@ -39,6 +53,7 @@
 	const spaces_state = cord_spaces_state_context.get();
 	const space_tabs = cord_space_tabs_context.get();
 	const { socket } = cord_rpc_context.get();
+	const call_state = cord_call_state_context.get();
 
 	const signed_out = $derived(auth_state.session_checked && !auth_state.verified);
 
@@ -61,6 +76,69 @@
 		}, CORD_SOCKET_RECONNECTING_DELAY);
 		return () => clearTimeout(timer);
 	});
+
+	const paused = $derived(auth_state.signed_in && socket.superseded);
+
+	/** The cord you're on, whose spaces nest under it. */
+	const selected_cord_id = $derived(
+		cords_state.cords.find((cord) => is_selected(resolve('/c/[cord_id]', { cord_id: cord.id })))
+			?.id ?? null
+	);
+	/** The lines the rail shows, which it watches. */
+	const shown_line_ids = $derived.by((): Array<Uuid> => {
+		if (!auth_state.signed_in || !selected_cord_id) return [];
+		const spaces = spaces_state.loaded_spaces(selected_cord_id) ?? [];
+		return spaces.filter((space) => space.kind === 'line').map((space) => space.id);
+	});
+	// a watch per line shown, let go when it goes; a release and a re-watch in
+	// one rerun send nothing, since a released watch lingers
+	$effect(() => {
+		const releases = shown_line_ids.map((space_id) => call_state.watch(space_id));
+		return () => {
+			for (const release of releases) release();
+		};
+	});
+
+	// a line deleted while it shows ends its watch, so the list catches up
+	const shown_line_closed = $derived(
+		shown_line_ids.some(
+			(space_id) => call_state.rooms.rooms.get(space_id)?.watch_ended === 'room_closed'
+		)
+	);
+	$effect(() => {
+		if (shown_line_closed && selected_cord_id) void spaces_state.refresh(selected_cord_id);
+	});
+
+	// the call's line and cord, by the names the loaded lists have now
+	const call = $derived(call_state.call);
+	const call_cord_name = $derived(
+		call
+			? (cords_state.cords.find((c) => c.id === call.line.cord_id)?.name ?? call.line.cord_name)
+			: ''
+	);
+	const call_space_name = $derived(
+		call
+			? (spaces_state.get_space(call.line.cord_id, call.line.space_id)?.name ??
+					call.line.space_name)
+			: ''
+	);
+	const call_status = $derived(
+		!call
+			? ''
+			: call.room.seat_status === 'joined'
+				? call_state.mic.status === 'live'
+					? 'on the line, your mic is on'
+					: call_state.mic.status === 'starting'
+						? 'on the line, your mic is starting…'
+						: 'on the line, your mic is off'
+				: call.room.seat_status === 'rejoining'
+					? 'reconnecting…'
+					: 'joining…'
+	);
+	const line_name = (space_id: string): string | null =>
+		(selected_cord_id
+			? spaces_state.loaded_spaces(selected_cord_id)?.find((s) => s.id === space_id)?.name
+			: null) ?? null;
 
 	let logging_out = $state.raw(false);
 
@@ -90,8 +168,41 @@
 	</a>
 	{#if auth_state.signed_in}
 		<div class="px_xs text_50 font_size_sm" role="status">
-			{#if reconnecting_shown}reconnecting…{/if}
+			{#if paused}
+				paused while Cord is open in many other tabs or devices
+			{:else if reconnecting_shown}
+				reconnecting…
+			{/if}
 		</div>
+		{#if paused}
+			<div class="px_xs">
+				<button type="button" class="sized_sm" onclick={() => socket.reopen()}>
+					reconnect here
+				</button>
+			</div>
+		{/if}
+		{#if call}
+			{@const line_href = resolve('/c/[cord_id]/s/[space_id]', {
+				cord_id: call.line.cord_id,
+				space_id: call.line.space_id
+			})}
+			<section class="call-bar panel p_md mt_xs mb_0" aria-label="call">
+				<a href={line_href} class="ellipsis" title={call_space_name}>{call_space_name}</a>
+				<div class="text_50 font_size_sm ellipsis" title={call_cord_name}>in {call_cord_name}</div>
+				<div class="font_size_sm" role="status">{call_status}</div>
+				<CordCallControls size="sm" />
+			</section>
+		{:else if call_state.ended}
+			{@const { ended } = call_state}
+			<section class="call-bar panel p_md mt_xs mb_0" aria-label="call">
+				<p class="font_size_sm" role="status">
+					{to_cord_call_ended_message(ended, line_name)}
+				</p>
+				<button type="button" class="sized_sm" onclick={() => call_state.dismiss_ended()}>
+					ok
+				</button>
+			</section>
+		{/if}
 		<div class="px_xs pt_sm text_50 font_size_sm">cords</div>
 		<ul class="unstyled pl_md">
 			{#each cords_state.cords as cord (cord.id)}
@@ -115,13 +226,15 @@
 										cord_id: cord.id,
 										space_id: space.id
 									})}
+									{@const on_line = call_state.occupancy(space.id)?.length ?? 0}
 									<li>
 										<a
 											href={space_href}
 											class="menuitem"
 											class:selected={is_selected(space_href)}
 											aria-current={to_aria_current(space_href)}
-											title={space.name}
+											title={on_line > 0 ? `${space.name}, ${on_line} on the line` : space.name}
+											aria-label={on_line > 0 ? `${space.name}, ${on_line} on the line` : undefined}
 											onmousedown={prevent_double_click_selection}
 											ondblclick={(e) => {
 												e.preventDefault();
@@ -129,6 +242,9 @@
 											}}
 										>
 											<span class="ellipsis min-width:0">{space.name}</span>
+											{#if on_line > 0}
+												<span class="text_50 font_size_sm" aria-hidden="true">{on_line}</span>
+											{/if}
 										</a>
 									</li>
 								{/each}
@@ -204,6 +320,12 @@
 <!-- eslint-enable svelte/no-navigation-without-resolve -->
 
 <style>
+	.call-bar {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: var(--space_xs);
+	}
 	.nav-separator {
 		margin: var(--space_md) 0;
 		border-top: 1px solid var(--ink_10);

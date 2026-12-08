@@ -20,8 +20,12 @@
  * The server pushes notifications over the socket. Each dispatches to the
  * `receive` handler for its method in `handlers`, the generated
  * `FrontendActionHandlers` map; a listed notification with no handler is
- * parsed and dropped. Today the server pushes only the spine's role-grant
- * and offer notifications, which cord lists but doesn't handle.
+ * parsed and dropped. The server pushes the room notifications to a socket
+ * seated on or watching a line, which the root layout hands to the call
+ * state's room client (`create_cord_room_handlers`), and the spine's
+ * role-grant and offer notifications, which cord lists but doesn't handle.
+ * The room verbs don't go through `api`: the call state's room client sends
+ * them straight over the socket (fuz_app's `create_room_rpc`).
  *
  * The handle is `api`, the throwing Proxy: `await api.foo(input)` returns the
  * value or throws an `Error` carrying the JSON-RPC `{code, data}`, whose

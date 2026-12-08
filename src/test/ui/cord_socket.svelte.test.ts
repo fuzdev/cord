@@ -579,6 +579,39 @@ describe('CordSocket superseded', () => {
 	});
 });
 
+describe('CordSocket reopen', () => {
+	test('`reopen` reopens a socket closed as superseded, on the same client', () => {
+		const { socket, clients } = create_socket();
+		socket.set_account(ADA);
+		const client = clients[0]!;
+		client.open();
+		const first_ws = socket.ws;
+		assert.ok(first_ws);
+		client.close(4004);
+		assert.isNull(socket.ws, 'no connection while it’s closed');
+		socket.reopen();
+		assert.strictEqual(client.connect_count, 2);
+		assert.isFalse(socket.superseded);
+		assert.strictEqual(clients.length, 1, 'the same client, not a fresh one');
+		client.open();
+		assert.ok(socket.ws);
+		assert.notStrictEqual(socket.ws, first_ws, 'each connection is a new identity');
+	});
+
+	test('`reopen` does nothing to a socket that isn’t superseded', () => {
+		const { socket, clients } = create_socket();
+		socket.reopen();
+		assert.strictEqual(clients.length, 0, 'signed out, there’s no client');
+		socket.set_account(ADA);
+		const client = clients[0]!;
+		client.open();
+		socket.reopen();
+		client.close(1006);
+		socket.reopen();
+		assert.strictEqual(client.connect_count, 1, 'a dropped socket reconnects on its own backoff');
+	});
+});
+
 describe('CordSocket requests', () => {
 	test('signed out, a request fails at once as unauthenticated', async () => {
 		const { socket } = create_socket();

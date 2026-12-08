@@ -1,0 +1,751 @@
+import { assert, describe, test, vi } from 'vitest';
+import type {
+	RoomRpc,
+	RoomRpcResult,
+	RoomRpcSocket
+} from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
+import {
+	ERROR_ROOM_FULL,
+	ERROR_ROOM_SEAT_MOVED,
+	room_notification_action_specs,
+	type MemberId,
+	type RoomJoinOutput
+} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
+import { LocalMedia, type LocalMediaDeps } from '@fuzdev/fuz_ui/local_media.svelte.ts';
+import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
+import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { jsonrpc_error_messages } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+
+import {
+	CORD_LINE_WATCH_LINGER,
+	CordCallState,
+	create_cord_mic_level_probe,
+	create_cord_room_handlers,
+	encode_cord_line_member_state,
+	parse_cord_line_member_state,
+	type CordCallMesh,
+	type CordCallSocket,
+	type CordLine
+} from '#lib/ui/cord_call_state.svelte.ts';
+import { CORD_ERROR_MESSAGES, to_cord_call_ended_message } from '#lib/ui/cord_errors.ts';
+import { CORD_LINE_MEMBER_MAX } from '#lib/cord_action_specs.ts';
+
+import { FakeTimers } from './fake_timers.ts';
+
+const ADA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' as Uuid;
+const BEA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' as Uuid;
+const CORD = 'c0000000-0000-4000-8000-000000000000' as Uuid;
+const PORCH = '10000000-0000-4000-8000-000000000001' as Uuid;
+const KITCHEN = '10000000-0000-4000-8000-000000000002' as Uuid;
+const SEAT_1 = 'e0000000-0000-4000-8000-000000000001' as MemberId;
+const SEAT_2 = 'e0000000-0000-4000-8000-000000000002' as MemberId;
+const PEER = 'f0000000-0000-4000-8000-000000000001' as MemberId;
+
+const porch: CordLine = {
+	cord_id: CORD,
+	space_id: PORCH,
+	cord_name: 'the house',
+	space_name: 'porch'
+};
+const kitchen: CordLine = { ...porch, space_id: KITCHEN, space_name: 'kitchen' };
+
+/** A room verb the test answers as the server. */
+interface RoomCall {
+	method: string;
+	input: Record<string, unknown>;
+	resolve: (result: RoomRpcResult<any>) => void;
+}
+
+/** The room verbs, answered by the test; `connection` changes as the test opens and drops it. */
+class FakeRoomRpc implements RoomRpc {
+	connection: object | null = {};
+	readonly calls: Array<RoomCall> = [];
+
+	room_join = (input: any) => this.#call('room_join', input);
+	room_leave = (input: any) => this.#call('room_leave', input);
+	room_send = (input: any) => this.#call('room_send', input);
+	room_state_set = (input: any) => this.#call('room_state_set', input);
+	room_watch = (input: any) => this.#call('room_watch', input);
+	room_unwatch = (input: any) => this.#call('room_unwatch', input);
+
+	methods(): Array<string> {
+		return this.calls.map((c) => c.method);
+	}
+
+	/** The latest call of `method`. */
+	last(method: string): RoomCall {
+		const call = this.calls.findLast((c) => c.method === method);
+		assert.ok(call, `no ${method} sent`);
+		return call;
+	}
+
+	#call(method: string, input: Record<string, unknown>): Promise<RoomRpcResult<any>> {
+		return new Promise((resolve) => this.calls.push({ method, input, resolve }));
+	}
+}
+
+/** A mesh that records what the call did with it. */
+class FakeMesh implements CordCallMesh {
+	readonly peers: Map<
+		MemberId,
+		{
+			connection_state: RTCPeerConnectionState;
+			remote_tracks: Record<string, MediaStreamTrack | null>;
+		}
+	> = new Map();
+	error: string | null = null;
+	closed = false;
+	readonly tracks: Array<MediaStreamTrack | null> = [];
+
+	readonly room: RtcMeshRoom;
+
+	constructor(room: RtcMeshRoom) {
+		this.room = room;
+	}
+
+	set_track = (_slot: string, track: MediaStreamTrack | null): Promise<void> => {
+		this.tracks.push(track);
+		return Promise.resolve();
+	};
+
+	close = (): void => {
+		this.closed = true;
+	};
+}
+
+const fake_track = (id: string): MediaStreamTrack =>
+	({
+		id,
+		stop: vi.fn(),
+		getSettings: () => ({ deviceId: 'mic-1' }),
+		muted: false,
+		addEventListener: () => {},
+		removeEventListener: () => {}
+	}) as unknown as MediaStreamTrack;
+
+const fake_stream = (track: MediaStreamTrack): MediaStream =>
+	({
+		getAudioTracks: () => [track],
+		getVideoTracks: () => [],
+		getTracks: () => [track],
+		addEventListener: () => {},
+		removeEventListener: () => {}
+	}) as unknown as MediaStream;
+
+/** A mic whose device answers at once and is heard when the test says. */
+const create_fake_mic = () => {
+	let heard = 0;
+	let tick: (() => void) | null = null;
+	const deps: LocalMediaDeps = {
+		get_user_media: () => Promise.resolve(fake_stream(fake_track('mic'))),
+		get_display_media: null,
+		create_level_probe: () => ({ read: () => heard, close: () => {} }),
+		repeat: (fn) => {
+			tick = fn;
+			return () => {
+				tick = null;
+			};
+		},
+		timeout: () => () => {}
+	};
+	return {
+		mic: new LocalMedia({ kind: 'mic', deps }),
+		/** The mic's first sound reaches the probe. */
+		hear: () => {
+			heard = 0.1;
+			tick?.();
+		}
+	};
+};
+
+const create_fake_audio_context = () => {
+	const context = {
+		state: 'suspended',
+		resume: vi.fn(() => {
+			context.state = 'running';
+			return Promise.resolve();
+		}),
+		close: vi.fn(() => Promise.resolve()),
+		addEventListener: () => {},
+		removeEventListener: () => {},
+		destination: {}
+	};
+	return context;
+};
+
+/** Let the room runners' awaits run. */
+const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+const join_answer = (
+	member_id: MemberId,
+	members: Array<{ member_id: MemberId; actor_id: Uuid; state: string | null }>,
+	seq = 1
+): RoomRpcResult<RoomJoinOutput> => ({
+	ok: true,
+	value: { room_id: PORCH, member_id, seq, members, topology: 'mesh', extra: null }
+});
+
+const create_call_state = (options: { superseded?: boolean } = {}) => {
+	const rpcs: Array<FakeRoomRpc> = [];
+	const meshes: Array<FakeMesh> = [];
+	const contexts: Array<ReturnType<typeof create_fake_audio_context>> = [];
+	const timers = new FakeTimers();
+	const reopened = { count: 0 };
+	const socket: CordCallSocket = {
+		connected: true,
+		ws: {},
+		request: () => Promise.reject(new Error('the fake room verbs stand in for the socket')),
+		superseded: options.superseded ?? false,
+		reopen: () => {
+			reopened.count++;
+		}
+	};
+	const remote_audio = new RemoteAudio({
+		helper_elements: false,
+		deps: {
+			create_audio_context: () => {
+				const context = create_fake_audio_context();
+				contexts.push(context);
+				return context as unknown as AudioContext;
+			},
+			create_audio_element: () => {
+				throw new Error('no elements without helpers');
+			},
+			can_choose_output: () => false
+		}
+	});
+	const added: Array<string> = [];
+	const removed: Array<string> = [];
+	vi.spyOn(remote_audio, 'add').mockImplementation((id) => void added.push(id));
+	vi.spyOn(remote_audio, 'remove').mockImplementation((id) => void removed.push(id));
+	const fake_mic = create_fake_mic();
+	const call_state = new CordCallState({
+		socket,
+		create_room_rpc: (_socket: RoomRpcSocket) => {
+			const rpc = new FakeRoomRpc();
+			rpcs.push(rpc);
+			return rpc;
+		},
+		create_mesh: (room) => {
+			const mesh = new FakeMesh(room);
+			meshes.push(mesh);
+			return mesh;
+		},
+		remote_audio,
+		create_mic: () => fake_mic.mic,
+		create_stream: (track) => fake_stream(track),
+		timers
+	});
+	return {
+		call_state,
+		rpcs,
+		/** The current room client's verbs. */
+		get rpc(): FakeRoomRpc {
+			return rpcs.at(-1)!;
+		},
+		meshes,
+		contexts,
+		timers,
+		socket,
+		reopened,
+		added,
+		removed,
+		hear: fake_mic.hear
+	};
+};
+
+/** Join the porch and seat Ada there, Bea already on it. */
+const join_porch = async (h: ReturnType<typeof create_call_state>): Promise<void> => {
+	h.call_state.join(porch);
+	await flush();
+	h.rpc.last('room_join').resolve(
+		join_answer(SEAT_1, [
+			{ member_id: PEER, actor_id: BEA, state: null },
+			{ member_id: SEAT_1, actor_id: ADA, state: encode_cord_line_member_state({ mic: false }) }
+		])
+	);
+	await flush();
+};
+
+describe('CordCallState join and leave', () => {
+	test('join unlocks the audio, seats with the mic off, and makes the mesh over the room', async () => {
+		const h = create_call_state();
+		h.call_state.join(porch);
+		assert.strictEqual(h.contexts.length, 1, 'the context opens in the click');
+		assert.strictEqual(h.contexts[0]!.resume.mock.calls.length, 1);
+		assert.strictEqual(h.meshes.length, 1);
+		assert.strictEqual(h.meshes[0]!.room, h.call_state.call!.room);
+		assert.isTrue(h.call_state.is_on(PORCH));
+		await flush();
+		const join = h.rpc.last('room_join');
+		assert.strictEqual(join.input.room_id, PORCH);
+		assert.deepEqual(parse_cord_line_member_state(join.input.state as string), { mic: false });
+		assert.strictEqual(h.call_state.call!.room.seat_status, 'joining');
+		join.resolve(join_answer(SEAT_1, [{ member_id: SEAT_1, actor_id: ADA, state: null }]));
+		await flush();
+		assert.strictEqual(h.call_state.call!.room.seat_status, 'joined');
+		assert.strictEqual(h.call_state.occupancy(PORCH)!.length, 1);
+		assert.strictEqual(h.call_state.mic.status, 'off', 'joining turns nothing on');
+	});
+
+	test('leave ends the call here at once, sends the leave, and releases the mic', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.toggle_mic();
+		await flush();
+		assert.strictEqual(h.call_state.mic.status, 'starting');
+		const clear = vi.spyOn(h.call_state.remote_audio, 'clear');
+		h.call_state.leave();
+		assert.strictEqual(clear.mock.calls.length, 1, 'the peers stop playing');
+		assert.isNull(h.call_state.call);
+		assert.isTrue(h.meshes[0]!.closed);
+		assert.strictEqual(h.call_state.mic.status, 'off');
+		await flush();
+		assert.strictEqual(h.rpc.methods().at(-1), 'room_leave');
+		assert.isNull(h.call_state.ended, 'leaving isn’t an ending to explain');
+	});
+
+	test('joining another line leaves the one you’re on first, with a fresh mesh', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.join(kitchen);
+		assert.isTrue(h.meshes[0]!.closed);
+		assert.strictEqual(h.meshes.length, 2);
+		assert.isTrue(h.call_state.is_on(KITCHEN));
+		await flush();
+		assert.includeMembers(h.rpc.methods(), ['room_leave']);
+		assert.strictEqual(h.rpc.last('room_join').input.room_id, KITCHEN);
+	});
+
+	test('joining the line you’re on changes nothing', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const { call } = h.call_state;
+		h.call_state.join(porch);
+		assert.strictEqual(h.call_state.call, call);
+		assert.strictEqual(h.meshes.length, 1);
+	});
+
+	test('toggling the mic without a call does nothing', async () => {
+		const h = create_call_state();
+		h.call_state.toggle_mic();
+		await flush();
+		assert.strictEqual(h.call_state.mic.status, 'off');
+	});
+});
+
+describe('CordCallState seat loss', () => {
+	test('a seat moved to a newer join ends the call, says where, and doesn’t rejoin', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.rooms.receive('room_seat_lost', {
+			room_id: PORCH,
+			member_id: SEAT_1,
+			reason: 'moved',
+			moved_to: KITCHEN
+		});
+		assert.isNull(h.call_state.call);
+		assert.isTrue(h.meshes[0]!.closed);
+		const { ended } = h.call_state;
+		assert.ok(ended);
+		assert.strictEqual(ended.reason, 'moved');
+		assert.strictEqual(ended.moved_to, KITCHEN);
+		assert.strictEqual(ended.line.space_id, PORCH);
+		// a reconnect rejoins nothing
+		const joins = h.rpc.methods().filter((m) => m === 'room_join').length;
+		h.rpc.connection = {};
+		h.call_state.rooms.sync_connection();
+		await flush();
+		assert.strictEqual(h.rpc.methods().filter((m) => m === 'room_join').length, joins);
+	});
+
+	test('a seat lost to a disconnect rejoins, naming the seat it held, and the call carries on', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.rpc.connection = null;
+		h.call_state.rooms.sync_connection();
+		const { call } = h.call_state;
+		assert.ok(call);
+		assert.strictEqual(call.room.seat_status, 'rejoining');
+		h.call_state.sync();
+		assert.strictEqual(h.call_state.call, call, 'a disconnect isn’t an end');
+		h.rpc.connection = {};
+		h.call_state.rooms.sync_connection();
+		await flush();
+		const rejoin = h.rpc.last('room_join');
+		assert.strictEqual(rejoin.input.rejoin_of, SEAT_1);
+		rejoin.resolve(join_answer(SEAT_2, [{ member_id: SEAT_2, actor_id: ADA, state: null }], 5));
+		await flush();
+		assert.strictEqual(call.room.seat_status, 'joined');
+		assert.strictEqual(h.call_state.call, call);
+		assert.isNull(h.call_state.ended);
+	});
+
+	test('a rejoin refused as moved ends the call as moved to somewhere unknown', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.rpc.connection = null;
+		h.call_state.rooms.sync_connection();
+		h.rpc.connection = {};
+		h.call_state.rooms.sync_connection();
+		await flush();
+		h.rpc.last('room_join').resolve({
+			ok: false,
+			error: jsonrpc_error_messages.conflict('moved', { reason: ERROR_ROOM_SEAT_MOVED })
+		});
+		await flush();
+		h.call_state.sync();
+		assert.isNull(h.call_state.call);
+		assert.deepEqual(
+			{ reason: h.call_state.ended?.reason, moved_to: h.call_state.ended?.moved_to },
+			{ reason: 'moved', moved_to: null }
+		);
+	});
+
+	test('an eviction and a deleted line each end the call and say so', async () => {
+		for (const reason of ['evicted', 'room_closed'] as const) {
+			const h = create_call_state();
+			await join_porch(h);
+			h.call_state.rooms.receive('room_seat_lost', {
+				room_id: PORCH,
+				member_id: SEAT_1,
+				reason,
+				moved_to: null
+			});
+			assert.isNull(h.call_state.call);
+			assert.strictEqual(h.call_state.ended?.reason, reason);
+		}
+	});
+
+	test('a refused join ends the call with the refusal', async () => {
+		const h = create_call_state();
+		h.call_state.join(porch);
+		await flush();
+		h.rpc.last('room_join').resolve({
+			ok: false,
+			error: jsonrpc_error_messages.conflict('full', { reason: ERROR_ROOM_FULL })
+		});
+		await flush();
+		assert.isNull(h.call_state.call);
+		const { ended } = h.call_state;
+		assert.strictEqual(ended?.reason, 'refused');
+		assert.strictEqual(
+			to_cord_call_ended_message(ended!, () => null),
+			`This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`
+		);
+	});
+
+	test('the next join clears why the last call ended', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.rooms.receive('room_seat_lost', {
+			room_id: PORCH,
+			member_id: SEAT_1,
+			reason: 'evicted',
+			moved_to: null
+		});
+		assert.ok(h.call_state.ended);
+		h.call_state.join(kitchen);
+		assert.isNull(h.call_state.ended);
+	});
+});
+
+describe('to_cord_call_ended_message', () => {
+	const moved = (moved_to: string | null) => ({
+		line: porch,
+		reason: 'moved' as const,
+		moved_to,
+		error: null
+	});
+
+	test('a move names the line it went to when the tab knows it', () => {
+		const names: Record<string, string> = { [KITCHEN]: 'kitchen' };
+		assert.strictEqual(
+			to_cord_call_ended_message(moved(KITCHEN), (id) => names[id] ?? null),
+			"You joined kitchen from another tab or device, so you've left this line here."
+		);
+		assert.strictEqual(
+			to_cord_call_ended_message(moved(KITCHEN), () => null),
+			"You joined another line from another tab or device, so you've left this one here."
+		);
+		assert.strictEqual(
+			to_cord_call_ended_message(moved(PORCH), () => 'porch'),
+			"You're on this line from another tab or device now, so you've left it here."
+		);
+		assert.strictEqual(
+			to_cord_call_ended_message(moved(null), () => null),
+			CORD_ERROR_MESSAGES[ERROR_ROOM_SEAT_MOVED]
+		);
+	});
+});
+
+describe('CordCallState sync', () => {
+	test('the mic’s track goes to the mesh, and its state says live once it’s heard', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.sync();
+		const mesh = h.meshes[0]!;
+		assert.deepEqual(mesh.tracks, [], 'no track, nothing sent');
+		assert.isFalse(h.rpc.methods().includes('room_state_set'), 'the join already said off');
+		h.call_state.toggle_mic();
+		await flush();
+		h.call_state.sync();
+		assert.strictEqual(mesh.tracks.length, 1);
+		assert.ok(mesh.tracks[0], 'the track goes out while the mic is starting');
+		assert.isFalse(h.rpc.methods().includes('room_state_set'), 'starting isn’t live');
+		h.hear();
+		assert.strictEqual(h.call_state.mic.status, 'live');
+		h.call_state.sync();
+		await flush();
+		const set = h.rpc.last('room_state_set');
+		assert.deepEqual(parse_cord_line_member_state(set.input.state as string), { mic: true });
+		set.resolve({ ok: true, value: { seq: 2 } });
+		await flush();
+		h.call_state.toggle_mic();
+		h.call_state.sync();
+		await flush();
+		assert.isNull(mesh.tracks.at(-1), 'off sends nothing');
+		assert.deepEqual(
+			parse_cord_line_member_state(h.rpc.last('room_state_set').input.state as string),
+			{ mic: false }
+		);
+	});
+
+	test('each peer’s mic plays through the remote audio while it’s there', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const mesh = h.meshes[0]!;
+		mesh.peers.set(PEER, { connection_state: 'connecting', remote_tracks: { mic: null } });
+		h.call_state.sync();
+		assert.deepEqual(h.added, [], 'no track yet');
+		mesh.peers.set(PEER, {
+			connection_state: 'connected',
+			remote_tracks: { mic: fake_track('bea') }
+		});
+		h.call_state.sync();
+		h.call_state.sync();
+		assert.deepEqual(h.added, [PEER], 'added once');
+		mesh.peers.delete(PEER);
+		h.call_state.sync();
+		assert.deepEqual(h.removed, [PEER]);
+	});
+
+	test('a superseded socket reopens while a call is wanted, and not otherwise', async () => {
+		const h = create_call_state({ superseded: true });
+		h.call_state.sync();
+		assert.strictEqual(h.reopened.count, 0, 'no call, no reopen: the rail offers a button');
+		await join_porch(h);
+		h.call_state.sync();
+		assert.strictEqual(h.reopened.count, 1);
+		h.call_state.leave();
+		h.call_state.sync();
+		assert.strictEqual(h.reopened.count, 1);
+	});
+});
+
+describe('CordCallState watches', () => {
+	test('watches are counted, and the last release lets go after the linger', async () => {
+		const h = create_call_state();
+		const release_rail = h.call_state.watch(PORCH);
+		const release_page = h.call_state.watch(PORCH);
+		await flush();
+		assert.deepEqual(h.rpc.methods(), ['room_watch'], 'one watch for both holders');
+		h.rpc.last('room_watch').resolve({
+			ok: true,
+			value: { room_id: PORCH, seq: 3, members: [{ member_id: PEER, actor_id: BEA, state: null }] }
+		});
+		await flush();
+		assert.strictEqual(h.call_state.occupancy(PORCH)?.length, 1);
+		release_page();
+		release_page();
+		release_rail();
+		assert.deepEqual(h.call_state.watched, [PORCH], 'it lingers');
+		h.timers.advance(CORD_LINE_WATCH_LINGER - 1);
+		await flush();
+		assert.deepEqual(h.rpc.methods(), ['room_watch']);
+		h.timers.advance(1);
+		await flush();
+		assert.deepEqual(h.rpc.methods(), ['room_watch', 'room_unwatch']);
+		assert.deepEqual(h.call_state.watched, []);
+	});
+
+	test('a watch taken again while it lingers sends nothing', async () => {
+		const h = create_call_state();
+		h.call_state.watch(PORCH)();
+		const release = h.call_state.watch(PORCH);
+		assert.strictEqual(h.timers.pending_count, 0, 'the linger was cancelled');
+		h.timers.advance(CORD_LINE_WATCH_LINGER);
+		await flush();
+		assert.deepEqual(h.rpc.methods(), ['room_watch']);
+		release();
+		assert.strictEqual(h.timers.pending_count, 1);
+	});
+
+	test('a watch the server refused or ended is asked for again by a new holder', async () => {
+		const h = create_call_state();
+		h.call_state.watch(PORCH);
+		await flush();
+		h.rpc.last('room_watch').resolve({
+			ok: false,
+			error: jsonrpc_error_messages.rate_limited('slow down')
+		});
+		await flush();
+		const room = h.call_state.rooms.room(PORCH);
+		assert.isFalse(room.want_watch);
+		h.call_state.watch(PORCH);
+		await flush();
+		assert.deepEqual(h.rpc.methods(), ['room_watch', 'room_watch']);
+		h.rpc.last('room_watch').resolve({
+			ok: true,
+			value: { room_id: PORCH, seq: 1, members: [] }
+		});
+		await flush();
+		assert.isTrue(room.watching);
+		h.call_state.rooms.receive('room_watch_ended', { room_id: PORCH, reason: 'evicted' });
+		assert.isFalse(room.watching);
+		h.call_state.watch(PORCH);
+		await flush();
+		assert.strictEqual(h.rpc.methods().filter((m) => m === 'room_watch').length, 3);
+		h.call_state.watch(PORCH);
+		await flush();
+		assert.strictEqual(
+			h.rpc.methods().filter((m) => m === 'room_watch').length,
+			3,
+			'a live watch sends nothing more'
+		);
+	});
+
+	test('the occupancy of a line nobody watches is unknown, not empty', () => {
+		const h = create_call_state();
+		assert.isNull(h.call_state.occupancy(PORCH));
+	});
+});
+
+describe('CordCallState full lines', () => {
+	test('a line its watch sees at the cap is full, unless this tab is on it', async () => {
+		const h = create_call_state();
+		h.call_state.watch(PORCH);
+		await flush();
+		const members = Array.from({ length: CORD_LINE_MEMBER_MAX }, (_, i) => ({
+			member_id: `e0000000-0000-4000-8000-00000000010${i}` as MemberId,
+			// Ada sits on it from another tab or device; one seat per actor
+			actor_id: i === 0 ? ADA : (`a0000000-0000-4000-8000-00000000010${i}` as Uuid),
+			state: null
+		}));
+		h.rpc.last('room_watch').resolve({
+			ok: true,
+			value: { room_id: PORCH, seq: 1, members: members.slice(0, -1) }
+		});
+		await flush();
+		assert.isFalse(h.call_state.is_full(PORCH, BEA), 'one seat left');
+		h.call_state.rooms.receive('room_member_joined', {
+			room_id: PORCH,
+			seq: 2,
+			member: members.at(-1)
+		});
+		assert.isTrue(h.call_state.is_full(PORCH, BEA));
+		assert.isFalse(
+			h.call_state.is_full(PORCH, ADA),
+			'Ada’s own seat elsewhere doesn’t count: joining here moves it'
+		);
+		assert.isFalse(
+			h.call_state.is_full(KITCHEN, BEA),
+			'a line nobody watches isn’t known to be full'
+		);
+		h.call_state.join(porch);
+		assert.isFalse(h.call_state.is_full(PORCH, BEA), 'the line this tab is on');
+	});
+});
+
+describe('the mic’s level probe', () => {
+	const fake_probe_context = (state: string) => {
+		const analyser = { fftSize: 0, getFloatTimeDomainData: () => {} };
+		const context: any = { state, createAnalyser: () => analyser };
+		context.createMediaStreamSource = () => ({
+			context,
+			connect: () => {},
+			disconnect: () => {}
+		});
+		return context as AudioContext;
+	};
+
+	test('probes on the call’s context while it runs, else on one of its own', () => {
+		const own = vi.fn(() => ({ read: () => 0, close: () => {} }));
+		const stream = fake_stream(fake_track('mic'));
+		let context: AudioContext | null = null;
+		const create = create_cord_mic_level_probe(() => context, own);
+		create(stream);
+		assert.strictEqual(own.mock.calls.length, 1, 'no context yet');
+		context = fake_probe_context('suspended');
+		create(stream);
+		assert.strictEqual(own.mock.calls.length, 2, 'a suspended context reads silence');
+		context = fake_probe_context('running');
+		const probe = create(stream);
+		assert.strictEqual(own.mock.calls.length, 2, 'a running context takes the probe');
+		probe.close();
+	});
+
+	test('turning the mic on resumes the call’s sound, from the click', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const resume = vi.spyOn(h.call_state.remote_audio, 'resume');
+		h.call_state.toggle_mic();
+		assert.strictEqual(resume.mock.calls.length, 1);
+	});
+});
+
+describe('CordCallState reset', () => {
+	test('an account change ends the call, drops the watches, and replaces the room client', async () => {
+		const h = create_call_state();
+		const release = h.call_state.watch(KITCHEN);
+		await join_porch(h);
+		const old_rooms = h.call_state.rooms;
+		h.call_state.reset();
+		assert.isNull(h.call_state.call);
+		assert.isNull(h.call_state.ended);
+		assert.isTrue(h.meshes[0]!.closed);
+		assert.strictEqual(h.call_state.mic.status, 'off');
+		assert.isTrue(old_rooms.disposed);
+		assert.notStrictEqual(h.call_state.rooms, old_rooms);
+		assert.strictEqual(h.rpcs.length, 2, 'a fresh room client over fresh verbs');
+		assert.deepEqual(h.call_state.watched, []);
+		assert.strictEqual(h.timers.pending_count, 0);
+		assert.isNull(h.call_state.occupancy(KITCHEN));
+		assert.strictEqual(h.contexts[0]!.close.mock.calls.length, 1, 'the audio context closes');
+		// an old holder letting go after the reset touches nothing
+		release();
+		assert.strictEqual(h.timers.pending_count, 0);
+		await flush();
+		assert.deepEqual(h.rpc.methods(), []);
+	});
+});
+
+describe('create_cord_room_handlers', () => {
+	test('each room notification reaches the receiver under its own method, with its params', () => {
+		const received: Array<[string, unknown]> = [];
+		const handlers = create_cord_room_handlers((method, params) => received.push([method, params]));
+		const methods = room_notification_action_specs.map((spec) => spec.method);
+		assert.sameMembers(Object.keys(handlers), methods, 'a handler for every room notification');
+		const by_method = handlers as Record<string, { receive: (event: any) => unknown }>;
+		for (const method of methods) {
+			void by_method[method]!.receive({ data: { input: { room_id: PORCH, method } } });
+		}
+		assert.deepEqual(
+			received,
+			methods.map((method) => [method, { room_id: PORCH, method }])
+		);
+	});
+});
+
+describe('the member state', () => {
+	test('reads leniently: unknown or missing reads as mic off, newer fields are ignored', () => {
+		assert.deepEqual(parse_cord_line_member_state(null), { mic: false });
+		assert.deepEqual(parse_cord_line_member_state('not json'), { mic: false });
+		assert.deepEqual(parse_cord_line_member_state('{"mic":"yes"}'), { mic: false });
+		assert.deepEqual(parse_cord_line_member_state('{"mic":true,"camera":true}'), { mic: true });
+		assert.deepEqual(parse_cord_line_member_state(encode_cord_line_member_state({ mic: true })), {
+			mic: true
+		});
+	});
+});

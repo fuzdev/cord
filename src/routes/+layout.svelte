@@ -21,6 +21,11 @@
 		cord_space_tabs_context,
 		cord_space_tabs_local_storage
 	} from '#lib/ui/cord_space_tabs.svelte.ts';
+	import {
+		CordCallState,
+		cord_call_state_context,
+		create_cord_room_handlers
+	} from '#lib/ui/cord_call_state.svelte.ts';
 	import CordNav from '#lib/ui/CordNav.svelte';
 	import { logo_cord } from '#routes/logos.ts';
 
@@ -49,7 +54,18 @@
 		end_session: () => auth_state.check_session(),
 		get_account_id: signed_in_account_id
 	});
-	const { api } = cord_rpc_context.set(create_cord_rpc({ socket }));
+	// the line this tab is on and the lines it watches, over the same socket,
+	// here so a call survives navigation; the room notifications reach its
+	// current room client
+	const call_state = cord_call_state_context.set(new CordCallState({ socket }));
+	const { api } = cord_rpc_context.set(
+		create_cord_rpc({
+			socket,
+			handlers: create_cord_room_handlers((method, params) =>
+				call_state.rooms.receive(method, params)
+			)
+		})
+	);
 
 	// a join link and its redemption stored in this tab belong to whoever was
 	// signed in or signing up, so a logout through `auth_state.logout` on any
@@ -80,6 +96,7 @@
 		cords_state.reset();
 		spaces_state.reset();
 		space_tabs.reset();
+		call_state.reset();
 		if (account_id) void cords_state.fetch();
 	});
 	// a 4001 close, or reconnects that keep failing: ask whether the session

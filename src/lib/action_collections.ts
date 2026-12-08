@@ -88,7 +88,13 @@ export const ActionSpecs: ActionSpecs = {
 	role_grant_offer_accepted: role_grant_notifications.role_grant_offer_accepted_notification_spec,
 	role_grant_offer_declined: role_grant_notifications.role_grant_offer_declined_notification_spec,
 	role_grant_offer_supersede: role_grant_notifications.role_grant_offer_supersede_notification_spec,
-	role_grant_revoked: role_grant_notifications.role_grant_revoked_notification_spec
+	role_grant_revoked: role_grant_notifications.role_grant_revoked_notification_spec,
+	room_member_joined: room_specs.room_member_joined_notification_spec,
+	room_member_left: room_specs.room_member_left_notification_spec,
+	room_member_state: room_specs.room_member_state_notification_spec,
+	room_message: room_specs.room_message_notification_spec,
+	room_seat_lost: room_specs.room_seat_lost_notification_spec,
+	room_watch_ended: room_specs.room_watch_ended_notification_spec
 };
 export type ActionSpecs = {
 	readonly heartbeat: typeof heartbeat_specs.heartbeat_action_spec;
@@ -159,6 +165,12 @@ export type ActionSpecs = {
 	readonly role_grant_offer_declined: typeof role_grant_notifications.role_grant_offer_declined_notification_spec;
 	readonly role_grant_offer_supersede: typeof role_grant_notifications.role_grant_offer_supersede_notification_spec;
 	readonly role_grant_revoked: typeof role_grant_notifications.role_grant_revoked_notification_spec;
+	readonly room_member_joined: typeof room_specs.room_member_joined_notification_spec;
+	readonly room_member_left: typeof room_specs.room_member_left_notification_spec;
+	readonly room_member_state: typeof room_specs.room_member_state_notification_spec;
+	readonly room_message: typeof room_specs.room_message_notification_spec;
+	readonly room_seat_lost: typeof room_specs.room_seat_lost_notification_spec;
+	readonly room_watch_ended: typeof room_specs.room_watch_ended_notification_spec;
 };
 
 export const action_specs: Array<ActionSpecUnion> = Object.values(ActionSpecs);
@@ -264,6 +276,12 @@ export interface ActionInputs {
 	role_grant_revoked: Infer<
 		typeof role_grant_notifications.role_grant_revoked_notification_spec.input
 	>;
+	room_member_joined: Infer<typeof room_specs.room_member_joined_notification_spec.input>;
+	room_member_left: Infer<typeof room_specs.room_member_left_notification_spec.input>;
+	room_member_state: Infer<typeof room_specs.room_member_state_notification_spec.input>;
+	room_message: Infer<typeof room_specs.room_message_notification_spec.input>;
+	room_seat_lost: Infer<typeof room_specs.room_seat_lost_notification_spec.input>;
+	room_watch_ended: Infer<typeof room_specs.room_watch_ended_notification_spec.input>;
 }
 
 /**
@@ -369,6 +387,12 @@ export interface ActionCallInputs {
 	role_grant_revoked: InferInput<
 		typeof role_grant_notifications.role_grant_revoked_notification_spec.input
 	>;
+	room_member_joined: InferInput<typeof room_specs.room_member_joined_notification_spec.input>;
+	room_member_left: InferInput<typeof room_specs.room_member_left_notification_spec.input>;
+	room_member_state: InferInput<typeof room_specs.room_member_state_notification_spec.input>;
+	room_message: InferInput<typeof room_specs.room_message_notification_spec.input>;
+	room_seat_lost: InferInput<typeof room_specs.room_seat_lost_notification_spec.input>;
+	room_watch_ended: InferInput<typeof room_specs.room_watch_ended_notification_spec.input>;
 }
 
 /**
@@ -472,6 +496,12 @@ export interface ActionOutputs {
 	role_grant_revoked: Infer<
 		typeof role_grant_notifications.role_grant_revoked_notification_spec.output
 	>;
+	room_member_joined: Infer<typeof room_specs.room_member_joined_notification_spec.output>;
+	room_member_left: Infer<typeof room_specs.room_member_left_notification_spec.output>;
+	room_member_state: Infer<typeof room_specs.room_member_state_notification_spec.output>;
+	room_message: Infer<typeof room_specs.room_message_notification_spec.output>;
+	room_seat_lost: Infer<typeof room_specs.room_seat_lost_notification_spec.output>;
+	room_watch_ended: Infer<typeof room_specs.room_watch_ended_notification_spec.output>;
 }
 
 /**
@@ -809,6 +839,27 @@ export interface ActionEventDatas {
 	role_grant_revoked: ActionEventRemoteNotificationData<
 		'role_grant_revoked',
 		ActionInputs['role_grant_revoked']
+	>;
+	room_member_joined: ActionEventRemoteNotificationData<
+		'room_member_joined',
+		ActionInputs['room_member_joined']
+	>;
+	room_member_left: ActionEventRemoteNotificationData<
+		'room_member_left',
+		ActionInputs['room_member_left']
+	>;
+	room_member_state: ActionEventRemoteNotificationData<
+		'room_member_state',
+		ActionInputs['room_member_state']
+	>;
+	room_message: ActionEventRemoteNotificationData<'room_message', ActionInputs['room_message']>;
+	room_seat_lost: ActionEventRemoteNotificationData<
+		'room_seat_lost',
+		ActionInputs['room_seat_lost']
+	>;
+	room_watch_ended: ActionEventRemoteNotificationData<
+		'room_watch_ended',
+		ActionInputs['room_watch_ended']
 	>;
 }
 

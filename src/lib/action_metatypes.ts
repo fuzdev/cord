@@ -77,7 +77,13 @@ export const ActionMethod = one_of([
 	'room_send',
 	'room_state_set',
 	'room_watch',
-	'room_unwatch'
+	'room_unwatch',
+	'room_member_joined',
+	'room_member_left',
+	'room_member_state',
+	'room_message',
+	'room_seat_lost',
+	'room_watch_ended'
 ]);
 export type ActionMethod = Infer<typeof ActionMethod>;
 
@@ -159,7 +165,13 @@ export const RemoteNotificationActionMethod = one_of([
 	'role_grant_offer_accepted',
 	'role_grant_offer_declined',
 	'role_grant_offer_supersede',
-	'role_grant_revoked'
+	'role_grant_revoked',
+	'room_member_joined',
+	'room_member_left',
+	'room_member_state',
+	'room_message',
+	'room_seat_lost',
+	'room_watch_ended'
 ]);
 export type RemoteNotificationActionMethod = Infer<typeof RemoteNotificationActionMethod>;
 
@@ -234,7 +246,13 @@ export const FrontendActionMethod = one_of([
 	'room_send',
 	'room_state_set',
 	'room_watch',
-	'room_unwatch'
+	'room_unwatch',
+	'room_member_joined',
+	'room_member_left',
+	'room_member_state',
+	'room_message',
+	'room_seat_lost',
+	'room_watch_ended'
 ]);
 export type FrontendActionMethod = Infer<typeof FrontendActionMethod>;
 
@@ -309,7 +327,13 @@ export const BackendActionMethod = one_of([
 	'room_send',
 	'room_state_set',
 	'room_watch',
-	'room_unwatch'
+	'room_unwatch',
+	'room_member_joined',
+	'room_member_left',
+	'room_member_state',
+	'room_message',
+	'room_seat_lost',
+	'room_watch_ended'
 ]);
 export type BackendActionMethod = Infer<typeof BackendActionMethod>;
 
@@ -388,7 +412,13 @@ export const BroadcastActionMethod = one_of([
 	'role_grant_offer_accepted',
 	'role_grant_offer_declined',
 	'role_grant_offer_supersede',
-	'role_grant_revoked'
+	'role_grant_revoked',
+	'room_member_joined',
+	'room_member_left',
+	'room_member_state',
+	'room_message',
+	'room_seat_lost',
+	'room_watch_ended'
 ]);
 export type BroadcastActionMethod = Infer<typeof BroadcastActionMethod>;
 

@@ -10,9 +10,12 @@ SvelteKit static frontend over `cordd`, an API-only Rust server on the fuz
 spine, with accounts, cords, their members, and invite links (including ones
 that bring someone new onto the instance), and a cord's spaces (each a line,
 by kind), which its owners and stewards add, rename, and delete, shown in the
-rail and as tabs. The server mounts the spine's room verbs over a cord's
-lines, so a member can be seated on one, but nothing in the app joins a
-line yet: no live room, no voice. Don't describe planned features as
+rail and as tabs. Voice on a line works: members join a line from its page
+and talk, browser to browser over WebRTC (a full mesh with no ICE servers
+yet, so browsers connect only where they reach each other directly, as on
+one network); the rail shows how many are on each line of the cord you're
+on, and a call bar keeps the call as you move around. No camera,
+screenshare, or line text yet. Don't describe planned features as
 working.
 
 ## Vocabulary and voice
@@ -40,8 +43,9 @@ working.
   Members control their own presence visibility, and the instance is honest
   about what it can see.
 - **Backend**: the API-only server, this frontend served by nginx,
-  Postgres, and, once the live room lands, coturn for WebRTC TURN (full
-  mesh). The live room is built first; persisted spaces layer on it.
+  Postgres, and, for calls beyond one network (not yet), coturn for WebRTC
+  TURN (full mesh). The live room is built first; persisted spaces layer
+  on it.
 - **Self-hosting**: one instance hosts several cords; deployed by zap,
   with docker compose planned. Not federation, not a hosted service, not
   engagement-driven: never streaks, scores, or reputation, and no push
@@ -58,13 +62,17 @@ Skill(fuz-stack).
   `cord_roles.ts` (the roles and member rules' twin), `action_specs.ts` and
   the generated `action_*` and `frontend_action_types` modules; `ui/` holds
   `rpc.ts`, `cord_socket.svelte.ts` (the signed-in account's WebSocket),
-  `cord_errors.ts` (refusal reasons to words, the socket's included),
+  `cord_call_state.svelte.ts` (the call state: the line you're on and the
+  lines watched), `cord_errors.ts` (refusal reasons to words, the socket's
+  and the room verbs' included),
   `route_params.ts`, `double_click.ts`, the `*_state.svelte.ts` classes,
   and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a
   cord's space tabs among them, which `CordSpaceTabStrip` renders;
   `CordNameForm`, for cord and space names;
   `CordMembers`, `CordFormerMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
-  `CordNewcomerForm`; `MediaCheck` and its `Media*` parts, the a/v check,
+  `CordNewcomerForm`; `CordCallControls`, the mic and leave buttons the
+  call bar and the line's page share, and `CordLineMember`, a row of the
+  line's page; `MediaCheck` and its `Media*` parts, the a/v check,
   with `media_output.ts` routing sound to a chosen output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
 - `crates/cord_server/` — the server library and `cordd`, plus the
@@ -399,14 +407,34 @@ account's `CordsState`, fetched when an account signs in and reset when it
 signs out), and, reset with it, `cord_spaces_state_context` (the one
 `CordSpacesState`) and `cord_space_tabs_context` (the one `CordSpaceTabs`),
 which live at the root rather than in the cord layout because the rail
-nests them; and it checks the session on mount.
+nests them, and `cord_call_state_context` (the one `CordCallState`), there
+so a call survives navigation; and it checks the session on mount.
+
+The call state (`ui/cord_call_state.svelte.ts`, whose module doc has the
+detail) holds one fuz_app `RoomClient` over the socket (a fresh one per
+account), one fuz_ui `RemoteAudio`, the mic (a fuz_ui `LocalMedia`), and
+the call: the line you're on, its `RoomState`, and its `RtcMesh`, made in
+the Join click, never in an effect. The root layout passes
+`create_cord_room_handlers` to `create_cord_rpc`, so the room notifications
+reach the current room client. Join unlocks the call's audio in the click
+and seats you with the mic off; the mic reads starting from the press until
+its first sound, the member state says it's on only then, and off releases
+the device. A seat lost to a dropped connection rejoins, naming the seat it
+held; one moved to a newer join (another tab or device), evicted (out of
+the cord), or closed (the line deleted) ends the call, and `ended` says
+why, in the rail and on the line's page, naming the line a move went to
+when the tab knows it. Watches are counted, so the rail and a line's page
+share one, and a released watch lingers before it goes, so moving between
+pages doesn't re-watch the lines in view. While a call is wanted, the call
+state reopens a socket closed as superseded on its own.
 
 Signed in, every request goes over the account's WebSocket on `/api/ws`;
 signed out (an invite link's preview and redemption), over HTTP on
 `/api/rpc`. The root layout drives the `CordSocket` from the same account
 id as its reset effect and calls its `recheck_session_if_in_doubt`; how the
 socket opens, waits, fails, re-checks the session, and reopens, and what
-the rail shows meanwhile, is `ui/cord_socket.svelte.ts`'s module doc, and
+the rail shows meanwhile (reconnecting, or paused when superseded, with a
+button to reconnect), is `ui/cord_socket.svelte.ts`'s module doc, and
 the HTTP side and pushed notifications are `ui/rpc.ts`'s.
 
 Every page sits in fuz_ui's `AppShell`, with `CordNav` as its left rail:
@@ -430,6 +458,11 @@ up; a failed load keeps its error through a retry, so the rail's retry,
 shown while there's no list, stays mounted until the retry settles. Pages
 keep their in-text links (log in, claim it) but no link lists of their own.
 `/admin` nests its own section list in a `ColumnLayout` beside the rail.
+The cord you're on nests its lines with how many are on each, from a watch
+the rail holds while the line shows; a line deleted meanwhile ends its
+watch, and the spaces load again. While you're on a line, the call bar sits
+under the home link: the line and its cord, where the call stands, and its
+controls; a call the server ended says why there until dismissed.
 
 The state classes hold fuz_app `AsyncSlot`s (`KeyedAsyncSlot` for per-row
 writes) over the `api`. The member, former-member, ban, invite, space, and
@@ -483,8 +516,7 @@ overview refreshes the space list when it opens.
 
 The typed surface is generated: `action_specs.ts` lists every spec the
 server mounts (the protocol actions and the room verbs work only over
-`/api/ws`) and the notifications it pushes (the room notifications aside
-until the app joins a line), and `action_collections.gen.ts` /
+`/api/ws`) and the notifications it pushes, and `action_collections.gen.ts` /
 `action_metatypes.gen.ts` / `frontend_action_types.gen.ts` generate the
 typed modules, the last the `FrontendActionHandlers` map. A new spec group
 goes in `action_specs.ts` and as a source row in
@@ -504,9 +536,11 @@ Routes, prerendered anonymous and filled in client-side:
   `members` (the members, and leaving; for owners and stewards, banning, the
   former members, banned from there, and the bans list), for owners and stewards `invites` (invite links) and
   `settings` (rename), and the space tabs, each
-  `/c/[cord_id]/s/[space_id]` (the space's name and kind, saying the room
-  isn't here yet, and renaming and deleting it for owners and stewards; an id
-  the loaded list lacks shows the not-found view); the one section not
+  `/c/[cord_id]/s/[space_id]` (a line's page: who's on it, from a watch,
+  before you join; join (disabled while the line is full), and once on
+  it, the call's status, the mic, leave,
+  and who's speaking; renaming and deleting it for owners and stewards; an
+  id the loaded list lacks shows the not-found view); the one section not
   prerendered, so the web server must fall back to the build's `spa.html`
   for all of it
 - `/join` — where an invite link lands (`/join#<token>`)

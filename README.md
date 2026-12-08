@@ -80,14 +80,21 @@ database.
 - spaces: a cord's owners and stewards add spaces to it (lines, so far),
   rename them, and delete them; its members see them in the rail and open
   them as tabs on the cord's page, a preview tab and the ones they keep (remembered in the
-  browser). The live room inside a line comes next
+  browser)
+- voice on a line: a line's page shows who's on it; joining turns nothing
+  on, and your mic stays off until you turn it on; the sound goes from
+  browser to browser, and the server only passes along how each can reach
+  the others; the rail shows how many are on each line of the cord you're
+  on, and a call bar keeps the call going as you move around. For now a
+  call connects only where browsers can reach each other directly, as on
+  one network; camera, screenshare, and the line's text come later
 - an a/v check page, for anyone: your camera, mic, and output, a
   recording, and a WebRTC call to itself, all local to the browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
   sessions, invite-gated signup, first-account bootstrap, the cord,
-  invite, member, and space actions, the room actions a line's call will
-  run on (nothing in the app joins a line yet), a JSON-RPC endpoint, a
-  WebSocket endpoint, and health and readiness checks
+  invite, member, and space actions, the room actions a line's call runs
+  on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
+  checks
 
 The live room comes first, since hanging out is the point; chat, forums, and
 feeds layer on after it.

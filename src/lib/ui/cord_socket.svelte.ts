@@ -44,10 +44,15 @@
  *
  * **Superseded.** A socket the server closed to admit a newer one on the
  * account (`WS_CLOSE_CONNECTION_LIMIT`, 4004, `superseded`) stays closed
- * until something calls `connect`. The next request does, since a request is
- * the user acting; reopening may close another tab's oldest socket in turn,
- * which likewise reopens only on its own next request, so the tabs never
- * close each other in a loop. The role gate's close
+ * until something reopens it: the next request, since a request is the user
+ * acting, or `reopen`. The rail says the tab is paused and offers a button
+ * that calls `reopen`, and the call state calls it on its own while this tab
+ * wants a seat on a line, since a call's pushes would otherwise stop
+ * silently; a newer join moves an older seat, and a rejoin after it is
+ * refused, so at most one tab keeps reopening unasked. Reopening may close
+ * the account's oldest socket, never the one just opened, and a tab closed
+ * that way reopens only on its own next request, its button, or its call, so
+ * the tabs never close each other in a loop. The role gate's close
  * (`WS_CLOSE_PERMISSION_REVOKED`, 4006) can't reach cord: `/api/ws` mounts
  * no required roles.
  *
@@ -75,8 +80,9 @@
  * never in a tight loop.
  *
  * **What shows.** The rail (`CordNav`) says the socket is reconnecting once
- * it has been down for `CORD_SOCKET_RECONNECTING_DELAY`, except while it's
- * closed as superseded, which isn't trying.
+ * it has been down for `CORD_SOCKET_RECONNECTING_DELAY`, and while it's
+ * closed as superseded, which isn't trying, that the tab is paused, with a
+ * button to reconnect.
  *
  * @module
  */
@@ -145,7 +151,7 @@ export type CordSocketRequestOptions = NonNullable<
 export type CordSocketClient = Omit<WebsocketRpcConnection, 'will_reconnect'> &
 	Pick<
 		FrontendWebsocketClient,
-		'status' | 'revoked' | 'superseded' | 'reconnect_count' | 'connect' | 'disconnect'
+		'ws' | 'status' | 'revoked' | 'superseded' | 'reconnect_count' | 'connect' | 'disconnect'
 	>;
 
 /** The clock and timers `CordSocket` waits on. */
@@ -260,6 +266,12 @@ export class CordSocket implements WebsocketRpcConnection {
 	readonly superseded: boolean = $derived(this.#client?.superseded ?? false);
 	/** Failed reconnects in a row since the socket was last open. */
 	readonly reconnect_count: number = $derived(this.#client?.reconnect_count ?? 0);
+	/**
+	 * The client's current `WebSocket`, a new one per connection, else `null`:
+	 * the identity fuz_app's room client follows (`create_room_rpc`), so a
+	 * seat or watch is known to be gone once its connection is.
+	 */
+	readonly ws: object | null = $derived(this.#client?.ws ?? null);
 
 	constructor(options: CordSocketOptions) {
 		this.#probe_session = options.probe_session;
@@ -437,6 +449,17 @@ export class CordSocket implements WebsocketRpcConnection {
 		// the disconnect rejects was on the wire, its outcome unknown
 		if (client.connected) this.#dropped_open.add(client);
 		client.disconnect();
+	}
+
+	/**
+	 * Reopen a socket closed as superseded (4004), which nothing else reopens
+	 * until the next request. Does nothing otherwise. Reads nothing trackably.
+	 */
+	reopen(): void {
+		untrack(() => {
+			const client = this.#client;
+			if (client?.superseded) client.connect();
+		});
 	}
 
 	send(data: object): boolean {

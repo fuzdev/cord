@@ -2,6 +2,11 @@
 	/**
 	 * A space's page: its name and kind, the keep control for its preview
 	 * tab, and for the cord's owners and stewards, renaming and deleting it.
+	 * A line's page is where you join it: who's on it (from a watch the page
+	 * holds, so it shows before you join), Join, which turns nothing on,
+	 * disabled while the line's watch sees it full, and once you're on it, the
+	 * call's controls. Joining another line from here leaves the one you're
+	 * on. A call the server ended on this line says why.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
 	 * shows the not-found view; a space deleted from its own page shows a
 	 * quiet line instead until the move to the overview lands.
@@ -16,12 +21,16 @@
 	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
-	import { CordSpaceName } from '#lib/cord_action_specs.ts';
+	import { CORD_LINE_MEMBER_MAX, CordSpaceName } from '#lib/cord_action_specs.ts';
 	import { cord_page_state_context } from '#lib/ui/cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { cord_space_tabs_context } from '#lib/ui/cord_space_tabs.svelte.ts';
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import CordNameForm from '#lib/ui/CordNameForm.svelte';
+	import { cord_call_state_context } from '#lib/ui/cord_call_state.svelte.ts';
+	import { to_cord_call_ended_message, to_cord_error_message } from '#lib/ui/cord_errors.ts';
+	import CordCallControls from '#lib/ui/CordCallControls.svelte';
+	import CordLineMember from '#lib/ui/CordLineMember.svelte';
 
 	// the layout mounts this page only for a loaded cord and the viewer's role
 	// in it, and loads the cord's spaces
@@ -49,6 +58,59 @@
 	let heading: HTMLElement | undefined = $state.raw();
 	const keep_tab = (): void => {
 		if (space_tabs.promote()) heading?.focus();
+	};
+
+	const call_state = cord_call_state_context.get();
+
+	// who's on the line, before you join and after
+	const line_id = $derived(space?.kind === 'line' ? space.id : null);
+	$effect(() => (line_id ? call_state.watch(line_id) : undefined));
+	const on_line = $derived(!!line_id && call_state.is_on(line_id));
+	const call = $derived(on_line ? call_state.call : null);
+	const members = $derived(line_id ? call_state.occupancy(line_id) : null);
+	// a watch the server ended or refused shows no one, and says why
+	const line_room = $derived(line_id ? call_state.rooms.rooms.get(line_id) : undefined);
+	const watch_note = $derived(
+		!line_room || line_room.watching || line_room.want_watch
+			? null
+			: line_room.watch_ended === 'evicted'
+				? "You're not in this cord anymore."
+				: line_room.watch_ended === 'room_closed'
+					? 'This line was deleted.'
+					: line_room.error
+						? to_cord_error_message(line_room.error)
+						: null
+	);
+	const other_call = $derived(!on_line ? call_state.call : null);
+	const full = $derived(!!line_id && call_state.is_full(line_id, cord_page.self_actor_id));
+	const ended = $derived(
+		line_id && call_state.ended?.line.space_id === line_id ? call_state.ended : null
+	);
+	const line_status = $derived(
+		!call
+			? null
+			: call.room.seat_status === 'joined'
+				? call_state.mic.status === 'live'
+					? "Your mic is on: everyone on this line who's connected to you hears you."
+					: call_state.mic.status === 'starting'
+						? "Your mic is starting. Nobody hears you until it's on."
+						: 'Your mic is off: you hear the line, and nobody hears you.'
+				: call.room.seat_status === 'rejoining'
+					? 'The connection dropped. Reconnecting…'
+					: 'Joining…'
+	);
+	const member_name = (actor_id: Uuid): string => {
+		const member = cord_page.members_state.get_member(actor_id);
+		return member ? (member.display_name ?? member.username) : 'someone';
+	};
+	const line_name = (id: string): string | null =>
+		(cord ? spaces_state.loaded_spaces(cord.id)?.find((s) => s.id === id)?.name : null) ?? null;
+
+	const join = (): void => {
+		const s = space;
+		const c = cord;
+		if (!s || !c) return;
+		call_state.join({ cord_id: c.id, space_id: s.id, cord_name: c.name, space_name: s.name });
 	};
 
 	// goes to the overview only while the route still shows the deleted space
@@ -92,9 +154,50 @@
 {:else}
 	<section>
 		<h2 bind:this={heading} tabindex="-1">{space.name}</h2>
-		<p>
-			A line: a live room for voice, video, and screenshare, with text that isn't kept. The room
-			isn't here yet, so for now there's nothing to join.
+		{#if call}
+			<p role="status">{line_status}</p>
+			<CordCallControls />
+		{:else}
+			{#if ended}
+				<Alert status={ended.reason === 'refused' ? 'error' : 'inform'}>
+					<p>{to_cord_call_ended_message(ended, line_name)}</p>
+				</Alert>
+			{/if}
+			<p>
+				A line is a live room for voice. Joining turns nothing on: you hear whoever's talking, and
+				your mic stays off until you turn it on.
+			</p>
+			{#if other_call}
+				<p class="text_50">
+					You're on {other_call.line.space_name} now. Joining this line leaves that one.
+				</p>
+			{/if}
+			<button type="button" onclick={join} disabled={full}>join</button>
+			{#if full}
+				<p class="text_50">This line is full: {CORD_LINE_MEMBER_MAX} people are on it.</p>
+			{/if}
+		{/if}
+		<h3>on the line</h3>
+		{#if members === null}
+			<p class="text_50">{watch_note ?? "checking who's here…"}</p>
+		{:else if members.length === 0}
+			<p class="text_50">Nobody's on the line right now.</p>
+		{:else}
+			<ul class="unstyled">
+				{#each members as member (member.member_id)}
+					<CordLineMember
+						{member}
+						name={member_name(member.actor_id)}
+						self={call?.room.seat?.member_id === member.member_id}
+						in_call={!!call?.room.seat}
+					/>
+				{/each}
+			</ul>
+		{/if}
+		<p class="text_50 font_size_sm">
+			Calls connect your browser straight to each person on the line, so they can see your IP
+			address, and you theirs. The server keeps nothing from a call. For now a call connects only
+			where browsers can reach each other directly, as on one network.
 		</p>
 		{#if preview}
 			<button type="button" class="sized_sm" onclick={keep_tab}>keep as a permanent tab</button>

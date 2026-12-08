@@ -9,7 +9,8 @@
  * connection dropped mid-answer, one that waited too long to send, and one
  * dropped because another account signed in. Those, and the words for them,
  * live here with the rest, and the socket's errors carry the words as their
- * own messages too.
+ * own messages too. So do the room verbs' refusals, a line's, and the words
+ * for a call the server ended (`to_cord_call_ended_message`).
  *
  * @module
  */
@@ -17,8 +18,20 @@
 import { to_error_message } from '@fuzdev/fuz_util/error.ts';
 import { USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import {
+	ERROR_ROOM_FULL,
+	ERROR_ROOM_JOIN_SUPERSEDED,
+	ERROR_ROOM_MEMBER_NOT_FOUND,
+	ERROR_ROOM_NOT_FOUND,
+	ERROR_ROOM_NOT_JOINED,
+	ERROR_ROOM_PAYLOAD_TOO_LARGE,
+	ERROR_ROOM_SEAT_MOVED,
+	ERROR_ROOM_STATE_TOO_LARGE,
+	ERROR_ROOM_WATCH_LIMIT
+} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
+	CORD_LINE_MEMBER_MAX,
 	CORD_NAME_LENGTH_MAX,
 	CORD_SPACE_COUNT_MAX,
 	CORD_SPACE_NAME_LENGTH_MAX,
@@ -142,6 +155,16 @@ export const CORD_ERROR_MESSAGES: Partial<Record<string, string>> = {
 	[ERROR_CORD_SPACE_FORBIDDEN]: "Only the cord's owners and stewards can manage its spaces.",
 	[ERROR_CORD_SPACE_NAME_INVALID]: CORD_SPACE_NAME_RULE,
 	[ERROR_CORD_SPACE_LIMIT_REACHED]: `A cord holds up to ${CORD_SPACE_COUNT_MAX} spaces. Delete one to make room for another.`,
+	[ERROR_ROOM_NOT_FOUND]: "This line isn't here anymore, or you're not in its cord.",
+	[ERROR_ROOM_FULL]: `This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`,
+	[ERROR_ROOM_JOIN_SUPERSEDED]: 'You left before the join went through.',
+	[ERROR_ROOM_SEAT_MOVED]:
+		"While this tab was reconnecting, you joined a line from another tab or device, so you're on that one now.",
+	[ERROR_ROOM_NOT_JOINED]: "You're not on this line anymore.",
+	[ERROR_ROOM_MEMBER_NOT_FOUND]: "They're not on this line anymore.",
+	[ERROR_ROOM_PAYLOAD_TOO_LARGE]: 'That was too large to send.',
+	[ERROR_ROOM_STATE_TOO_LARGE]: 'That was too large to send.',
+	[ERROR_ROOM_WATCH_LIMIT]: 'This tab is already showing as many lines as it can.',
 	[CORD_SOCKET_LOST_REASON]: CORD_SOCKET_LOST_MESSAGE,
 	[CORD_SOCKET_WAIT_TIMEOUT_REASON]: CORD_SOCKET_WAIT_TIMEOUT_MESSAGE,
 	[CORD_SOCKET_ACCOUNT_CHANGED_REASON]: CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE
@@ -169,3 +192,42 @@ export const to_cord_invite_revoke_error_message = (e: unknown): string =>
 	rpc_error_reason(e) === ERROR_CORD_INVITE_NOT_FOUND
 		? "That link's already gone."
 		: to_cord_error_message(e);
+
+/** What `to_cord_call_ended_message` reads of a call the server ended: `CordCallEnded`'s shape. */
+export interface CordCallEndedWords {
+	line: { space_id: string };
+	reason: 'moved' | 'evicted' | 'room_closed' | 'refused';
+	moved_to: string | null;
+	error: unknown;
+}
+
+/**
+ * The words for a call the server ended or refused.
+ *
+ * @param ended - why it ended
+ * @param line_name - the name of a line by its space id, when this tab knows it
+ */
+export const to_cord_call_ended_message = (
+	ended: CordCallEndedWords,
+	line_name: (space_id: string) => string | null
+): string => {
+	switch (ended.reason) {
+		case 'moved': {
+			const { moved_to } = ended;
+			if (moved_to === null) return CORD_ERROR_MESSAGES[ERROR_ROOM_SEAT_MOVED]!;
+			if (moved_to === ended.line.space_id) {
+				return "You're on this line from another tab or device now, so you've left it here.";
+			}
+			const name = line_name(moved_to);
+			return name !== null
+				? `You joined ${name} from another tab or device, so you've left this line here.`
+				: "You joined another line from another tab or device, so you've left this one here.";
+		}
+		case 'evicted':
+			return "You're not in this cord anymore, so the call ended.";
+		case 'room_closed':
+			return 'This line was deleted, so the call ended.';
+		case 'refused':
+			return ended.error ? to_cord_error_message(ended.error) : "Couldn't join the line.";
+	}
+};
