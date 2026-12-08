@@ -6,12 +6,14 @@ import type {
 } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
 import {
 	ERROR_ROOM_FULL,
+	ERROR_ROOM_NOT_JOINED,
+	ERROR_ROOM_PAYLOAD_TOO_LARGE,
 	ERROR_ROOM_SEAT_MOVED,
 	room_notification_action_specs,
 	type MemberId,
 	type RoomJoinOutput
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
-import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
+import type { RtcMesh, RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
 import { LocalMedia, type LocalMediaDeps } from '@fuzdev/fuz_ui/local_media.svelte.ts';
 import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
@@ -30,13 +32,29 @@ import {
 	to_cord_screen_audio_id,
 	type CordCallMesh,
 	type CordCallSocket,
-	type CordLine
+	type CordLine,
+	type CordLineTextSent
 } from '#lib/ui/cord_call_state.svelte.ts';
+import { encode_rtc_signal } from '@fuzdev/fuz_app/rtc/rtc_signal.ts';
+
 import {
+	CORD_LINE_TEXT_KEPT,
+	CORD_LINE_TEXT_MAX,
+	create_cord_call_mesh,
 	encode_cord_line_member_state,
+	encode_cord_line_text,
 	parse_cord_line_member_state
 } from '#lib/ui/cord_line_wire.ts';
-import { to_cord_call_ended_message } from '#lib/ui/cord_errors.ts';
+import {
+	CORD_LINE_TEXT_EMPTY_MESSAGE,
+	CORD_LINE_TEXT_NOT_SEATED_MESSAGE,
+	CORD_LINE_TEXT_RATE_LIMITED_MESSAGE,
+	CORD_LINE_TEXT_TOO_LONG_MESSAGE,
+	CORD_LINE_TEXT_UNKNOWN_MESSAGE,
+	CORD_SOCKET_LOST_MESSAGE,
+	CORD_SOCKET_LOST_REASON,
+	to_cord_call_ended_message
+} from '#lib/ui/cord_errors.ts';
 import { CORD_LINE_MEMBER_MAX } from '#lib/cord_action_specs.ts';
 
 import { FakeTimers } from './fake_timers.ts';
@@ -299,6 +317,8 @@ const join_answer = (
 
 const create_call_state = (
 	options: {
+		/** Builds the call's mesh in place of the recording fake. */
+		create_mesh?: (room: RtcMeshRoom) => CordCallMesh;
 		superseded?: boolean;
 		log?: Logger;
 		/** Whether the shared screen has sound; it does by default. */
@@ -350,6 +370,7 @@ const create_call_state = (
 			return rpc;
 		},
 		create_mesh: (room) => {
+			if (options.create_mesh) return options.create_mesh(room);
 			const mesh = new FakeMesh(room);
 			meshes.push(mesh);
 			return mesh;
@@ -1712,5 +1733,379 @@ describe('create_cord_room_handlers', () => {
 			received,
 			methods.map((method) => [method, { room_id: PORCH, method }])
 		);
+	});
+});
+
+describe('CordCallState text', () => {
+	let seq = 100;
+	/** A `room_message` reaching the porch's room, as the server pushes it. */
+	const message = (
+		h: ReturnType<typeof create_call_state>,
+		payload: string,
+		options: { from?: MemberId; to?: MemberId | null } = {}
+	): void => {
+		h.call_state.rooms.receive('room_message', {
+			room_id: PORCH,
+			seq: ++seq,
+			from: options.from ?? PEER,
+			to: options.to ?? null,
+			payload
+		});
+	};
+	const say = (h: ReturnType<typeof create_call_state>, text: string): void =>
+		message(h, encode_cord_line_text(text));
+	/** The texts, without their ids. */
+	const texts = (h: ReturnType<typeof create_call_state>) =>
+		h.call_state.texts.map(({ id: _id, ...rest }) => rest);
+	/** Drop the connection, then take the seat again on a fresh one. */
+	const rejoin = async (h: ReturnType<typeof create_call_state>): Promise<void> => {
+		h.rpc.connection = null;
+		h.call_state.rooms.sync_connection();
+		h.rpc.connection = {};
+		h.call_state.rooms.sync_connection();
+		await flush();
+		h.rpc.last('room_join').resolve(
+			join_answer(
+				SEAT_2,
+				[
+					{ member_id: PEER, actor_id: BEA, state: null },
+					{ member_id: SEAT_2, actor_id: ADA, state: null }
+				],
+				++seq
+			)
+		);
+		await flush();
+	};
+
+	test('a text for everyone is kept with its sender, read from the room as it lands', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		say(h, '  hello from the porch  ');
+		message(h, encode_cord_line_text('who said that'), {
+			from: 'f0000000-0000-4000-8000-0000000000ff' as MemberId
+		});
+		assert.deepEqual(texts(h), [
+			{ kind: 'text', from: BEA, text: 'hello from the porch', status: 'sent', error: null },
+			{ kind: 'text', from: null, text: 'who said that', status: 'sent', error: null }
+		]);
+		// bea leaves; her message keeps her
+		h.call_state.rooms.receive('room_member_left', {
+			room_id: PORCH,
+			seq: ++seq,
+			member_id: PEER,
+			reason: 'left'
+		});
+		assert.strictEqual((h.call_state.texts[0] as { from: unknown }).from, BEA);
+	});
+
+	test('a payload addressed to one member, a signal, and what it can’t read never show', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		message(h, encode_cord_line_text('just for you'), { to: SEAT_1 });
+		message(h, encode_rtc_signal({ description: { type: 'offer', sdp: 'v=0' } }));
+		message(h, 'not json');
+		message(h, '{"line_text":2,"text":"from a newer client"}');
+		message(h, encode_cord_line_text('x'.repeat(CORD_LINE_TEXT_MAX + 1)));
+		assert.deepEqual(h.call_state.texts, []);
+		assert.strictEqual(h.call_state.unread, 0);
+	});
+
+	/** How a text `send_text` took will settle. */
+	const settled_of = (sent: CordLineTextSent) => {
+		assert.ok(sent.ok, 'taken');
+		return sent.settled;
+	};
+
+	test('your own text shows at once as pending, goes to everyone, then settles as sent', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const sent = h.call_state.send_text('  hi all \n ');
+		assert.isTrue(sent.ok, 'taken at once, before the server answers');
+		assert.deepEqual(texts(h), [
+			{ kind: 'text', from: 'self', text: 'hi all', status: 'pending', error: null }
+		]);
+		const send = h.rpc.last('room_send');
+		assert.deepEqual(send.input, {
+			room_id: PORCH,
+			to: null,
+			payload: encode_cord_line_text('hi all'),
+			acting: undefined
+		});
+		send.resolve({ ok: true, value: null });
+		assert.deepEqual(await settled_of(sent), { ok: true });
+		assert.deepEqual(texts(h), [
+			{ kind: 'text', from: 'self', text: 'hi all', status: 'sent', error: null }
+		]);
+		assert.strictEqual(h.call_state.unread, 0, 'your own text isn’t unread');
+	});
+
+	test('a second text goes out while the first is on its way', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const first = h.call_state.send_text('one');
+		const second = h.call_state.send_text('two');
+		assert.isTrue(first.ok && second.ok);
+		assert.strictEqual(h.rpc.methods().filter((m) => m === 'room_send').length, 2);
+		assert.deepEqual(
+			h.call_state.texts.map((t) => (t.kind === 'text' ? [t.text, t.status] : t.kind)),
+			[
+				['one', 'pending'],
+				['two', 'pending']
+			]
+		);
+	});
+
+	test('a refused send fails with the line’s words', async () => {
+		const refusals: Array<[string, unknown, string]> = [
+			[
+				'rate limited',
+				jsonrpc_error_messages.rate_limited('rate limited', { retry_after: 3 }),
+				CORD_LINE_TEXT_RATE_LIMITED_MESSAGE
+			],
+			[
+				'not joined',
+				jsonrpc_error_messages.conflict('not joined', { reason: ERROR_ROOM_NOT_JOINED }),
+				CORD_LINE_TEXT_NOT_SEATED_MESSAGE
+			],
+			[
+				'too large',
+				jsonrpc_error_messages.invalid_params('too large', {
+					reason: ERROR_ROOM_PAYLOAD_TOO_LARGE
+				}),
+				'That was too large to send.'
+			]
+		];
+		for (const [label, error, words] of refusals) {
+			const h = create_call_state();
+			await join_porch(h);
+			const sent = h.call_state.send_text('one too many');
+			h.rpc.last('room_send').resolve({ ok: false, error: error as any });
+			assert.deepEqual(
+				await settled_of(sent),
+				{ ok: false, status: 'failed', message: words },
+				label
+			);
+			assert.deepEqual(
+				texts(h),
+				[{ kind: 'text', from: 'self', text: 'one too many', status: 'failed', error: words }],
+				label
+			);
+		}
+	});
+
+	test('a send the connection lost on its way is unknown, not failed', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const sent = h.call_state.send_text('did it?');
+		h.rpc.last('room_send').resolve({
+			ok: false,
+			error: {
+				code: -32603,
+				message: CORD_SOCKET_LOST_MESSAGE,
+				data: { reason: CORD_SOCKET_LOST_REASON }
+			} as any
+		});
+		assert.deepEqual(await settled_of(sent), {
+			ok: false,
+			status: 'unknown',
+			message: CORD_LINE_TEXT_UNKNOWN_MESSAGE
+		});
+		assert.deepEqual(texts(h), [
+			{
+				kind: 'text',
+				from: 'self',
+				text: 'did it?',
+				status: 'unknown',
+				error: CORD_LINE_TEXT_UNKNOWN_MESSAGE
+			}
+		]);
+	});
+
+	test('nothing goes out for a blank text, one over the cap, or while not seated', async () => {
+		const h = create_call_state();
+		h.call_state.join(porch);
+		assert.isFalse(h.call_state.can_send_text, 'joining');
+		assert.deepEqual(h.call_state.send_text('early'), {
+			ok: false,
+			message: CORD_LINE_TEXT_NOT_SEATED_MESSAGE
+		});
+		await flush();
+		h.rpc
+			.last('room_join')
+			.resolve(join_answer(SEAT_1, [{ member_id: SEAT_1, actor_id: ADA, state: null }]));
+		await flush();
+		assert.isTrue(h.call_state.can_send_text);
+		// white space, then invisible characters: a zero-width space and joiner,
+		// a variation selector, a word joiner, a soft hyphen, and an ideographic space
+		for (const blank of [' \n\t ', '​‍', '️', '⁠­', '　​']) {
+			assert.deepEqual(
+				h.call_state.send_text(blank),
+				{ ok: false, message: CORD_LINE_TEXT_EMPTY_MESSAGE },
+				JSON.stringify(blank)
+			);
+		}
+		assert.deepEqual(h.call_state.send_text('🌊'.repeat(CORD_LINE_TEXT_MAX + 1)), {
+			ok: false,
+			message: CORD_LINE_TEXT_TOO_LONG_MESSAGE
+		});
+		h.rpc.connection = null;
+		h.call_state.rooms.sync_connection();
+		assert.isFalse(h.call_state.can_send_text, 'reconnecting');
+		assert.deepEqual(h.call_state.send_text('while away'), {
+			ok: false,
+			message: CORD_LINE_TEXT_NOT_SEATED_MESSAGE
+		});
+		assert.notInclude(h.rpc.methods(), 'room_send');
+		assert.deepEqual(h.call_state.texts, []);
+		h.call_state.leave();
+		assert.isFalse(h.call_state.can_send_text, 'no call');
+	});
+
+	test('a text at the cap in code points goes out, and one with a joiner in it', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		assert.isTrue(h.call_state.send_text('🌊'.repeat(CORD_LINE_TEXT_MAX)).ok);
+		assert.isTrue(h.call_state.send_text('👩‍👩‍👧').ok);
+		assert.strictEqual(h.rpc.methods().filter((m) => m === 'room_send').length, 2);
+	});
+
+	test('a rejoin keeps the call’s text and marks the gap, once for a run of them', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		say(h, 'before');
+		await rejoin(h);
+		assert.deepEqual(
+			h.call_state.texts.map((t) => t.kind),
+			['text', 'rejoined']
+		);
+		await rejoin(h);
+		assert.strictEqual(h.call_state.texts.length, 2, 'no second marker in a row');
+		say(h, 'after');
+		assert.deepEqual(
+			h.call_state.texts.map((t) => (t.kind === 'text' ? t.text : t.kind)),
+			['before', 'rejoined', 'after']
+		);
+		assert.strictEqual(new Set(h.call_state.texts.map((t) => t.id)).size, 3, 'ids are unique');
+	});
+
+	test('the first seat isn’t a rejoin', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		assert.deepEqual(h.call_state.texts, []);
+	});
+
+	test('leaving, moving to another line, a seat the server ends, and a reset each clear it', async () => {
+		const ends: Array<[string, (h: ReturnType<typeof create_call_state>) => void]> = [
+			['leave', (h) => h.call_state.leave()],
+			['another line', (h) => h.call_state.join(kitchen)],
+			[
+				'moved',
+				(h) =>
+					h.call_state.rooms.receive('room_seat_lost', {
+						room_id: PORCH,
+						member_id: SEAT_1,
+						reason: 'moved',
+						moved_to: KITCHEN
+					})
+			],
+			[
+				'evicted',
+				(h) =>
+					h.call_state.rooms.receive('room_seat_lost', {
+						room_id: PORCH,
+						member_id: SEAT_1,
+						reason: 'evicted',
+						moved_to: null
+					})
+			],
+			['reset', (h) => h.call_state.reset()]
+		];
+		for (const [label, end] of ends) {
+			const h = create_call_state();
+			await join_porch(h);
+			say(h, 'hi');
+			assert.strictEqual(h.call_state.texts.length, 1, label);
+			assert.strictEqual(h.call_state.unread, 1, label);
+			end(h);
+			assert.deepEqual(h.call_state.texts, [], label);
+			assert.strictEqual(h.call_state.unread, 0, label);
+		}
+	});
+
+	test('a send settling after its call ended touches nothing', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		const sent = h.call_state.send_text('bye');
+		const send = h.rpc.last('room_send');
+		h.call_state.leave();
+		send.resolve({ ok: true, value: null });
+		assert.deepEqual(await settled_of(sent), { ok: true });
+		assert.deepEqual(h.call_state.texts, []);
+	});
+
+	test('keeps the last CORD_LINE_TEXT_KEPT, dropping the oldest', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		for (let i = 0; i < CORD_LINE_TEXT_KEPT + 5; i++) say(h, `message ${i}`);
+		const kept = h.call_state.texts.map((t) => (t.kind === 'text' ? t.text : t.kind));
+		assert.strictEqual(kept.length, CORD_LINE_TEXT_KEPT);
+		assert.strictEqual(kept[0], 'message 5');
+		assert.strictEqual(kept.at(-1), `message ${CORD_LINE_TEXT_KEPT + 4}`);
+	});
+
+	test('unread counts what arrives while no view holds the text, and a view clears it', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		say(h, 'one');
+		say(h, 'two');
+		assert.strictEqual(h.call_state.unread, 2);
+		const release = h.call_state.view_texts();
+		assert.strictEqual(h.call_state.unread, 0, 'taking the view clears it');
+		say(h, 'seen');
+		assert.strictEqual(h.call_state.unread, 0, 'nothing counts while it’s in view');
+		const release_other = h.call_state.view_texts();
+		release();
+		release();
+		say(h, 'still seen');
+		assert.strictEqual(h.call_state.unread, 0, 'counted: another view still holds it');
+		release_other();
+		say(h, 'unseen');
+		assert.strictEqual(h.call_state.unread, 1);
+		message(h, encode_cord_line_text('not a text for everyone'), { to: SEAT_1 });
+		assert.strictEqual(h.call_state.unread, 1, 'only shown texts count');
+	});
+
+	test('a signal and a text through one room: each reaches only its own reader', async () => {
+		let mesh: RtcMesh | null = null;
+		const h = create_call_state({
+			create_mesh: (room) => {
+				mesh = create_cord_call_mesh(room, {
+					create_peer_connection: () =>
+						({
+							addEventListener: () => undefined,
+							addTransceiver: () => ({ sender: { replaceTrack: () => Promise.resolve() } }),
+							close: () => undefined
+						}) as unknown as RTCPeerConnection,
+					set_timeout: () => null,
+					clear_timeout: () => undefined
+				});
+				return mesh;
+			}
+		});
+		await join_porch(h);
+		const peer = (mesh as RtcMesh | null)?.peers.get(PEER);
+		assert.ok(peer, 'the mesh made a peer for bea');
+		const on_signal = vi.spyOn(peer, 'on_signal').mockImplementation(() => Promise.resolve());
+		say(h, 'hello');
+		assert.strictEqual(on_signal.mock.calls.length, 0, 'the text never reaches the mesh');
+		const signal = { description: { type: 'offer' as const, sdp: 'v=0' } };
+		message(h, encode_rtc_signal(signal));
+		assert.deepEqual(on_signal.mock.calls, [[signal]], 'the signal does');
+		assert.deepEqual(
+			h.call_state.texts.map((t) => (t.kind === 'text' ? t.text : t.kind)),
+			['hello'],
+			'and never shows as text'
+		);
+		h.call_state.leave();
 	});
 });

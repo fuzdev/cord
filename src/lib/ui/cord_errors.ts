@@ -62,7 +62,8 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	ERROR_CORD_UPDATE_FORBIDDEN
 } from '../cord_action_specs.ts';
-import type { CordCallEnded } from './cord_call_state.svelte.ts';
+import type { CordCallEnded, CordLineTextFailure } from './cord_call_state.svelte.ts';
+import { CORD_LINE_TEXT_MAX } from './cord_line_wire.ts';
 
 /**
  * The `data.reason` of a request that was on the wire when the connection
@@ -94,6 +95,24 @@ export const CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE =
 /** What a call whose mesh can't connect shows; the mesh's own detail goes to the log. */
 export const CORD_CALL_CONNECT_FAILED_MESSAGE =
 	"Couldn't connect this call. Leave and join again; if it keeps happening, the instance's connection settings may need a look.";
+
+/** What a line's text says for a message on the wire when the connection dropped. */
+export const CORD_LINE_TEXT_UNKNOWN_MESSAGE =
+	'The connection dropped while this was on its way, so it may or may not have reached the line.';
+
+/** What a line's text says for a message the rate limit refused. */
+export const CORD_LINE_TEXT_RATE_LIMITED_MESSAGE =
+	"That's more than the line can carry at once. Wait a few seconds and send it again.";
+
+/** What a line's text form says for a message with nothing in it. */
+export const CORD_LINE_TEXT_EMPTY_MESSAGE = "There's nothing to send.";
+
+/** What a line's text form says for a message over `CORD_LINE_TEXT_MAX`. */
+export const CORD_LINE_TEXT_TOO_LONG_MESSAGE = `That's too long to send. A message on a line is up to ${CORD_LINE_TEXT_MAX} characters.`;
+
+/** What a line's text form says for a message sent while this tab isn't seated (joining, or reconnecting). */
+export const CORD_LINE_TEXT_NOT_SEATED_MESSAGE =
+	"You're not connected to the line right now, so this wasn't sent.";
 
 /** The words for a request with no session behind it, whichever action it was. */
 export const CORD_SIGNED_OUT_MESSAGE = "You're signed out now, so this didn't go through.";
@@ -247,4 +266,24 @@ export const to_cord_watch_ended_message = (
 	if (watch_ended === 'evicted') return "You're not in this cord anymore.";
 	if (watch_ended === 'room_closed') return 'This line was deleted.';
 	return error ? to_cord_error_message(error) : null;
+};
+
+/**
+ * How a send the server refused, or that the connection lost, shows in a
+ * call's text: `unknown` for a send on the wire when the connection
+ * dropped, else `failed`, each with the line's own words for the reasons a
+ * line meets and the shared ones otherwise.
+ */
+export const to_cord_line_text_failure = (error: unknown): CordLineTextFailure => {
+	const reason = rpc_error_reason(error);
+	if (reason === CORD_SOCKET_LOST_REASON) {
+		return { status: 'unknown', message: CORD_LINE_TEXT_UNKNOWN_MESSAGE };
+	}
+	if (is_rpc_rate_limited(error)) {
+		return { status: 'failed', message: CORD_LINE_TEXT_RATE_LIMITED_MESSAGE };
+	}
+	if (reason === ERROR_ROOM_NOT_JOINED) {
+		return { status: 'failed', message: CORD_LINE_TEXT_NOT_SEATED_MESSAGE };
+	}
+	return { status: 'failed', message: to_cord_error_message(error) };
 };

@@ -1,9 +1,15 @@
 /**
  * What a line's call reads and writes on the wire: the media slots every peer
  * carries, the member state each seat relays (whether its mic and camera are
- * live, and whether it shares a screen), and the ICE servers a line join
- * answers in its `extra`, with the call's mesh made over them.
- * `ui/cord_call_state.svelte.ts` holds the call itself.
+ * live, and whether it shares a screen), the text members send each other,
+ * and the ICE servers a line join answers in its `extra`, with the call's mesh
+ * made over them. `ui/cord_call_state.svelte.ts` holds the call itself.
+ *
+ * Text and the mesh's signals share the room's `room_send`, told apart by
+ * their envelopes: a text is `{"line_text":1,"text":"…"}`, a signal carries
+ * the `rtc` key (fuz_app's `rtc/rtc_signal.ts`), and each side drops the
+ * other's payloads. The server relays a text to whoever's seated and keeps
+ * none of it, and no client stores it past its call.
  *
  * @module
  */
@@ -17,6 +23,7 @@ import {
 import {
 	array,
 	boolean,
+	literal,
 	loose_object,
 	min_length,
 	optional,
@@ -153,3 +160,76 @@ export const create_cord_call_mesh = (
 		slots: CORD_LINE_SLOTS,
 		ice_servers: (seat) => parse_cord_ice_servers(seat.extra)
 	});
+
+/**
+ * The longest text a line carries, in code points after trimming: a sender
+ * refuses a longer one, and a receiver drops it. Each client enforces it for
+ * itself; the server bounds only the payload's bytes.
+ */
+export const CORD_LINE_TEXT_MAX = 2000;
+
+/**
+ * How many entries a call's text keeps, the oldest dropped first, so a long
+ * call doesn't grow without end.
+ */
+export const CORD_LINE_TEXT_KEPT = 200;
+
+/** The text envelope's version, its `line_text` key. */
+export const CORD_LINE_TEXT_VERSION = 1;
+
+/**
+ * A text's envelope, as this client reads it: keys a newer client adds are
+ * ignored, and a newer version isn't read at all.
+ */
+export const CordLineTextJson = loose_object({
+	line_text: literal(CORD_LINE_TEXT_VERSION),
+	text: string
+});
+export type CordLineTextJson = Infer<typeof CordLineTextJson>;
+
+/** A text's length as `CORD_LINE_TEXT_MAX` counts it: code points, not UTF-16 units. */
+export const cord_line_text_length = (text: string): number => {
+	let length = 0;
+	for (const _ of text) length++;
+	return length;
+};
+
+const BLANK_TEXT_PATTERN = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}]*$/u;
+
+/**
+ * Whether a text has nothing to show: only white space and invisible
+ * characters (default-ignorable code points, as joiners and variation
+ * selectors are), so a sender refuses it and a receiver drops it.
+ */
+export const cord_line_text_is_blank = (text: string): boolean => BLANK_TEXT_PATTERN.test(text);
+
+/**
+ * Encode a text for the room. The caller has trimmed and bounded it
+ * (`CordCallState.send_text`).
+ */
+export const encode_cord_line_text = (text: string): string =>
+	JSON.stringify({ line_text: CORD_LINE_TEXT_VERSION, text });
+
+/**
+ * Read a text from a room payload, leniently: anything that isn't one (a
+ * signal, a payload this client can't read, another version), and one that's
+ * blank (`cord_line_text_is_blank`) or over `CORD_LINE_TEXT_MAX` once trimmed,
+ * is `null`.
+ *
+ * @param payload - a `room_message`'s payload
+ * @returns the trimmed text, or `null`
+ */
+export const decode_cord_line_text = (payload: string): string | null => {
+	let json: unknown;
+	try {
+		json = JSON.parse(payload);
+	} catch {
+		return null;
+	}
+	const parsed = parse(CordLineTextJson, json);
+	if (!parsed.ok) return null;
+	const text = parsed.value.text.trim();
+	if (cord_line_text_is_blank(text) || cord_line_text_length(text) > CORD_LINE_TEXT_MAX)
+		return null;
+	return text;
+};

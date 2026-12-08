@@ -63,6 +63,19 @@
  * closed (the line was deleted), ends the call and records why in `ended`,
  * as does a join or rejoin the server refuses; nothing rejoins then.
  *
+ * **Text** on a line goes to whoever's seated on it now, relayed by the
+ * server, which keeps none of it, through the room's `room_send` beside the
+ * mesh's signals (the envelopes tell them apart, `ui/cord_line_wire.ts`).
+ * It lives in `texts`, for the call it came in: a message you send shows at
+ * once as `pending` and settles as `sent` or `failed` (with words); one that
+ * arrives is kept with its sender's actor, read from the room's members as it
+ * lands, so a sender who leaves keeps their name. A rejoin keeps the call's
+ * texts and adds a marker, since anything said while the seat was gone
+ * never reached this tab; the last `CORD_LINE_TEXT_KEPT` are kept, and the
+ * call's end clears them. `send_text` sends only while seated. `unread`
+ * counts the messages that arrived while no view held `view_texts`, as the
+ * line's page does while it shows the call; the call bar shows it.
+ *
  * **Watches** are counted: the rail and a line's page may watch the same
  * line, and the watch goes once the last one lets go, after
  * `CORD_LINE_WATCH_LINGER`, so moving between pages doesn't re-watch every
@@ -84,7 +97,11 @@ import {
 	type RoomRpcSocket,
 	type RoomState
 } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
-import type { MemberId, RoomMember } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import type {
+	MemberId,
+	RoomMember,
+	RoomMessageParams
+} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
 import { create_rtc_peer_deps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
 import { RemoteAudio } from '@fuzdev/fuz_ui/remote_audio.svelte.ts';
@@ -95,14 +112,28 @@ import {
 } from '@fuzdev/fuz_ui/audio_level.svelte.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
+import type { Result } from '@fuzdev/fuz_util/result.ts';
+
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 import { CORD_LINE_MEMBER_MAX } from '../cord_action_specs.ts';
 import {
 	CORD_LINE_MEMBER_STATE_OFF,
+	CORD_LINE_TEXT_KEPT,
+	CORD_LINE_TEXT_MAX,
+	cord_line_text_is_blank,
+	cord_line_text_length,
 	create_cord_call_mesh,
+	decode_cord_line_text,
 	encode_cord_line_member_state,
+	encode_cord_line_text,
 	parse_cord_line_member_state
 } from './cord_line_wire.ts';
+import {
+	CORD_LINE_TEXT_EMPTY_MESSAGE,
+	CORD_LINE_TEXT_NOT_SEATED_MESSAGE,
+	CORD_LINE_TEXT_TOO_LONG_MESSAGE,
+	to_cord_line_text_failure
+} from './cord_errors.ts';
 
 /**
  * How long a watch nobody holds any more stays up, in ms, so a page that
@@ -248,6 +279,62 @@ export interface CordScreenShare {
 	/** When this tab saw the share start, as an order: a later share's is larger. */
 	since: number;
 }
+
+/**
+ * Where a message stands: this tab's own `pending` on its way, then `sent`
+ * (relayed), `failed` (refused, so it never reached the line), or `unknown`
+ * (the connection dropped before the server answered, so it may or may not
+ * have). A received message is `sent`.
+ */
+export type CordLineMessageStatus = 'pending' | 'sent' | 'failed' | 'unknown';
+
+/** A message on a line's call, sent or received. */
+export interface CordLineMessage {
+	kind: 'text';
+	/** Unique for the page's life, so a view can key on it. */
+	id: number;
+	/**
+	 * The sender's actor, as the room's members said when it arrived; `self`
+	 * for this tab's own, and `null` for a sender the room didn't know.
+	 */
+	from: Uuid | 'self' | null;
+	/** Trimmed, at most `CORD_LINE_TEXT_MAX` code points; plain text. */
+	text: string;
+	status: CordLineMessageStatus;
+	/** The words for a `failed` or `unknown` send, else `null`. */
+	error: string | null;
+}
+
+/** A marker in a call's text: the seat was lost and taken again, so anything said meanwhile isn't here. */
+export interface CordLineRejoinMarker {
+	kind: 'rejoined';
+	id: number;
+}
+
+/** One entry in a call's text. */
+export type CordLineTextEntry = CordLineMessage | CordLineRejoinMarker;
+
+/** Why `send_text` refused a text, or why one it took didn't settle as sent, in words. */
+export interface CordLineTextRefusal {
+	message: string;
+}
+
+/** Why a text `send_text` took didn't settle as sent. */
+export interface CordLineTextFailure extends CordLineTextRefusal {
+	status: 'failed' | 'unknown';
+}
+
+/** How a text `send_text` took settled: sent, else `failed` or `unknown` with its words. */
+export type CordLineTextSettled = Result<object, CordLineTextFailure>;
+
+/**
+ * What `send_text` answers at once: whether it took the text, and if so,
+ * how it will settle.
+ */
+export type CordLineTextSent = Result<
+	{ settled: Promise<CordLineTextSettled> },
+	CordLineTextRefusal
+>;
 
 /** The line this tab is on. */
 export interface CordCall {
@@ -400,6 +487,10 @@ export class CordCallState {
 	call: CordCall | null = $state.raw(null);
 	/** Why the last call ended, when the server ended or refused it; cleared by the next `join` and by `dismiss_ended`. */
 	ended: CordCallEnded | null = $state.raw(null);
+	/** The call's text, oldest first, at most `CORD_LINE_TEXT_KEPT`; empty with no call. */
+	texts: ReadonlyArray<CordLineTextEntry> = $state.raw([]);
+	/** The messages that arrived on the call while no view held `view_texts`. */
+	unread = $state.raw(0);
 
 	readonly #socket: CordCallSocket;
 	readonly #create_room_rpc: (socket: RoomRpcSocket) => RoomRpc;
@@ -417,6 +508,9 @@ export class CordCallState {
 	/** What `sync` last did for the call it was for. */
 	#synced: { call: CordCall; state: CordCallSynced } | null = null;
 	#remove_room_listener: (() => void) | null = null;
+	/** The views holding `view_texts`. */
+	#text_viewers = 0;
+	#text_ids = 0;
 
 	constructor(options: CordCallStateOptions) {
 		this.#socket = options.socket;
@@ -589,6 +683,79 @@ export class CordCallState {
 		return pinned ?? shares[0] ?? null;
 	}
 
+	/** Whether `send_text` can send now: on a call, and seated in it. */
+	get can_send_text(): boolean {
+		return this.call?.room.seat_status === 'joined';
+	}
+
+	/**
+	 * Send `text` to everyone on the line now. Trimmed first; a blank one
+	 * (only white space and invisible characters), one over
+	 * `CORD_LINE_TEXT_MAX`, and one sent while not seated are refused with
+	 * words and nothing sent. A taken one shows in `texts` at once as
+	 * `pending`, then settles as `sent`, or `failed` or `unknown` with words.
+	 *
+	 * @returns at once, whether it took the text, so a form clears its draft
+	 * then, and how it will settle, so a form can give the draft back
+	 */
+	send_text(text: string): CordLineTextSent {
+		return untrack((): CordLineTextSent => {
+			const trimmed = text.trim();
+			if (cord_line_text_is_blank(trimmed)) {
+				return { ok: false, message: CORD_LINE_TEXT_EMPTY_MESSAGE };
+			}
+			if (cord_line_text_length(trimmed) > CORD_LINE_TEXT_MAX) {
+				return { ok: false, message: CORD_LINE_TEXT_TOO_LONG_MESSAGE };
+			}
+			const { call } = this;
+			if (!call || call.room.seat_status !== 'joined') {
+				return { ok: false, message: CORD_LINE_TEXT_NOT_SEATED_MESSAGE };
+			}
+			const id = ++this.#text_ids;
+			this.#append_text({
+				kind: 'text',
+				id,
+				from: 'self',
+				text: trimmed,
+				status: 'pending',
+				error: null
+			});
+			const fail = (error: unknown): CordLineTextSettled => {
+				const failure = to_cord_line_text_failure(error);
+				this.#settle_text(id, failure.status, failure.message);
+				return { ok: false, ...failure };
+			};
+			const settled = call.room
+				.send(null, encode_cord_line_text(trimmed))
+				.then((result): CordLineTextSettled => {
+					if (!result.ok) return fail(result.error);
+					this.#settle_text(id, 'sent', null);
+					return { ok: true };
+				}, fail);
+			return { ok: true, settled };
+		});
+	}
+
+	/**
+	 * Hold the call's text in view, counted with its other holders: while any
+	 * holds it, arriving messages aren't counted in `unread`, and taking it
+	 * clears `unread`.
+	 *
+	 * @returns the release; safe to call twice
+	 */
+	view_texts(): () => void {
+		return untrack(() => {
+			this.#text_viewers++;
+			this.unread = 0;
+			let released = false;
+			return () => {
+				if (released) return;
+				released = true;
+				this.#text_viewers--;
+			};
+		});
+	}
+
 	/**
 	 * `space_id`'s room, while a watch or this tab's seat has made it. Makes
 	 * no room, so a template may call it before the watch does.
@@ -644,9 +811,20 @@ export class CordCallState {
 			const room = this.rooms.room(line.space_id);
 			const call: CordCall = { line, room, mesh: this.#create_mesh(room) };
 			this.call = call;
-			// a seat the server ends, and how
+			// whether the seat was lost to a disconnect, so the next one is a rejoin
+			let rejoining = false;
+			// a seat the server ends, and how; the call's text, and a rejoin's gap in it
 			this.#remove_room_listener = room.add_listener({
-				unseated: () => this.#check_ended(call)
+				seated: () => {
+					if (!rejoining) return;
+					rejoining = false;
+					if (this.call === call) this.#mark_rejoined();
+				},
+				unseated: (_seat, reason) => {
+					if (reason === 'disconnected') rejoining = true;
+					this.#check_ended(call);
+				},
+				message: (message) => this.#receive_text(call, message)
 			});
 			void room
 				.join({ state: encode_cord_line_member_state(CORD_LINE_MEMBER_STATE_OFF) })
@@ -922,6 +1100,49 @@ export class CordCallState {
 		});
 	}
 
+	/** Keep a message from `call`'s room, if it's a text for everyone. */
+	#receive_text(call: CordCall, message: RoomMessageParams): void {
+		if (this.call !== call) return;
+		// one addressed to a member is a signal, or for another actor on this connection
+		if (message.to !== null) return;
+		const text = decode_cord_line_text(message.payload);
+		if (text === null) return;
+		const sender = call.room.members.find((m) => m.member_id === message.from);
+		this.#append_text({
+			kind: 'text',
+			id: ++this.#text_ids,
+			from: sender?.actor_id ?? null,
+			text,
+			status: 'sent',
+			error: null
+		});
+		if (this.#text_viewers === 0) this.unread++;
+	}
+
+	/** Mark a rejoin in the call's text, once for a run of them. */
+	#mark_rejoined(): void {
+		if (this.texts.at(-1)?.kind === 'rejoined') return;
+		this.#append_text({ kind: 'rejoined', id: ++this.#text_ids });
+	}
+
+	#append_text(entry: CordLineTextEntry): void {
+		const { texts } = this;
+		this.texts =
+			texts.length >= CORD_LINE_TEXT_KEPT
+				? [...texts.slice(texts.length - CORD_LINE_TEXT_KEPT + 1), entry]
+				: [...texts, entry];
+	}
+
+	/** Settle a sent message, if the call it went out on still keeps it. */
+	#settle_text(id: number, status: CordLineMessageStatus, error: string | null): void {
+		const index = this.texts.findIndex((t) => t.id === id);
+		const entry = this.texts[index];
+		if (entry?.kind !== 'text') return;
+		const texts = [...this.texts];
+		texts[index] = { ...entry, status, error };
+		this.texts = texts;
+	}
+
 	#new_rooms(): RoomClient {
 		return new RoomClient(this.#create_room_rpc(this.#socket), { log: this.#log });
 	}
@@ -973,6 +1194,8 @@ export class CordCallState {
 		this.screen.error = null;
 		this.#screen_order = new Map();
 		this.stage_pin = null;
+		this.texts = [];
+		this.unread = 0;
 		if (this.#synced?.call === call) this.#synced = null;
 		this.remote_audio.clear();
 	}

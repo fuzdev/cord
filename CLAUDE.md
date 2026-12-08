@@ -17,8 +17,9 @@ browser to browser over WebRTC (a full mesh, over the STUN and
 TURN servers the operator configures; with none, browsers connect only
 where they reach each other directly, as on one network); the rail shows
 how many are on each line of the cord you're on, and a call bar keeps the
-call as you move around. No line text yet. Don't
-describe planned features as working.
+call as you move around. Text on a line works too: whoever's on it can
+write to the others, relayed by the server without storing it, each
+person's copy gone when they leave. Don't describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -66,9 +67,11 @@ Skill(fuz-stack).
   `rpc.ts`, `cord_socket.svelte.ts` (the signed-in account's WebSocket),
   `cord_call_state.svelte.ts` (the call state: the line you're on and the
   lines watched), `cord_line_wire.ts` (what a call reads and writes on the
-  wire: the slots, the member state, and a join's ICE servers, and the mesh
-  over them), `cord_errors.ts` (refusal reasons to words, the socket's and the
-  room verbs' included, and a call's or a watch's end), `route_params.ts`,
+  wire: the slots, the member state, the text envelope, and a join's ICE
+  servers, and the mesh over them), `cord_line_text_draft.svelte.ts` (the
+  text form's draft), `cord_errors.ts` (refusal reasons to words, the
+  socket's and the room verbs' included, a call's or a watch's end, and a
+  line text's refusals), `route_params.ts`,
   `double_click.ts`, the `*_state.svelte.ts` classes, and the components
   (`CordNav`, the rail; `Tabs` and `Tab`, the route tabs, a cord's space tabs
   among them, which `CordSpaceTabStrip` renders; `CordNameForm`, for cord and
@@ -76,7 +79,8 @@ Skill(fuz-stack).
   `CordInviteForm`, `CordNewcomerForm`; `CordCallControls`, the mic, camera,
   share, and leave buttons the call bar and the line's page share,
   `CordLineMember`, a row of the line's page, `CordLineTile`, a camera on it,
-  and `CordLineStage`, the peers' shared screens on it; `MediaCheck`
+  `CordLineStage`, the peers' shared screens on it, and `CordLineText`, the
+  call's text and its form; `MediaCheck`
   and its `Media*` parts, the a/v check, over fuz_ui's browser media:
   `LocalMedia` for the mic, camera, and screen, `MediaDevicesState`, and
   `create_audio_output` for the chosen output)
@@ -474,6 +478,29 @@ watch lingers before it goes, so moving between pages doesn't re-watch the
 lines in view. While a call is wanted, the call state reopens a socket closed
 as superseded on its own.
 
+Text on a line rides the room's `room_send` to everyone seated (`to: null`),
+beside the mesh's signals: a text is `{"line_text":1,"text":"…"}`
+(`encode_cord_line_text`, `decode_cord_line_text` in `ui/cord_line_wire.ts`),
+a signal carries the `rtc` key, and each reader drops the other's payloads.
+The server passes it along without storing it; watchers get none. Each client
+bounds it at `CORD_LINE_TEXT_MAX` code points after trimming and treats one
+of only white space and invisible characters as empty, refusing either to
+send and dropping either it receives. The call state keeps the
+call's `texts` (the last `CORD_LINE_TEXT_KEPT`): `send_text` answers at once
+whether it took a text (refusing a blank one, one over the cap, or one while
+not seated), which shows as pending and settles as sent, failed, or unknown
+(the connection dropped on its way) with words; a received one keeps its
+sender's actor as the room's members said on arrival, named at display time from the member list. A rejoin keeps
+them, marking the gap; the call's end clears them. `unread` counts what
+arrived while no view held `view_texts`, as the line's page does while it
+shows the call; the call bar shows it. `CordLineText` renders the log
+(`role="log"`, pinned to the bottom while you're there, plain text with the
+name and the text each in a bidi isolate, each message's height capped, no
+links) and the form (Enter sends, Shift+Enter a new line; the draft,
+`CordLineTextDraft`, clears once taken and comes back on a failure while the
+field is empty; a counter only near the cap), below the
+stage and tiles and above who's on the line, only while you're on the call.
+
 Signed in, every request goes over the account's WebSocket on `/api/ws`;
 signed out (an invite link's preview and redemption), over HTTP on
 `/api/rpc`. The root layout drives the `CordSocket` from the same account
@@ -508,7 +535,9 @@ The cord you're on nests its lines with how many are on each, from a watch
 the rail holds while the line shows; a line deleted meanwhile ends its
 watch, and the spaces load again. While you're on a line, the call bar sits
 under the home link: the line and its cord, where the call stands, and its
-controls; a call the server ended says why there until dismissed.
+controls, with a plain count of the messages that came while the line's page
+wasn't open, linked to the line; a call the server ended says why there until
+dismissed.
 
 The state classes hold fuz_app `AsyncSlot`s (`KeyedAsyncSlot` for per-row
 writes) over the `api`. The member, former-member, ban, invite, space, and
@@ -585,8 +614,8 @@ Routes, prerendered anonymous and filled in client-side:
   `/c/[cord_id]/s/[space_id]` (a line's page: who's on it, from a watch,
   before you join; join (disabled while the line is full), and once on
   it, the call's status, the mic, the camera, sharing your screen, leave,
-  the stage while someone else shares, a tile for each camera on, and
-  who's speaking; renaming and deleting it for owners and
+  the stage while someone else shares, a tile for each camera on, the
+  call's text, and who's speaking; renaming and deleting it for owners and
   stewards; an id the loaded list lacks shows the not-found view); the one
   section not prerendered, so the web server must fall back to the build's
   `spa.html` for all of it

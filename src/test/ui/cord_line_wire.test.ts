@@ -6,11 +6,18 @@ import { RTC_VOICE_SLOTS, type RtcPeerDeps } from '@fuzdev/fuz_app/rtc/rtc_peer.
 import { boolean, loose_object, optional, parse } from '@fuzdev/fuz_schema/schema.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
+import { decode_rtc_signal, encode_rtc_signal } from '@fuzdev/fuz_app/rtc/rtc_signal.ts';
+
 import {
 	CORD_LINE_MEMBER_STATE_OFF,
 	CORD_LINE_SLOTS,
+	CORD_LINE_TEXT_MAX,
+	cord_line_text_is_blank,
+	cord_line_text_length,
 	create_cord_call_mesh,
+	decode_cord_line_text,
 	encode_cord_line_member_state,
+	encode_cord_line_text,
 	parse_cord_ice_servers,
 	parse_cord_line_member_state
 } from '#lib/ui/cord_line_wire.ts';
@@ -244,5 +251,72 @@ describe('create_cord_call_mesh', () => {
 		} finally {
 			mesh.close();
 		}
+	});
+});
+
+describe('line text', () => {
+	test('round trips, as the envelope the wire carries', () => {
+		const payload = encode_cord_line_text('hello\nthere');
+		assert.deepEqual(JSON.parse(payload), { line_text: 1, text: 'hello\nthere' });
+		assert.strictEqual(decode_cord_line_text(payload), 'hello\nthere');
+		for (const text of ['🌊 on the porch', 'שלום', '<b>not markup</b>', '"quoted" \\ back']) {
+			assert.strictEqual(decode_cord_line_text(encode_cord_line_text(text)), text);
+		}
+	});
+
+	test('reads leniently: anything that isn’t a text it can read is dropped', () => {
+		for (const payload of [
+			'',
+			'not json',
+			'null',
+			'1',
+			'"hi"',
+			'[]',
+			'{}',
+			'{"text":"hi"}',
+			'{"line_text":2,"text":"from a newer client"}',
+			'{"line_text":"1","text":"hi"}',
+			'{"line_text":1}',
+			'{"line_text":1,"text":3}',
+			'{"line_text":1,"text":"   "}',
+			// only invisible characters: zero-width space and joiner, a variation selector, a word joiner
+			encode_cord_line_text('\u200b\u200d'),
+			encode_cord_line_text(' \ufe0f\u2060 ')
+		]) {
+			assert.isNull(decode_cord_line_text(payload), payload);
+		}
+	});
+
+	test('a text with something visible in it is read, joiners and all', () => {
+		assert.isTrue(cord_line_text_is_blank('\u200b\u3000\u00ad'));
+		assert.isFalse(cord_line_text_is_blank('\u200bx'));
+		assert.strictEqual(
+			decode_cord_line_text(encode_cord_line_text('👩\u200d👩\u200d👧')),
+			'👩\u200d👩\u200d👧'
+		);
+	});
+
+	test('ignores keys a newer client adds, and trims', () => {
+		assert.strictEqual(decode_cord_line_text('{"line_text":1,"text":"  hi  ","reply_to":7}'), 'hi');
+	});
+
+	test('a signal is never a text, and a text is never a signal', () => {
+		const signal = encode_rtc_signal({ description: { type: 'offer', sdp: 'v=0' } });
+		assert.isNull(decode_cord_line_text(signal));
+		const decoded = decode_rtc_signal(encode_cord_line_text('hi'));
+		assert.isFalse(decoded.ok);
+		assert.strictEqual(!decoded.ok && decoded.reason, 'not_rtc_signal');
+	});
+
+	test('the cap counts code points, so it holds for any script', () => {
+		assert.strictEqual(cord_line_text_length('🌊🌊'), 2);
+		const at_cap = '🌊'.repeat(CORD_LINE_TEXT_MAX);
+		assert.strictEqual(decode_cord_line_text(encode_cord_line_text(at_cap)), at_cap);
+		assert.isNull(decode_cord_line_text(encode_cord_line_text(at_cap + 'x')));
+		// padding is trimmed before the count
+		assert.strictEqual(
+			decode_cord_line_text(encode_cord_line_text(`  ${'x'.repeat(CORD_LINE_TEXT_MAX)}  `)),
+			'x'.repeat(CORD_LINE_TEXT_MAX)
+		);
 	});
 });

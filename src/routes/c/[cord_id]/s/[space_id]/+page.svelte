@@ -7,8 +7,10 @@
 	 * disabled while the line's watch sees it full, and once you're on it, the
 	 * call's controls, the camera's and the screen's on buttons among them
 	 * (only here, so you see yourself as the camera starts), the stage while a
-	 * peer shares a screen (`CordLineStage`), and a tile for each camera that's
-	 * on (`CordCallState.camera_tiles`).
+	 * peer shares a screen (`CordLineStage`), a tile for each camera that's
+	 * on (`CordCallState.camera_tiles`), and the call's text (`CordLineText`),
+	 * which the page holds in view (`CordCallState.view_texts`) while it shows
+	 * the call, so the call bar counts only what came while it wasn't open.
 	 * Joining another line from here leaves the one you're on. A call the
 	 * server ended on this line says why.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
@@ -37,6 +39,7 @@
 	import CordLineMember from '#lib/ui/CordLineMember.svelte';
 	import CordLineTile from '#lib/ui/CordLineTile.svelte';
 	import CordLineStage from '#lib/ui/CordLineStage.svelte';
+	import CordLineText from '#lib/ui/CordLineText.svelte';
 
 	// the layout mounts this page only for a loaded cord and the viewer's role
 	// in it, and loads the cord's spaces
@@ -114,8 +117,10 @@
 	// this tab is on the line
 	const tiles = $derived(call ? call_state.camera_tiles : []);
 	const stage_share = $derived(call ? call_state.stage_share : null);
-	const member_name = (actor_id: Uuid): string => {
-		const member = cord_page.members_state.get_member(actor_id);
+	// the call's text is in view while this page shows the call
+	$effect(() => (call ? call_state.view_texts() : undefined));
+	const member_name = (actor_id: Uuid | null): string => {
+		const member = actor_id ? cord_page.members_state.get_member(actor_id) : undefined;
 		return member ? (member.display_name ?? member.username) : 'someone';
 	};
 	const line_name = (space_id: string): string | null =>
@@ -189,6 +194,7 @@
 				hear whoever's talking and see whoever has their camera on or shares a screen, and your mic,
 				camera, and screen stay off until you turn them on.
 			</p>
+			<p>Text on a line reaches only whoever's on it, so you'll see what's said after you join.</p>
 			{#if other_call}
 				<p class="text_50">
 					You're on {other_call.line.space_name} now. Joining this line leaves that one.
@@ -213,6 +219,9 @@
 				{/each}
 			</div>
 		{/if}
+		{#if call}
+			<CordLineText {member_name} />
+		{/if}
 		<h3>on the line</h3>
 		{#if members === null}
 			<p class="text_50">{watch_note ?? "checking who's here…"}</p>
@@ -232,9 +241,10 @@
 		{/if}
 		<p class="text_50 font_size_sm">
 			Calls connect your browser to each person on the line, so they can see your IP address, and
-			you theirs. The server keeps nothing from a call. To reach across networks, calls use the STUN
-			and TURN servers the instance runs, if any; some networks connect only through a relay, so a
-			call there needs the instance to run one.
+			you theirs. The server keeps nothing from a call, text included: it passes text along without
+			storing it. To reach across networks, calls use the STUN and TURN servers the instance runs,
+			if any; some networks connect only through a relay, so a call there needs the instance to run
+			one.
 		</p>
 		{#if preview}
 			<button type="button" class="sized_sm" onclick={keep_tab}>keep as a permanent tab</button>

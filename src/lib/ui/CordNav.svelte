@@ -22,9 +22,11 @@
 	 * line and its cord, where the call stands (the camera and a shared screen
 	 * included), and its controls, so the call carries on as you move around; a
 	 * camera or screen turns on only on the line's page, so the bar offers only
-	 * to turn it off. A call the server ended says why there until dismissed,
-	 * whatever page you're on. The lines nested under the cord you're on show
-	 * how many are on each, from a watch the rail holds while the line shows
+	 * to turn it off. While the line's page isn't open, the bar counts the
+	 * messages that came on the call meanwhile (`CordCallState.unread`), as a
+	 * plain link to the line. A call the server ended says why there until
+	 * dismissed, whatever page you're on. The lines nested under the cord
+	 * you're on show how many are on each, from a watch the rail holds while the line shows
 	 * (`CordCallState.watch`); a line deleted meanwhile ends its watch, and the
 	 * cord's spaces load again.
 	 *
@@ -193,6 +195,17 @@
 				<a href={line_href} class="ellipsis" title={call_space_name}>{call_space_name}</a>
 				<div class="text_50 font_size_sm ellipsis" title={call_cord_name}>in {call_cord_name}</div>
 				<div class="font_size_sm" role="status">{call_status}</div>
+				{#if call_state.unread}
+					<a
+						href={line_href}
+						class="font_size_sm"
+						aria-label="{call_state.unread} new {call_state.unread === 1
+							? 'message'
+							: 'messages'} on {call_space_name}"
+					>
+						{call_state.unread} new
+					</a>
+				{/if}
 				<CordCallControls size="sm" />
 			</section>
 		{:else if call_state.ended}

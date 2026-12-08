@@ -95,7 +95,12 @@ database.
   fills, and a screen at a few frames a second; while
   `CORD_LINE_VIDEO_MAX` cameras and screens are on, another waits for one
   to go off. Sharing needs a browser that can share a screen; most phone
-  browsers can't. The line's text comes later
+  browsers can't
+- text on a line: whoever's on a line can write to the others there; it
+  passes through the instance's server, which can read it but keeps none
+  of it; each person's copy is gone when they leave, and nobody who joins
+  later sees it; the call bar
+  counts messages that came while the line's page wasn't open
 - an a/v check page, for anyone: your camera, mic, screen share, and
   output, a recording, and a WebRTC call to itself, all local to the
   browser
