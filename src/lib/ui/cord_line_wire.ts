@@ -34,6 +34,8 @@ import {
 	type Infer
 } from '@fuzdev/fuz_schema/schema.ts';
 
+import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
+
 /**
  * The media slots of a line's call, the same list on every member's end: the
  * mic, the camera, a shared screen, and its sound. A slot with no track sends
@@ -162,8 +164,9 @@ export const create_cord_call_mesh = (
 	});
 
 /**
- * The longest text a line carries, in code points after trimming: a sender
- * refuses a longer one, and a receiver drops it. Each client enforces it for
+ * The longest text a line carries, in code points after trimming
+ * (`cord_text.ts`'s rules, a chat message's too): a sender refuses a longer
+ * one, and a receiver drops it. Each client enforces it for
  * itself; the server bounds only the payload's bytes.
  */
 export const CORD_LINE_TEXT_MAX = 2000;
@@ -187,22 +190,6 @@ export const CordLineTextJson = loose_object({
 });
 export type CordLineTextJson = Infer<typeof CordLineTextJson>;
 
-/** A text's length as `CORD_LINE_TEXT_MAX` counts it: code points, not UTF-16 units. */
-export const cord_line_text_length = (text: string): number => {
-	let length = 0;
-	for (const _ of text) length++;
-	return length;
-};
-
-const BLANK_TEXT_PATTERN = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}]*$/u;
-
-/**
- * Whether a text has nothing to show: only white space and invisible
- * characters (default-ignorable code points, as joiners and variation
- * selectors are), so a sender refuses it and a receiver drops it.
- */
-export const cord_line_text_is_blank = (text: string): boolean => BLANK_TEXT_PATTERN.test(text);
-
 /**
  * Encode a text for the room. The caller has trimmed and bounded it
  * (`CordCallState.send_text`).
@@ -213,8 +200,8 @@ export const encode_cord_line_text = (text: string): string =>
 /**
  * Read a text from a room payload, leniently: anything that isn't one (a
  * signal, a payload this client can't read, another version), and one that's
- * blank (`cord_line_text_is_blank`) or over `CORD_LINE_TEXT_MAX` once trimmed,
- * is `null`.
+ * blank (`cord_text_is_blank`) or over `CORD_LINE_TEXT_MAX` once trimmed
+ * (`cord_text_trim`, counted by `cord_text_length`), is `null`.
  *
  * @param payload - a `room_message`'s payload
  * @returns the trimmed text, or `null`
@@ -228,8 +215,7 @@ export const decode_cord_line_text = (payload: string): string | null => {
 	}
 	const parsed = parse(CordLineTextJson, json);
 	if (!parsed.ok) return null;
-	const text = parsed.value.text.trim();
-	if (cord_line_text_is_blank(text) || cord_line_text_length(text) > CORD_LINE_TEXT_MAX)
-		return null;
+	const text = cord_text_trim(parsed.value.text);
+	if (cord_text_is_blank(text) || cord_text_length(text) > CORD_LINE_TEXT_MAX) return null;
 	return text;
 };

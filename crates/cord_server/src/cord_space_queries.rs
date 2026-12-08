@@ -63,7 +63,7 @@ use crate::cord_member_queries::{live_cord_grant_sql, query_cord_lock, query_cor
 use crate::cord_queries::{
     CORD_CELL_KIND, CordNameError, query_cord_cell_grants_stamp, validate_name_under_cord_rules,
 };
-use crate::migrations::CordKindSchema;
+use crate::migrations::{CORD_CHAT_SCHEMA, CordKindSchema};
 use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
 
 /// The `cell.kind` of a space.
@@ -88,6 +88,9 @@ const CORD_SPACE_CELL_COLUMNS: [&str; 4] = ["id", "parent_id", "data", "created_
 pub enum CordSpaceKind {
     /// A live room: voice, video, screenshare, and text that isn't kept.
     Line,
+    /// Messages kept in order, read and written by the cord's members
+    /// ([`crate::cord_chat_queries`]).
+    Chat,
 }
 
 /// Which space kinds a binary mounts: one field per [`CordSpaceKind`], so a
@@ -105,28 +108,38 @@ pub enum CordSpaceKind {
 pub struct CordKindMounts {
     /// Lines, and the room verbs they run on.
     pub line: bool,
+    /// Chat spaces, their messages' tables, and the chat verbs.
+    pub chat: bool,
 }
 
 impl CordKindMounts {
     /// Every kind, as `cordd` mounts them.
-    pub const ALL: Self = Self { line: true };
+    pub const ALL: Self = Self {
+        line: true,
+        chat: true,
+    };
 
     /// Whether `kind` is mounted.
     #[must_use]
     pub const fn is_mounted(self, kind: CordSpaceKind) -> bool {
         match kind {
             CordSpaceKind::Line => self.line,
+            CordSpaceKind::Chat => self.chat,
         }
     }
 
     /// The mounted kinds' own tables, which migrate and which `/ready`
     /// expects only while their kind is mounted
-    /// ([`crate::migrations`] §Kind namespaces). Lines have none: their
-    /// rooms live in memory.
+    /// ([`crate::migrations`] §Kind namespaces): chat's
+    /// ([`CORD_CHAT_SCHEMA`]). Lines have none: their rooms live in memory.
     #[must_use]
-    pub const fn schemas(self) -> Vec<CordKindSchema> {
-        let Self { line: _ } = self;
-        Vec::new()
+    pub fn schemas(self) -> Vec<CordKindSchema> {
+        let Self { line: _, chat } = self;
+        let mut schemas = Vec::new();
+        if chat {
+            schemas.push(CORD_CHAT_SCHEMA);
+        }
+        schemas
     }
 }
 
@@ -328,6 +341,31 @@ pub async fn query_cord_line_cord_for_member<C: GenericClient + ?Sized>(
     Ok(decode_space_row(&row)?
         .filter(|space| space.kind == CordSpaceKind::Line)
         .map(|space| space.cord_id))
+}
+
+/// The live space `space_id` under the cord `cord_id`, when it's of a kind
+/// in `mounts`. A plain read with no lock; it reads no membership.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub async fn query_cord_space_get<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    mounts: CordKindMounts,
+) -> Result<Option<CordSpaceRow>, CellError> {
+    let sql = format!(
+        "SELECT {cols} FROM cell c WHERE c.id = $3 AND {LIVE_SPACES_OF_CORD}",
+        cols = space_columns("c"),
+    );
+    let Some(row) = client
+        .query_opt(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND, &space_id])
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(decode_space_row(&row)?.filter(|space| mounts.is_mounted(space.kind)))
 }
 
 /// Lock the live space `space_id` under the cord `cord_id` until the
@@ -536,8 +574,11 @@ mod tests {
             data,
             serde_json::json!({ "kind": "line", "name": "the den" })
         );
+        let chat: CordSpaceData =
+            serde_json::from_value(serde_json::json!({ "kind": "chat", "name": "x" })).unwrap();
+        assert_eq!(chat.kind, CordSpaceKind::Chat);
         for unknown in [
-            serde_json::json!({ "kind": "chat", "name": "x" }),
+            serde_json::json!({ "kind": "forum", "name": "x" }),
             serde_json::json!({ "kind": "Line", "name": "x" }),
             serde_json::json!({ "name": "x" }),
         ] {

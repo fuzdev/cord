@@ -24,7 +24,8 @@
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 	import { cord_call_state_context, type CordLineMessage } from './cord_call_state.svelte.ts';
-	import { CORD_LINE_TEXT_MAX, cord_line_text_length } from './cord_line_wire.ts';
+	import { cord_text_length, cord_text_trim } from '../cord_text.ts';
+	import { CORD_LINE_TEXT_MAX } from './cord_line_wire.ts';
 	import { CordLineTextDraft } from './cord_line_text_draft.svelte.ts';
 
 	const {
@@ -44,7 +45,7 @@
 	const texts = $derived(call_state.texts);
 
 	const draft = new CordLineTextDraft();
-	const length = $derived(cord_line_text_length(draft.text.trim()));
+	const length = $derived(cord_text_length(cord_text_trim(draft.text)));
 	const counter_shown = $derived(length >= CORD_LINE_TEXT_MAX - COUNTER_SHOWN_WITHIN);
 
 	let log_el: HTMLElement | undefined = $state.raw();

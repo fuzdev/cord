@@ -77,6 +77,8 @@ export const ActionSpecs: ActionSpecs = {
 	cord_space_create: cord_specs.cord_space_create_action_spec,
 	cord_space_update: cord_specs.cord_space_update_action_spec,
 	cord_space_delete: cord_specs.cord_space_delete_action_spec,
+	cord_chat_message_create: cord_specs.cord_chat_message_create_action_spec,
+	cord_chat_message_list: cord_specs.cord_chat_message_list_action_spec,
 	room_join: cord_specs.room_join_action_spec,
 	room_watch: cord_specs.room_watch_action_spec,
 	room_leave: room_specs.room_leave_action_spec,
@@ -153,6 +155,8 @@ export type ActionSpecs = {
 	readonly cord_space_create: typeof cord_specs.cord_space_create_action_spec;
 	readonly cord_space_update: typeof cord_specs.cord_space_update_action_spec;
 	readonly cord_space_delete: typeof cord_specs.cord_space_delete_action_spec;
+	readonly cord_chat_message_create: typeof cord_specs.cord_chat_message_create_action_spec;
+	readonly cord_chat_message_list: typeof cord_specs.cord_chat_message_list_action_spec;
 	readonly room_join: typeof cord_specs.room_join_action_spec;
 	readonly room_watch: typeof cord_specs.room_watch_action_spec;
 	readonly room_leave: typeof room_specs.room_leave_action_spec;
@@ -252,6 +256,8 @@ export interface ActionInputs {
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.input>;
 	cord_space_update: Infer<typeof cord_specs.cord_space_update_action_spec.input>;
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.input>;
+	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.input>;
+	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.input>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.input>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.input>;
@@ -363,6 +369,10 @@ export interface ActionCallInputs {
 	cord_space_create: InferInput<typeof cord_specs.cord_space_create_action_spec.input>;
 	cord_space_update: InferInput<typeof cord_specs.cord_space_update_action_spec.input>;
 	cord_space_delete: InferInput<typeof cord_specs.cord_space_delete_action_spec.input>;
+	cord_chat_message_create: InferInput<
+		typeof cord_specs.cord_chat_message_create_action_spec.input
+	>;
+	cord_chat_message_list: InferInput<typeof cord_specs.cord_chat_message_list_action_spec.input>;
 	room_join: InferInput<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: InferInput<typeof cord_specs.room_watch_action_spec.input>;
 	room_leave: InferInput<typeof room_specs.room_leave_action_spec.input>;
@@ -472,6 +482,8 @@ export interface ActionOutputs {
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.output>;
 	cord_space_update: Infer<typeof cord_specs.cord_space_update_action_spec.output>;
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.output>;
+	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.output>;
+	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.output>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.output>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.output>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.output>;
@@ -785,6 +797,16 @@ export interface ActionEventDatas {
 		'cord_space_delete',
 		ActionInputs['cord_space_delete'],
 		ActionOutputs['cord_space_delete']
+	>;
+	cord_chat_message_create: ActionEventRequestResponseData<
+		'cord_chat_message_create',
+		ActionInputs['cord_chat_message_create'],
+		ActionOutputs['cord_chat_message_create']
+	>;
+	cord_chat_message_list: ActionEventRequestResponseData<
+		'cord_chat_message_list',
+		ActionInputs['cord_chat_message_list'],
+		ActionOutputs['cord_chat_message_list']
 	>;
 	room_join: ActionEventRequestResponseData<
 		'room_join',

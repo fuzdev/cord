@@ -4,7 +4,8 @@
 //!
 //! Composes the spine chains' exported registries (the `fuz_db` tracker,
 //! `fuz_auth`, and `fuz_cell`) with cord's own
-//! (`cord_server::migrations::CORD_COLUMN_PROJECTIONS`), so a new cord table
+//! (`cord_server::migrations::CORD_COLUMN_PROJECTIONS`, and each kind's, as
+//! `CORD_CHAT_COLUMN_PROJECTIONS`), so a new cord table
 //! fails here until it's registered there. The assertion over them is the
 //! spine's shared `fuz_testing::assert_column_projections`.
 //!
@@ -15,7 +16,7 @@
 mod common;
 
 use common::full_chain_db;
-use cord_server::migrations::CORD_COLUMN_PROJECTIONS;
+use cord_server::migrations::{CORD_CHAT_COLUMN_PROJECTIONS, CORD_COLUMN_PROJECTIONS};
 use fuz_auth::AUTH_COLUMN_PROJECTIONS;
 use fuz_cell::CELL_COLUMN_PROJECTIONS;
 use fuz_db::DB_COLUMN_PROJECTIONS;
@@ -31,6 +32,7 @@ async fn columns_match_live_schema() {
             AUTH_COLUMN_PROJECTIONS,
             CELL_COLUMN_PROJECTIONS,
             CORD_COLUMN_PROJECTIONS,
+            CORD_CHAT_COLUMN_PROJECTIONS,
         ],
     )
     .await;

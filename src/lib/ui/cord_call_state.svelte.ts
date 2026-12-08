@@ -116,12 +116,11 @@ import type { Result } from '@fuzdev/fuz_util/result.ts';
 
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 import { CORD_LINE_MEMBER_MAX } from '../cord_action_specs.ts';
+import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import {
 	CORD_LINE_MEMBER_STATE_OFF,
 	CORD_LINE_TEXT_KEPT,
 	CORD_LINE_TEXT_MAX,
-	cord_line_text_is_blank,
-	cord_line_text_length,
 	create_cord_call_mesh,
 	decode_cord_line_text,
 	encode_cord_line_member_state,
@@ -689,7 +688,7 @@ export class CordCallState {
 	}
 
 	/**
-	 * Send `text` to everyone on the line now. Trimmed first; a blank one
+	 * Send `text` to everyone on the line now. Trimmed first (`cord_text.ts`); a blank one
 	 * (only white space and invisible characters), one over
 	 * `CORD_LINE_TEXT_MAX`, and one sent while not seated are refused with
 	 * words and nothing sent. A taken one shows in `texts` at once as
@@ -700,11 +699,11 @@ export class CordCallState {
 	 */
 	send_text(text: string): CordLineTextSent {
 		return untrack((): CordLineTextSent => {
-			const trimmed = text.trim();
-			if (cord_line_text_is_blank(trimmed)) {
+			const trimmed = cord_text_trim(text);
+			if (cord_text_is_blank(trimmed)) {
 				return { ok: false, message: CORD_LINE_TEXT_EMPTY_MESSAGE };
 			}
-			if (cord_line_text_length(trimmed) > CORD_LINE_TEXT_MAX) {
+			if (cord_text_length(trimmed) > CORD_LINE_TEXT_MAX) {
 				return { ok: false, message: CORD_LINE_TEXT_TOO_LONG_MESSAGE };
 			}
 			const { call } = this;

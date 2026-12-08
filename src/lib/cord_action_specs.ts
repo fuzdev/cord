@@ -1,12 +1,12 @@
 /**
  * Action specs for the cord actions `cordd` defines: creating, listing,
  * reading, and renaming cords, the instance admins' ops list, a cord's invite
- * links (including newcomer links and their redemption), its members, and its
- * spaces.
+ * links (including newcomer links and their redemption), its members, its
+ * spaces, and its chat spaces' messages.
  *
  * The server's handlers are in `crates/cord_server/src/cord_actions.rs`,
- * `invite/actions.rs`, `cord_member_actions.rs`, and
- * `cord_space_actions.rs`; these specs are
+ * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`,
+ * and `cord_chat_actions.rs`; these specs are
  * their wire contract, which the frontend RPC client and the generated action
  * types read. Authorization beyond the spec-level gates (cord membership and
  * role, the global admin grant) is the server's.
@@ -59,6 +59,7 @@ import {
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import { CordRole } from './cord_roles.ts';
+import { cord_text_is_blank, cord_text_length, cord_text_trim } from './cord_text.ts';
 
 /** Error reason: no such cord, or the caller isn't in it. */
 export const ERROR_CORD_NOT_FOUND = 'cord_not_found';
@@ -123,6 +124,11 @@ export const ERROR_CORD_SPACE_FORBIDDEN = 'cord_space_forbidden';
 export const ERROR_CORD_SPACE_NAME_INVALID = 'cord_space_name_invalid';
 /** Error reason: the cord already holds `CORD_SPACE_COUNT_MAX` live spaces. */
 export const ERROR_CORD_SPACE_LIMIT_REACHED = 'cord_space_limit_reached';
+/**
+ * Error reason: the message body is missing, not a string, blank, or too
+ * long — every refusal of `body` on `cord_chat_message_create`.
+ */
+export const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID = 'cord_chat_message_body_invalid';
 
 /** The shortest expiry an invite link may be given, in seconds; the twin of the server's constant. */
 export const CORD_INVITE_EXPIRES_IN_SECONDS_MIN = 60;
@@ -164,6 +170,18 @@ export const CORD_SPACE_NAME_LENGTH_MAX = 100;
 
 /** The most live spaces a cord may hold; the twin of the server's constant. */
 export const CORD_SPACE_COUNT_MAX = 50;
+
+/**
+ * The longest chat message, in code points after trimming (`cord_text.ts`);
+ * the twin of the server's constant.
+ */
+export const CORD_CHAT_MESSAGE_MAX = 4000;
+
+/** How many messages `cord_chat_message_list` answers by default; the twin of the server's constant. */
+export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
+
+/** The most messages one `cord_chat_message_list` answers; the twin of the server's constant. */
+export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
 
 /**
  * The most members a line seats, the full mesh's voice size; the twin of the
@@ -406,9 +424,10 @@ export type CordBanJson = Infer<typeof CordBanJson>;
 
 /**
  * What a space is; the twin of the server's `CordSpaceKind`. A `line` is a
- * live room: voice, video, screenshare, and text that isn't kept.
+ * live room: voice, video, screenshare, and text that isn't kept. A `chat`
+ * keeps its messages in order, for the cord's members to read and write.
  */
-export const CordSpaceKind = one_of(['line']);
+export const CordSpaceKind = one_of(['line', 'chat']);
 export type CordSpaceKind = Infer<typeof CordSpaceKind>;
 
 /** A space in a cord, as the cord's members see it. */
@@ -420,6 +439,58 @@ export const CordSpaceJson = object({
 	created_at: Timestamp
 });
 export type CordSpaceJson = Infer<typeof CordSpaceJson>;
+
+/**
+ * A chat message's body, validated as the server does and in the same
+ * order: no lone surrogate (the server's JSON parser can't receive one),
+ * then trimmed (`cord_text_trim`) and not blank (`cord_text_is_blank`),
+ * then at most `CORD_CHAT_MESSAGE_MAX` code points. The twin of the
+ * server's `validate_cord_chat_message_body`. U+0000 is refused before
+ * either runs, as `params_nul`, by both spines' dispatchers.
+ */
+export const CordChatMessageBody = pipe(
+	pipe(
+		string,
+		message(
+			check((s: string) =>
+				Array.from(s).every((c) => {
+					const code = c.codePointAt(0)!;
+					return code < 0xd800 || code > 0xdfff;
+				})
+			),
+			'a message must not contain a lone surrogate'
+		),
+		transform(cord_text_trim),
+		message(
+			check((s: string) => !cord_text_is_blank(s)),
+			'a message needs something to show'
+		)
+	),
+	message(
+		check((s: string) => cord_text_length(s) <= CORD_CHAT_MESSAGE_MAX),
+		`a message must be at most ${CORD_CHAT_MESSAGE_MAX} characters`
+	)
+);
+export type CordChatMessageBody = Infer<typeof CordChatMessageBody>;
+
+/**
+ * A chat message as the space's readers see it. `seq` is its place in the
+ * space, from 1, in the order messages committed; `author_id` is the actor
+ * who wrote it, `null` once their account is purged. `edited_at` and
+ * `deleted_at` are `null` until editing and deleting exist; a deleted
+ * message's body is empty.
+ */
+export const CordChatMessageJson = object({
+	id: Uuid,
+	space_id: Uuid,
+	seq: pipe(number, safe_integer, min_value(1)),
+	author_id: nullable(Uuid),
+	body: string,
+	created_at: Timestamp,
+	edited_at: nullable(Timestamp),
+	deleted_at: nullable(Timestamp)
+});
+export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
 /**
  * An invite link's token, as it appears in the link.
@@ -766,6 +837,55 @@ export type CordSpaceDeleteInput = Infer<typeof CordSpaceDeleteInput>;
 export const CordSpaceDeleteOutput = object({ ok: literal(true) });
 export type CordSpaceDeleteOutput = Infer<typeof CordSpaceDeleteOutput>;
 
+export const CordChatMessageCreateInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The chat space to write to.'
+	}),
+	body: meta(CordChatMessageBody, {
+		description: "The message's text.",
+		invalid_reason: ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+	}),
+	acting: ActingActor
+});
+export type CordChatMessageCreateInput = Infer<typeof CordChatMessageCreateInput>;
+
+export const CordChatMessageCreateOutput = object({ message: CordChatMessageJson });
+export type CordChatMessageCreateOutput = Infer<typeof CordChatMessageCreateOutput>;
+
+/** A message's place in its space, as a list's bound. */
+const CordChatSeqBound = optional(pipe(number, safe_integer, min_value(0)));
+
+export const CordChatMessageListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The chat space to read.'
+	}),
+	before_seq: meta(CordChatSeqBound, {
+		description: 'Only messages before this `seq`.'
+	}),
+	after_seq: meta(CordChatSeqBound, {
+		description: 'Only messages after this `seq`, the oldest first; absent, the newest come first.'
+	}),
+	limit: meta(
+		optional(pipe(number, integer, min_value(1), max_value(CORD_CHAT_MESSAGE_LIST_LIMIT_MAX))),
+		{
+			description: `The most messages to answer; absent, ${CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT}.`
+		}
+	),
+	acting: ActingActor
+});
+export type CordChatMessageListInput = Infer<typeof CordChatMessageListInput>;
+
+export const CordChatMessageListOutput = object({
+	messages: array(CordChatMessageJson),
+	/** Whether more messages lie past the last one, in the page's direction. */
+	has_more: boolean
+});
+export type CordChatMessageListOutput = Infer<typeof CordChatMessageListOutput>;
+
 export const cord_create_action_spec = {
 	method: 'cord_create',
 	kind: 'request_response',
@@ -1069,6 +1189,33 @@ export const cord_space_delete_action_spec = {
 	description: "Delete a space. The cord's owner or stewards only."
 } satisfies RequestResponseActionSpec;
 
+export const cord_chat_message_create_action_spec = {
+	method: 'cord_chat_message_create',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordChatMessageCreateInput,
+	output: CordChatMessageCreateOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Write a message to a chat space. Any member of the cord. It's numbered next in the space and answered. A cookie session only, since it speaks in its author's name."
+} satisfies RequestResponseActionSpec;
+
+export const cord_chat_message_list_action_spec = {
+	method: 'cord_chat_message_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordChatMessageListInput,
+	output: CordChatMessageListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `A page of a chat space's messages by their \`seq\`: the newest first, before \`before_seq\` when given; or, given \`after_seq\`, the ones after it, the oldest first (and before \`before_seq\` too, when both are given). At most \`limit\` (${CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT} by default, up to ${CORD_CHAT_MESSAGE_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one in that direction. Members only.`
+} satisfies RequestResponseActionSpec;
+
 /**
  * `room_join` over a cord's lines: the spine's spec, taking a cookie session
  * only, as `cord_lines.rs` restates it. A seat hears the line live, which a
@@ -1128,5 +1275,7 @@ export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_space_list_action_spec,
 	cord_space_create_action_spec,
 	cord_space_update_action_spec,
-	cord_space_delete_action_spec
+	cord_space_delete_action_spec,
+	cord_chat_message_create_action_spec,
+	cord_chat_message_list_action_spec
 ];

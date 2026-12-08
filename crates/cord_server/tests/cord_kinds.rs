@@ -10,8 +10,13 @@
 //! commit, with no line to evict from. With every kind mounted, the line is
 //! back, untouched.
 //!
-//! The scenarios run in order from one test function, over a database of
-//! their own (`common::DB`).
+//! With lines unmounted and chat mounted, a chat space is created and
+//! deleted as any space is, and the hidden lines still count toward the
+//! cord's cap, so a chat create is refused at it.
+//!
+//! The scenarios run in order from one test function each, over a database
+//! of their own (`common::DB`, or `common::full_chain_db` for chat's
+//! tables).
 
 #![expect(
     clippy::expect_used,
@@ -23,12 +28,14 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{DB, account_of, add_member, create_cord};
+use common::{DB, account_of, add_member, create_cord, full_chain_db};
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_kinds::CordKinds;
-use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
-use cord_server::cord_space_queries::CordKindMounts;
+use cord_server::cord_space_actions::{ERROR_CORD_SPACE_LIMIT_REACHED, ERROR_CORD_SPACE_NOT_FOUND};
+use cord_server::cord_space_queries::{
+    CORD_SPACE_COUNT_MAX, CordKindMounts, CordSpaceKind, query_cord_space_create,
+};
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionSpec;
 use fuz_actions::perform_action::PerformActionOptions;
@@ -37,12 +44,16 @@ use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_realtime::ConnectionRegistry;
 use fuz_testing::{
-    assert_rpc_err, assert_rpc_ok, dispatch_options, perform_as, rpc_refusal, seed_account_actor,
+    assert_rpc_err, assert_rpc_ok, dispatch_options, in_tx, perform_as, rpc_refusal,
+    seed_account_actor,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const LINES_UNMOUNTED: CordKindMounts = CordKindMounts { line: false };
+const LINES_UNMOUNTED: CordKindMounts = CordKindMounts {
+    line: false,
+    chat: true,
+};
 
 /// `cordd`'s specs with the kinds in `mounts`.
 fn specs(pool: &Pool, mounts: CordKindMounts) -> Vec<ActionSpec> {
@@ -296,4 +307,104 @@ async fn an_unmounted_kind_reads_as_no_space() {
             .await,
     );
     assert!(world.space_names(&world.all, owner, cord).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_space_stands_alone_with_lines_unmounted() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_account_actor(pool, "pantry_owner").await.1;
+    let cord = create_cord(pool, "pantry", owner).await.id;
+    // lines up to one short of the cap, which lines-unmounted can't see
+    for i in 1..CORD_SPACE_COUNT_MAX {
+        in_tx!(pool, |tx| query_cord_space_create(
+            &tx,
+            cord,
+            owner,
+            CordSpaceKind::Line,
+            &format!("line {i}")
+        ))
+        .expect("a line");
+    }
+    assert!(
+        world
+            .space_names(&world.unmounted, owner, cord)
+            .await
+            .is_empty()
+    );
+
+    // the cap's last place takes a chat space; the next is refused at the cap
+    let created = assert_rpc_ok(
+        world
+            .call(
+                &world.unmounted,
+                owner,
+                "cord_space_create",
+                json!({ "cord_id": cord, "kind": "chat", "name": "the shelf" }),
+            )
+            .await,
+    );
+    let shelf = created["space"]["id"].clone();
+    assert_eq!(
+        world.space_names(&world.unmounted, owner, cord).await,
+        ["the shelf"]
+    );
+    assert_rpc_err(
+        &world
+            .call(
+                &world.unmounted,
+                owner,
+                "cord_space_create",
+                json!({ "cord_id": cord, "kind": "chat", "name": "one more" }),
+            )
+            .await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_SPACE_LIMIT_REACHED,
+    );
+
+    // its messages work, and its delete commits, with no line to close
+    assert_rpc_ok(
+        world
+            .call(
+                &world.unmounted,
+                owner,
+                "cord_chat_message_create",
+                json!({ "cord_id": cord, "space_id": shelf, "body": "jam" }),
+            )
+            .await,
+    );
+    assert_rpc_ok(
+        world
+            .call(
+                &world.unmounted,
+                owner,
+                "cord_space_delete",
+                json!({ "cord_id": cord, "space_id": shelf }),
+            )
+            .await,
+    );
+    assert!(
+        world
+            .space_names(&world.unmounted, owner, cord)
+            .await
+            .is_empty()
+    );
+    assert_rpc_err(
+        &world
+            .call(
+                &world.unmounted,
+                owner,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": shelf }),
+            )
+            .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_SPACE_NOT_FOUND,
+    );
+    assert_eq!(
+        world.space_names(&world.all, owner, cord).await.len(),
+        CORD_SPACE_COUNT_MAX - 1
+    );
 }

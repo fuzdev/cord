@@ -12,7 +12,9 @@
 	 * which the page holds in view (`CordCallState.view_texts`) while it shows
 	 * the call, so the call bar counts only what came while it wasn't open.
 	 * Joining another line from here leaves the one you're on. A call the
-	 * server ended on this line says why.
+	 * server ended on this line says why. A chat space's page shows its name,
+	 * the keep control, and the managing sections, and nothing of its
+	 * messages yet.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
 	 * shows the not-found view; a space deleted from its own page shows a
 	 * quiet line instead until the move to the overview lands.
@@ -174,78 +176,9 @@
 {:else}
 	<section>
 		<h2 bind:this={heading} tabindex="-1">{space.name}</h2>
-		{#if call}
-			<p role="status">
-				{line_status}{#if camera_status}
-					{' '}{camera_status}
-				{/if}{#if screen_status}
-					{' '}{screen_status}
-				{/if}
-			</p>
-			<CordCallControls offer_video />
-		{:else}
-			{#if ended}
-				<Alert status={ended.reason === 'refused' ? 'error' : 'inform'}>
-					<p>{to_cord_call_ended_message(ended, line_name)}</p>
-				</Alert>
-			{/if}
-			<p>
-				A line is a live room for voice, video, and shared screens. Joining turns nothing on: you
-				hear whoever's talking and see whoever has their camera on or shares a screen, and your mic,
-				camera, and screen stay off until you turn them on.
-			</p>
-			<p>Text on a line reaches only whoever's on it, so you'll see what's said after you join.</p>
-			{#if other_call}
-				<p class="text_50">
-					You're on {other_call.line.space_name} now. Joining this line leaves that one.
-				</p>
-			{/if}
-			<button type="button" onclick={join} disabled={full}>join</button>
-			{#if full}
-				<p class="text_50">This line is full: {CORD_LINE_MEMBER_MAX} people are on it.</p>
-			{/if}
+		{#if space.kind === 'line'}
+			{@render line_body()}
 		{/if}
-		{#if stage_share}
-			<CordLineStage main={stage_share} shares={call_state.screen_shares} {member_name} />
-		{/if}
-		{#if tiles.length}
-			<div class="tiles">
-				{#each tiles as tile (tile.member.member_id)}
-					<CordLineTile
-						track={tile.track}
-						name={member_name(tile.member.actor_id)}
-						self={tile.self}
-					/>
-				{/each}
-			</div>
-		{/if}
-		{#if call}
-			<CordLineText {member_name} />
-		{/if}
-		<h3>on the line</h3>
-		{#if members === null}
-			<p class="text_50">{watch_note ?? "checking who's here…"}</p>
-		{:else if members.length === 0}
-			<p class="text_50">Nobody's on the line right now.</p>
-		{:else}
-			<ul class="unstyled">
-				{#each members as member (member.member_id)}
-					<CordLineMember
-						{member}
-						name={member_name(member.actor_id)}
-						self={call?.room.seat?.member_id === member.member_id}
-						in_call={!!call?.room.seat}
-					/>
-				{/each}
-			</ul>
-		{/if}
-		<p class="text_50 font_size_sm">
-			Calls connect your browser to each person on the line, so they can see your IP address, and
-			you theirs. The server keeps nothing from a call, text included: it passes text along without
-			storing it. To reach across networks, calls use the STUN and TURN servers the instance runs,
-			if any; some networks connect only through a relay, so a call there needs the instance to run
-			one.
-		</p>
 		{#if preview}
 			<button type="button" class="sized_sm" onclick={keep_tab}>keep as a permanent tab</button>
 		{/if}
@@ -258,7 +191,7 @@
 					onsubmit={(name) => spaces_state.rename_space(space.id, name)}
 					submit_label="rename"
 					schema={CordSpaceName}
-					placeholder="line name"
+					placeholder="{space.kind} name"
 					initial_name={space.name}
 					pending={spaces_state.rename.loading(space.id)}
 					error={spaces_state.rename.error(space.id)}
@@ -267,11 +200,11 @@
 		</section>
 		<section>
 			<h3>delete</h3>
-			<p>Deleting this line takes it away for everyone in the cord.</p>
+			<p>Deleting this {space.kind} takes it away for everyone in the cord.</p>
 			<ConfirmButton
 				onconfirm={delete_space}
-				title="delete this line"
-				label="delete this line"
+				title="delete this {space.kind}"
+				label="delete this {space.kind}"
 				pending={spaces_state.delete.loading(space.id)}
 			>
 				{#snippet popover_content(_popover, do_confirm)}
@@ -290,6 +223,81 @@
 		</section>
 	{/if}
 {/if}
+
+<!-- a line's own part of its page: joining, the call, and who's on it -->
+{#snippet line_body()}
+	{#if call}
+		<p role="status">
+			{line_status}{#if camera_status}
+				{' '}{camera_status}
+			{/if}{#if screen_status}
+				{' '}{screen_status}
+			{/if}
+		</p>
+		<CordCallControls offer_video />
+	{:else}
+		{#if ended}
+			<Alert status={ended.reason === 'refused' ? 'error' : 'inform'}>
+				<p>{to_cord_call_ended_message(ended, line_name)}</p>
+			</Alert>
+		{/if}
+		<p>
+			A line is a live room for voice, video, and shared screens. Joining turns nothing on: you hear
+			whoever's talking and see whoever has their camera on or shares a screen, and your mic,
+			camera, and screen stay off until you turn them on.
+		</p>
+		<p>Text on a line reaches only whoever's on it, so you'll see what's said after you join.</p>
+		{#if other_call}
+			<p class="text_50">
+				You're on {other_call.line.space_name} now. Joining this line leaves that one.
+			</p>
+		{/if}
+		<button type="button" onclick={join} disabled={full}>join</button>
+		{#if full}
+			<p class="text_50">This line is full: {CORD_LINE_MEMBER_MAX} people are on it.</p>
+		{/if}
+	{/if}
+	{#if stage_share}
+		<CordLineStage main={stage_share} shares={call_state.screen_shares} {member_name} />
+	{/if}
+	{#if tiles.length}
+		<div class="tiles">
+			{#each tiles as tile (tile.member.member_id)}
+				<CordLineTile
+					track={tile.track}
+					name={member_name(tile.member.actor_id)}
+					self={tile.self}
+				/>
+			{/each}
+		</div>
+	{/if}
+	{#if call}
+		<CordLineText {member_name} />
+	{/if}
+	<h3>on the line</h3>
+	{#if members === null}
+		<p class="text_50">{watch_note ?? "checking who's here…"}</p>
+	{:else if members.length === 0}
+		<p class="text_50">Nobody's on the line right now.</p>
+	{:else}
+		<ul class="unstyled">
+			{#each members as member (member.member_id)}
+				<CordLineMember
+					{member}
+					name={member_name(member.actor_id)}
+					self={call?.room.seat?.member_id === member.member_id}
+					in_call={!!call?.room.seat}
+				/>
+			{/each}
+		</ul>
+	{/if}
+	<p class="text_50 font_size_sm">
+		Calls connect your browser to each person on the line, so they can see your IP address, and you
+		theirs. The server keeps nothing from a call, text included: it passes text along without
+		storing it. To reach across networks, calls use the STUN and TURN servers the instance runs, if
+		any; some networks connect only through a relay, so a call there needs the instance to run one.
+	</p>
+{/snippet}
 
 <style>
 	/* side by side while there's room, one column at phone width; the tiles

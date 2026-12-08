@@ -1,0 +1,229 @@
+import { assert, describe, test } from 'vitest';
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
+import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
+import { cross_rpc_call, expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
+import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
+import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
+import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
+
+import {
+	assert_refused,
+	call,
+	create_cord,
+	mint,
+	rpc_path,
+	setup_test,
+	type Caller,
+	type Fixture
+} from './cord_cross_helpers.ts';
+import {
+	CordChatMessageCreateOutput,
+	CordChatMessageListOutput,
+	CordInviteAcceptOutput,
+	CordSpaceCreateOutput,
+	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+	ERROR_CORD_NOT_FOUND,
+	ERROR_CORD_SPACE_NOT_FOUND,
+	type CordSpaceKind
+} from '#lib/cord_action_specs.ts';
+
+/**
+ * A cord's chat spaces end to end against a spawned `testing_cordd`: a
+ * member writes a message and reads it back, over HTTP and over `/api/ws`,
+ * pages by `seq`, can't write over an API token, and anyone outside the cord
+ * gets `cord_not_found` from both verbs while a member naming a space that
+ * isn't a chat space of the cord gets `cord_space_not_found`. Each test
+ * starts from a fresh keeper and no cords (`_testing_reset`).
+ */
+
+const handle = inject_backend_handle();
+const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
+
+/** Bring `account` into the cord through a fresh link. */
+const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
+	const { token } = await mint(fixture, fixture, cord_id);
+	expect_output(
+		await call(fixture, account, 'cord_invite_accept', { token }),
+		CordInviteAcceptOutput
+	);
+};
+
+/** Create a space of `kind` in `cord_id` as the keeper, returning its id. */
+const create_space = async (
+	fixture: Fixture,
+	cord_id: string,
+	kind: CordSpaceKind,
+	name: string
+): Promise<string> =>
+	expect_output(
+		await call(fixture, fixture, 'cord_space_create', { cord_id, kind, name }),
+		CordSpaceCreateOutput
+	).space.id;
+
+/** Write `body` to `space_id` as `caller`. */
+const send = async (
+	fixture: Fixture,
+	caller: Caller,
+	cord_id: string,
+	space_id: string,
+	body: string
+): Promise<CordChatMessageCreateOutput['message']> =>
+	expect_output(
+		await call(fixture, caller, 'cord_chat_message_create', { cord_id, space_id, body }),
+		CordChatMessageCreateOutput
+	).message;
+
+describe('cord chat', () => {
+	test('a member writes a message and the cord reads it back', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+
+		const message = await send(fixture, ada, cord.id, table, '  hello, table\n');
+		assert.strictEqual(message.space_id, table);
+		assert.strictEqual(message.seq, 1);
+		assert.strictEqual(message.author_id, ada.actor.id);
+		assert.strictEqual(message.body, 'hello, table');
+		assert.strictEqual(message.edited_at, null);
+		assert.strictEqual(message.deleted_at, null);
+
+		const listed = expect_output(
+			await call(fixture, fixture, 'cord_chat_message_list', {
+				cord_id: cord.id,
+				space_id: table
+			}),
+			CordChatMessageListOutput
+		);
+		assert.deepEqual(listed, { messages: [message], has_more: false });
+
+		// a blank body is refused with its reason, and takes no number
+		const blank = await call(fixture, ada, 'cord_chat_message_create', {
+			cord_id: cord.id,
+			space_id: table,
+			body: ` ${String.fromCodePoint(0x200b)} `
+		});
+		assert_refused(blank, ERROR_CORD_CHAT_MESSAGE_BODY_INVALID, JSONRPC_ERROR_CODES.invalid_params);
+		assert.strictEqual((await send(fixture, fixture, cord.id, table, 'welcome')).seq, 2);
+	});
+
+	test('a list pages newest first, and catches up oldest first', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ledger = await create_space(fixture, cord.id, 'chat', 'the ledger');
+		for (let i = 1; i <= 5; i++) {
+			await send(fixture, fixture, cord.id, ledger, `entry ${i}`);
+		}
+		const page = async (params: Record<string, number>): Promise<[Array<number>, boolean]> => {
+			const listed = expect_output(
+				await call(fixture, fixture, 'cord_chat_message_list', {
+					cord_id: cord.id,
+					space_id: ledger,
+					...params
+				}),
+				CordChatMessageListOutput
+			);
+			return [listed.messages.map((m) => m.seq), listed.has_more];
+		};
+		assert.deepEqual(await page({ limit: 2 }), [[5, 4], true]);
+		assert.deepEqual(await page({ before_seq: 4, limit: 2 }), [[3, 2], true]);
+		assert.deepEqual(await page({ before_seq: 2 }), [[1], false]);
+		assert.deepEqual(await page({ after_seq: 3 }), [[4, 5], false]);
+		assert.deepEqual(await page({ after_seq: 1, before_seq: 5, limit: 2 }), [[2, 3], true]);
+	});
+
+	test('a session socket carries chat writes and reads', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const socket = await open_session_ws(target, fixture, { admitted: false });
+		try {
+			const { message } = parse_or_throw(
+				CordChatMessageCreateOutput,
+				await socket.request('send', 'cord_chat_message_create', {
+					cord_id: cord.id,
+					space_id: table,
+					body: 'over the socket'
+				})
+			);
+			assert.strictEqual(message.body, 'over the socket');
+			const listed = parse_or_throw(
+				CordChatMessageListOutput,
+				await socket.request('list', 'cord_chat_message_list', {
+					cord_id: cord.id,
+					space_id: table
+				})
+			);
+			assert.deepEqual(listed, { messages: [message], has_more: false });
+		} finally {
+			await socket.close();
+		}
+	});
+
+	test("a member's API token reads but can't write", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+		const bearer = (method: string, params: unknown) =>
+			cross_rpc_call(
+				fixture.fresh_transport({ origin: null }),
+				rpc_path,
+				method,
+				params,
+				ada.create_bearer_headers()
+			);
+
+		assert_refused(
+			await bearer('cord_chat_message_create', {
+				cord_id: cord.id,
+				space_id: table,
+				body: 'in my name?'
+			}),
+			ERROR_CREDENTIAL_TYPE_REQUIRED
+		);
+		const listed = expect_output(
+			await bearer('cord_chat_message_list', { cord_id: cord.id, space_id: table }),
+			CordChatMessageListOutput
+		);
+		assert.deepEqual(listed.messages, [], 'nothing was written');
+	});
+
+	test('outside the cord the cord is masked; inside, a space that is no chat space of it is', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const den = await create_space(fixture, cord.id, 'line', 'the den');
+		const elsewhere = await create_cord(fixture, 'elsewhere');
+		const foreign = await create_space(fixture, elsewhere.id, 'chat', 'their table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+		const stranger = await fixture.create_account({ username: 'stranger' });
+
+		const both = (space_id: string): Array<[string, Record<string, string>]> => [
+			['cord_chat_message_create', { cord_id: cord.id, space_id, body: 'hi' }],
+			['cord_chat_message_list', { cord_id: cord.id, space_id }]
+		];
+		for (const space_id of [table, den, foreign]) {
+			for (const [method, params] of both(space_id)) {
+				assert_refused(
+					await call(fixture, stranger, method, params),
+					ERROR_CORD_NOT_FOUND,
+					JSONRPC_ERROR_CODES.not_found
+				);
+			}
+		}
+		for (const space_id of [den, foreign]) {
+			for (const [method, params] of both(space_id)) {
+				assert_refused(
+					await call(fixture, ada, method, params),
+					ERROR_CORD_SPACE_NOT_FOUND,
+					JSONRPC_ERROR_CODES.not_found
+				);
+			}
+		}
+	});
+});

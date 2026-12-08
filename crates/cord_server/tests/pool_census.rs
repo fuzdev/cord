@@ -63,6 +63,14 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             json!({"cord_id": id, "space_id": id, "name": "pool census"}),
         ),
         ("cord_space_delete", json!({"cord_id": id, "space_id": id})),
+        (
+            "cord_chat_message_create",
+            json!({"cord_id": id, "space_id": id, "body": "pool census"}),
+        ),
+        (
+            "cord_chat_message_list",
+            json!({"cord_id": id, "space_id": id}),
+        ),
         // a space id, so cord's line authorizer reads the database (the
         // spine's rows name a key it denies unread)
         ("room_join", json!({"room_id": id})),

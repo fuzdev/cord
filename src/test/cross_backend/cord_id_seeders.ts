@@ -36,7 +36,7 @@ const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Pr
 
 /**
  * A cord owned by a fresh non-admin, with a member, a banned former member, a
- * space and an unredeemed link.
+ * line, a chat space, and an unredeemed link.
  */
 const cord_world: IdWorldSeeder = async (fixture) => {
 	const cord = await create_cord(fixture, 'a seeded cord');
@@ -69,6 +69,14 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 		}),
 		CordSpaceCreateOutput
 	);
+	const { space: chat } = expect_output(
+		await call(fixture, fixture, 'cord_space_create', {
+			cord_id: cord.id,
+			kind: 'chat',
+			name: 'a seeded chat'
+		}),
+		CordSpaceCreateOutput
+	);
 	const { invite } = await mint(fixture, fixture, cord.id);
 	return {
 		owner,
@@ -77,6 +85,7 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 			member_actor_id: member.actor.id,
 			banned_actor_id: banned.actor.id,
 			space_id: space.id,
+			chat_space_id: chat.id,
 			invite_id: invite.id
 		}
 	};
@@ -112,5 +121,11 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		space_id: r.space_id,
 		name: 'a renamed space'
 	})),
-	cord_space_delete: seed((r) => ({ cord_id: r.cord_id, space_id: r.space_id }))
+	cord_space_delete: seed((r) => ({ cord_id: r.cord_id, space_id: r.space_id })),
+	cord_chat_message_create: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		body: 'a seeded message'
+	})),
+	cord_chat_message_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id }))
 };

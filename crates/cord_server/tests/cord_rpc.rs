@@ -17,7 +17,8 @@
 //! Every refusal pins its HTTP status, its JSON-RPC code, and its whole
 //! `data`.
 //!
-//! One test over one database (`common::DB`, bare: the boot migrates it).
+//! One test over one database (`common::DB`, bare: the boot migrates it,
+//! every kind mounted).
 
 #![expect(
     clippy::expect_used,
@@ -32,7 +33,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{DB, create_cord, mint};
 use cord_server::cord_actions::{ERROR_CORD_NAME_INVALID, ERROR_CORD_NOT_FOUND, cord_action_specs};
-use cord_server::cord_space_actions::ERROR_CORD_SPACE_NAME_INVALID;
+use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
+use cord_server::cord_chat_queries::query_cord_chat_space_create;
+use cord_server::cord_space_actions::{ERROR_CORD_SPACE_NAME_INVALID, ERROR_CORD_SPACE_NOT_FOUND};
+use cord_server::cord_space_queries::{CordSpaceKind, query_cord_space_create};
 use cord_server::invite::actions::{
     ERROR_CORD_INVITE_USERNAME_INVALID, ERROR_CORD_INVITE_USERNAME_UNAVAILABLE,
 };
@@ -43,7 +47,7 @@ use fuz_actions::server::SpineBackendOptions;
 use fuz_auth::{ROLE_ADMIN, TokenScopeDocument};
 use fuz_http::GatedRouter;
 use fuz_testing::{
-    TESTING_ALLOWED_ORIGIN, TestingDbOptions, fresh_test_db, grant_role, mint_api_token,
+    TESTING_ALLOWED_ORIGIN, TestingDbOptions, fresh_test_db, grant_role, in_tx, mint_api_token,
     mint_session_cookie, seed_account_actor, testing_keyring,
 };
 use serde_json::{Value, json};
@@ -224,6 +228,15 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     let (outsider_account, _) = seed_account_actor(&db, "outsider").await;
     let cord = create_cord(&db, "the cord", admin).await.id;
     let (token, _) = mint(&db, cord, admin, None, None, false).await;
+    // a chat space, as `cord_space_create` makes one: its cell and its counter
+    let chat = in_tx!(db, |tx| async {
+        let space =
+            query_cord_space_create(&tx, cord, admin, CordSpaceKind::Chat, "the table").await?;
+        query_cord_chat_space_create(&tx, space.id).await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(space.id)
+    })
+    .expect("a chat space")
+    .to_string();
     let keyring = testing_keyring();
     let cookie = |account| mint_session_cookie(&db, &keyring, account, CORD_SESSION_COOKIE_NAME);
     let credentials = Credentials {
@@ -367,6 +380,19 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id }),
             None,
         ),
+        // chat (`cord_chat_actions.rs`)
+        (
+            "cord_chat_message_create",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "body": " " }),
+            Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+        ),
+        (
+            "cord_chat_message_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "limit": 0 }),
+            None,
+        ),
     ];
     for (method, admits, params, reason) in &verbs {
         let refused = invalid_params(*reason);
@@ -384,8 +410,15 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             failures.extend(check(&router, &credentials, case).await);
         }
     }
-    // every mounted cord verb has its row
-    for spec in cord_action_specs(&common::detached_kinds()) {
+    // every mounted cord verb has its row, the kinds' own included
+    let kinds = common::detached_kinds();
+    let kind_specs = kinds.action_specs().expect("the kinds' verbs build");
+    let cord_specs = cord_action_specs(&kinds).into_iter().chain(
+        kind_specs
+            .into_iter()
+            .filter(|spec| spec.method.starts_with("cord_")),
+    );
+    for spec in cord_specs {
         let Some((_, admits, ..)) = verbs.iter().find(|(m, ..)| *m == spec.method) else {
             failures.push(format!("{} has no row", spec.method));
             continue;
@@ -586,6 +619,48 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
+        ),
+        // chat: members, writing over a cookie session only, and masked outside
+        (
+            "cord_chat_message_create",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "body": "hello" }),
+            Expect::Ok(&["message"]),
+        ),
+        (
+            "cord_chat_message_list",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": chat }),
+            Expect::Ok(&["has_more", "messages"]),
+        ),
+        (
+            "cord_chat_message_create",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_chat_message_create",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "body": "hello" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_chat_message_list",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat }),
+            cord_not_found(),
+        ),
+        // a member naming a space that isn't a chat space of the cord
+        (
+            "cord_chat_message_list",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": other }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_SPACE_NOT_FOUND })),
+            ),
         ),
     ];
     for (method, caller, params, expect) in &cases {

@@ -1,0 +1,17 @@
+{
+  "cord_chat_message": [
+    "author_id",
+    "body",
+    "created_at",
+    "deleted_at",
+    "deleted_by",
+    "edited_at",
+    "id",
+    "seq",
+    "space_id"
+  ],
+  "cord_chat_space": [
+    "last_seq",
+    "space_id"
+  ]
+}

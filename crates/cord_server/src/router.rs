@@ -303,7 +303,8 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 /// role-grant-offer actions over cord's role registry and cord's offer gate,
 /// then cord's own actions over the mounted `kinds`, then each mounted
 /// kind's own verbs ([`crate::cord_kinds`]): the room verbs when lines are
-/// mounted (WebSocket-only, [`crate::cord_lines`]).
+/// mounted (WebSocket-only, [`crate::cord_lines`]), and the chat verbs when
+/// chat is ([`crate::cord_chat_actions`]).
 ///
 /// `audit`, `connection_closer` and `login_account_rate_limiter` are the
 /// backend's (`AppBackend::audit_emitter`, `AppBackend::connection_closer`,
@@ -333,7 +334,7 @@ pub fn cord_server_action_specs(
     specs.extend(
         kinds
             .action_specs()
-            .map_err(|e| StartupError::Internal(format!("room verbs: {e}")))?,
+            .map_err(|e| StartupError::Internal(format!("kind verbs: {e}")))?,
     );
     Ok(specs)
 }
@@ -506,21 +507,31 @@ mod tests {
         expected_schema_json: r#"{"cord_testing_kind_probe": ["id"], "cell": ["note"]}"#,
     };
 
-    /// No kind has tables yet, so every mount set runs the base chain and
-    /// expects the base fixture.
+    /// A mount set without chat runs the base chain and expects the base
+    /// fixture; one with chat appends chat's namespace and its fragment.
     #[test]
-    fn every_mount_set_runs_the_base_chain_while_no_kind_has_tables() {
+    fn the_chain_follows_the_chat_mount() {
         let base = fuz_actions::server::parse_expected_schema(CORD_BASE_EXPECTED_SCHEMA_JSON)
             .expect("the base fixture parses");
-        for mounts in [CordKindMounts::ALL, CordKindMounts { line: false }] {
-            assert!(mounts.schemas().is_empty());
-            let spec = cord_backend_spec(&mounts.schemas()).expect("the spec builds");
-            assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
-            let expected = fuz_actions::server::parse_expected_schema(
-                spec.expected_schema_json.expect("a fixture"),
-            )
-            .expect("parses");
-            assert_eq!(expected, base);
+        for line in [true, false] {
+            for chat in [true, false] {
+                let mounts = CordKindMounts { line, chat };
+                let spec = cord_backend_spec(&mounts.schemas()).expect("the spec builds");
+                let names: Vec<&str> = spec.migration_namespaces.iter().map(|ns| ns.name).collect();
+                let expected = fuz_actions::server::parse_expected_schema(
+                    spec.expected_schema_json.expect("a fixture"),
+                )
+                .expect("parses");
+                if chat {
+                    assert_eq!(names, ["fuz_auth", "fuz_cell", "cord", "cord_chat"]);
+                    assert!(expected.contains_key("cord_chat_message"));
+                    assert!(expected.contains_key("cord_chat_space"));
+                    assert_eq!(expected.len(), base.len() + 2);
+                } else {
+                    assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
+                    assert_eq!(expected, base);
+                }
+            }
         }
     }
 

@@ -45,7 +45,14 @@ import {
 	CordSpaceUpdateInput,
 	ERROR_CORD_INVITE_USERNAME_INVALID,
 	ERROR_CORD_NAME_INVALID,
-	ERROR_CORD_SPACE_NAME_INVALID
+	ERROR_CORD_SPACE_NAME_INVALID,
+	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
+	CORD_CHAT_MESSAGE_MAX,
+	CordChatMessageBody,
+	CordChatMessageCreateInput,
+	CordChatMessageJson,
+	CordChatMessageListInput,
+	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
 } from '#lib/cord_action_specs.ts';
 import * as cord_action_specs from '#lib/cord_action_specs.ts';
 import { all_cord_action_specs } from '#lib/action_specs.ts';
@@ -233,12 +240,14 @@ describe('cord action specs', () => {
 			'cord_ban_delete',
 			'cord_space_create',
 			'cord_space_update',
-			'cord_space_delete'
+			'cord_space_delete',
+			'cord_chat_message_create'
 		]);
 	});
 
-	test('take the verbs that confer or strip a role, mint a link, or ban over a cookie session only', () => {
+	test('take the verbs that confer or strip a role, mint a link, ban, or speak for someone over a cookie session only', () => {
 		const session_methods = new Set([
+			'cord_chat_message_create',
 			'cord_invite_create',
 			'cord_invite_accept',
 			'cord_member_role_set',
@@ -278,10 +287,12 @@ describe('cord action specs', () => {
 		}
 	});
 
-	test('rate-limit minting, role changes and cord creation per account, what anonymous callers reach per IP, and the other writes on the mutation budget', () => {
+	test('rate-limit minting, role changes, cord creation and paging messages per account, what anonymous callers reach per IP, and the other writes on the mutation budget', () => {
 		// the verbs that mint a credential or change who holds a role, as the
-		// spine's role-grant and offer operations are classed
+		// spine's role-grant and offer operations are classed, and the
+		// message list, a read a client repeats as it scrolls
 		const account_methods = new Set([
+			'cord_chat_message_list',
 			'cord_create',
 			'cord_invite_create',
 			'cord_invite_revoke',
@@ -552,6 +563,20 @@ describe('the output shapes', () => {
 			schema: CordSpaceJson,
 			value: { id, cord_id: id, kind: 'line', name: 'the den', created_at: AT },
 			nullable: none
+		},
+		{
+			schema: CordChatMessageJson,
+			value: {
+				id,
+				space_id: id,
+				seq: 1,
+				author_id: id,
+				body: 'hi',
+				created_at: AT,
+				edited_at: AT,
+				deleted_at: AT
+			},
+			nullable: ['author_id', 'edited_at', 'deleted_at']
 		}
 	];
 
@@ -575,11 +600,27 @@ describe('the output shapes', () => {
 		]) {
 			assert.ok(!is(CordInviteJson, { ...invite, ...bad }), JSON.stringify(bad));
 		}
-		for (const kind of ['chat', 'Line', '']) {
+		for (const kind of ['line', 'chat']) {
+			assert.ok(is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', created_at: AT }), kind);
+		}
+		for (const kind of ['forum', 'Line', '']) {
 			assert.ok(
 				!is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', created_at: AT }),
 				JSON.stringify(kind)
 			);
+		}
+		const message = {
+			id,
+			space_id: id,
+			seq: 1,
+			author_id: null,
+			body: '',
+			created_at: AT,
+			edited_at: null,
+			deleted_at: null
+		};
+		for (const seq of [0, 1.5, -1]) {
+			assert.ok(!is(CordChatMessageJson, { ...message, seq }), String(seq));
 		}
 		assert.ok(!is(CordAdminJson, { id, name: 'n', member_count: 0.5, created_at: AT }));
 		// a timestamp is the wire's, UTC seconds with a `Z`
@@ -623,6 +664,15 @@ describe('the input contracts', () => {
 					name: '\u200B'
 				},
 				ERROR_CORD_SPACE_NAME_INVALID
+			],
+			[
+				CordChatMessageCreateInput,
+				{
+					cord_id: '11111111-1111-4111-8111-111111111111',
+					space_id: '11111111-1111-4111-8111-111111111111',
+					body: ' \u200B '
+				},
+				ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
 			]
 		] as const) {
 			const parsed = parse(schema, input);
@@ -632,7 +682,7 @@ describe('the input contracts', () => {
 	});
 
 	test('owe no reason for a bad space kind, which comes before the name', () => {
-		const input = { cord_id: '11111111-1111-4111-8111-111111111111', kind: 'chat', name: '' };
+		const input = { cord_id: '11111111-1111-4111-8111-111111111111', kind: 'forum', name: '' };
 		const parsed = parse(CordSpaceCreateInput, input);
 		assert.ok(!parsed.ok);
 		assert.strictEqual(
@@ -650,6 +700,89 @@ describe('the input contracts', () => {
 				spec !== cord_invite_redeem_action_spec,
 				spec.method
 			);
+		}
+	});
+});
+
+describe('CordChatMessageBody', () => {
+	test('trims as the server does, white space and the byte order mark', () => {
+		assert.strictEqual(parse_or_throw(CordChatMessageBody, '  hello there\n'), 'hello there');
+		assert.strictEqual(
+			parse_or_throw(CordChatMessageBody, '\uFEFFline one\n\nline two\u0085'),
+			'line one\n\nline two'
+		);
+	});
+
+	test('refuses a blank body: white space and invisible characters only', () => {
+		for (const body of ['', '   ', '\n\t', '\u200b\u3000\u00ad', '\ufe0f']) {
+			assert.isFalse(is(CordChatMessageBody, body), JSON.stringify(body));
+		}
+		for (const body of ['x', '\u200bx', '🌊', '\u0600']) {
+			assert.isTrue(is(CordChatMessageBody, body), JSON.stringify(body));
+		}
+	});
+
+	test('counts code points after trimming, as the server does', () => {
+		const longest = '🌊'.repeat(CORD_CHAT_MESSAGE_MAX);
+		assert.strictEqual(parse_or_throw(CordChatMessageBody, ` ${longest} `), longest);
+		assert.isFalse(is(CordChatMessageBody, 'x'.repeat(CORD_CHAT_MESSAGE_MAX + 1)));
+	});
+
+	test('refuses lone surrogates, which the server cannot receive', () => {
+		assert.isFalse(is(CordChatMessageBody, 'a\ud800b'));
+		assert.isFalse(is(CordChatMessageBody, '\udc00'));
+	});
+
+	test('agrees with the server on every case of its table', () => {
+		// the server's validator's cases, read out of its source: keep the two
+		// in step
+		const rust_source = readFileSync('crates/cord_server/src/cord_chat_queries.rs', 'utf8');
+		const start = rust_source.indexOf('const BODY_CASES');
+		const table = rust_source.slice(start, rust_source.indexOf('];', start));
+		const literal = String.raw`"((?:[^"\\]|\\.)*)"`;
+		const unescape = (s: string): string =>
+			s.replace(/\\(u\{([0-9A-Fa-f]+)\}|n|t|r|\\|")/g, (_, esc: string, hex?: string) =>
+				hex
+					? String.fromCodePoint(parseInt(hex, 16))
+					: ({ n: '\n', t: '\t', r: '\r', '\\': '\\', '"': '"' } as Record<string, string>)[esc]!
+			);
+		const cases = Array.from(
+			table.matchAll(
+				new RegExp(`\\(\\s*${literal},\\s*(?:Some\\(${literal}\\)|None),?\\s*\\)`, 'g')
+			),
+			(m) => [unescape(m[1]!), m[2] === undefined ? null : unescape(m[2])] as const
+		);
+		assert.isAbove(cases.length, 10, 'the sweep reads the Rust table');
+		for (const [body, kept] of cases) {
+			const parsed = parse(CordChatMessageBody, body);
+			assert.strictEqual(parsed.ok ? parsed.value : null, kept, JSON.stringify(body));
+		}
+	});
+});
+
+describe('CordChatMessageListInput', () => {
+	const ids = {
+		cord_id: '11111111-1111-4111-8111-111111111111',
+		space_id: '11111111-1111-4111-8111-111111111111'
+	};
+
+	test('takes optional seq bounds and a bounded limit', () => {
+		for (const page of [
+			{},
+			{ before_seq: 40 },
+			{ after_seq: 0 },
+			{ before_seq: 6, after_seq: 2, limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX }
+		]) {
+			assert.ok(is(CordChatMessageListInput, { ...ids, ...page }), JSON.stringify(page));
+		}
+		for (const page of [
+			{ before_seq: -1 },
+			{ after_seq: 1.5 },
+			{ after_seq: null },
+			{ limit: 0 },
+			{ limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX + 1 }
+		]) {
+			assert.ok(!is(CordChatMessageListInput, { ...ids, ...page }), JSON.stringify(page));
 		}
 	});
 });

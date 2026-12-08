@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * The form for adding a space to a cord: its kind, chosen from the kinds
-	 * Cord has, then its name, through `CordNameForm`. The overview shows it
+	 * this frontend can show, then its name, through `CordNameForm`. The overview shows it
 	 * open when the cord has no spaces, and behind an "add a space" button
 	 * otherwise, with `oncancel` closing it again.
 	 *
@@ -10,7 +10,7 @@
 
 	import { untrack } from 'svelte';
 
-	import { CordSpaceName, type CordSpaceKind } from '../cord_action_specs.ts';
+	import { CordSpaceKind, CordSpaceName } from '../cord_action_specs.ts';
 	import CordNameForm from './CordNameForm.svelte';
 
 	const {
@@ -32,13 +32,17 @@
 		error?: string | null;
 	} = $props();
 
-	/** Each kind's words, keyed by every kind so a new one can't go unlabeled. */
-	const SPACE_KINDS: Record<CordSpaceKind, { description: string }> = {
+	/**
+	 * Each kind's words, or `null` for a kind this frontend can't show yet, so
+	 * isn't offered; keyed by every kind so a new one can't go unconsidered.
+	 */
+	const SPACE_KINDS: Record<CordSpaceKind, { description: string } | null> = {
 		line: {
 			description: 'a live room for voice, video, and screenshare, with text that isn’t kept'
-		}
+		},
+		chat: null
 	};
-	const kinds = Object.keys(SPACE_KINDS) as Array<CordSpaceKind>;
+	const kinds = CordSpaceKind.def.filter((k) => SPACE_KINDS[k] !== null);
 
 	let kind: CordSpaceKind = $state.raw('line');
 </script>
@@ -74,7 +78,7 @@
 						}}
 					/>
 					<span>
-						<strong>{k}</strong> <small class="text_50">{SPACE_KINDS[k].description}</small>
+						<strong>{k}</strong> <small class="text_50">{SPACE_KINDS[k]?.description}</small>
 					</span>
 				</label>
 			{/each}

@@ -19,7 +19,10 @@ where they reach each other directly, as on one network); the rail shows
 how many are on each line of the cord you're on, and a call bar keeps the
 call as you move around. Text on a line works too: whoever's on it can
 write to the others, relayed by the server without storing it, each
-person's copy gone when they leave. Don't describe planned features as working.
+person's copy gone when they leave. Chat spaces exist on the server: a
+cord's members write to one and page through its messages, kept in order;
+the frontend doesn't offer them yet, and a chat space's page shows none of
+its messages. Don't describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -62,7 +65,9 @@ Skill(fuz-stack).
 
 - `src/routes/` — SvelteKit routes (see Frontend)
 - `src/lib/` — `cord_action_specs.ts` (the cord wire's TS twin),
-  `cord_roles.ts` (the roles and member rules' twin), `action_specs.ts` and
+  `cord_roles.ts` (the roles and member rules' twin), `cord_text.ts` (the
+  rules for text a member writes, a line's and a chat message's, and
+  their twin), `action_specs.ts` and
   the generated `action_*` and `frontend_action_types` modules; `ui/` holds
   `rpc.ts`, `cord_socket.svelte.ts` (the signed-in account's WebSocket),
   `cord_call_state.svelte.ts` (the call state: the line you're on and the
@@ -129,6 +134,11 @@ Skill(fuz-stack).
 - `cord_ban_queries.rs` — the `cord_ban` table
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap, and the kinds' mount set (`CordKindMounts`)
+- `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages,
+  the one gate every chat read and write passes, and `CordChat`, the chat
+  kind's state on `CordKinds`
+- `cord_text.rs` — the rules for text a member writes (trim, length,
+  blank), the TS `cord_text.ts`'s twin
 - `cord_kinds.rs` — `CordKinds`, the mounted kinds' state on `CordApp`,
   their own verbs, and the hooks the member and space verbs call after
   commit
@@ -138,7 +148,8 @@ Skill(fuz-stack).
   session-only, the authorizer, and the evictions
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
   redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
-- `migrations.rs` — the `cord` namespace and its column projections
+- `migrations.rs` — the `cord` namespace, the kinds' own (`cord_chat`), and
+  their column projections
 
 ## Invariants
 
@@ -178,7 +189,7 @@ The load-bearing rules. Each module named holds the full reasoning.
 - **Spaces are cells too.** A space is a cell with `kind = "space"`, a
   private child of the cord's cell (`parent_id` and `root_id` the cord),
   `created_by = NULL`, its own kind and name in `data` (`kind` a closed
-  set, only `line` so far). A space names no actor, as its cord doesn't:
+  set: `line` and `chat`). A space names no actor, as its cord doesn't:
   `updated_by` stays `NULL` through rename and delete, and the audit
   events are the record, so no purge reaches the row. The cord's three
   role-shaped grants are stamped on it, scoped to the cord; per-space
@@ -200,6 +211,31 @@ The load-bearing rules. Each module named holds the full reasoning.
   Its rows stay, and still count toward `CORD_SPACE_COUNT_MAX`, so
   mounting it again never finds a cord over the cap. (`cord_kinds.rs`,
   `cord_space_queries.rs`)
+- **Chat spaces.** A chat space is a space of kind `chat` with a counter
+  row in `cord_chat_space`, made in the transaction that creates the space
+  (`CordKinds::create_space_rows`, the in-transaction hook the space
+  create calls); its messages are `cord_chat_message` rows, each with its
+  place in the space, `seq`, taken from the counter with an `UPDATE …
+  RETURNING`, so `seq` follows commit order, strictly increasing and with
+  no gap a committed message leaves. Reads page by `seq`, never by
+  `created_at` (a transaction's start, which can sort a later commit
+  earlier). Every chat read and write goes through one gate,
+  `query_cord_chat_space_for_member`: a live member of the cord, read
+  afresh, then a live chat space of that cord; per-space visibility will
+  narrow it there and only there. Outside the cord is `cord_not_found`
+  (the IDOR mask), and a missing, deleted, other cord's, or other kind's
+  space is `cord_space_not_found` after it. A message's `author_id` is the
+  actor who wrote it, nulled by a purge, which keeps the message; the edit
+  and delete columns stand for verbs not built yet (a deleted message's
+  body is empty, held by a CHECK). Messages aren't audited. A body follows
+  `cord_text`'s rules (trimmed, not blank, at most `CORD_CHAT_MESSAGE_MAX`
+  code points), and the dispatcher refuses U+0000 anywhere in params
+  first (`params_nul`). The chat verbs mount with the kind. A space delete
+  drops a chat space's counter in its transaction
+  (`CordKinds::delete_space_rows`), so a deleted chat space keeps its
+  messages but loses its counter, and no message commits into it after the
+  delete. (`cord_chat_queries.rs`,
+  `cord_chat_actions.rs`, `cord_text.rs`)
 - **Lines are rooms.** A binary that mounts lines mounts the spine's room
   verbs (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
   member sits on one line across the instance, the newest join winning,
@@ -274,10 +310,22 @@ The load-bearing rules. Each module named holds the full reasoning.
   takes the cord lock alone, then reads the role and counts live spaces
   against `CORD_SPACE_COUNT_MAX`, so the cap is exact; space rename and
   delete take no cord lock, read the role afresh, and lock only the space's
-  row. The read-only verbs trust the snapshot. What the account-row locks
+  row. A chat message create takes no cord lock and adds no edge: it takes
+  the author's account `FOR KEY SHARE` first (so a purge of the author is
+  waited out, or waits, and never meets the insert midway), then reads the
+  gate, then locks the space's counter row, which only creates and a space
+  delete lock (the delete after the space's row, which the insert's
+  foreign-key key share doesn't wait on): a create at the counter first
+  lands before the delete, and one after it finds no counter and is
+  `cord_space_not_found`. A membership change that commits after a
+  create's gate read doesn't stop its message; the two serialize as the
+  message first.
+  The read-only verbs trust the snapshot, except the message list, which
+  reads through the chat gate. What the account-row locks
   rest on (each spine writer's lock on the row, and a purge's order) is the
   spine's contract in `fuz_auth::account_queries`' module doc.
-  (`cord_member_queries.rs`, `invite/queries.rs`, `cord_space_queries.rs`)
+  (`cord_member_queries.rs`, `invite/queries.rs`, `cord_space_queries.rs`,
+  `cord_chat_queries.rs`)
 - **Live grants.** A member is a live grant on a live actor and account;
   soft-deleted ones keep their grants but aren't listed, targeted, or
   counted. `live_role_grant_sql` and `live_cord_grant_sql`, over the
@@ -381,7 +429,11 @@ The load-bearing rules. Each module named holds the full reasoning.
   the Rust sources so the reasons, the numeric `CORD_*` limits, and the
   `cord_*` methods match exactly; `cord_roles.ts` twins the roles and member
   rules, and `src/test/cord_roles.test.ts` replays `cord_authz.rs`'s own test
-  calls; `action_specs.test.ts` pins the generated modules.
+  calls; `cord_text.ts` twins `cord_text.rs`, and `src/test/cord_text.test.ts`
+  holds the invisible-character list identical and to its Unicode
+  property, while `cord_action_specs.test.ts` replays the server's
+  message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
+  `action_specs.test.ts` pins the generated modules.
 
 ## Verbs
 
@@ -395,6 +447,11 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_invite_accept`
 - `cord_space_actions.rs`: `cord_space_list`, `cord_space_create`,
   `cord_space_update`, `cord_space_delete`
+- `cord_chat_actions.rs`, mounted with chat: `cord_chat_message_create`,
+  `cord_chat_message_list` (newest first below `before_seq`, or oldest
+  first after `after_seq`, both bounding a window; `has_more` says whether
+  more lie past the page in its direction; `limit` up to
+  `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`)
 - the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
@@ -402,7 +459,9 @@ The load-bearing rules. Each module named holds the full reasoning.
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
 `cord_invite_accept`), the ban verbs (`cord_member_ban`, `cord_ban_list`,
-`cord_ban_delete`), `cord_former_member_list`, and the room verbs that
+`cord_ban_delete`), `cord_former_member_list`,
+`cord_chat_message_create` (it speaks in its author's name to everyone in
+the space), and the room verbs that
 seat or watch (`room_join`, `room_watch`: a seat hears a line live and a
 watch sees who is on it, and a token can open `/api/ws`; `cord_lines.rs`
 restates the spine's gate on them, and `cord_action_specs.ts` its twin)
@@ -415,6 +474,9 @@ only on a seat or watch their own connection holds, which only join and
 watch grant. `room_join` and `room_watch` draw on the
 spine's per-account budget (they read the database), and join, send, and
 state set on the spine's per-connection room limiter, at its default.
+`cord_chat_message_create` draws on the mutation budget, as the space
+writes do, and `cord_chat_message_list` on the per-account one, since a
+client pages it as it scrolls.
 
 ## Recipes
 
@@ -439,8 +501,10 @@ schedule shape, where `cordd` names its production value.
 (`ALL` mounts it, and every binary that names its mounts says whether it
 does); its state as an `Option` on `CordKinds`, built in `CordKinds::new`;
 its verbs in `CordKinds::action_specs`; and its arms in the hooks, for
-whatever it holds of a member or a space. The TS twin's `CordSpaceKind`
-gains it too. Tables of its own go in a namespace of its own
+whatever it holds of a member or a space (`create_space_rows` for the rows
+a new space of it needs, in the create's transaction). The TS twin's
+`CordSpaceKind` gains it too, and `CordSpaceAddForm` offers it once a
+page can show it. Tables of its own go in a namespace of its own
 (`cord_<kind>`), returned with its fragment as a `CordKindSchema` from
 `CordKindMounts::schemas` while the kind is mounted, so they migrate and
 `/ready` expects them only then (`migrations.rs` §Kind namespaces holds
@@ -655,7 +719,9 @@ Routes, prerendered anonymous and filled in client-side:
   it, the call's status, the mic, the camera, sharing your screen, leave,
   the stage while someone else shares, a tile for each camera on, the
   call's text, and who's speaking; renaming and deleting it for owners and
-  stewards; an id the loaded list lacks shows the not-found view); the one
+  stewards; a chat space's page shows its name and those managing
+  sections only; an id the loaded list lacks shows the not-found view);
+  the one
   section not prerendered, so the web server must fall back to the build's
   `spa.html` for all of it
 - `/join` — where an invite link lands (`/join#<token>`)
@@ -822,7 +888,8 @@ The same `run_app` with the test-only pieces: `fuz_testing`'s fast hasher,
 disabled rate limiters (the room limiter aside), a daemon token under
 `CORD_DAEMON_TOKEN_DIR`
 (required), `_testing_reset` (a fresh keeper, then a truncate of cord's
-tables and the cell tables, and every line's seats and watches dropped
+tables, the mounted kinds' (chat's), and the cell tables, and every line's
+seats and watches dropped
 unannounced), `_testing_drain_effects` (a real barrier, since
 every spine audit emitter tracks its in-flight writes),
 `_testing_db_invariants` (the auth schema's invariants, which the
@@ -850,7 +917,8 @@ dev-dependency for its database suites, an edge the audit ignores).
 ## Testing
 
 `gro test` runs the in-process vitest `unit` project: the twins
-(`cord_action_specs.test.ts`, `cord_roles.test.ts`), the generated surface
+(`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`),
+the generated surface
 (`action_specs.test.ts`), and the state classes, the call's wire
 (`cord_line_wire.test.ts`), the words for a call's or a watch's end
 (`cord_errors.test.ts`), the socket (its re-checks, reopens, and waiting
@@ -874,13 +942,20 @@ dispatcher over a bare database. The suites in `crates/cord_server/tests/`
 are `schema_ready.rs` (the drift guards of the base fixture and each
 kind's fragment), `kind_schemas.rs` (a test-only kind's namespace
 migrating and expected only while mounted, and left in place when
-unmounted), `columns.rs` (the column projections, over the full chain
-with every kind mounted), `cords.rs`, `cord_members.rs`,
+unmounted; and through `build_router`, chat's tables migrating and failing
+`/ready` when one of their columns goes, or not migrating unmounted),
+`columns.rs` (the column projections, over the full chain with every kind
+mounted), `cords.rs`, `cord_members.rs`,
 `cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`, `cord_lines.rs`
 (the line authorizer, and the evictions through the dispatcher),
 `cord_kinds.rs`
 (lines unmounted: no room verbs, a line reading as no space, the member
-verbs still committing), and `cord_rpc.rs`
+verbs still committing, and a chat space created and deleted beside
+hidden lines that still count toward the cap), `cord_chat.rs` (chat
+spaces' messages: the round trip, `seq` gap-free under concurrent writes,
+paging both ways, the body rules, the masks, a removed member refused, a
+purge keeping its author's messages, and, on PostgreSQL only, a write and
+a purge of its author each waiting the other out), and `cord_rpc.rs`
 (every cord verb
 through `build_router`'s assembled router: its auth spec, its params, and
 per family an admitted caller and the IDOR mask), sharing `tests/common/`
@@ -958,7 +1033,9 @@ census in `gro check`), and the seeded-foreign id runner over
 covers what those leave out (the one-shot bootstrap, the instance-admin RPC
 and audit stream gates for a member and a bearer token), `cords` the cord
 verbs, `cord_members` invite links and members, `cord_newcomers` newcomer
-links, `cord_spaces` the space verbs, `cord_lines` the room verbs over a
+links, `cord_spaces` the space verbs, `cord_chat` the chat verbs (a
+message written and read back over HTTP and over `/api/ws`, paging, a
+token refused on create, and the masks), `cord_lines` the room verbs over a
 cord's lines (joining, the ICE servers a join answers, which the config's
 `extra_env` sets, a token refused, the mask, the cap, and eviction), and
 `cord_socket` cord verbs over

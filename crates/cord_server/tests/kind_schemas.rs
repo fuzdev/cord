@@ -1,15 +1,21 @@
 //! A space kind's own tables migrate, and `/ready` expects them, only while
 //! the kind is mounted (`migrations` §Kind namespaces).
 //!
-//! No kind has tables yet, so the suite boots the spine core through
-//! `create_app_backend` over `router::cord_backend_spec` with a test-only
-//! kind (`cord_testing_kind`, one table referencing the base chain's `cell`)
-//! or with none, on a bare database of its own, and reads what the boot
-//! migrated and what its `/ready` expects. `/ready`'s check is the spine's
-//! drift check over the spec's expected map, run here directly.
+//! The suite boots the spine core through `create_app_backend` over
+//! `router::cord_backend_spec` with a test-only kind (`cord_testing_kind`,
+//! one table referencing the base chain's `cell`) or with none, on a bare
+//! database of its own, and reads what the boot migrated and what its
+//! `/ready` expects. `/ready`'s check is the spine's drift check over the
+//! spec's expected map, run here directly.
+//!
+//! Chat, the first kind with tables, is checked through `build_router`
+//! itself: mounted, its tables migrate and `GET /ready` answers `503` once
+//! one of its columns is gone; unmounted, they don't migrate and `/ready`
+//! stays `200`.
 
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
@@ -17,8 +23,11 @@ mod common;
 
 use std::sync::Arc;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::migrations::CordKindSchema;
-use cord_server::router::cord_backend_spec;
+use cord_server::router::{BuiltRouter, build_router, cord_backend_spec};
 use fuz_actions::server::{BootedAppBackend, SpineBackendOptions, create_app_backend};
 use fuz_db::{
     ExpectedSchema, Migration, MigrationNamespace, Pool, check_schema_drift, query_ready_columns,
@@ -58,11 +67,10 @@ struct Booted {
     expected: ExpectedSchema,
 }
 
-/// Boot the spine core on `db` over cord's spec for `kinds`, as
-/// `build_router` does.
-async fn boot(db: &TestDb, kinds: &[CordKindSchema]) -> Booted {
+/// The env a boot on `db` reads.
+fn env_for(db: &TestDb) -> fuz_http::BaseServerEnv {
     let url = db.url().to_owned();
-    let env = fuz_http::BaseServerEnv::from_vars(
+    fuz_http::BaseServerEnv::from_vars(
         &|k| match k {
             "DATABASE_URL" => Some(url.clone()),
             "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
@@ -72,7 +80,13 @@ async fn boot(db: &TestDb, kinds: &[CordKindSchema]) -> Booted {
         },
         cord_server::runtime::ENV_OPTIONS,
     )
-    .expect("the env reads");
+    .expect("the env reads")
+}
+
+/// Boot the spine core on `db` over cord's spec for `kinds`, as
+/// `build_router` does.
+async fn boot(db: &TestDb, kinds: &[CordKindSchema]) -> Booted {
+    let env = env_for(db);
     let spec = cord_backend_spec(kinds).expect("the spec builds");
     let BootedAppBackend { backend, ready } = create_app_backend(
         &env,
@@ -191,4 +205,101 @@ async fn unmounting_a_kind_leaves_its_tables_and_stays_ready() {
     let remounted = boot(&db, &[TESTING_KIND]).await;
     assert_eq!(applied_kind_migrations(&remounted.pool).await, 1);
     assert!(is_ready(&remounted).await);
+}
+
+/// `build_router` on `db` with the kinds in `mounts`, and its pool.
+async fn build(db: &TestDb, mounts: CordKindMounts) -> (fuz_http::GatedRouter, Pool) {
+    let built = build_router(
+        &env_for(db),
+        mounts,
+        fuz_actions::room::IceEnv::default(),
+        SpineBackendOptions::production(
+            Arc::new(fuz_testing::TestingArgon2idHasher::new()),
+            fuz_auth::AuthCleanupSchedule::Off,
+        ),
+        None,
+        None,
+    )
+    .await
+    .expect("the router builds");
+    let BuiltRouter::Live { router, app } = built else {
+        panic!("a database URL builds the live router");
+    };
+    (router, app.backend.pool.clone())
+}
+
+/// `GET /ready`'s status.
+async fn ready_status(router: &fuz_http::GatedRouter) -> StatusCode {
+    let req = Request::builder()
+        .uri("/ready")
+        .body(Body::empty())
+        .expect("request builds");
+    router
+        .clone()
+        .send_for_testing(req, fuz_http::TEST_PEER)
+        .await
+        .status()
+}
+
+async fn table_exists(pool: &Pool, table: &str) -> bool {
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one("SELECT to_regclass('public.' || $1) IS NOT NULL", &[&table])
+        .await
+        .expect("query the table")
+        .get(0)
+}
+
+#[tokio::test]
+async fn build_router_with_chat_migrates_and_expects_its_tables() {
+    let db = bare_db().await;
+    let (router, pool) = build(&db, CordKindMounts::ALL).await;
+    assert!(table_exists(&pool, "cord_chat_message").await);
+    assert!(table_exists(&pool, "cord_chat_space").await);
+    assert_eq!(ready_status(&router).await, StatusCode::OK);
+
+    pool.get()
+        .await
+        .expect("pool.get")
+        // its index first: pglet rebuilds no index on a column drop
+        .batch_execute(
+            "DROP INDEX cord_chat_message_deleted_by_idx;
+             ALTER TABLE cord_chat_message DROP COLUMN deleted_by",
+        )
+        .await
+        .expect("drop a column");
+    assert_eq!(
+        ready_status(&router).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a missing chat column fails readiness"
+    );
+}
+
+#[tokio::test]
+async fn build_router_without_chat_leaves_its_tables_out() {
+    let db = bare_db().await;
+    let (router, pool) = build(
+        &db,
+        CordKindMounts {
+            line: true,
+            chat: false,
+        },
+    )
+    .await;
+    assert!(!table_exists(&pool, "cord_chat_message").await);
+    assert!(!table_exists(&pool, "cord_chat_space").await);
+    let applied: i64 = pool
+        .get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM schema_version WHERE namespace = 'cord_chat'",
+            &[],
+        )
+        .await
+        .expect("read the tracker")
+        .get(0);
+    assert_eq!(applied, 0);
+    assert_eq!(ready_status(&router).await, StatusCode::OK);
 }

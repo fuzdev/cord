@@ -55,6 +55,7 @@ use std::sync::Arc;
 
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::sweep::CordInviteSweepSchedule;
+use cord_server::migrations::CORD_CHAT_COLUMN_PROJECTIONS;
 use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint};
 use fuz_actions::FinalActionSpecsFactory;
@@ -74,14 +75,28 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
 
 /// cord's own tables — its invite links, their redemptions, and its bans —
 /// which `_testing_reset`'s `reset_state` hook empties with the cell tables
-/// (cords live there). The auth tables are then wiped and a fresh keeper
-/// seeded, all in one transaction, so no cord or link outlives the accounts
-/// that were in it.
+/// (cords live there) and the mounted kinds' own (`kind_tables`).
+/// The auth tables are then wiped and a fresh keeper seeded, all in one
+/// transaction, so no cord or link outlives the accounts that were in it.
 ///
 /// The links come before their redemptions, the order the invite sweep's
 /// passes read them in: `testing_cordd` runs no sweep, but a reset then
 /// can't deadlock against one.
 const CORD_TABLES: &[&str] = &["cord_ban", "cord_invite", "cord_invite_redemption"];
+
+/// The mounted kinds' own tables, emptied with the rest: each kind's
+/// column-projection registry, which `tests/columns.rs` holds to every live
+/// table of its namespace, so a kind's new table is truncated once it's
+/// registered.
+fn kind_tables(kinds: CordKindMounts) -> Vec<&'static str> {
+    let mut tables = Vec::new();
+    if kinds.chat {
+        let chat = CORD_CHAT_COLUMN_PROJECTIONS;
+        tables.extend(chat.projections.iter().map(|(table, _)| *table));
+        tables.extend(chat.exempt.iter().copied());
+    }
+    tables
+}
 
 /// The space kinds this binary mounts, so its `db-status` reports the chain
 /// `run_app` migrates.
@@ -117,7 +132,9 @@ async fn main() -> ExitCode {
     let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, runtime| {
         // the reset drops every line's seats and watches too, telling no one,
         // so none outlives its test
-        let truncate = truncate_reset_state(&[fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat());
+        let mut tables = [fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat();
+        tables.extend(kind_tables(KINDS));
+        let truncate = truncate_reset_state(&tables);
         let lines = app
             .kinds
             .line

@@ -793,6 +793,34 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_space_delete', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
+	cord_chat_message_create?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_chat_message_create', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_chat_message_create', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_chat_message_create', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_chat_message_create', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_chat_message_list?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_chat_message_list', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_chat_message_list', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_chat_message_list', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_chat_message_list', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
 	room_join?: {
 		send_request?: (
 			action_event: TypedActionEvent<'room_join', 'send_request', 'handling'>

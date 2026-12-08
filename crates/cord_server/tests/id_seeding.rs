@@ -6,10 +6,10 @@
 //!
 //! One world per call, a cord owned by an invited non-admin: an instance
 //! admin creates it, brings the owner in through a link and makes them
-//! `cord_owner`, then adds a member, a banned former member, a space, and an
-//! unredeemed link. The admin stays in the cord, which is no reach of the
-//! owner's: an instance admin has no implicit cord access, and the runner
-//! calls as the owner.
+//! `cord_owner`, then adds a member, a banned former member, a line, a chat
+//! space, and an unredeemed link. The admin stays in the cord, which is no
+//! reach of the owner's: an instance admin has no implicit cord access, and
+//! the runner calls as the owner.
 
 #![expect(
     clippy::panic,
@@ -59,7 +59,7 @@ async fn join(
 }
 
 /// A cord owned by a fresh non-admin, with a member, a banned former member,
-/// a space and an unredeemed link.
+/// a line, a chat space, and an unredeemed link.
 fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
     Box::pin(async move {
         let admin = ctx.account("seeded_admin", &[fuz_auth::ROLE_ADMIN]).await;
@@ -92,6 +92,13 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
                 json!({"cord_id": cord_id, "kind": "line", "name": "a seeded space"}),
             )
             .await;
+        let chat = ctx
+            .call(
+                &admin,
+                "cord_space_create",
+                json!({"cord_id": cord_id, "kind": "chat", "name": "a seeded chat"}),
+            )
+            .await;
         let invite = ctx
             .call(&admin, "cord_invite_create", json!({"cord_id": cord_id}))
             .await;
@@ -101,6 +108,7 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
                 ("member_actor_id", member.actor_id.to_string()),
                 ("banned_actor_id", banned.actor_id.to_string()),
                 ("space_id", text(&space, "/space/id")),
+                ("chat_space_id", text(&chat, "/space/id")),
                 ("invite_id", text(&invite, "/invite/id")),
             ]
             .into_iter()
@@ -191,6 +199,16 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     (
         "cord_space_delete",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("space_id")})]),
+    ),
+    (
+        "cord_chat_message_create",
+        seed!(|w| vec![
+            json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id"), "body": "a seeded message"})
+        ]),
+    ),
+    (
+        "cord_chat_message_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id")})]),
     ),
 ];
 

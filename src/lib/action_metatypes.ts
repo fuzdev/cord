@@ -72,6 +72,8 @@ export const ActionMethod = one_of([
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
+	'cord_chat_message_create',
+	'cord_chat_message_list',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -146,6 +148,8 @@ export const RequestResponseActionMethod = one_of([
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
+	'cord_chat_message_create',
+	'cord_chat_message_list',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -241,6 +245,8 @@ export const FrontendActionMethod = one_of([
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
+	'cord_chat_message_create',
+	'cord_chat_message_list',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -322,6 +328,8 @@ export const BackendActionMethod = one_of([
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
+	'cord_chat_message_create',
+	'cord_chat_message_list',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -394,6 +402,8 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
+	'cord_chat_message_create',
+	'cord_chat_message_list',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -718,6 +728,18 @@ export interface FrontendActionsApi {
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_space_delete'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_message_create: (
+		input: ActionCallInputs['cord_chat_message_create'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_message_create'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_message_list: (
+		input: ActionCallInputs['cord_chat_message_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_message_list'] }, { error: JsonrpcErrorObject }>
 	>;
 	room_join: (
 		input: ActionCallInputs['room_join'],

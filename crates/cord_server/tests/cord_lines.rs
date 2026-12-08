@@ -72,6 +72,7 @@ impl World {
                 None,
                 &CordKinds {
                     line: Some(lines.clone()),
+                    chat: None,
                 },
             )
             .expect("the specs build"),

@@ -33,11 +33,13 @@ import {
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
+	CORD_CHAT_MESSAGE_MAX,
 	CORD_LINE_MEMBER_MAX,
 	CORD_NAME_LENGTH_MAX,
 	CORD_SPACE_COUNT_MAX,
 	CORD_SPACE_NAME_LENGTH_MAX,
 	ERROR_CORD_BANNED,
+	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
 	ERROR_CORD_INVITE_FORBIDDEN,
@@ -154,6 +156,9 @@ export const CORD_NAME_RULE = `A cord name is 1 to ${CORD_NAME_LENGTH_MAX} chara
 /** The space name rules, in words, for the server's refusal of a name. */
 export const CORD_SPACE_NAME_RULE = `A space name is 1 to ${CORD_SPACE_NAME_LENGTH_MAX} characters, with no invisible, control, or line-breaking characters, and no joining character at an edge, by a space, or doubled.`;
 
+/** The chat message rules, in words, for the server's refusal of a body. */
+export const CORD_CHAT_MESSAGE_RULE = `A message needs something to show, and is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
+
 /** The words for the cord refusals a person can run into, by reason. */
 export const CORD_ERROR_MESSAGES: Partial<Record<string, string>> = {
 	[ERROR_CORD_NOT_FOUND]: "There's no cord here, or you're not in it.",
@@ -182,6 +187,7 @@ export const CORD_ERROR_MESSAGES: Partial<Record<string, string>> = {
 	[ERROR_CORD_SPACE_FORBIDDEN]: "Only the cord's owners and stewards can manage its spaces.",
 	[ERROR_CORD_SPACE_NAME_INVALID]: CORD_SPACE_NAME_RULE,
 	[ERROR_CORD_SPACE_LIMIT_REACHED]: `A cord holds up to ${CORD_SPACE_COUNT_MAX} spaces. Delete one to make room for another.`,
+	[ERROR_CORD_CHAT_MESSAGE_BODY_INVALID]: CORD_CHAT_MESSAGE_RULE,
 	[ERROR_ROOM_NOT_FOUND]: "This line isn't here anymore, or you're not in its cord.",
 	[ERROR_ROOM_FULL]: `This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`,
 	[ERROR_ROOM_JOIN_SUPERSEDED]: 'You left before the join went through.',

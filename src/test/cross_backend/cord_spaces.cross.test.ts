@@ -269,7 +269,7 @@ describe('cord spaces', () => {
 				JSONRPC_ERROR_CODES.invalid_params
 			);
 		}
-		for (const kind of ['chat', 'Line', null]) {
+		for (const kind of ['forum', 'Line', null]) {
 			assert_invalid_params(
 				await call(fixture, fixture, 'cord_space_create', { cord_id: cord.id, kind, name: '' }),
 				JSON.stringify(kind)

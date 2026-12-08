@@ -19,7 +19,7 @@
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
 //! `fuz_actions::server::AppBackend` and the mounted space kinds' state (the
-//! lines' room registry); [`router`]
+//! lines' room registry, and chat); [`router`]
 //! carves narrow route states out of it; [`runtime::run_app`] owns the process
 //! lifecycle, over the spine's server toolkit (`fuz_actions::server`, whose
 //! boot refuses a database not at READ COMMITTED, which the membership
@@ -35,12 +35,16 @@
 //! tables ([`migrations`]); bans, in [`cord_ban_queries`] over `cord_ban`,
 //! with their verbs in [`cord_member_actions`]; the space kinds a binary
 //! mounts, in [`cord_kinds`]; a cord's lines as the spine's rooms, in
-//! [`cord_lines`].
+//! [`cord_lines`]; its chat spaces' messages, in [`cord_chat_queries`] and
+//! [`cord_chat_actions`], over the `cord_chat` tables, with the rules for
+//! text a member writes in [`cord_text`].
 
 pub mod app;
 pub mod cord_actions;
 pub mod cord_authz;
 pub mod cord_ban_queries;
+pub mod cord_chat_actions;
+pub mod cord_chat_queries;
 pub mod cord_kinds;
 pub mod cord_lines;
 pub mod cord_member_actions;
@@ -48,6 +52,7 @@ pub mod cord_member_queries;
 pub mod cord_queries;
 pub mod cord_space_actions;
 pub mod cord_space_queries;
+pub mod cord_text;
 pub mod invite;
 pub mod migrations;
 pub mod roles;

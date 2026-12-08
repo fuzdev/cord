@@ -106,7 +106,9 @@ database.
   browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
   sessions, invite-gated signup, first-account bootstrap, the cord,
-  invite, member, and space actions, the room actions a line's call runs
+  invite, member, and space actions, the actions that write to a chat
+  space and page through its messages (the frontend doesn't offer chat
+  spaces or show their messages yet), the room actions a line's call runs
   on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 

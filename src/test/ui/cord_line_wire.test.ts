@@ -12,8 +12,6 @@ import {
 	CORD_LINE_MEMBER_STATE_OFF,
 	CORD_LINE_SLOTS,
 	CORD_LINE_TEXT_MAX,
-	cord_line_text_is_blank,
-	cord_line_text_length,
 	create_cord_call_mesh,
 	decode_cord_line_text,
 	encode_cord_line_member_state,
@@ -21,6 +19,7 @@ import {
 	parse_cord_ice_servers,
 	parse_cord_line_member_state
 } from '#lib/ui/cord_line_wire.ts';
+import { cord_text_is_blank, cord_text_length } from '#lib/cord_text.ts';
 
 const ADA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' as Uuid;
 const BEA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' as Uuid;
@@ -288,8 +287,8 @@ describe('line text', () => {
 	});
 
 	test('a text with something visible in it is read, joiners and all', () => {
-		assert.isTrue(cord_line_text_is_blank('\u200b\u3000\u00ad'));
-		assert.isFalse(cord_line_text_is_blank('\u200bx'));
+		assert.isTrue(cord_text_is_blank('\u200b\u3000\u00ad'));
+		assert.isFalse(cord_text_is_blank('\u200bx'));
 		assert.strictEqual(
 			decode_cord_line_text(encode_cord_line_text('👩\u200d👩\u200d👧')),
 			'👩\u200d👩\u200d👧'
@@ -309,7 +308,7 @@ describe('line text', () => {
 	});
 
 	test('the cap counts code points, so it holds for any script', () => {
-		assert.strictEqual(cord_line_text_length('🌊🌊'), 2);
+		assert.strictEqual(cord_text_length('🌊🌊'), 2);
 		const at_cap = '🌊'.repeat(CORD_LINE_TEXT_MAX);
 		assert.strictEqual(decode_cord_line_text(encode_cord_line_text(at_cap)), at_cap);
 		assert.isNull(decode_cord_line_text(encode_cord_line_text(at_cap + 'x')));

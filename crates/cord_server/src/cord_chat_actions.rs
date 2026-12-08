@@ -1,0 +1,488 @@
+//! Cord's chat actions, mounted with the chat kind ([`CordChat`], on
+//! [`crate::cord_kinds::CordKinds`]).
+//!
+//! - `cord_chat_message_create`: any member of the cord, over a cookie
+//!   session only. Writes a message to a chat space, numbered next in the
+//!   space ([`crate::cord_chat_queries`]), and answers it. Not audited: a
+//!   message is the record of itself, with its author.
+//! - `cord_chat_message_list`: any member, any credential. A page of a chat
+//!   space's messages by their `seq`: the newest first, below `before_seq`
+//!   when given, or, given `after_seq`, the ones after it oldest first (a
+//!   reader catching up), below `before_seq` too when both are given; with
+//!   `has_more` saying whether more lie past the page's last message in
+//!   that direction. At most `limit` messages
+//!   ([`CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT`] when absent, at most
+//!   [`CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`]).
+//!
+//! Both name the cord and the space. Anyone outside the cord gets
+//! `cord_not_found`, as for a cord that doesn't exist, before any space is
+//! looked up; a member naming a space that isn't a live chat space of that
+//! cord (a missing, deleted, or other cord's space, or a line) gets
+//! `cord_space_not_found`. The request's role-grant snapshot answers
+//! `cord_not_found` early; both verbs then pass the one gate every chat read
+//! and write goes through, which reads membership afresh
+//! ([`crate::cord_chat_queries::query_cord_chat_space_for_member`]).
+//!
+//! **Credentials.** A message goes out in its author's name to everyone in
+//! the space, so create takes a cookie session only
+//! ([`CredentialGate::SESSION_ONLY`]), as the verbs that confer a role do:
+//! a leaked API token can't speak for anyone. A token gets the spine's
+//! `credential_type_required`. The list takes any credential: reading is
+//! what a member's token may do anywhere else in the cord.
+//!
+//! **Budgets.** Create charges the per-account mutation budget, as the
+//! space writes do; the list charges the per-account budget, since each
+//! page reads the database and a client pages as it scrolls.
+
+use deadpool_postgres::GenericClient;
+use fuz_actions::{ActionSpec, action_handler};
+use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
+use fuz_http::{
+    InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, not_found,
+    parse_strict_params, parse_uuid_param, reject_unknown_keys,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::cord_actions::cord_not_found;
+use crate::cord_chat_queries::{
+    CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX, CordChatError,
+    CordChatMessagePage, CordChatMessageRow, query_cord_chat_message_create,
+    query_cord_chat_message_list, validate_cord_chat_message_body,
+};
+use crate::cord_member_actions::require_member;
+use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
+
+/// Error reason: the message body is missing, not a string, blank, or too
+/// long — every refusal of `body` on `cord_chat_message_create`.
+pub const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID: &str = "cord_chat_message_body_invalid";
+
+/// The chat kind's state on [`crate::cord_kinds::CordKinds`], present when
+/// chat is mounted. It holds nothing yet: its tables are the database's,
+/// and its verbs ([`Self::action_specs`]) mount with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CordChat;
+
+impl CordChat {
+    /// The chat verbs.
+    #[must_use]
+    pub fn action_specs(&self) -> Vec<ActionSpec> {
+        cord_chat_action_specs()
+    }
+}
+
+// -- Wire inputs --------------------------------------------------------------
+
+/// The input of `cord_chat_message_create`. Decoded by hand
+/// ([`parse_cord_chat_message_create_params`]), so every refusal of `body`
+/// can carry its reason.
+#[derive(Debug)]
+struct CordChatMessageCreateInput {
+    cord_id: Uuid,
+    space_id: Uuid,
+    /// Validated and trimmed ([`validate_cord_chat_message_body`]).
+    body: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordChatMessageListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    // the twin's integer schemas: any integral spelling, never negative
+    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]
+    before_seq: Option<u64>,
+    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]
+    after_seq: Option<u64>,
+    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]
+    limit: Option<u32>,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+// -- Wire outputs -------------------------------------------------------------
+
+/// A message as the space's readers see it: `CordChatMessageJson` in
+/// `cord_action_specs.ts`. Who deleted it isn't shown.
+fn to_cord_chat_message_json(message: &CordChatMessageRow) -> Value {
+    json!({
+        "id": message.id,
+        "space_id": message.space_id,
+        "seq": message.seq,
+        "author_id": message.author_id,
+        "body": message.body,
+        "created_at": message.created_at,
+        "edited_at": message.edited_at,
+        "deleted_at": message.deleted_at,
+    })
+}
+
+// -- Helpers ------------------------------------------------------------------
+
+fn chat_error(method: &str, e: CordChatError) -> JsonrpcError {
+    match e {
+        CordChatError::CordNotFound => cord_not_found(),
+        CordChatError::SpaceNotFound => not_found("cord space", Some(ERROR_CORD_SPACE_NOT_FOUND)),
+        CordChatError::Db(e) => internal_error_with_source(method, &e),
+    }
+}
+
+// -- Params validation --------------------------------------------------------
+//
+// `cord_chat_message_create` decodes by hand, checking what the declared TS
+// spec's schema refuses before the handler runs, in its issue order: an
+// unknown key, then each field as the twin lists it. Every field but `body`
+// is refused with no reason, as the twin declares none for them. The list
+// decodes through serde, then bounds its `limit`, every refusal reasonless.
+// `acting` is declared on both, but the dispatcher's authorization phase
+// reads and checks it, not these parsers.
+
+/// The keys of `CordChatMessageCreateInput`'s TS twin.
+const CORD_CHAT_MESSAGE_CREATE_KEYS: &[&str] = &["cord_id", "space_id", "body", "acting"];
+
+fn parse_cord_chat_message_create_params(
+    params: &Value,
+) -> Result<CordChatMessageCreateInput, JsonrpcError> {
+    reject_unknown_keys(params, CORD_CHAT_MESSAGE_CREATE_KEYS)?;
+    let cord_id = parse_uuid_param(params, "cord_id")?;
+    let space_id = parse_uuid_param(params, "space_id")?;
+    let invalid =
+        |detail: &str| invalid_input_params(detail, Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID));
+    let body = params
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("body must be a string"))?;
+    let body = validate_cord_chat_message_body(body).map_err(|e| invalid(&e.to_string()))?;
+    Ok(CordChatMessageCreateInput {
+        cord_id,
+        space_id,
+        body,
+    })
+}
+
+/// Decode `cord_chat_message_list`'s params and read them as a page.
+fn parse_cord_chat_message_list_params(
+    params: Value,
+) -> Result<(CordChatMessageListInput, CordChatMessagePage), JsonrpcError> {
+    let input: CordChatMessageListInput = parse_strict_params(params)?;
+    let limit = match input.limit {
+        None => CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT,
+        Some(limit) => usize::try_from(limit)
+            .ok()
+            .filter(|limit| (1..=CORD_CHAT_MESSAGE_LIST_LIMIT_MAX).contains(limit))
+            .ok_or_else(|| {
+                invalid_input_params(
+                    &format!("limit must be from 1 to {CORD_CHAT_MESSAGE_LIST_LIMIT_MAX}"),
+                    None,
+                )
+            })?,
+    };
+    // a wire integer is at most `Number.MAX_SAFE_INTEGER`, so it fits
+    let seq = |seq: Option<u64>| {
+        seq.map(i64::try_from)
+            .transpose()
+            .map_err(|_| invalid_input_params("a seq is out of range", None))
+    };
+    let page = CordChatMessagePage {
+        before_seq: seq(input.before_seq)?,
+        after_seq: seq(input.after_seq)?,
+        limit,
+    };
+    Ok((input, page))
+}
+
+// -- Handlers -----------------------------------------------------------------
+
+async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordChatMessageCreateInput,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let message = query_cord_chat_message_create(
+        client,
+        input.cord_id,
+        input.space_id,
+        auth.actor.id,
+        auth.account.id,
+        &input.body,
+    )
+    .await
+    .map_err(|e| chat_error("cord_chat_message_create", e))?;
+    Ok(json!({ "message": to_cord_chat_message_json(&message) }))
+}
+
+async fn handle_cord_chat_message_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordChatMessageListInput,
+    page: CordChatMessagePage,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let listed =
+        query_cord_chat_message_list(client, input.cord_id, input.space_id, auth.actor.id, page)
+            .await
+            .map_err(|e| chat_error("cord_chat_message_list", e))?;
+    let messages: Vec<Value> = listed
+        .messages
+        .iter()
+        .map(to_cord_chat_message_json)
+        .collect();
+    Ok(json!({ "messages": messages, "has_more": listed.has_more }))
+}
+
+// -- Specs --------------------------------------------------------------------
+
+/// The chat action specs.
+fn cord_chat_action_specs() -> Vec<ActionSpec> {
+    let space_access: &[(&str, IdAccess)] = &[
+        ("cord_id", IdAccess::Member),
+        ("space_id", IdAccess::Bound { to: "cord_id" }),
+    ];
+    vec![
+        ActionSpec::with_side_effects(
+            "cord_chat_message_create",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input = parse_cord_chat_message_create_params(&params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_chat_message_create(auth, &input))
+                })
+            }),
+        )
+        .with_id_access(space_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::read_only(
+            "cord_chat_message_list",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let (input, page) = parse_cord_chat_message_list_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_chat_message_list(auth, &input, page))
+                })
+            }),
+        )
+        .with_id_access(space_access)
+        .with_rate_limit(RateLimitClass::Account),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cord_chat_queries::CORD_CHAT_MESSAGE_MAX;
+    use fuz_http::{INVALID_PARAMS_MESSAGE, JsonrpcErrorCode};
+
+    const CORD_ID: &str = "11111111-1111-4111-8111-111111111111";
+    const SPACE_ID: &str = "33333333-3333-4333-8333-333333333333";
+
+    #[test]
+    fn specs_declare_their_auth_effects_and_budgets() {
+        let specs = CordChat.action_specs();
+        let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
+        assert_eq!(
+            methods,
+            ["cord_chat_message_create", "cord_chat_message_list"]
+        );
+        let [create, list] = specs.as_slice() else {
+            panic!("two specs");
+        };
+        assert!(create.side_effects);
+        assert_eq!(create.auth.credentials, CredentialGate::SESSION_ONLY);
+        assert_eq!(create.rate_limit, Some(RateLimitClass::Mutation));
+        assert!(!list.side_effects);
+        assert_eq!(list.auth.credentials, CredentialGate::Any);
+        assert_eq!(list.rate_limit, Some(RateLimitClass::Account));
+        for spec in &specs {
+            assert_eq!(spec.auth.roles, None, "{}", spec.method);
+            assert!(spec.auth.needs_actor(), "{}", spec.method);
+        }
+    }
+
+    fn assert_refused(
+        result: Result<impl std::fmt::Debug, JsonrpcError>,
+        reason: Option<&str>,
+        case: &str,
+    ) {
+        let err = result.expect_err(case);
+        assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{case}");
+        assert_eq!(err.message, INVALID_PARAMS_MESSAGE, "{case}");
+        assert_eq!(
+            err.data,
+            reason.map(|reason| json!({ "reason": reason })),
+            "{case}"
+        );
+    }
+
+    /// Every refusal of `body`: missing, `null`, a non-string, and each rule
+    /// of `validate_cord_chat_message_body`.
+    #[test]
+    fn every_body_refusal_carries_its_reason() {
+        let too_long = "x".repeat(CORD_CHAT_MESSAGE_MAX + 1);
+        let cases = [
+            ("missing", None),
+            ("null", Some(Value::Null)),
+            ("a number", Some(json!(42))),
+            ("empty", Some(json!(""))),
+            ("blank", Some(json!(" \n "))),
+            ("invisible", Some(json!("\u{200B}\u{200D}"))),
+            ("too long", Some(json!(too_long))),
+        ];
+        for (case, body) in cases {
+            let mut params = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID });
+            if let Some(body) = body {
+                params["body"] = body;
+            }
+            assert_refused(
+                parse_cord_chat_message_create_params(&params),
+                Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+                case,
+            );
+        }
+    }
+
+    /// An unknown key, or a bad field ahead of `body` in the twin's order, is
+    /// refused with no reason, whatever the body.
+    #[test]
+    fn fields_before_the_body_refuse_with_no_reason() {
+        for params in [
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "body": "x", "extra": 1 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "body": "", "extra": 1 }),
+            json!({ "space_id": SPACE_ID, "body": "" }),
+            json!({ "cord_id": CORD_ID, "body": "x" }),
+            json!({ "cord_id": CORD_ID, "space_id": "not-a-uuid", "body": "" }),
+        ] {
+            assert_refused(
+                parse_cord_chat_message_create_params(&params),
+                None,
+                &params.to_string(),
+            );
+        }
+    }
+
+    #[test]
+    fn a_valid_create_parses_trimmed() {
+        let parsed = parse_cord_chat_message_create_params(&json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+            "body": "  hello\nthere  ",
+            "acting": "22222222-2222-4222-9222-222222222222",
+        }))
+        .expect("parses");
+        assert_eq!(parsed.body, "hello\nthere");
+        assert_eq!(
+            parsed.space_id,
+            Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3333)
+        );
+    }
+
+    #[test]
+    fn a_list_reads_its_page() {
+        let (_, page) = parse_cord_chat_message_list_params(json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+        }))
+        .expect("parses");
+        assert_eq!(
+            page,
+            CordChatMessagePage {
+                before_seq: None,
+                after_seq: None,
+                limit: CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT,
+            }
+        );
+        let (_, page) = parse_cord_chat_message_list_params(json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+            "before_seq": 40,
+            "after_seq": 0,
+            "limit": CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
+        }))
+        .expect("parses");
+        assert_eq!(
+            page,
+            CordChatMessagePage {
+                before_seq: Some(40),
+                after_seq: Some(0),
+                limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
+            }
+        );
+    }
+
+    #[test]
+    fn a_bad_list_input_refuses_with_no_reason() {
+        let max = CORD_CHAT_MESSAGE_LIST_LIMIT_MAX;
+        for params in [
+            json!({ "cord_id": CORD_ID }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "extra": 1 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "limit": 0 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "limit": max + 1 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "limit": 1.5 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "before_seq": -1 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "after_seq": null }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "after_seq": "3" }),
+        ] {
+            assert_refused(
+                parse_cord_chat_message_list_params(params.clone()),
+                None,
+                &params.to_string(),
+            );
+        }
+    }
+
+    #[test]
+    fn errors_map_to_their_reasons() {
+        let reason = |e| {
+            chat_error("m", e)
+                .data
+                .and_then(|d| d.get("reason").cloned())
+        };
+        assert_eq!(
+            reason(CordChatError::CordNotFound),
+            Some(json!("cord_not_found"))
+        );
+        assert_eq!(
+            reason(CordChatError::SpaceNotFound),
+            Some(json!(ERROR_CORD_SPACE_NOT_FOUND))
+        );
+    }
+
+    #[test]
+    fn message_json_carries_its_place_and_author() {
+        let message = CordChatMessageRow {
+            id: Uuid::from_u128(1),
+            space_id: Uuid::from_u128(2),
+            seq: 7,
+            author_id: None,
+            body: "hi".to_owned(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            edited_at: None,
+            deleted_at: None,
+            deleted_by: Some(Uuid::from_u128(3)),
+        };
+        assert_eq!(
+            to_cord_chat_message_json(&message),
+            json!({
+                "id": Uuid::from_u128(1),
+                "space_id": Uuid::from_u128(2),
+                "seq": 7,
+                "author_id": null,
+                "body": "hi",
+                "created_at": "2026-01-01T00:00:00Z",
+                "edited_at": null,
+                "deleted_at": null,
+            })
+        );
+    }
+}

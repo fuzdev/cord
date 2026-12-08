@@ -6,27 +6,35 @@
 //! `None` for a kind left out, so an unmounted kind has no state and no
 //! verbs. A kind's own verbs mount with it ([`CordKinds::action_specs`]):
 //! lines bring the spine's room verbs, so a binary without lines mounts
-//! none of them.
+//! none of them, and chat its message verbs ([`crate::cord_chat_actions`]).
 //!
-//! The core verbs know no kind. Remove, leave, and ban tell
-//! `CordKinds::queue_members_left` whom they took out of a cord, and a
-//! space delete tells `CordKinds::queue_space_deleted` which space went;
-//! each dispatches, once the change commits, to the mounted kinds it
-//! concerns. The space verbs read and write through the mounts, so a space
+//! The core verbs know no kind. A space create tells
+//! `CordKinds::create_space_rows` which space it made, and a space delete
+//! tells `CordKinds::delete_space_rows` which space went, each in its
+//! transaction, so the space's kind adds or drops its own rows (a chat
+//! space's message counter). Remove, leave, and ban tell
+//! `CordKinds::queue_members_left` whom they took out of a cord, and a space
+//! delete tells `CordKinds::queue_space_deleted` which space went; each
+//! dispatches, once the change commits, to the mounted kinds it concerns.
+//! The space verbs read and write through the mounts, so a space
 //! of an unmounted kind reads as no space ([`CordKindMounts`] holds the
 //! rule).
 
 use std::sync::Arc;
 
+use deadpool_postgres::GenericClient;
 use fuz_actions::room::IceEnv;
 use fuz_actions::{
     ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec, PostCommitEffects,
     action_handler,
 };
+use fuz_cell::CellError;
 use fuz_realtime::ConnectionRegistry;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::cord_chat_actions::CordChat;
+use crate::cord_chat_queries::{query_cord_chat_space_create, query_cord_chat_space_delete};
 use crate::cord_lines::{
     CordLineSpecsError, CordLines, queue_cord_line_close, queue_cord_line_evictions,
 };
@@ -40,6 +48,8 @@ use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
 pub struct CordKinds {
     /// The lines' rooms ([`crate::cord_lines`]), when lines are mounted.
     pub line: Option<CordLines>,
+    /// Chat ([`crate::cord_chat_actions`]), when chat is mounted.
+    pub chat: Option<CordChat>,
 }
 
 impl CordKinds {
@@ -49,6 +59,7 @@ impl CordKinds {
     pub fn new(mounts: CordKindMounts, connections: Arc<ConnectionRegistry>, ice: IceEnv) -> Self {
         Self {
             line: mounts.line.then(|| CordLines::new(connections, ice)),
+            chat: mounts.chat.then_some(CordChat),
         }
     }
 
@@ -57,10 +68,12 @@ impl CordKinds {
     pub const fn mounts(&self) -> CordKindMounts {
         CordKindMounts {
             line: self.line.is_some(),
+            chat: self.chat.is_some(),
         }
     }
 
-    /// The mounted kinds' own verbs: the room verbs, when lines are mounted.
+    /// The mounted kinds' own verbs: the room verbs, when lines are mounted,
+    /// then the chat verbs, when chat is.
     ///
     /// # Errors
     ///
@@ -71,12 +84,55 @@ impl CordKinds {
         if let Some(lines) = &self.line {
             specs.extend(lines.action_specs()?);
         }
+        if let Some(chat) = &self.chat {
+            specs.extend(chat.action_specs());
+        }
         Ok(specs)
+    }
+
+    /// In the transaction that creates `space`, add the rows its kind keeps
+    /// for it: a chat space's message counter. A line keeps none.
+    ///
+    /// # Errors
+    ///
+    /// [`CellError`] on a driver failure.
+    pub(crate) async fn create_space_rows<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        space: &CordSpaceRow,
+    ) -> Result<(), CellError> {
+        match space.kind {
+            CordSpaceKind::Line => Ok(()),
+            // create refuses an unmounted kind, so chat is mounted here
+            CordSpaceKind::Chat => query_cord_chat_space_create(client, space.id).await,
+        }
+    }
+
+    /// In the transaction that deletes `space`, drop the rows its kind keeps
+    /// for it: a chat space's message counter, so a message create waiting
+    /// at the counter is ordered before the delete, and one after it finds
+    /// no counter and no space ([`crate::cord_chat_queries`] §Locks). A chat
+    /// space's messages stay with its deleted cell. A line keeps no rows.
+    ///
+    /// # Errors
+    ///
+    /// [`CellError`] on a driver failure.
+    pub(crate) async fn delete_space_rows<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        space: &CordSpaceRow,
+    ) -> Result<(), CellError> {
+        match space.kind {
+            CordSpaceKind::Line => Ok(()),
+            // delete finds no space of an unmounted kind, so chat is mounted here
+            CordSpaceKind::Chat => query_cord_chat_space_delete(client, space.id).await,
+        }
     }
 
     /// Once the request's transaction commits, tell the mounted kinds that
     /// `actor_ids` left the cord `cord_id`: the lines evict their seats,
-    /// joins in flight, and watches under the cord.
+    /// joins in flight, and watches under the cord. Chat holds nothing of a
+    /// member beyond the database, whose reads check membership afresh.
     pub(crate) fn queue_members_left(
         &self,
         effects: &PostCommitEffects,
@@ -89,7 +145,9 @@ impl CordKinds {
     }
 
     /// Once the request's transaction commits, tell the space's kind that
-    /// `space` was deleted: a line closes its room.
+    /// `space` was deleted: a line closes its room. A chat space has nothing
+    /// in memory; its rows went in the delete's transaction
+    /// ([`Self::delete_space_rows`]).
     pub(crate) fn queue_space_deleted(&self, effects: &PostCommitEffects, space: &CordSpaceRow) {
         match space.kind {
             CordSpaceKind::Line => {
@@ -97,6 +155,7 @@ impl CordKinds {
                     queue_cord_line_close(effects, &lines.registry, space.id);
                 }
             }
+            CordSpaceKind::Chat => {}
         }
     }
 }
@@ -136,20 +195,44 @@ mod tests {
 
     #[test]
     fn the_mounts_round_trip() {
-        for mounts in [CordKindMounts::ALL, CordKindMounts { line: false }] {
-            assert_eq!(kinds(mounts).mounts(), mounts);
+        for line in [true, false] {
+            for chat in [true, false] {
+                let mounts = CordKindMounts { line, chat };
+                assert_eq!(kinds(mounts).mounts(), mounts);
+            }
         }
     }
 
+    fn methods(mounts: CordKindMounts) -> Vec<&'static str> {
+        kinds(mounts)
+            .action_specs()
+            .expect("the verbs build")
+            .iter()
+            .map(|spec| spec.method)
+            .collect()
+    }
+
     #[test]
-    fn the_room_verbs_mount_with_lines() {
-        let all = kinds(CordKindMounts::ALL)
-            .action_specs()
-            .expect("the verbs build");
-        assert!(all.iter().any(|spec| spec.method == "room_join"));
-        let none = kinds(CordKindMounts { line: false })
-            .action_specs()
-            .expect("the verbs build");
-        assert!(none.is_empty());
+    fn each_kind_mounts_its_own_verbs() {
+        let all = methods(CordKindMounts::ALL);
+        assert!(all.contains(&"room_join"));
+        assert!(all.contains(&"cord_chat_message_create"));
+        let lines = methods(CordKindMounts {
+            line: true,
+            chat: false,
+        });
+        assert!(lines.iter().all(|method| method.starts_with("room_")));
+        let chat = methods(CordKindMounts {
+            line: false,
+            chat: true,
+        });
+        assert_eq!(chat, ["cord_chat_message_create", "cord_chat_message_list"]);
+        assert!(
+            methods(CordKindMounts {
+                line: false,
+                chat: false
+            })
+            .is_empty()
+        );
     }
 }
