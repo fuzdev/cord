@@ -24,6 +24,11 @@
 		/** Plain text, shown as written. */
 		body: string;
 		/**
+		 * The id the body's element takes, so a control may name it as its
+		 * description (`aria-describedby`); absent or `null`, none.
+		 */
+		body_id?: string | null;
+		/**
 		 * `body` split into runs, its mentions marked; absent, the body shows
 		 * as one plain run. The runs' texts join to `body`.
 		 */
@@ -351,13 +356,13 @@
 				<span class="message text_50 font_size_sm">{entry.tombstone}</span>
 			{:else if entry.segments}
 				<!-- one line, so no white space joins the runs -->
-				<span class="message" dir="auto">
+				<span class="message" dir="auto" id={entry.body_id ?? undefined}>
 					{#each entry.segments as segment, i (i)}
 						{#if segment.mention}<bdi class="mention">{segment.text}</bdi>{:else}{segment.text}{/if}
 					{/each}
 				</span>
 			{:else}
-				<span class="message" dir="auto">{entry.body}</span>
+				<span class="message" dir="auto" id={entry.body_id ?? undefined}>{entry.body}</span>
 			{/if}
 			{#if reactions && !entry.editing && !entry.tombstone}
 				<div aria-live="off">{@render reactions(entry)}</div>

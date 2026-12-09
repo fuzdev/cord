@@ -25,6 +25,7 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_call_state_context, type CordCallPhase } from './cord_call_state.svelte.ts';
 	import { to_cord_call_ended_message, to_cord_watch_ended_message } from './cord_errors.ts';
+	import { to_cord_placeholder_name, type CordActorName } from './cord_reactions.ts';
 	import CordCallControls from './CordCallControls.svelte';
 	import CordLineMember from './CordLineMember.svelte';
 	import CordLineTile from './CordLineTile.svelte';
@@ -89,10 +90,18 @@
 	const stage_share = $derived(call ? call_state.stage_share : null);
 	// the call's text is in view while this page shows the call
 	$effect(() => (call ? call_state.view_texts() : undefined));
-	const member_name = (actor_id: Uuid | null): string => {
+	/**
+	 * A member by their actor, from the cord's member list: someone the room
+	 * didn't know, or the list doesn't hold (not loaded yet, or not caught up
+	 * with someone who joined since), is "someone".
+	 */
+	const actor_name = (actor_id: Uuid | null): CordActorName => {
 		const member = actor_id ? cord_page.members_state.get_member(actor_id) : undefined;
-		return member ? (member.display_name ?? member.username) : 'someone';
+		return member
+			? { text: member.display_name ?? member.username, placeholder: null }
+			: to_cord_placeholder_name('someone');
 	};
+	const member_name = (actor_id: Uuid | null): string => actor_name(actor_id).text;
 	const line_name = (space_id: string): string | null =>
 		spaces_state.find_loaded_space(space_id)?.name ?? null;
 
@@ -146,7 +155,7 @@
 	</div>
 {/if}
 {#if call}
-	<CordLineText {member_name} />
+	<CordLineText {actor_name} />
 {/if}
 <h3>on the line</h3>
 {#if members === null}

@@ -76,6 +76,21 @@
  * counts the messages that arrived while no view held `view_texts`, as the
  * line's page does while it shows the call; the call bar shows it.
  *
+ * **Reactions** to a text ride `room_send` too, as on/off deltas each reactor
+ * sends for their own (`ui/cord_line_wire.ts` has the envelope): one applies
+ * to the held text whose key and sender's actor it names, its reactor the
+ * room message's sender as the room's members say on arrival, and one for a
+ * text not held is dropped. A text arriving with a key its sender already
+ * used on a text held here takes none (its key is `null`), so a reaction
+ * can't land on either, splitting views. A text's `reactions` stay across a
+ * rejoin, a reactor leaving keeps theirs, and the call's end clears them with
+ * the texts; they never count toward `unread`. `react` sends your own while
+ * seated (`can_react`), showing it at once: the server never echoes a
+ * payload to its sender, so nothing counts it twice. One that's refused or
+ * lost with the connection is taken back, once nothing else of yours for
+ * that text and emoji is on its way, to what the line last heard from you,
+ * and the text says so (`reaction_error`), until its reactions next change.
+ *
  * **Watches** are counted: the rail and a line's page may watch the same
  * line, and the watch goes once the last one lets go, after
  * `CORD_LINE_WATCH_LINGER`, so moving between pages doesn't re-watch every
@@ -113,7 +128,11 @@ import {
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
-import { CORD_LINE_MEMBER_MAX } from '../cord_action_specs.ts';
+import {
+	CORD_CHAT_REACTION_EMOJIS,
+	CORD_LINE_MEMBER_MAX,
+	type CordChatReactionEmoji
+} from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import type { CordTextSent, CordTextSettled } from './cord_text_draft.svelte.ts';
 import {
@@ -121,15 +140,19 @@ import {
 	CORD_LINE_TEXT_KEPT,
 	CORD_LINE_TEXT_MAX,
 	create_cord_call_mesh,
+	decode_cord_line_reaction,
 	decode_cord_line_text,
 	encode_cord_line_member_state,
+	encode_cord_line_reaction,
 	encode_cord_line_text,
-	parse_cord_line_member_state
+	parse_cord_line_member_state,
+	type CordLineReactionDelta
 } from './cord_line_wire.ts';
 import {
 	CORD_LINE_TEXT_EMPTY_MESSAGE,
 	CORD_LINE_TEXT_NOT_SEATED_MESSAGE,
 	CORD_LINE_TEXT_TOO_LONG_MESSAGE,
+	to_cord_line_reaction_failure,
 	to_cord_line_text_failure
 } from './cord_errors.ts';
 
@@ -286,11 +309,26 @@ export interface CordScreenShare {
  */
 export type CordLineMessageStatus = 'pending' | 'sent' | 'failed' | 'unknown';
 
+/**
+ * One emoji's reactions to a line's text: who reacted with it, at least one,
+ * in the order they reacted. A text's reactions are in the palette's order
+ * (`CORD_CHAT_REACTION_EMOJIS`), the shape a chat message's take.
+ */
+export interface CordLineReaction {
+	emoji: CordChatReactionEmoji;
+	actor_ids: ReadonlyArray<Uuid>;
+}
+
 /** A message on a line's call, sent or received. */
 export interface CordLineMessage {
 	kind: 'text';
 	/** Unique for the page's life, so a view can key on it. */
 	id: number;
+	/**
+	 * The id its sender picked for it, which reactions name; `null` for a
+	 * received one without a key this client can read, which takes none.
+	 */
+	key: string | null;
 	/**
 	 * The sender's actor, as the room's members said when it arrived; `self`
 	 * for this tab's own, and `null` for a sender the room didn't know.
@@ -301,6 +339,10 @@ export interface CordLineMessage {
 	status: CordLineMessageStatus;
 	/** The words for a `failed` or `unknown` send, else `null`. */
 	error: string | null;
+	/** Its reactions, in the palette's order; empty with none. */
+	reactions: ReadonlyArray<CordLineReaction>;
+	/** The words for your own reaction to it that didn't go through, else `null`. */
+	reaction_error: string | null;
 }
 
 /** A marker in a call's text: the seat was lost and taken again, so anything said meanwhile isn't here. */
@@ -487,6 +529,11 @@ export class CordCallState {
 	/** The views holding `view_texts`. */
 	#text_viewers = 0;
 	#text_ids = 0;
+	/**
+	 * Your own reactions on their way, by text id and emoji
+	 * (`to_reaction_send_key`): how many are, and how it stood before the first.
+	 */
+	readonly #reaction_sends: Map<string, CordLineReactionSends> = new Map();
 
 	constructor(options: CordCallStateOptions) {
 		this.#socket = options.socket;
@@ -665,6 +712,31 @@ export class CordCallState {
 	}
 
 	/**
+	 * The actor seated on the call for this tab, as the room's members name its
+	 * seat, or `null` while not seated.
+	 */
+	get self_actor_id(): Uuid | null {
+		const room = this.call?.room;
+		const seat = room?.seat;
+		if (!room || !seat) return null;
+		return room.members.find((m) => m.member_id === seat.member_id)?.actor_id ?? null;
+	}
+
+	/**
+	 * Whether `react` can react to `entry` now: seated, and it's a text that
+	 * reached the line, with a key and a sender a reaction can name.
+	 */
+	can_react(entry: CordLineMessage): boolean {
+		return (
+			this.can_send_text &&
+			this.self_actor_id !== null &&
+			entry.status === 'sent' &&
+			entry.key !== null &&
+			entry.from !== null
+		);
+	}
+
+	/**
 	 * Send `text` to everyone on the line now. Trimmed first (`cord_text.ts`);
 	 * a blank one (only white space and invisible characters), one over
 	 * `CORD_LINE_TEXT_MAX`, and one sent while not seated are refused with
@@ -688,13 +760,17 @@ export class CordCallState {
 				return { ok: false, message: CORD_LINE_TEXT_NOT_SEATED_MESSAGE };
 			}
 			const id = ++this.#text_ids;
+			const key = crypto.randomUUID();
 			this.#append_text({
 				kind: 'text',
 				id,
+				key,
 				from: 'self',
 				text: trimmed,
 				status: 'pending',
-				error: null
+				error: null,
+				reactions: [],
+				reaction_error: null
 			});
 			const fail = (error: unknown): CordTextSettled => {
 				const failure = to_cord_line_text_failure(error);
@@ -702,13 +778,78 @@ export class CordCallState {
 				return { ok: false, ...failure };
 			};
 			const settled = call.room
-				.send(null, encode_cord_line_text(trimmed))
+				.send(null, encode_cord_line_text(trimmed, key))
 				.then((result): CordTextSettled => {
 					if (!result.ok) return fail(result.error);
 					this.#settle_text(id, 'sent', null);
 					return { ok: true };
 				}, fail);
 			return { ok: true, settled };
+		});
+	}
+
+	/**
+	 * Add your reaction `emoji` to the text `text_id`, or take it back if
+	 * you've made it, sending it to everyone on the line now. It shows at
+	 * once; one that doesn't go through (refused, or lost with the
+	 * connection) is taken back here once nothing else of yours for that text
+	 * and emoji is on its way, and the text says so (`reaction_error`).
+	 * Reactions never count toward `unread`.
+	 *
+	 * @returns whether it went out: `false` when `can_react` is
+	 */
+	react(text_id: number, emoji: CordChatReactionEmoji): boolean {
+		return untrack((): boolean => {
+			const { call } = this;
+			const entry = this.#find_text(text_id);
+			if (!call || !entry || !this.can_react(entry)) return false;
+			const self = this.self_actor_id;
+			const from = entry.from === 'self' ? self : entry.from;
+			if (self === null || from === null || entry.key === null) return false;
+			const on = !has_reaction(entry.reactions, emoji, self);
+			const send_key = to_reaction_send_key(text_id, emoji);
+			let sends = this.#reaction_sends.get(send_key);
+			if (!sends) {
+				sends = { pending: 0, before: !on, failure: null };
+				this.#reaction_sends.set(send_key, sends);
+			}
+			sends.pending++;
+			this.#update_text(text_id, (t) => ({
+				...t,
+				reactions: to_reactions_toggled(t.reactions, emoji, self, on),
+				reaction_error: null
+			}));
+			const settle = (failure: string | null): void => {
+				// after the call's end it finds no text, since ids aren't reused
+				sends.pending--;
+				if (failure !== null) sends.failure = failure;
+				if (sends.pending > 0) return;
+				this.#reaction_sends.delete(send_key);
+				const words = sends.failure;
+				// what the line last heard from you, since only you change your own
+				const before = sends.before;
+				const current = this.#find_text(text_id);
+				if (words === null || !current) return;
+				if (has_reaction(current.reactions, emoji, self) === before) return;
+				this.#update_text(text_id, (t) => ({
+					...t,
+					reactions: to_reactions_toggled(t.reactions, emoji, self, before),
+					reaction_error: words
+				}));
+			};
+			call.room.send(null, encode_cord_line_reaction({ key: entry.key, from, emoji, on })).then(
+				(result) => {
+					if (!result.ok) {
+						settle(to_cord_line_reaction_failure(result.error));
+						return;
+					}
+					// a success is what the line now has
+					sends.before = on;
+					settle(null);
+				},
+				(error: unknown) => settle(to_cord_line_reaction_failure(error))
+			);
+			return true;
 		});
 	}
 
@@ -800,7 +941,7 @@ export class CordCallState {
 					if (reason === 'disconnected') rejoining = true;
 					this.#check_ended(call);
 				},
-				message: (message) => this.#receive_text(call, message)
+				message: (message) => this.#receive_message(call, message)
 			});
 			void room
 				.join({ state: encode_cord_line_member_state(CORD_LINE_MEMBER_STATE_OFF) })
@@ -1076,23 +1217,77 @@ export class CordCallState {
 		});
 	}
 
-	/** Keep a message from `call`'s room, if it's a text for everyone. */
-	#receive_text(call: CordCall, message: RoomMessageParams): void {
+	/**
+	 * Take a message from `call`'s room, if it's a text or a reaction for
+	 * everyone. Its sender is read from the room's members as it lands.
+	 */
+	#receive_message(call: CordCall, message: RoomMessageParams): void {
 		if (this.call !== call) return;
 		// one addressed to a member is a signal, or for another actor on this connection
 		if (message.to !== null) return;
+		const sender = call.room.members.find((m) => m.member_id === message.from)?.actor_id ?? null;
 		const text = decode_cord_line_text(message.payload);
-		if (text === null) return;
-		const sender = call.room.members.find((m) => m.member_id === message.from);
-		this.#append_text({
-			kind: 'text',
-			id: ++this.#text_ids,
-			from: sender?.actor_id ?? null,
-			text,
-			status: 'sent',
-			error: null
+		if (text !== null) {
+			// a key its sender already used on a text held here would let a
+			// reaction land on either, splitting views, so the later takes none
+			const key = text.key !== null && this.#find_keyed_text(text.key, sender) ? null : text.key;
+			this.#append_text({
+				kind: 'text',
+				id: ++this.#text_ids,
+				key,
+				from: sender,
+				text: text.text,
+				status: 'sent',
+				error: null,
+				reactions: [],
+				reaction_error: null
+			});
+			if (this.#text_viewers === 0) this.unread++;
+			return;
+		}
+		const reaction = decode_cord_line_reaction(message.payload);
+		// a reactor the room didn't know can't be told apart from another
+		if (reaction === null || sender === null) return;
+		this.#receive_reaction(reaction, sender);
+	}
+
+	/**
+	 * Apply `reactor`'s reaction to the text it names, by its key and its
+	 * sender's actor, if this tab holds it; it changes only `reactor`'s own.
+	 */
+	#receive_reaction(reaction: CordLineReactionDelta, reactor: Uuid): void {
+		const target = this.#find_keyed_text(reaction.key, reaction.from);
+		if (!target) return;
+		this.#update_text(target.id, (t) => {
+			const reactions = to_reactions_toggled(t.reactions, reaction.emoji, reactor, reaction.on);
+			// any change to its reactions clears the words for one of yours
+			return reactions === t.reactions ? t : { ...t, reactions, reaction_error: null };
 		});
-		if (this.#text_viewers === 0) this.unread++;
+	}
+
+	/** The held text with `key` from `sender`, your own matched by the seat's actor. */
+	#find_keyed_text(key: string, sender: Uuid | null): CordLineMessage | undefined {
+		if (sender === null) return undefined;
+		const self = this.self_actor_id;
+		return this.texts.find(
+			(t): t is CordLineMessage =>
+				t.kind === 'text' && t.key === key && (t.from === 'self' ? self : t.from) === sender
+		);
+	}
+
+	#find_text(id: number): CordLineMessage | undefined {
+		const entry = this.texts.find((t) => t.id === id);
+		return entry?.kind === 'text' ? entry : undefined;
+	}
+
+	/** Change the text `id`, if the call still keeps it. */
+	#update_text(id: number, update: (entry: CordLineMessage) => CordLineMessage): void {
+		const index = this.texts.findIndex((t) => t.id === id);
+		const entry = this.texts[index];
+		if (entry?.kind !== 'text') return;
+		const texts = [...this.texts];
+		texts[index] = update(entry);
+		this.texts = texts;
 	}
 
 	/** Mark a rejoin in the call's text, once for a run of them. */
@@ -1111,12 +1306,7 @@ export class CordCallState {
 
 	/** Settle a sent message, if the call it went out on still keeps it. */
 	#settle_text(id: number, status: CordLineMessageStatus, error: string | null): void {
-		const index = this.texts.findIndex((t) => t.id === id);
-		const entry = this.texts[index];
-		if (entry?.kind !== 'text') return;
-		const texts = [...this.texts];
-		texts[index] = { ...entry, status, error };
-		this.texts = texts;
+		this.#update_text(id, (entry) => ({ ...entry, status, error }));
 	}
 
 	#new_rooms(): RoomClient {
@@ -1176,6 +1366,50 @@ export class CordCallState {
 		this.remote_audio.clear();
 	}
 }
+
+/** Your own reactions on their way for one text and emoji. */
+interface CordLineReactionSends {
+	/** How many are on their way. */
+	pending: number;
+	/** Whether you had it on before the first, or as the last that went through left it. */
+	before: boolean;
+	/**
+	 * The words for the last that didn't go through, else `null`; shown only
+	 * when the last one leaves the text other than the line last heard.
+	 */
+	failure: string | null;
+}
+
+const to_reaction_send_key = (text_id: number, emoji: CordChatReactionEmoji): string =>
+	`${text_id} ${emoji}`;
+
+/** Whether `actor_id` has reacted with `emoji` in `reactions`. */
+const has_reaction = (
+	reactions: ReadonlyArray<CordLineReaction>,
+	emoji: CordChatReactionEmoji,
+	actor_id: Uuid
+): boolean => reactions.some((r) => r.emoji === emoji && r.actor_ids.includes(actor_id));
+
+/**
+ * `reactions` with `actor_id`'s `emoji` turned `on` or off: added last among
+ * that emoji's reactors, an emoji new to the text taking its palette place,
+ * and one left with nobody dropped. Already so, it's `reactions` unchanged.
+ */
+const to_reactions_toggled = (
+	reactions: ReadonlyArray<CordLineReaction>,
+	emoji: CordChatReactionEmoji,
+	actor_id: Uuid,
+	on: boolean
+): ReadonlyArray<CordLineReaction> => {
+	if (has_reaction(reactions, emoji, actor_id) === on) return reactions;
+	const existing = reactions.find((r) => r.emoji === emoji);
+	const actor_ids = on
+		? [...(existing?.actor_ids ?? []), actor_id]
+		: (existing?.actor_ids ?? []).filter((id) => id !== actor_id);
+	const others = reactions.filter((r) => r.emoji !== emoji);
+	const next = actor_ids.length ? [...others, { emoji, actor_ids }] : others;
+	return CORD_CHAT_REACTION_EMOJIS.flatMap((e) => next.filter((r) => r.emoji === e));
+};
 
 /**
  * The room notifications' `receive` handlers, for `create_cord_rpc`: each

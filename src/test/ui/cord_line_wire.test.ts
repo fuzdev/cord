@@ -3,7 +3,14 @@ import type { RoomSeat } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
 import type { MemberId } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
 import { RTC_VOICE_SLOTS, type RtcPeerDeps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
-import { boolean, loose_object, optional, parse } from '@fuzdev/fuz_schema/schema.ts';
+import {
+	boolean,
+	literal,
+	loose_object,
+	optional,
+	parse,
+	string
+} from '@fuzdev/fuz_schema/schema.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import { decode_rtc_signal, encode_rtc_signal } from '@fuzdev/fuz_app/rtc/rtc_signal.ts';
@@ -13,13 +20,16 @@ import {
 	CORD_LINE_SLOTS,
 	CORD_LINE_TEXT_MAX,
 	create_cord_call_mesh,
+	decode_cord_line_reaction,
 	decode_cord_line_text,
 	encode_cord_line_member_state,
+	encode_cord_line_reaction,
 	encode_cord_line_text,
 	parse_cord_ice_servers,
 	parse_cord_line_member_state
 } from '#lib/ui/cord_line_wire.ts';
 import { cord_text_is_blank, cord_text_length } from '#lib/cord_text.ts';
+import { CORD_CHAT_REACTION_EMOJIS } from '#lib/cord_action_specs.ts';
 
 const ADA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' as Uuid;
 const BEA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' as Uuid;
@@ -253,14 +263,43 @@ describe('create_cord_call_mesh', () => {
 	});
 });
 
+/** A text's key, as a sender picks one. */
+const KEY = '5b0e3c1a-7d2f-4e8a-9c6b-1f2e3d4c5b6a';
+
+/** A text's words, read with `KEY`. */
+const text_of = (payload: string): string | null => {
+	const decoded = decode_cord_line_text(payload);
+	return decoded && decoded.text;
+};
+
 describe('line text', () => {
-	test('round trips, as the envelope the wire carries', () => {
-		const payload = encode_cord_line_text('hello\nthere');
-		assert.deepEqual(JSON.parse(payload), { line_text: 1, text: 'hello\nthere' });
-		assert.strictEqual(decode_cord_line_text(payload), 'hello\nthere');
+	test('round trips, its key and all, as the envelope the wire carries', () => {
+		const payload = encode_cord_line_text('hello\nthere', KEY);
+		assert.strictEqual(payload, `{"line_text":1,"key":"${KEY}","text":"hello\\nthere"}`);
+		assert.deepEqual(decode_cord_line_text(payload), { text: 'hello\nthere', key: KEY });
 		for (const text of ['🌊 on the porch', 'שלום', '<b>not markup</b>', '"quoted" \\ back']) {
-			assert.strictEqual(decode_cord_line_text(encode_cord_line_text(text)), text);
+			assert.deepEqual(decode_cord_line_text(encode_cord_line_text(text, KEY)), { text, key: KEY });
 		}
+	});
+
+	test('a text with no key, or one it can’t read, still reads, with no key', () => {
+		for (const key of [undefined, null, 3, '', 'has space', 'é', 'x'.repeat(65), ['k'], {}]) {
+			const payload = JSON.stringify({ line_text: 1, key, text: 'hi' });
+			assert.deepEqual(decode_cord_line_text(payload), { text: 'hi', key: null }, payload);
+		}
+		assert.deepEqual(decode_cord_line_text('{"line_text":1,"text":"hi"}'), {
+			text: 'hi',
+			key: null
+		});
+		// the key's rules are a chat nonce's: ASCII letters, digits, `-`, and `_`
+		assert.deepEqual(decode_cord_line_text(encode_cord_line_text('hi', 'a_B-9')), {
+			text: 'hi',
+			key: 'a_B-9'
+		});
+		assert.deepEqual(decode_cord_line_text(encode_cord_line_text('hi', 'x'.repeat(64))), {
+			text: 'hi',
+			key: 'x'.repeat(64)
+		});
 	});
 
 	test('reads leniently: anything that isn’t a text it can read is dropped', () => {
@@ -279,30 +318,30 @@ describe('line text', () => {
 			'{"line_text":1,"text":3}',
 			'{"line_text":1,"text":"   "}',
 			// only invisible characters: zero-width space and joiner, a variation selector, a word joiner
-			encode_cord_line_text('\u200b\u200d'),
-			encode_cord_line_text(' \ufe0f\u2060 ')
+			encode_cord_line_text('​‍', KEY),
+			encode_cord_line_text(' ️⁠ ', KEY)
 		]) {
 			assert.isNull(decode_cord_line_text(payload), payload);
 		}
 	});
 
 	test('a text with something visible in it is read, joiners and all', () => {
-		assert.isTrue(cord_text_is_blank('\u200b\u3000\u00ad'));
-		assert.isFalse(cord_text_is_blank('\u200bx'));
-		assert.strictEqual(
-			decode_cord_line_text(encode_cord_line_text('👩\u200d👩\u200d👧')),
-			'👩\u200d👩\u200d👧'
-		);
+		assert.isTrue(cord_text_is_blank('​　­'));
+		assert.isFalse(cord_text_is_blank('​x'));
+		assert.strictEqual(text_of(encode_cord_line_text('👩‍👩‍👧', KEY)), '👩‍👩‍👧');
 	});
 
 	test('ignores keys a newer client adds, and trims', () => {
-		assert.strictEqual(decode_cord_line_text('{"line_text":1,"text":"  hi  ","reply_to":7}'), 'hi');
+		assert.deepEqual(decode_cord_line_text('{"line_text":1,"text":"  hi  ","reply_to":7}'), {
+			text: 'hi',
+			key: null
+		});
 	});
 
 	test('a signal is never a text, and a text is never a signal', () => {
 		const signal = encode_rtc_signal({ description: { type: 'offer', sdp: 'v=0' } });
 		assert.isNull(decode_cord_line_text(signal));
-		const decoded = decode_rtc_signal(encode_cord_line_text('hi'));
+		const decoded = decode_rtc_signal(encode_cord_line_text('hi', KEY));
 		assert.isFalse(decoded.ok);
 		assert.strictEqual(!decoded.ok && decoded.reason, 'not_rtc_signal');
 	});
@@ -310,12 +349,89 @@ describe('line text', () => {
 	test('the cap counts code points, so it holds for any script', () => {
 		assert.strictEqual(cord_text_length('🌊🌊'), 2);
 		const at_cap = '🌊'.repeat(CORD_LINE_TEXT_MAX);
-		assert.strictEqual(decode_cord_line_text(encode_cord_line_text(at_cap)), at_cap);
-		assert.isNull(decode_cord_line_text(encode_cord_line_text(at_cap + 'x')));
+		assert.strictEqual(text_of(encode_cord_line_text(at_cap, KEY)), at_cap);
+		assert.isNull(decode_cord_line_text(encode_cord_line_text(at_cap + 'x', KEY)));
 		// padding is trimmed before the count
 		assert.strictEqual(
-			decode_cord_line_text(encode_cord_line_text(`  ${'x'.repeat(CORD_LINE_TEXT_MAX)}  `)),
+			text_of(encode_cord_line_text(`  ${'x'.repeat(CORD_LINE_TEXT_MAX)}  `, KEY)),
 			'x'.repeat(CORD_LINE_TEXT_MAX)
 		);
+	});
+});
+
+describe('line reaction', () => {
+	const reaction = { key: KEY, from: ADA, emoji: '\u{1F44D}', on: true } as const;
+
+	test('round trips, as the envelope the wire carries', () => {
+		const payload = encode_cord_line_reaction(reaction);
+		assert.strictEqual(
+			payload,
+			`{"line_reaction":1,"key":"${KEY}","from":"${ADA}","emoji":"👍","on":true}`
+		);
+		assert.deepEqual(decode_cord_line_reaction(payload), reaction);
+		for (const emoji of CORD_CHAT_REACTION_EMOJIS) {
+			for (const on of [true, false]) {
+				const r = { ...reaction, emoji, on };
+				assert.deepEqual(decode_cord_line_reaction(encode_cord_line_reaction(r)), r);
+			}
+		}
+	});
+
+	test('an emoji off the palette, or anything malformed, is dropped', () => {
+		const base = JSON.parse(encode_cord_line_reaction(reaction)) as Record<string, unknown>;
+		const variants: Array<Record<string, unknown>> = [
+			// off the palette: another emoji, the heart without its selector, text, a skin tone
+			{ emoji: '🍕' },
+			{ emoji: '\u{2764}' },
+			{ emoji: 'thumbs up' },
+			{ emoji: '\u{1F44D}\u{1F3FD}' },
+			{ emoji: '' },
+			{ emoji: null },
+			{ line_reaction: 2 },
+			{ line_reaction: '1' },
+			{ line_reaction: undefined },
+			{ key: '' },
+			{ key: 'has space' },
+			{ key: 'x'.repeat(65) },
+			{ key: undefined },
+			{ from: 'not-a-uuid' },
+			{ from: null },
+			{ from: undefined },
+			{ on: 'true' },
+			{ on: 1 },
+			{ on: undefined }
+		];
+		for (const variant of variants) {
+			const payload = JSON.stringify({ ...base, ...variant });
+			assert.isNull(decode_cord_line_reaction(payload), payload);
+		}
+		for (const payload of ['', 'not json', 'null', '[]', '{}', '"👍"']) {
+			assert.isNull(decode_cord_line_reaction(payload), payload);
+		}
+	});
+
+	test('ignores keys a newer client adds', () => {
+		const payload = JSON.stringify({ ...JSON.parse(encode_cord_line_reaction(reaction)), at: 7 });
+		assert.deepEqual(decode_cord_line_reaction(payload), reaction);
+	});
+
+	test('a text is never a reaction, a reaction never a text, and neither a signal', () => {
+		const text = encode_cord_line_text('hi', KEY);
+		const react = encode_cord_line_reaction(reaction);
+		assert.isNull(decode_cord_line_reaction(text));
+		assert.isNull(decode_cord_line_text(react));
+		const decoded = decode_rtc_signal(react);
+		assert.strictEqual(!decoded.ok && decoded.reason, 'not_rtc_signal');
+		assert.isNull(
+			decode_cord_line_reaction(encode_rtc_signal({ description: { type: 'offer', sdp: 'v=0' } }))
+		);
+	});
+
+	test('an older reader, which knows only `line_text` and `text`, drops a reaction', () => {
+		// the envelope a text decoder before keys read: a loose `line_text` and `text`
+		const OlderText = loose_object({ line_text: literal(1), text: string });
+		assert.isFalse(parse(OlderText, JSON.parse(encode_cord_line_reaction(reaction))).ok);
+		// and reads a keyed text as it always did
+		assert.isTrue(parse(OlderText, JSON.parse(encode_cord_line_text('hi', KEY))).ok);
 	});
 });

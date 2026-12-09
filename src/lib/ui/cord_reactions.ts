@@ -1,9 +1,9 @@
 /**
- * The words a chat message's reactions are shown with: each palette emoji's
- * plain name, a reaction's accessible name, which names who reacted,
- * collapsing the stand-ins for those the log can't name, and those stand-ins'
- * words, which the log's author names use too.
- * Pure, so it's tested without a page.
+ * The words reactions are shown with, a chat message's and a line text's
+ * alike: each palette emoji's plain name, a reaction's accessible name, which
+ * names who reacted, collapsing the stand-ins for those the log can't name,
+ * and those stand-ins' words, which the log's author names use too. Pure, so
+ * it's tested without a page.
  *
  * @module
  */
@@ -14,7 +14,7 @@ import type { CordChatReactionEmoji } from '../cord_action_specs.ts';
  * Each palette emoji's plain name, for a screen reader and a tooltip: an
  * emoji read aloud by its glyph alone varies by platform.
  */
-export const CORD_CHAT_REACTION_NAMES: Record<CordChatReactionEmoji, string> = {
+export const CORD_REACTION_NAMES: Record<CordChatReactionEmoji, string> = {
 	'\u{1F44D}': 'thumbs up',
 	'\u{2764}\u{FE0F}': 'red heart',
 	'\u{1F602}': 'face with tears of joy',
@@ -98,8 +98,8 @@ export const to_cord_names_collapsed = (names: ReadonlyArray<CordActorName>): Ar
  * @param emoji - the reaction's emoji
  * @param names - who reacted, in the order they reacted
  */
-export const to_cord_chat_reaction_label = (
+export const to_cord_reaction_label = (
 	emoji: CordChatReactionEmoji,
 	names: ReadonlyArray<CordActorName>
 ): string =>
-	`${CORD_CHAT_REACTION_NAMES[emoji]} from ${to_cord_name_list(to_cord_names_collapsed(names))}`;
+	`${CORD_REACTION_NAMES[emoji]} from ${to_cord_name_list(to_cord_names_collapsed(names))}`;

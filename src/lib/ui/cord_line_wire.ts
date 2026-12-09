@@ -5,11 +5,24 @@
  * and the ICE servers a line join answers in its `extra`, with the call's mesh
  * made over them. `ui/cord_call_state.svelte.ts` holds the call itself.
  *
- * Text and the mesh's signals share the room's `room_send`, told apart by
- * their envelopes: a text is `{"line_text":1,"text":"…"}`, a signal carries
- * the `rtc` key (fuz_app's `rtc/rtc_signal.ts`), and each side drops the
- * other's payloads. The server relays a text to whoever's seated and keeps
- * none of it, and no client stores it past its call.
+ * Text, reactions to it, and the mesh's signals share the room's
+ * `room_send`, told apart by their envelopes, and each reader drops the
+ * others' payloads:
+ *
+ * - a text is `{"line_text":1,"key":"…","text":"…"}`, its `key` a random id
+ *   its sender picks (`CordChatMessageNonce`'s rules), so a reaction can name
+ *   it; a text with no key, or one this client can't read, still shows, and
+ *   takes no reactions
+ * - a reaction is `{"line_reaction":1,"key":"…","from":"…","emoji":"👍","on":true}`:
+ *   the text it's to, by its key and its sender's actor (`from`), and one of
+ *   the palette's emoji (`CORD_CHAT_REACTION_EMOJIS`, chat's), turned on or
+ *   off; who reacted is the room message's sender, never a field of it
+ * - a signal carries the `rtc` key (fuz_app's `rtc/rtc_signal.ts`)
+ *
+ * Every envelope is read loosely, so a newer client's keys are ignored, and
+ * an older client, which reads none of the keys it lacks, drops a reaction.
+ * The server relays each to whoever's seated, bounding only its bytes, and
+ * keeps none of it, and no client stores it past its call.
  *
  * @module
  */
@@ -34,6 +47,9 @@ import {
 	type Infer
 } from '@fuzdev/fuz_schema/schema.ts';
 
+import { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+
+import { CordChatMessageNonce, CordChatReactionEmoji } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 
 /**
@@ -182,7 +198,8 @@ export const CORD_LINE_TEXT_VERSION = 1;
 
 /**
  * A text's envelope, as this client reads it: keys a newer client adds are
- * ignored, and a newer version isn't read at all.
+ * ignored, and a newer version isn't read at all. Its `key` is read apart
+ * (`decode_cord_line_text`), so a text without one still shows.
  */
 export const CordLineTextJson = loose_object({
 	line_text: literal(CORD_LINE_TEXT_VERSION),
@@ -190,32 +207,108 @@ export const CordLineTextJson = loose_object({
 });
 export type CordLineTextJson = Infer<typeof CordLineTextJson>;
 
+/** A text as a receiver reads it. */
+export interface CordLineTextDecoded {
+	/** Trimmed, at most `CORD_LINE_TEXT_MAX` code points. */
+	text: string;
+	/**
+	 * The id its sender picked for it, which reactions name; `null` when it
+	 * has none this client can read, so it takes no reactions.
+	 */
+	key: string | null;
+}
+
 /**
  * Encode a text for the room. The caller has trimmed and bounded it
- * (`CordCallState.send_text`).
+ * (`CordCallState.send_text`) and picked its key.
+ *
+ * @param text - the text
+ * @param key - a random id for it, a `CordChatMessageNonce`
  */
-export const encode_cord_line_text = (text: string): string =>
-	JSON.stringify({ line_text: CORD_LINE_TEXT_VERSION, text });
+export const encode_cord_line_text = (text: string, key: string): string =>
+	JSON.stringify({ line_text: CORD_LINE_TEXT_VERSION, key, text });
 
 /**
  * Read a text from a room payload, leniently: anything that isn't one (a
- * signal, a payload this client can't read, another version), and one that's
- * blank (`cord_text_is_blank`) or over `CORD_LINE_TEXT_MAX` once trimmed
- * (`cord_text_trim`, counted by `cord_text_length`), is `null`.
+ * signal, a reaction, a payload this client can't read, another version),
+ * and one that's blank (`cord_text_is_blank`) or over `CORD_LINE_TEXT_MAX`
+ * once trimmed (`cord_text_trim`, counted by `cord_text_length`), is `null`.
+ * A missing or malformed `key` reads as `null`, and the text still reads.
  *
  * @param payload - a `room_message`'s payload
- * @returns the trimmed text, or `null`
+ * @returns the trimmed text and its key, or `null`
  */
-export const decode_cord_line_text = (payload: string): string | null => {
-	let json: unknown;
-	try {
-		json = JSON.parse(payload);
-	} catch {
-		return null;
-	}
+export const decode_cord_line_text = (payload: string): CordLineTextDecoded | null => {
+	const json = parse_json(payload);
 	const parsed = parse(CordLineTextJson, json);
 	if (!parsed.ok) return null;
 	const text = cord_text_trim(parsed.value.text);
 	if (cord_text_is_blank(text) || cord_text_length(text) > CORD_LINE_TEXT_MAX) return null;
-	return text;
+	const key = parse(CordChatMessageNonce, parsed.value.key);
+	return { text, key: key.ok ? key.value : null };
+};
+
+/** The reaction envelope's version, its `line_reaction` key. */
+export const CORD_LINE_REACTION_VERSION = 1;
+
+/**
+ * A reaction's envelope, as this client reads it: keys a newer client adds
+ * are ignored, a newer version isn't read at all, and an emoji off the
+ * palette isn't read.
+ */
+export const CordLineReactionJson = loose_object({
+	line_reaction: literal(CORD_LINE_REACTION_VERSION),
+	/** The text's key. */
+	key: CordChatMessageNonce,
+	/** The text's sender's actor. */
+	from: Uuid,
+	emoji: CordChatReactionEmoji,
+	/** Whether the reactor adds it or takes it back. */
+	on: boolean
+});
+export type CordLineReactionJson = Infer<typeof CordLineReactionJson>;
+
+/** A reaction as a sender writes it and a receiver reads it. */
+export interface CordLineReactionDelta {
+	/** The text's key. */
+	key: string;
+	/** The text's sender's actor. */
+	from: Uuid;
+	emoji: CordChatReactionEmoji;
+	/** Whether the reactor adds it or takes it back. */
+	on: boolean;
+}
+
+/** Encode a reaction for the room. */
+export const encode_cord_line_reaction = (reaction: CordLineReactionDelta): string =>
+	JSON.stringify({
+		line_reaction: CORD_LINE_REACTION_VERSION,
+		key: reaction.key,
+		from: reaction.from,
+		emoji: reaction.emoji,
+		on: reaction.on
+	});
+
+/**
+ * Read a reaction from a room payload, leniently: anything that isn't one (a
+ * text, a signal, another version), and one with an emoji off the palette or
+ * a malformed field, is `null`.
+ *
+ * @param payload - a `room_message`'s payload
+ * @returns the reaction, or `null`
+ */
+export const decode_cord_line_reaction = (payload: string): CordLineReactionDelta | null => {
+	const parsed = parse(CordLineReactionJson, parse_json(payload));
+	if (!parsed.ok) return null;
+	const { key, from, emoji, on } = parsed.value;
+	return { key, from, emoji, on };
+};
+
+/** `payload` as JSON, or `undefined` when it isn't any. */
+const parse_json = (payload: string): unknown => {
+	try {
+		return JSON.parse(payload);
+	} catch {
+		return undefined;
+	}
 };

@@ -134,6 +134,22 @@ export const CORD_LINE_TEXT_TOO_LONG_MESSAGE = `That's too long to send. A messa
 export const CORD_LINE_TEXT_NOT_SEATED_MESSAGE =
 	"You're not connected to the line right now, so this wasn't sent.";
 
+/**
+ * What a line's text says under a text for your reaction to it that the
+ * connection lost on its way: it's taken back here, though it may have
+ * reached the others.
+ */
+export const CORD_LINE_REACTION_UNKNOWN_MESSAGE =
+	'The connection dropped while your reaction was on its way, so it was taken back here. The others may still see it.';
+
+/** What a line's text says under a text for your reaction to it that the rate limit refused. */
+export const CORD_LINE_REACTION_RATE_LIMITED_MESSAGE =
+	"That's more than the line can carry at once, so your reaction was taken back. Wait a few seconds and react again.";
+
+/** What a line's text says under a text for your reaction to it that was refused otherwise. */
+export const CORD_LINE_REACTION_FAILED_MESSAGE =
+	"Your reaction didn't reach the line, so it was taken back.";
+
 /** What a chat space's form says for a message with nothing in it. */
 export const CORD_CHAT_MESSAGE_EMPTY_MESSAGE = "There's nothing to send.";
 
@@ -407,6 +423,18 @@ export const to_cord_line_text_failure = (error: unknown): CordTextFailure => {
 		return { status: 'failed', message: CORD_LINE_TEXT_NOT_SEATED_MESSAGE };
 	}
 	return { status: 'failed', message: to_cord_send_failure_message(error) };
+};
+
+/**
+ * The words for your reaction to a line's text that the server refused, or
+ * that the connection lost: in each case it's taken back here.
+ */
+export const to_cord_line_reaction_failure = (error: unknown): string => {
+	if (rpc_error_reason(error) === CORD_SOCKET_LOST_REASON) {
+		return CORD_LINE_REACTION_UNKNOWN_MESSAGE;
+	}
+	if (is_rpc_rate_limited(error)) return CORD_LINE_REACTION_RATE_LIMITED_MESSAGE;
+	return CORD_LINE_REACTION_FAILED_MESSAGE;
 };
 
 /**

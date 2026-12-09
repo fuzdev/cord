@@ -8,30 +8,29 @@
 **Status: early.** The design is settled and implementation is underway: a
 SvelteKit static frontend over `cordd`, an API-only Rust server on the fuz
 spine, with accounts, cords, their members, and invite links (including ones
-that bring someone new onto the instance), and a cord's spaces (each a line
-or a chat, by kind), which its owners and stewards add, rename, and delete,
-shown in the rail and as tabs. Voice, camera, and screenshare on a line
-work: members join a line from its page, talk, turn their cameras on (each a
-tile on the line's page), and share a screen (on a stage above the tiles,
-with its sound), browser to browser over WebRTC (a full mesh, over the STUN
-and TURN servers the operator configures; with none, browsers connect only
-where they reach each other directly, as on one network); the rail shows how
-many are on each line of the cord you're on, and a call bar keeps the call
-as you move around. Text on a line works too: whoever's on it can write to
-the others, relayed by the server without storing it, each person's copy
-gone when they leave. Chat spaces work: a cord's members write to one and
+that bring someone new onto the instance), and a cord's spaces (each a line or
+a chat, by kind), which its owners and stewards add, rename, and delete, shown
+in the rail and as tabs. Voice, camera, and screenshare on a line work:
+members join a line from its page, talk, turn their cameras on (each a tile on
+the line's page), and share a screen (on a stage above the tiles, with its
+sound), browser to browser over WebRTC (a full mesh, over the STUN and TURN
+servers the operator configures; with none, browsers connect only where they
+reach each other directly, as on one network); the rail shows how many are on
+each line of the cord you're on, and a call bar keeps the call as you move
+around. Text on a line works too: whoever's on it can write to the others, and
+react to what's said, relayed by the server without storing it, each person's
+copy gone when they leave. Chat spaces work: a cord's members write to one and
 read back through its messages, kept in order, earlier ones loading as they
-scroll up, and new ones arriving as they're written: each tab hears every
-cord in its rail, catching up on what it missed when it reconnects. Members
-edit and delete their own messages, and owners and stewards remove others'
-by the same tiers as removing a member; a deleted message keeps its place,
-saying only whether its author took it down. An `@username` in a message
-mentions that member: the name is marked in the log, a message mentioning
-you is marked beside it, the rail counts what's unread with an `@`
-while some of it mentions you, and typing an `@` offers the cord's members
-to pick from. Members react to messages from a small fixed set of emoji,
-each reaction showing who it's from. Don't describe planned features as
-working.
+scroll up, and new ones arriving as they're written: each tab hears every cord
+in its rail, catching up on what it missed when it reconnects. Members edit
+and delete their own messages, and owners and stewards remove others' by the
+same tiers as removing a member; a deleted message keeps its place, saying
+only whether its author took it down. An `@username` in a message mentions
+that member: the name is marked in the log, a message mentioning you is marked
+beside it, the rail counts what's unread with an `@` while some of it mentions
+you, and typing an `@` offers the cord's members to pick from. Members react
+to messages from a small fixed set of emoji, each reaction showing who it's
+from. Don't describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -93,9 +92,9 @@ Skill(fuz-stack).
   chat space of the rail's cords, and what's left to read there),
   `cord_page_visibility.svelte.ts` (whether the page is visible),
   `cord_message_log.ts` (how a message log keeps the reader's place),
-  `cord_chat_reactions.ts` (the palette's names in words, a reaction's
-  accessible name, and the stand-in words the chat log names an unknown
-  author with),
+  `cord_reactions.ts` (the palette's names in words, a reaction's
+  accessible name, and the stand-in words a log names an unknown
+  author or reactor with, a chat message's and a line text's alike),
   `cord_mention_picker.ts` (the mention picker's rules: where an `@`
   being typed opens it, the members offered, and the text once one is
   picked), `keyboard.ts` (`is_key_composing`, the keys an input method
@@ -111,6 +110,9 @@ Skill(fuz-stack).
   part of a space's page; `CordMessageLog` and `CordMessageForm`, the
   log and the form a line's text and a chat space share, and
   `CordMentionPicker`, the members a chat form offers for an `@`;
+  `CordReactionChips` and `CordReactionPalette`, a message's reactions
+  and the palette to add one, which a chat message and a line's text
+  share;
   `CordCallControls`, the mic, camera, share, and leave buttons the call
   bar and the line's page share, `CordLineMember`, a row of the line's
   page, `CordLineTile`, a camera on it, `CordLineStage`, the peers'
@@ -884,28 +886,63 @@ lines in view. While a call is wanted, the call state reopens a socket closed
 as superseded on its own.
 
 Text on a line rides the room's `room_send` to everyone seated (`to: null`),
-beside the mesh's signals: a text is `{"line_text":1,"text":"…"}`
-(`encode_cord_line_text`, `decode_cord_line_text` in `ui/cord_line_wire.ts`),
-a signal carries the `rtc` key, and each reader drops the other's payloads.
-The server passes it along without storing it; watchers get none. Each client
-bounds it at `CORD_LINE_TEXT_MAX` code points after trimming and treats one
-of only white space and invisible characters as empty, refusing either to
-send and dropping either it receives. The call state keeps the
-call's `texts` (the last `CORD_LINE_TEXT_KEPT`): `send_text` answers at once
-whether it took a text (refusing a blank one, one over the cap, or one while
-not seated), which shows as pending and settles as sent, failed, or unknown
-(the connection dropped on its way) with words; a received one keeps its
-sender's actor as the room's members said on arrival, named at display time
-from the member list. A rejoin keeps them, marking the gap; the call's end
-clears them. `unread` counts what arrived while no view held `view_texts`, as
-the line's page does while it shows the call; the call bar shows it.
+beside the mesh's signals, and so do reactions to it: a text is
+`{"line_text":1,"key":"…","text":"…"}` (`encode_cord_line_text`,
+`decode_cord_line_text` in `ui/cord_line_wire.ts`), its `key` a random id its
+sender picks (`crypto.randomUUID()`, `CordChatMessageNonce`'s rules), a
+reaction is `{"line_reaction":1,"key":"…","from":"…","emoji":"👍","on":true}`
+(`encode_cord_line_reaction`, `decode_cord_line_reaction`: the text by its key
+and its sender's actor, an emoji of chat's palette, on or off), a signal
+carries the `rtc` key, and each reader drops the others' payloads (an older
+tab, which reads only `line_text` and `text`, drops a reaction). A text with
+no key, or one it can't read, still shows and takes no reactions. The server
+passes them along without storing them, bounding only a payload's bytes, and
+never echoes one to its sender; watchers get none. Each client bounds it at
+`CORD_LINE_TEXT_MAX` code points after trimming and treats one of only white
+space and invisible characters as empty, refusing either to send and dropping
+either it receives. The call state keeps the call's `texts` (the last
+`CORD_LINE_TEXT_KEPT`): `send_text` answers at once whether it took a text
+(refusing a blank one, one over the cap, or one while not seated), which shows
+as pending and settles as sent, failed, or unknown (the connection dropped on
+its way) with words; a received one keeps its sender's actor as the room's
+members said on arrival, named at display time from the member list. A rejoin
+keeps them, marking the gap; the call's end clears them. `unread` counts what
+arrived while no view held `view_texts`, as the line's page does while it
+shows the call; the call bar shows it. Reactions are on/off deltas, each
+reactor changing only their own: one applies to a held text whose key and
+sender's actor it names (yours, by the seat's actor), its reactor the room
+message's sender as the room's members said on arrival, never a field of the
+payload; one for a text not held (past `CORD_LINE_TEXT_KEPT`, or said before
+this tab joined), off the palette, or from a sender the room didn't know is
+dropped, and a text arriving with a key its sender already used on a held text
+takes none, so a reaction can't split views. A text's `reactions` take the
+shape a chat message's do (the palette's order, reactors in the order they
+reacted), a reactor who leaves keeps theirs, a rejoin keeps them with the
+texts, and the call's end clears them; they never count toward `unread`.
+`react` takes one only on a text that reached the line, with a key and a known
+sender, while seated (`can_react`), and is optimistic: it shows at once, and
+one that's refused or lost with the connection is taken back, once nothing
+else of yours for that text and emoji is on its way, to what the line last
+heard from you, with words under the text (`reaction_error`; a lost one's say
+the others may still see it), gone once its reactions next change.
 `CordLineText` renders the log, a `CordMessageLog` (`role="log"`, pinned to
-the bottom while you're there, plain text with the name and the text each in
-a bidi isolate, each message's height capped, no links), and the form, a
+the bottom while you're there, plain text with the name and the text each in a
+bidi isolate, each message's height capped, no links), and the form, a
 `CordMessageForm` (Enter sends, Shift+Enter a new line; the draft,
-`CordTextDraft`, clears once taken and comes back on a failure while the
-field is empty; a counter only near the cap), below the stage and tiles and
-above who's on the line, only while you're on the call.
+`CordTextDraft`, clears once taken and comes back on a failure while the field
+is empty; a counter only near the cap), below the stage and tiles and above
+who's on the line, only while you're on the call. A text that reached the line
+offers `react` among its controls, as a chat message does, named for its
+sender ("react to bea's message") and described by its body
+(`aria-describedby`), so the live log doesn't read the body twice, with chat's
+palette and chips (`CordReactionChips`, `CordReactionPalette`), the same
+words, ring, frame, focus rules, and live-region exclusion; its chips are
+`aria-disabled` only while it can't take a reaction (the seat lost meanwhile).
+"You" and pressed are the actor seated on the call, the one `react` sends as
+(the cord's while the seat is lost). A text that leaves the log closes its
+palette, focus in it moving to the log. Whether the react control is read
+aloud as a text joins the live log, your own's appearing as its send settles,
+is part of the owed screen-reader check, as chat's controls are.
 
 A chat space's page (`CordChatSpace`, keyed by the space) builds its own
 `CordChatState` (`ui/cord_chat_state.svelte.ts`, whose module doc has the
@@ -1032,7 +1069,7 @@ offers `react` among its controls, named for its message ("react to bea's
 message from …"), which opens the palette under the message, in the log's
 flow, so the log's scroll box never clips it: one message's at a time, framed
 as a surface of its own, each emoji a button named in words
-(`CORD_CHAT_REACTION_NAMES` in `ui/cord_chat_reactions.ts`), pressed where
+(`CORD_REACTION_NAMES` in `ui/cord_reactions.ts`), pressed where
 you've reacted with it, the first taking focus; a pick adds or takes back
 yours, and it or Escape closes the palette, focus back on the control. Opening
 an edit closes it, as does the message's delete, focus inside it then moving
@@ -1040,7 +1077,7 @@ to the log. A message's reactions show under its body as a group of chips
 ("reactions"), an emoji and a count each: a toggle that adds or takes back
 your own, pressed while you have it (fuz_css's pressed fill plus a ring inside
 its edge, a shape as well as a colour, which moves nothing), named and titled
-for who reacted ("thumbs up from ada and you", `to_cord_chat_reaction_label`),
+for who reacted ("thumbs up from ada and you", `to_cord_reaction_label`),
 each named as the log names an author, so a reactor no longer in the member
 list reads as a former member, and repeats of one such stand-in collapse into
 a count ("ada and 2 former members"), by its kind (`CordActorName`'s
@@ -1051,11 +1088,13 @@ keyed slot per message and emoji (`reaction`, `to_cord_chat_reaction_key`),
 not optimistic: the chip is `aria-disabled` while its request is on the wire,
 then the reactions take the answer by the merge rule; a refusal shows in words
 under the message as a refused delete's does, gone once the reactions change.
-The chips and the palette render through the log's `reactions` snippet, out of
+The chips and the palette (`CordReactionChips`, `CordReactionPalette`, which a
+line's text shares) render through the log's `reactions` snippet, out of
 its live region (`aria-live="off"`), so a reaction doesn't read the message
 aloud again; whether the controls themselves are read with a new message is
-the owed screen-reader check's. A tombstone shows no reactions and offers
-none; a message not yet sent takes none. Reactions are never unread.
+the owed screen-reader check's, a line text's `react` control included. A
+tombstone shows no reactions and offers none; a message not yet sent takes
+none. Reactions are never unread.
 
 A message's mentions are the server's (`mentions`): the log marks an
 `@username` in its body (`to_cord_message_log_segments` in
@@ -1483,17 +1522,24 @@ window dropped, pushes waiting for a page on its way, and the edit and delete
 state; its reactions (`cord_chat_state.reactions.svelte.test.ts`): the higher
 `reaction_revision` kept in every arrival order, body and reactions merged
 apart, a tombstone showing none, reaction pushes held, dropped, and kept for a
-message still to come, and `react`'s answers and refusals; the
+message still to come, and `react`'s answers and refusals; the call's
+reactions to a line's text (`cord_call_state.svelte.test.ts`): applied to the
+text a reaction names, a spoofed sender, an unknown key or reactor dropped,
+one reactor's on and off and two reactors', your own shown at once and taken
+back with words when it doesn't go through, never unread, kept across a
+rejoin and cleared at the call's end; the
 subscriptions, over a fake of their verbs and over the socket, a reaction
 push reaching only its space's reaction listeners; the
 read state's loads, push counts (out of order, edits, and deletes included),
 mention counts, and marks; and the spaces list leaving out an unmounted kind),
 a log's place-keeping and its mention runs (`cord_message_log.test.ts`), a
 reaction's names in words, repeated stand-ins collapsed by kind
-(`cord_chat_reactions.test.ts`), the
+(`cord_reactions.test.ts`), the
 mention picker's query, insert, and candidates (`cord_mention_picker.test.ts`,
 which reads each pick back through `cord_text_mentions`), the text draft (an
-edit's kept one included), the call's wire (`cord_line_wire.test.ts`), the
+edit's kept one included), the call's wire (`cord_line_wire.test.ts`: a
+text's key, read leniently, and the reaction envelope, off-palette and
+malformed ones dropped, neither read as the other), the
 words for a failure and for a call's
 or a watch's end (`cord_errors.test.ts`; `src/test/ui/cord_error_text.ts` words
 a slot's failure for a state class's test), the socket (its re-checks, reopens,

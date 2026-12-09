@@ -2,18 +2,18 @@ import { assert, test } from 'vitest';
 
 import { CORD_CHAT_REACTION_EMOJIS } from '#lib/cord_action_specs.ts';
 import {
-	CORD_CHAT_REACTION_NAMES,
-	to_cord_chat_reaction_label,
+	CORD_REACTION_NAMES,
+	to_cord_reaction_label,
 	CORD_NAME_PLACEHOLDERS,
 	to_cord_name_list,
 	to_cord_names_collapsed,
 	to_cord_placeholder_name,
 	type CordActorName
-} from '#lib/ui/cord_chat_reactions.ts';
+} from '#lib/ui/cord_reactions.ts';
 
 test('every palette emoji has a plain name, in the palette order', () => {
-	assert.deepEqual(Object.keys(CORD_CHAT_REACTION_NAMES), [...CORD_CHAT_REACTION_EMOJIS]);
-	assert.deepEqual(Object.values(CORD_CHAT_REACTION_NAMES), [
+	assert.deepEqual(Object.keys(CORD_REACTION_NAMES), [...CORD_CHAT_REACTION_EMOJIS]);
+	assert.deepEqual(Object.values(CORD_REACTION_NAMES), [
 		'thumbs up',
 		'red heart',
 		'face with tears of joy',
@@ -36,11 +36,11 @@ test('a list of names reads as words', () => {
 
 test("a reaction's label names the emoji and who reacted, in order", () => {
 	assert.strictEqual(
-		to_cord_chat_reaction_label('\u{1F44D}', [named('ada'), named('you')]),
+		to_cord_reaction_label('\u{1F44D}', [named('ada'), named('you')]),
 		'thumbs up from ada and you'
 	);
 	assert.strictEqual(
-		to_cord_chat_reaction_label('\u{2764}\u{FE0F}', [named('bea')]),
+		to_cord_reaction_label('\u{2764}\u{FE0F}', [named('bea')]),
 		'red heart from bea'
 	);
 });
@@ -70,7 +70,7 @@ test('repeated stand-ins collapse into one count where they first appear', () =>
 	assert.deepEqual(to_cord_names_collapsed([DELETED, DELETED]), ['2 deleted accounts']);
 	assert.deepEqual(to_cord_names_collapsed([FORMER, named('ada')]), ['a former member', 'ada']);
 	assert.strictEqual(
-		to_cord_chat_reaction_label('\u{1F44D}', [named('ada'), FORMER, FORMER]),
+		to_cord_reaction_label('\u{1F44D}', [named('ada'), FORMER, FORMER]),
 		'thumbs up from ada and 2 former members'
 	);
 });
@@ -96,7 +96,7 @@ test('a real name is never collapsed, whatever it reads as', () => {
 		'2 former members'
 	]);
 	assert.strictEqual(
-		to_cord_chat_reaction_label('\u{2764}\u{FE0F}', [named('constructor'), named('constructor')]),
+		to_cord_reaction_label('\u{2764}\u{FE0F}', [named('constructor'), named('constructor')]),
 		'red heart from constructor and constructor'
 	);
 });
