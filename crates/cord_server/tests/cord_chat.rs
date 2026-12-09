@@ -15,7 +15,11 @@
 //! keeps their messages with the author nulled; and a nonce makes a create
 //! idempotent per author and space, a repeat answering the first message
 //! (waiting at the counter for it, which only PostgreSQL shows), while
-//! purged authors' nonces never collide.
+//! purged authors' nonces never collide. Read state: a marker set and read
+//! back, only moving forward and never past the space's newest message; the
+//! unread count leaving out the reader's own messages and deleted ones,
+//! capped, and listing live chat spaces only; the same masks, a removed
+//! member refused; and a purge taking the reader's markers with it.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -40,8 +44,9 @@ use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
 use cord_server::cord_chat_queries::{
-    CORD_CHAT_MESSAGE_MAX, CordChatError, CordChatMessageDraft, CordChatMessageRow,
-    query_cord_chat_message_create, query_cord_chat_space_delete,
+    CORD_CHAT_MESSAGE_MAX, CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft,
+    CordChatMessageRow, query_cord_chat_message_create, query_cord_chat_read_set,
+    query_cord_chat_space_delete, query_cord_chat_spaces_for_member, query_cord_chat_unread_list,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_queries::{CordKindMounts, query_cord_space_delete};
@@ -165,6 +170,53 @@ impl World {
             .collect();
         (seqs, listed["has_more"].as_bool().expect("has_more"))
     }
+
+    /// Set `actor`'s read marker in `space` to `seq`, returning it as stored.
+    async fn read_set(&self, actor: Uuid, cord: Uuid, space: Uuid, seq: i64) -> i64 {
+        assert_rpc_ok(
+            self.call(
+                actor,
+                "cord_chat_read_set",
+                json!({ "cord_id": cord, "space_id": space, "seq": seq }),
+            )
+            .await,
+        )["read_seq"]
+            .as_i64()
+            .expect("a read_seq")
+    }
+
+    /// `actor`'s unread list in `cord`: each space's id, `last_seq`,
+    /// `read_seq`, and `unread`.
+    async fn unread(&self, actor: Uuid, cord: Uuid) -> Vec<(Uuid, i64, i64, i64)> {
+        let listed = assert_rpc_ok(
+            self.call(actor, "cord_chat_unread_list", json!({ "cord_id": cord }))
+                .await,
+        );
+        listed["spaces"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|space| {
+                let int = |key: &str| space[key].as_i64().expect("an integer");
+                (
+                    serde_json::from_value(space["space_id"].clone()).expect("a space id"),
+                    int("last_seq"),
+                    int("read_seq"),
+                    int("unread"),
+                )
+            })
+            .collect()
+    }
+
+    /// `actor`'s unread entry for `space` in `cord`.
+    async fn unread_in(&self, actor: Uuid, cord: Uuid, space: Uuid) -> (i64, i64, i64) {
+        self.unread(actor, cord)
+            .await
+            .into_iter()
+            .find(|(id, ..)| *id == space)
+            .map(|(_, last_seq, read_seq, unread)| (last_seq, read_seq, unread))
+            .expect("the space is listed")
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -188,6 +240,277 @@ async fn chat_spaces_keep_their_messages() {
     scenario_a_purge_keeps_the_messages(&world, cord, owner).await;
     scenario_a_nonce_makes_a_create_idempotent(&world, cord, owner, member).await;
     scenario_purged_authors_never_collide(&world, cord, owner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chat_spaces_keep_each_readers_place() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_actor(pool, "read_owner").await;
+    let member = seed_actor(pool, "read_member").await;
+    let cord = create_cord(pool, "the reading room", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+
+    scenario_a_marker_round_trips(&world, cord, owner, member).await;
+    scenario_unread_leaves_out_own_and_deleted(&world, cord, owner, member).await;
+    scenario_unread_is_capped(&world, cord, owner, member).await;
+    scenario_unread_lists_live_chat_spaces(&world, cord, owner).await;
+    scenario_read_state_masks(&world, cord, owner, member).await;
+    scenario_a_purge_takes_the_markers(&world, cord, owner).await;
+}
+
+/// A marker reads back as set, only moves forward, and never passes the
+/// space's newest message; with none, everything reads as unread.
+async fn scenario_a_marker_round_trips(world: &World, cord: Uuid, owner: Uuid, member: Uuid) {
+    let space = world.space(owner, cord, "chat", "the shelf").await;
+    assert_eq!(world.unread_in(member, cord, space).await, (0, 0, 0));
+    // an empty space holds no place past 0
+    assert_eq!(world.read_set(member, cord, space, 3).await, 0);
+    for i in 1..=5 {
+        world.send(owner, cord, space, &format!("page {i}")).await;
+    }
+    assert_eq!(world.unread_in(member, cord, space).await, (5, 0, 5));
+    assert_eq!(world.read_set(member, cord, space, 2).await, 2);
+    assert_eq!(world.unread_in(member, cord, space).await, (5, 2, 3));
+    // backward keeps the marker
+    assert_eq!(world.read_set(member, cord, space, 1).await, 2);
+    assert_eq!(world.read_set(member, cord, space, 0).await, 2);
+    // past the newest message is the newest message
+    assert_eq!(world.read_set(member, cord, space, 99).await, 5);
+    assert_eq!(world.unread_in(member, cord, space).await, (5, 5, 0));
+    // the marker is the reader's alone
+    assert_eq!(world.unread_in(owner, cord, space).await, (5, 0, 0));
+}
+
+/// The reader's own messages and deleted ones aren't unread; a purged
+/// author's are.
+async fn scenario_unread_leaves_out_own_and_deleted(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let space = world.space(owner, cord, "chat", "the notes").await;
+    world.send(member, cord, space, "mine").await;
+    world.send(owner, cord, space, "theirs").await;
+    let gone = world.send(owner, cord, space, "taken back").await;
+    world.send(member, cord, space, "mine again").await;
+    assert_eq!(world.unread_in(member, cord, space).await, (4, 0, 2));
+    assert_eq!(world.unread_in(owner, cord, space).await, (4, 0, 2));
+    // nothing deletes a message yet: stand one in as the CHECK allows
+    world
+        .pool
+        .get()
+        .await
+        .expect("pool.get")
+        .execute(
+            "UPDATE cord_chat_message SET deleted_at = NOW(), body = '' WHERE id = $1",
+            &[&Uuid::parse_str(gone["id"].as_str().expect("an id")).expect("a uuid")],
+        )
+        .await
+        .expect("mark the message deleted");
+    assert_eq!(world.unread_in(member, cord, space).await, (4, 0, 1));
+}
+
+/// A count stops at `CORD_CHAT_UNREAD_COUNT_MAX`.
+async fn scenario_unread_is_capped(world: &World, cord: Uuid, owner: Uuid, member: Uuid) {
+    let space = world.space(owner, cord, "chat", "the flood").await;
+    let account = account_of(&world.pool, owner).await;
+    let cap = i64::try_from(CORD_CHAT_UNREAD_COUNT_MAX).expect("a count");
+    let over = cap + 5;
+    for i in 0..over {
+        in_tx!(world.pool, |tx| write_message(
+            &tx,
+            cord,
+            space,
+            owner,
+            account,
+            &format!("wave {i}")
+        ))
+        .expect("the write commits");
+    }
+    assert_eq!(world.unread_in(member, cord, space).await, (over, 0, cap));
+    assert_eq!(world.read_set(member, cord, space, 10).await, 10);
+    assert_eq!(
+        world.unread_in(member, cord, space).await,
+        (over, 10, over - 10)
+    );
+}
+
+/// The list holds the cord's live chat spaces, oldest first: no line, no
+/// deleted space, no other cord's.
+async fn scenario_unread_lists_live_chat_spaces(world: &World, cord: Uuid, owner: Uuid) {
+    let before: Vec<Uuid> = world
+        .unread(owner, cord)
+        .await
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
+    let first = world.space(owner, cord, "chat", "the first").await;
+    world.space(owner, cord, "line", "the porch").await;
+    let deleted = world.space(owner, cord, "chat", "the gone").await;
+    let last = world.space(owner, cord, "chat", "the last").await;
+    world.read_set(owner, cord, deleted, 0).await;
+    assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_space_delete",
+                json!({ "cord_id": cord, "space_id": deleted }),
+            )
+            .await,
+    );
+    let elsewhere = create_cord(&world.pool, "next door", owner).await.id;
+    world.space(owner, elsewhere, "chat", "their table").await;
+    let listed: Vec<Uuid> = world
+        .unread(owner, cord)
+        .await
+        .into_iter()
+        .map(|(id, ..)| id)
+        .collect();
+    assert_eq!(listed, [before, vec![first, last]].concat());
+    // the deleted space keeps its marker beside its messages
+    assert_eq!(marker_count(&world.pool, deleted).await, 1);
+}
+
+/// Outside the cord is the cord's mask; a space that isn't a live chat space
+/// of the cord is no space; a removed member is outside.
+async fn scenario_read_state_masks(world: &World, cord: Uuid, owner: Uuid, member: Uuid) {
+    let table = world.space(owner, cord, "chat", "the counter").await;
+    let outsider = seed_actor(&world.pool, "read_outsider").await;
+    let elsewhere_owner = seed_actor(&world.pool, "read_elsewhere").await;
+    let elsewhere = create_cord(&world.pool, "far away", elsewhere_owner)
+        .await
+        .id;
+    add_member(&world.pool, elsewhere, member, CordRole::Member).await;
+    let foreign = world
+        .space(elsewhere_owner, elsewhere, "chat", "their counter")
+        .await;
+    let line = world.space(owner, cord, "line", "the hall").await;
+    let deleted = world.space(owner, cord, "chat", "the closed").await;
+    assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_space_delete",
+                json!({ "cord_id": cord, "space_id": deleted }),
+            )
+            .await,
+    );
+    let read_set = |space: Uuid| json!({ "cord_id": cord, "space_id": space, "seq": 1 });
+    for space in [table, foreign, line, Uuid::nil()] {
+        assert_rpc_err(
+            &world
+                .call(outsider, "cord_chat_read_set", read_set(space))
+                .await,
+            StatusCode::NOT_FOUND,
+            ERROR_CORD_NOT_FOUND,
+        );
+    }
+    assert_rpc_err(
+        &world
+            .call(
+                outsider,
+                "cord_chat_unread_list",
+                json!({ "cord_id": cord }),
+            )
+            .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_NOT_FOUND,
+    );
+    for space in [foreign, line, deleted, Uuid::nil()] {
+        assert_rpc_err(
+            &world
+                .call(member, "cord_chat_read_set", read_set(space))
+                .await,
+            StatusCode::NOT_FOUND,
+            ERROR_CORD_SPACE_NOT_FOUND,
+        );
+    }
+
+    let leaving = seed_actor(&world.pool, "read_leaving").await;
+    add_member(&world.pool, cord, leaving, CordRole::Member).await;
+    world.send(owner, cord, table, "read me").await;
+    assert_eq!(world.read_set(leaving, cord, table, 1).await, 1);
+    assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_member_remove",
+                json!({ "cord_id": cord, "actor_id": leaving }),
+            )
+            .await,
+    );
+    for (method, params) in [
+        ("cord_chat_read_set", read_set(table)),
+        ("cord_chat_unread_list", json!({ "cord_id": cord })),
+    ] {
+        assert_rpc_err(
+            &world.call(leaving, method, params).await,
+            StatusCode::NOT_FOUND,
+            ERROR_CORD_NOT_FOUND,
+        );
+    }
+    // the query's own read refuses, past any snapshot of the grant
+    let account = account_of(&world.pool, leaving).await;
+    let refused = in_tx!(world.pool, |tx| query_cord_chat_read_set(
+        &tx, cord, table, leaving, account, 1
+    ));
+    assert!(
+        matches!(refused, Err(CordChatError::CordNotFound)),
+        "{refused:?}"
+    );
+    let refused = in_tx!(world.pool, |tx| query_cord_chat_unread_list(
+        &tx, cord, leaving
+    ));
+    assert!(
+        matches!(refused, Err(CordChatError::CordNotFound)),
+        "{refused:?}"
+    );
+    // the gate itself leaves out the cord's line and its deleted chat space
+    let seen = in_tx!(world.pool, |tx| query_cord_chat_spaces_for_member(
+        &tx, cord, owner
+    ))
+    .expect("the owner's chat spaces");
+    let seen: Vec<Uuid> = seen.iter().map(|space| space.id).collect();
+    assert!(seen.contains(&table), "{seen:?}");
+    assert!(!seen.contains(&line), "{seen:?}");
+    assert!(!seen.contains(&deleted), "{seen:?}");
+    // leaving keeps the marker, which nothing reads while they're out
+    assert_eq!(marker_count(&world.pool, table).await, 1);
+}
+
+/// A purge of the reader takes their markers with their actor.
+async fn scenario_a_purge_takes_the_markers(world: &World, cord: Uuid, owner: Uuid) {
+    let space = world.space(owner, cord, "chat", "the visitors").await;
+    let visitor = seed_actor(&world.pool, "read_visitor").await;
+    add_member(&world.pool, cord, visitor, CordRole::Member).await;
+    world.send(owner, cord, space, "welcome").await;
+    assert_eq!(world.read_set(visitor, cord, space, 1).await, 1);
+    assert_eq!(marker_count(&world.pool, space).await, 1);
+    let account = account_of(&world.pool, visitor).await;
+    Remover::seed(&world.pool)
+        .await
+        .purge(&world.pool, account)
+        .await
+        .expect("the purge commits");
+    assert_eq!(marker_count(&world.pool, space).await, 0);
+}
+
+/// How many read markers `space` holds.
+async fn marker_count(pool: &Pool, space: Uuid) -> i64 {
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM cord_read_marker WHERE space_id = $1",
+            &[&space],
+        )
+        .await
+        .expect("count the markers")
+        .get(0)
 }
 
 async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, member: Uuid) {

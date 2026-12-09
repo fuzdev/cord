@@ -239,7 +239,15 @@ mod tests {
             line: false,
             chat: true,
         });
-        assert_eq!(chat, ["cord_chat_message_create", "cord_chat_message_list"]);
+        assert_eq!(
+            chat,
+            [
+                "cord_chat_message_create",
+                "cord_chat_message_list",
+                "cord_chat_read_set",
+                "cord_chat_unread_list",
+            ]
+        );
         assert!(
             methods(CordKindMounts {
                 line: false,

@@ -257,7 +257,8 @@ describe('cord action specs', () => {
 			'cord_space_create',
 			'cord_space_update',
 			'cord_space_delete',
-			'cord_chat_message_create'
+			'cord_chat_message_create',
+			'cord_chat_read_set'
 		]);
 	});
 
@@ -292,11 +293,10 @@ describe('cord action specs', () => {
 			assert.include(all_cord_action_specs, spec, spec.method);
 			const spine_spec = all_room_action_specs[i]!;
 			if (spec.method === 'room_join' || spec.method === 'room_watch') {
-				const { auth, description, ...rest } = spec;
-				const { auth: spine_auth, description: _, ...spine_rest } = spine_spec;
+				const { auth, ...rest } = spec;
+				const { auth: spine_auth, ...spine_rest } = spine_spec;
 				assert.deepEqual(auth, { ...spine_auth, credential_types: ['session'] }, spec.method);
 				assert.deepEqual(rest, spine_rest, spec.method);
-				assert.ok(description, spec.method);
 			} else {
 				assert.strictEqual(spec, spine_spec, spec.method);
 			}
@@ -306,9 +306,11 @@ describe('cord action specs', () => {
 	test('rate-limit minting, role changes, cord creation and paging messages per account, what anonymous callers reach per IP, and the other writes on the mutation budget', () => {
 		// the verbs that mint a credential or change who holds a role, as the
 		// spine's role-grant and offer operations are classed, and the
-		// message list, a read a client repeats as it scrolls
+		// message and unread lists, reads a client repeats as it scrolls and
+		// moves between cords
 		const account_methods = new Set([
 			'cord_chat_message_list',
+			'cord_chat_unread_list',
 			'cord_create',
 			'cord_invite_create',
 			'cord_invite_revoke',

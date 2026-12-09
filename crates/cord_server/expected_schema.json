@@ -154,6 +154,11 @@
     "signup_invite_id",
     "username"
   ],
+  "cord_read_marker": [
+    "actor_id",
+    "seq",
+    "space_id"
+  ],
   "invite": [
     "claimed_at",
     "claimed_by",

@@ -395,6 +395,18 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id, "space_id": chat, "limit": 0 }),
             None,
         ),
+        (
+            "cord_chat_read_set",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "seq": -1 }),
+            None,
+        ),
+        (
+            "cord_chat_unread_list",
+            Admits::Actors,
+            json!({ "cord_id": "not-a-uuid" }),
+            None,
+        ),
     ];
     for (method, admits, params, reason) in &verbs {
         let refused = invalid_params(*reason);
@@ -675,6 +687,41 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_chat_message_list",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": other }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_SPACE_NOT_FOUND })),
+            ),
+        ),
+        // read state: any credential, the caller's own, masked outside
+        (
+            "cord_chat_read_set",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": chat, "seq": 1 }),
+            Expect::Ok(&["read_seq"]),
+        ),
+        (
+            "cord_chat_unread_list",
+            Caller::AdminToken,
+            json!({ "cord_id": id }),
+            Expect::Ok(&["spaces"]),
+        ),
+        (
+            "cord_chat_read_set",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "seq": 1 }),
+            cord_not_found(),
+        ),
+        (
+            "cord_chat_unread_list",
+            Caller::Outsider,
+            json!({ "cord_id": id }),
+            cord_not_found(),
+        ),
+        (
+            "cord_chat_read_set",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": other, "seq": 1 }),
             Expect::Refused(
                 StatusCode::NOT_FOUND,
                 NOT_FOUND,

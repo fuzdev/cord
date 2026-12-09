@@ -2,7 +2,7 @@
  * Action specs for the cord actions `cordd` defines: creating, listing,
  * reading, and renaming cords, the instance admins' ops list, a cord's invite
  * links (including newcomer links and their redemption), its members, its
- * spaces, and its chat spaces' messages.
+ * spaces, and its chat spaces' messages and read state.
  *
  * The server's handlers are in `crates/cord_server/src/cord_actions.rs`,
  * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`, and
@@ -190,6 +190,12 @@ export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
 
 /** The longest chat message nonce, in characters; the twin of the server's constant. */
 export const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX = 64;
+
+/**
+ * The most unread messages `cord_chat_unread_list` counts in one chat space;
+ * past it, a count reads as this many. The twin of the server's constant.
+ */
+export const CORD_CHAT_UNREAD_COUNT_MAX = 100;
 
 /**
  * The most cords one socket is subscribed to at once (`cord_subscribe`); the
@@ -948,6 +954,51 @@ export const CordChatMessageListOutput = object({
 });
 export type CordChatMessageListOutput = Infer<typeof CordChatMessageListOutput>;
 
+export const CordChatReadSetInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The chat space read in.'
+	}),
+	seq: meta(pipe(number, safe_integer, min_value(0)), {
+		description: "The `seq` of the newest message read; past the space's newest, its newest."
+	}),
+	acting: ActingActor
+});
+export type CordChatReadSetInput = Infer<typeof CordChatReadSetInput>;
+
+export const CordChatReadSetOutput = object({
+	/** The marker as stored: `seq`, or the marker's own when it was already past it. */
+	read_seq: pipe(number, safe_integer, min_value(0))
+});
+export type CordChatReadSetOutput = Infer<typeof CordChatReadSetOutput>;
+
+/**
+ * What the caller has left to read in one chat space: its newest message's
+ * `seq` (`last_seq`, `0` before the first), the caller's read marker
+ * (`read_seq`, `0` with none), and how many messages past it someone else
+ * wrote and nobody deleted (`unread`, at most `CORD_CHAT_UNREAD_COUNT_MAX`).
+ */
+export const CordChatUnreadJson = object({
+	space_id: Uuid,
+	last_seq: pipe(number, safe_integer, min_value(0)),
+	read_seq: pipe(number, safe_integer, min_value(0)),
+	unread: pipe(number, integer, min_value(0), max_value(CORD_CHAT_UNREAD_COUNT_MAX))
+});
+export type CordChatUnreadJson = Infer<typeof CordChatUnreadJson>;
+
+export const CordChatUnreadListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord.' }),
+	acting: ActingActor
+});
+export type CordChatUnreadListInput = Infer<typeof CordChatUnreadListInput>;
+
+export const CordChatUnreadListOutput = object({
+	/** The cord's live chat spaces, oldest first. */
+	spaces: array(CordChatUnreadJson)
+});
+export type CordChatUnreadListOutput = Infer<typeof CordChatUnreadListOutput>;
+
 /**
  * What `cord_chat_event` carries: a message written in the chat space
  * `space_id` of the cord `cord_id`, as the list answers it.
@@ -1322,6 +1373,33 @@ export const cord_chat_message_list_action_spec = {
 	description: `A page of a chat space's messages by their \`seq\`: the newest first, before \`before_seq\` when given; or, given \`after_seq\`, the ones after it, the oldest first (and before \`before_seq\` too, when both are given). At most \`limit\` (${CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT} by default, up to ${CORD_CHAT_MESSAGE_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one in that direction. Members only.`
 } satisfies RequestResponseActionSpec;
 
+export const cord_chat_read_set_action_spec = {
+	method: 'cord_chat_read_set',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: true,
+	input: CordChatReadSetInput,
+	output: CordChatReadSetOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Mark a chat space read through `seq`, for the caller alone: no other member sees it. The mark only moves forward, and never past the space's newest message; answers it as stored. Members only."
+} satisfies RequestResponseActionSpec;
+
+export const cord_chat_unread_list_action_spec = {
+	method: 'cord_chat_unread_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordChatUnreadListInput,
+	output: CordChatUnreadListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `What the caller has left to read in each of a cord's chat spaces: the newest message's \`seq\`, where the caller's mark stands, and how many messages past it someone else wrote, up to ${CORD_CHAT_UNREAD_COUNT_MAX}. Members only.`
+} satisfies RequestResponseActionSpec;
+
 /**
  * A chat message written: pushed to every socket subscribed to its cord
  * (`cord_subscribe`), its author's included, once it has committed. It
@@ -1416,7 +1494,9 @@ export const cord_room_action_specs: Array<ActionSpecUnion> = all_room_action_sp
 /** The chat verbs, which mount with the chat kind. */
 export const cord_chat_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_message_create_action_spec,
-	cord_chat_message_list_action_spec
+	cord_chat_message_list_action_spec,
+	cord_chat_read_set_action_spec,
+	cord_chat_unread_list_action_spec
 ];
 
 /** The notifications chat pushes, which mount with the chat kind. */

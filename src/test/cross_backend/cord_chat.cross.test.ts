@@ -20,6 +20,8 @@ import {
 import {
 	CordChatMessageCreateOutput,
 	CordChatMessageListOutput,
+	CordChatReadSetOutput,
+	CordChatUnreadListOutput,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
@@ -33,7 +35,10 @@ import {
  * member writes a message and reads it back, over HTTP and over `/api/ws`,
  * pages by `seq`, can't write over an API token, and anyone outside the cord
  * gets `cord_not_found` from both verbs while a member naming a space that
- * isn't a chat space of the cord gets `cord_space_not_found`. Each test
+ * isn't a chat space of the cord gets `cord_space_not_found`; and each
+ * member's read state: a mark set, only moving forward and never past the
+ * newest message, and the unread counts it leaves, the reader's own
+ * messages left out, a token reading and setting, and the masks. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`).
  */
 
@@ -199,6 +204,75 @@ describe('cord chat', () => {
 		assert.deepEqual(listed.messages, [], 'nothing was written');
 	});
 
+	test("each member keeps their own place, and what's unread is what others wrote past it", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		await create_space(fixture, cord.id, 'line', 'the den');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+		for (let i = 1; i <= 3; i++) {
+			await send(fixture, fixture, cord.id, table, `note ${i}`);
+		}
+		await send(fixture, ada, cord.id, table, 'mine');
+
+		const unread = async (caller: Caller): Promise<CordChatUnreadListOutput['spaces']> =>
+			expect_output(
+				await call(fixture, caller, 'cord_chat_unread_list', { cord_id: cord.id }),
+				CordChatUnreadListOutput
+			).spaces;
+		const read_set = async (caller: Caller, seq: number): Promise<number> =>
+			expect_output(
+				await call(fixture, caller, 'cord_chat_read_set', {
+					cord_id: cord.id,
+					space_id: table,
+					seq
+				}),
+				CordChatReadSetOutput
+			).read_seq;
+
+		// no mark yet: everything others wrote, the line left out
+		assert.deepEqual(await unread(ada), [{ space_id: table, last_seq: 4, read_seq: 0, unread: 3 }]);
+		assert.deepEqual(await unread(fixture), [
+			{ space_id: table, last_seq: 4, read_seq: 0, unread: 1 }
+		]);
+		assert.strictEqual(await read_set(ada, 2), 2);
+		// backward keeps it; past the newest is the newest
+		assert.strictEqual(await read_set(ada, 1), 2);
+		assert.deepEqual(await unread(ada), [{ space_id: table, last_seq: 4, read_seq: 2, unread: 1 }]);
+		assert.strictEqual(await read_set(ada, 99), 4);
+		assert.deepEqual(await unread(ada), [{ space_id: table, last_seq: 4, read_seq: 4, unread: 0 }]);
+		// ada's mark is hers alone
+		assert.deepEqual(await unread(fixture), [
+			{ space_id: table, last_seq: 4, read_seq: 0, unread: 1 }
+		]);
+
+		// a token reads and sets, since a mark confers nothing
+		const bearer = (method: string, params: unknown) =>
+			cross_rpc_call(
+				fixture.fresh_transport({ origin: null }),
+				rpc_path,
+				method,
+				params,
+				ada.create_bearer_headers()
+			);
+		await send(fixture, fixture, cord.id, table, 'one more');
+		assert.strictEqual(
+			expect_output(
+				await bearer('cord_chat_read_set', { cord_id: cord.id, space_id: table, seq: 5 }),
+				CordChatReadSetOutput
+			).read_seq,
+			5
+		);
+		assert.deepEqual(
+			expect_output(
+				await bearer('cord_chat_unread_list', { cord_id: cord.id }),
+				CordChatUnreadListOutput
+			).spaces,
+			[{ space_id: table, last_seq: 5, read_seq: 5, unread: 0 }]
+		);
+	});
+
 	test('outside the cord the cord is masked; inside, a space that is no chat space of it is', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
@@ -210,9 +284,10 @@ describe('cord chat', () => {
 		await join(fixture, cord.id, ada);
 		const stranger = await fixture.create_account({ username: 'stranger' });
 
-		const both = (space_id: string): Array<[string, Record<string, string>]> => [
+		const both = (space_id: string): Array<[string, Record<string, string | number>]> => [
 			['cord_chat_message_create', { cord_id: cord.id, space_id, body: 'hi', nonce: 'mask' }],
-			['cord_chat_message_list', { cord_id: cord.id, space_id }]
+			['cord_chat_message_list', { cord_id: cord.id, space_id }],
+			['cord_chat_read_set', { cord_id: cord.id, space_id, seq: 1 }]
 		];
 		for (const space_id of [table, den, foreign]) {
 			for (const [method, params] of both(space_id)) {
@@ -223,6 +298,11 @@ describe('cord chat', () => {
 				);
 			}
 		}
+		assert_refused(
+			await call(fixture, stranger, 'cord_chat_unread_list', { cord_id: cord.id }),
+			ERROR_CORD_NOT_FOUND,
+			JSONRPC_ERROR_CODES.not_found
+		);
 		for (const space_id of [den, foreign]) {
 			for (const [method, params] of both(space_id)) {
 				assert_refused(

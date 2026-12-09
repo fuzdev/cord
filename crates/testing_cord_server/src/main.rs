@@ -90,7 +90,12 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
 /// The links come before their redemptions, the order the invite sweep's
 /// passes read them in: `testing_cordd` runs no sweep, but a reset then
 /// can't deadlock against one.
-const CORD_TABLES: &[&str] = &["cord_ban", "cord_invite", "cord_invite_redemption"];
+const CORD_TABLES: &[&str] = &[
+    "cord_ban",
+    "cord_invite",
+    "cord_invite_redemption",
+    "cord_read_marker",
+];
 
 /// The mounted kinds' own tables, emptied with the rest: each kind's
 /// column-projection registry, which `tests/columns.rs` holds to every live

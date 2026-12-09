@@ -144,9 +144,11 @@ Skill(fuz-stack).
 - `cord_ban_queries.rs` — the `cord_ban` table
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap, and the kinds' mount set (`CordKindMounts`)
-- `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages,
-  the one gate every chat read and write passes, and `CordChat`, the chat
-  kind's state on `CordKinds`
+- `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages
+  and read state, the gate pair every chat read and write passes, and
+  `CordChat`, the chat kind's state on `CordKinds`
+- `cord_read_marker_queries.rs` — the `cord_read_marker` table, each
+  actor's place in each space
 - `cord_text.rs` — the rules for text a member writes (trim, length,
   blank), the TS `cord_text.ts`'s twin
 - `cord_kinds.rs` — `CordKinds`, the mounted kinds' state on `CordApp`,
@@ -250,16 +252,19 @@ The load-bearing rules. Each module named holds the full reasoning.
   RETURNING`, so `seq` follows commit order, strictly increasing and with
   no gap a committed message leaves. Reads page by `seq`, never by
   `created_at` (a transaction's start, which can sort a later commit
-  earlier). Every chat read and write goes through one gate,
-  `query_cord_chat_space_for_member`: a live member of the cord, read
-  afresh, then a live chat space of that cord; per-space visibility will
-  narrow it there and only there. Outside the cord is `cord_not_found`
-  (the IDOR mask), and a missing, deleted, other cord's, or other kind's
-  space is `cord_space_not_found` after it. A message's `author_id` is the
-  actor who wrote it, nulled by a purge, which keeps the message; the edit
-  and delete columns stand for verbs not built yet (a deleted message's
-  body is empty, held by a CHECK). Messages aren't audited. A body follows
-  `cord_text`'s rules (trimmed, not blank, at most `CORD_CHAT_MESSAGE_MAX`
+  earlier). Every chat read and write goes through one of a gate pair over
+  one membership read (a live member of the cord, read afresh):
+  `query_cord_chat_space_for_member`, then a live chat space of that cord,
+  for a verb naming a space, and `query_cord_chat_spaces_for_member`, the
+  cord's live chat spaces, for one reading across them; per-space
+  visibility will narrow the pair there and only there. Outside the cord
+  is `cord_not_found` (the IDOR mask), and a missing, deleted, other cord's,
+  or other kind's space is `cord_space_not_found` after it. A message's
+  `author_id` is the actor who wrote it, nulled by a purge, which keeps the
+  message; the edit and delete columns stand for verbs not built yet (a
+  deleted message's body is empty, held by a CHECK). Messages aren't
+  audited. A body follows `cord_text`'s rules (trimmed, not blank, at most
+  `CORD_CHAT_MESSAGE_MAX`
   code points), and the dispatcher refuses U+0000 anywhere in params
   first (`params_nul`). Each message carries its author's client's
   `nonce` (1 to `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` ASCII letters, digits,
@@ -277,7 +282,19 @@ The load-bearing rules. Each module named holds the full reasoning.
   drops a chat space's counter in its transaction
   (`CordKinds::delete_space_rows`), so a deleted chat space keeps its
   messages but loses its counter, and no message commits into it after the
-  delete. (`cord_chat_queries.rs`, `cord_chat_actions.rs`, `cord_text.rs`)
+  delete. **Read state**: each actor's place in a chat space is a
+  `cord_read_marker` row (the base `cord` namespace, a table the persisted
+  kinds share), the `seq` read through, private to the actor (no read
+  receipts). `cord_chat_read_set` only moves it forward, and never past the
+  counter's `last_seq`, so a client can't mark unwritten messages read;
+  `cord_chat_unread_list` answers each live chat space's `last_seq`, the
+  marker (`0` with none, so a new member sees the history as unread), and
+  the messages past it that another actor than the reader wrote and nobody
+  deleted, counted up to `CORD_CHAT_UNREAD_COUNT_MAX`. A space delete,
+  leave, remove, and ban keep the markers, which only a live member of a
+  live space reads; a purge takes them with the actor. Markers aren't
+  audited. (`cord_chat_queries.rs`, `cord_chat_actions.rs`,
+  `cord_read_marker_queries.rs`, `cord_text.rs`)
 - **The cord rooms.** Every binary mounts `CordRooms` on `CordApp`, beside
   the kinds: one non-exclusive room registry, a room per cord, keyed by the
   cord's id in the wire's lowercase hyphenated form, each watch admitted
@@ -418,10 +435,13 @@ The load-bearing rules. Each module named holds the full reasoning.
   the cord's row lock, which the holder keeps until it commits, before it
   ever reaches the guard, and a publish waits for the guard only in a
   post-commit effect, after its request has released its database client.
-  The read-only verbs trust the snapshot, except the message list, which
-  reads through the chat gate. What the account-row locks rest on (each spine writer's lock
-  on the row, and a purge's order) is the spine's contract in
-  `fuz_auth::account_queries`' module doc.
+  A chat read set takes the reader's account `FOR KEY SHARE` first, as a
+  create does, then reads the gate and the counter unlocked, then upserts
+  the marker, whose row only its own actor's sets lock: no new edge.
+  The read-only verbs trust the snapshot, except the message and unread
+  lists, which read through the chat gates. What the account-row locks
+  rest on (each spine writer's lock on the row, and a purge's order) is
+  the spine's contract in `fuz_auth::account_queries`' module doc.
   (`cord_member_queries.rs`, `invite/queries.rs`, `cord_space_queries.rs`,
   `cord_chat_queries.rs`)
 - **Live grants.** A member is a live grant on a live actor and account;
@@ -554,7 +574,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_chat_message_list` (newest first below `before_seq`, or oldest
   first after `after_seq`, both bounding a window; `has_more` says whether
   more lie past the page in its direction; `limit` up to
-  `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`)
+  `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`), `cord_chat_read_set` (`{cord_id,
+  space_id, seq}`, answering the marker as stored, `read_seq`),
+  `cord_chat_unread_list` (`{cord_id}`, answering `spaces`, each
+  `{space_id, last_seq, read_seq, unread}`)
 - the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
@@ -578,17 +601,19 @@ sees who is on it, and a token can open `/api/ws`; `cord_lines.rs` sets the
 spine's `admit_credentials` gate on them, and `cord_action_specs.ts`
 restates its twin) take a cookie session only, so a leaked API token reaches
 none of them; a token gets the spine's `credential_type_required`. The rest
-take any credential: `cord_invite_revoke` and `cord_leave` confer nothing,
-`cord_create` is gated on the instance `admin` grant, as the spine's
-admin-gated `role_grant_assign` is, and the other room verbs and
+take any credential: `cord_invite_revoke`, `cord_leave`, and
+`cord_chat_read_set` confer nothing (the last touches only the caller's
+own marker), `cord_create` is gated on the instance `admin` grant, as the
+spine's admin-gated `role_grant_assign` is, and the other room verbs and
 `cord_unsubscribe` run only on a seat or watch their own connection holds,
 which only join, watch, and subscribe grant. `room_join`, `room_watch`, and
 `cord_subscribe` draw on the spine's per-account budget (they read the
 database; a subscribe once, however many cords it names), and join, send,
 and state set on the spine's per-connection room limiter, at its default.
-`cord_chat_message_create` draws on the mutation budget, as the space writes
-do, and `cord_chat_message_list` on the per-account one, since a client
-pages it as it scrolls.
+`cord_chat_message_create` and `cord_chat_read_set` draw on the mutation
+budget, as the space writes do, and `cord_chat_message_list` and
+`cord_chat_unread_list` on the per-account one, since a client pages and
+repeats them as it scrolls.
 
 ## Recipes
 
@@ -837,7 +862,7 @@ reasons and words live there too; a line text's and a chat message's sends
 settle in their state classes, so their words are set there, over fuz_app's
 English texts. Per-cord states drop responses for a cord they've moved off,
 and their `fetch` is safe to call from an `$effect`; so is a `reset`, which
-reads nothing trackably (fuz_app's slots reset untracked), so the root
+reads nothing trackably (fuz_app's slots included), so the root
 layout's reset effect doesn't rerun on every write. `CordSpacesState`
 (`ui/cord_spaces_state.svelte.ts`) answers by cord (`loaded_spaces`,
 `get_space`), so a list left from another cord answers for none; a delete of a
@@ -1151,13 +1176,17 @@ body rules, the masks, a removed member refused, a purge keeping its
 author's messages, a nonce making a create idempotent and purged authors'
 nonces never colliding, and, on PostgreSQL only, a write and a purge of its
 author each waiting the other out and a repeated nonce waiting at the
-counter for the first), `cord_rooms.rs` (the cord rooms through the
-dispatcher, each subscription on a connection the test reads: a subscribe
-answering the caller's cords only and refusing a token, a subscribe past the
-cap refused and admitting none, a message reaching every subscriber once, a
-nonce's repeat publishing nothing, a publish waiting while a removal holds
-the cord's guard and then missing the evicted, remove, leave, and ban ending
-subscriptions so nothing written after reaches them, and an unsubscribe),
+counter for the first; and read state: a marker round trip, only forward
+and clamped to the newest message, unread counts leaving out the reader's
+own and deleted messages, capped, over live chat spaces only, the masks, a
+removed member refused, and a purge taking the markers), `cord_rooms.rs`
+(the cord rooms through the dispatcher, each subscription on a connection
+the test reads: a subscribe answering the caller's cords only and refusing a
+token, a subscribe past the cap refused and admitting none, a message
+reaching every subscriber once, a nonce's repeat publishing nothing, a
+publish waiting while a removal holds the cord's guard and then missing the
+evicted, remove, leave, and ban ending subscriptions so nothing written
+after reaches them, and an unsubscribe),
 and `cord_rpc.rs` (every cord verb through `build_router`'s assembled
 router: its auth spec, its params, and per family an admitted caller and the
 IDOR mask; the WebSocket-only subscriptions answering as no mounted method),
@@ -1236,7 +1265,8 @@ out (the one-shot bootstrap, the instance-admin RPC and audit stream gates
 for a member and a bearer token), `cords` the cord verbs, `cord_members`
 invite links and members, `cord_newcomers` newcomer links, `cord_spaces` the
 space verbs, `cord_chat` the chat verbs (a message written and read back over
-HTTP and over `/api/ws`, paging, a token refused on create, and the masks),
+HTTP and over `/api/ws`, paging, a token refused on create, a member's own
+read mark and unread counts, which a token reads and sets, and the masks),
 `cord_lines` the room verbs over a cord's lines (joining, the ICE servers a
 join answers, which the config's `extra_env` sets, a token refused, the mask,
 the cap, and eviction), `cord_subscriptions` the cord rooms over `/api/ws`

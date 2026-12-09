@@ -211,6 +211,16 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         "cord_chat_message_list",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id")})]),
     ),
+    (
+        "cord_chat_read_set",
+        seed!(|w| vec![
+            json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id"), "seq": 1})
+        ]),
+    ),
+    (
+        "cord_chat_unread_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
 ];
 
 #[tokio::test]

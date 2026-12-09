@@ -12,14 +12,29 @@
 //! and a reader catching up asks for what's after the last one it has.
 //!
 //! **Who sees a chat space.** Every read and write of a space's messages
-//! goes through one gate, [`query_cord_chat_space_for_member`]: a live
-//! member of the cord (`query_cord_member_role`, read afresh), then a live
-//! chat space of that cord. Anyone outside the cord is
-//! [`CordChatError::CordNotFound`], before any space is looked up (the IDOR
-//! mask); a member naming a space that isn't a live chat space of the cord
-//! (missing, deleted, another cord's, or another kind's) is
-//! [`CordChatError::SpaceNotFound`]. Per-space visibility, a space open to
-//! a chosen few, will narrow the gate, and only the gate.
+//! and read markers goes through one of a gate pair over one membership
+//! read, `query_cord_chat_member` (a live member of the cord,
+//! `query_cord_member_role`, read afresh): [`query_cord_chat_space_for_member`]
+//! for one named space, a live chat space of that cord, and
+//! [`query_cord_chat_spaces_for_member`] for every live chat space of the
+//! cord. Anyone outside the cord is [`CordChatError::CordNotFound`], before
+//! any space is looked up (the IDOR mask); a member naming a space that
+//! isn't a live chat space of the cord (missing, deleted, another cord's, or
+//! another kind's) is [`CordChatError::SpaceNotFound`]. Per-space
+//! visibility, a space open to a chosen few, will narrow the pair, and only
+//! the pair.
+//!
+//! **Read state.** Each actor's read marker in a chat space
+//! ([`crate::cord_read_marker_queries`]) is the `seq` they've read through,
+//! private to them. Setting it ([`query_cord_chat_read_set`]) only moves it
+//! forward, and never past the space's newest message, so a client can't
+//! mark unwritten messages read. What's unread
+//! ([`query_cord_chat_unread_list`]) is the messages past the marker that
+//! someone else wrote and nobody deleted, counted up to
+//! [`CORD_CHAT_UNREAD_COUNT_MAX`]. "Someone else" is another actor than the
+//! reader's, as the marker is the reader actor's. A deleted space keeps its
+//! markers with its messages, and a member who leaves keeps theirs; neither
+//! is read again unless the member and the space are both live.
 //!
 //! **The nonce.** Each message carries the client's `nonce`, an opaque key
 //! the author's client mints per message it sends, unique per author and
@@ -66,6 +81,13 @@
 //!
 //! The list reads with no lock, under the same gate.
 //!
+//! A read set takes the reader's account row `FOR KEY SHARE` first, as a
+//! create does, then reads the gate, then reads the counter with no lock
+//! and upserts the marker, whose row only the reader's own sets lock: it
+//! adds no edge. A set racing a space delete may land its marker beside the
+//! deleted space's messages, where markers stay anyway. The unread list
+//! reads with no lock.
+//!
 //! Call the write functions inside a transaction; their locks are held until
 //! it ends.
 
@@ -76,8 +98,9 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
 use crate::cord_member_queries::query_cord_member_role;
+use crate::cord_read_marker_queries::query_cord_read_marker_advance;
 use crate::cord_space_queries::{
-    CordKindMounts, CordSpaceKind, CordSpaceRow, query_cord_space_get,
+    CordKindMounts, CordSpaceKind, CordSpaceRow, query_cord_space_get, query_cord_spaces,
 };
 use crate::cord_text::{cord_text_is_blank, cord_text_length, cord_text_trim};
 
@@ -93,6 +116,11 @@ pub const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT: usize = 50;
 /// The most messages one `cord_chat_message_list` answers. The TS twin is
 /// `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`.
 pub const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX: usize = 200;
+
+/// The most unread messages `cord_chat_unread_list` counts in one space;
+/// past it, a count reads as this many. The TS twin is
+/// `CORD_CHAT_UNREAD_COUNT_MAX` in `cord_action_specs.ts`.
+pub const CORD_CHAT_UNREAD_COUNT_MAX: usize = 100;
 
 /// `cord_chat_space`'s columns.
 pub const CORD_CHAT_SPACE_COLUMNS: [&str; 2] = ["space_id", "last_seq"];
@@ -306,13 +334,34 @@ pub async fn query_cord_chat_space_delete<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// The chat space `space_id` of the cord `cord_id`, when the actor
-/// `actor_id` may see it now: the one gate of every chat read and write
-/// (module doc).
+/// Require that the actor `actor_id` is a live member of the cord `cord_id`
+/// now: the membership read both gates share (module doc).
 ///
-/// The actor's role is read afresh (`query_cord_member_role`: a live grant
-/// on a live actor of a live account), then the space: a live space of the
-/// cord of kind [`CordSpaceKind::Chat`]. A plain read with no lock.
+/// # Errors
+///
+/// [`CordChatError::CordNotFound`] when the actor isn't in the cord, or a
+/// driver failure.
+async fn query_cord_chat_member<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), CordChatError> {
+    if query_cord_member_role(client, cord_id, actor_id)
+        .await?
+        .is_none()
+    {
+        return Err(CordChatError::CordNotFound);
+    }
+    Ok(())
+}
+
+/// The chat space `space_id` of the cord `cord_id`, when the actor
+/// `actor_id` may see it now: the gate of every read and write that names a
+/// space (module doc).
+///
+/// The actor's role is read afresh (`query_cord_chat_member`: a live
+/// grant on a live actor of a live account), then the space: a live space of
+/// the cord of kind [`CordSpaceKind::Chat`]. A plain read with no lock.
 ///
 /// # Errors
 ///
@@ -325,16 +374,33 @@ pub async fn query_cord_chat_space_for_member<C: GenericClient + ?Sized>(
     space_id: Uuid,
     actor_id: Uuid,
 ) -> Result<CordSpaceRow, CordChatError> {
-    if query_cord_member_role(client, cord_id, actor_id)
-        .await?
-        .is_none()
-    {
-        return Err(CordChatError::CordNotFound);
-    }
+    query_cord_chat_member(client, cord_id, actor_id).await?;
     query_cord_space_get(client, cord_id, space_id, CordKindMounts::ALL)
         .await?
         .filter(|space| space.kind == CordSpaceKind::Chat)
         .ok_or(CordChatError::SpaceNotFound)
+}
+
+/// The live chat spaces of the cord `cord_id` the actor `actor_id` may see
+/// now, oldest first.
+///
+/// The gate of every read across a cord's chat spaces, the sibling of
+/// [`query_cord_chat_space_for_member`] (module doc). A plain read with no
+/// lock.
+///
+/// # Errors
+///
+/// [`CordChatError::CordNotFound`] when the actor isn't in the cord, or a
+/// driver failure.
+pub async fn query_cord_chat_spaces_for_member<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<CordSpaceRow>, CordChatError> {
+    query_cord_chat_member(client, cord_id, actor_id).await?;
+    let mut spaces = query_cord_spaces(client, cord_id, CordKindMounts::ALL).await?;
+    spaces.retain(|space| space.kind == CordSpaceKind::Chat);
+    Ok(spaces)
 }
 
 /// What a message create writes: its place, its author, its text, and its
@@ -489,6 +555,120 @@ pub async fn query_cord_chat_message_list<C: GenericClient + ?Sized>(
         .map(decode_message_row)
         .collect();
     Ok(CordChatMessages { messages, has_more })
+}
+
+/// What a reader has read in one chat space, and what's left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CordChatUnread {
+    pub space_id: Uuid,
+    /// The `seq` of the space's newest message, `0` before the first.
+    pub last_seq: i64,
+    /// The reader's marker, `0` when they have none.
+    pub read_seq: i64,
+    /// The messages past `read_seq` that another actor wrote and nobody
+    /// deleted, at most [`CORD_CHAT_UNREAD_COUNT_MAX`].
+    pub unread: i64,
+}
+
+/// Move the actor `actor_id`'s read marker in the chat space `space_id` of
+/// the cord `cord_id` up to `seq`, and answer the marker as stored.
+///
+/// `seq` is first bounded by the space's newest message, so a marker never
+/// runs ahead of what's written; a marker already past it stays. Through the
+/// gate ([`query_cord_chat_space_for_member`]); the locks are the module
+/// doc's: the reader's account row, then the marker's.
+///
+/// # Errors
+///
+/// [`CordChatError`] naming the refusal, or a driver failure.
+pub async fn query_cord_chat_read_set<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    actor_id: Uuid,
+    account_id: Uuid,
+    seq: i64,
+) -> Result<i64, CordChatError> {
+    // a purge that holds the account is waited out, and its account is gone
+    if client
+        .query_opt(
+            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
+            &[&account_id],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(CordChatError::CordNotFound);
+    }
+    query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
+    // a delete that committed since the gate's read took the counter away
+    let Some(counter) = client
+        .query_opt(
+            "SELECT last_seq FROM cord_chat_space WHERE space_id = $1",
+            &[&space_id],
+        )
+        .await?
+    else {
+        return Err(CordChatError::SpaceNotFound);
+    };
+    let last_seq: i64 = counter.get(0);
+    Ok(query_cord_read_marker_advance(client, actor_id, space_id, seq.min(last_seq)).await?)
+}
+
+/// What the actor `actor_id` has left to read in each live chat space of
+/// the cord `cord_id` they may see, in the spaces' order (oldest first).
+///
+/// Through the gate ([`query_cord_chat_spaces_for_member`]); no lock. A
+/// space deleted between the gate's read and the count's is left out.
+///
+/// # Errors
+///
+/// [`CordChatError::CordNotFound`] when the actor isn't in the cord, or a
+/// driver failure.
+pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Vec<CordChatUnread>, CordChatError> {
+    let spaces = query_cord_chat_spaces_for_member(client, cord_id, actor_id).await?;
+    if spaces.is_empty() {
+        return Ok(Vec::new());
+    }
+    let space_ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
+    let cap = i64::try_from(CORD_CHAT_UNREAD_COUNT_MAX).unwrap_or(i64::MAX);
+    // each space's count stops at the cap's worth of matching rows, in
+    // `seq` order over the space's unique index; the reader's own and
+    // deleted messages past the marker are scanned past, not counted
+    let rows = client
+        .query(
+            "SELECT s.space_id, s.last_seq, COALESCE(r.seq, 0) AS read_seq,
+                COUNT(u.seq) AS unread
+             FROM cord_chat_space s
+             LEFT JOIN cord_read_marker r ON r.space_id = s.space_id AND r.actor_id = $2
+             LEFT JOIN LATERAL (
+                 SELECT m.seq FROM cord_chat_message m
+                 WHERE m.space_id = s.space_id AND m.seq > COALESCE(r.seq, 0)
+                   AND m.deleted_at IS NULL
+                   AND m.author_id IS DISTINCT FROM $2
+                 ORDER BY m.seq
+                 LIMIT $3
+             ) u ON true
+             WHERE s.space_id = ANY($1)
+             GROUP BY s.space_id, s.last_seq, r.seq",
+            &[&space_ids, &actor_id, &cap],
+        )
+        .await?;
+    let mut unread: Vec<CordChatUnread> = rows
+        .iter()
+        .map(|row| CordChatUnread {
+            space_id: row.get(0),
+            last_seq: row.get(1),
+            read_seq: row.get(2),
+            unread: row.get(3),
+        })
+        .collect();
+    unread.sort_by_key(|u| space_ids.iter().position(|id| *id == u.space_id));
+    Ok(unread)
 }
 
 #[cfg(test)]

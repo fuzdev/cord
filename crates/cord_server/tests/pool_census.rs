@@ -72,6 +72,11 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             "cord_chat_message_list",
             json!({"cord_id": id, "space_id": id}),
         ),
+        (
+            "cord_chat_read_set",
+            json!({"cord_id": id, "space_id": id, "seq": 1}),
+        ),
+        ("cord_chat_unread_list", json!({"cord_id": id})),
         // the subscriptions, the subscribe reading the database
         ("cord_subscribe", json!({"cord_ids": [id]})),
         ("cord_unsubscribe", json!({"cord_ids": [id]})),

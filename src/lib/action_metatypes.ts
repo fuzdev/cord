@@ -74,6 +74,8 @@ export const ActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_read_set',
+	'cord_chat_unread_list',
 	'cord_chat_event',
 	'cord_subscribe',
 	'cord_unsubscribe',
@@ -153,6 +155,8 @@ export const RequestResponseActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_read_set',
+	'cord_chat_unread_list',
 	'cord_subscribe',
 	'cord_unsubscribe',
 	'room_join',
@@ -253,6 +257,8 @@ export const FrontendActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_read_set',
+	'cord_chat_unread_list',
 	'cord_chat_event',
 	'cord_subscribe',
 	'cord_unsubscribe',
@@ -339,6 +345,8 @@ export const BackendActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_read_set',
+	'cord_chat_unread_list',
 	'cord_chat_event',
 	'cord_subscribe',
 	'cord_unsubscribe',
@@ -416,6 +424,8 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_read_set',
+	'cord_chat_unread_list',
 	'cord_subscribe',
 	'cord_unsubscribe',
 	'room_join',
@@ -755,6 +765,18 @@ export interface FrontendActionsApi {
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_chat_message_list'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_read_set: (
+		input: ActionCallInputs['cord_chat_read_set'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_read_set'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_unread_list: (
+		input: ActionCallInputs['cord_chat_unread_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_unread_list'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_subscribe: (
 		input: ActionCallInputs['cord_subscribe'],

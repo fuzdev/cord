@@ -41,7 +41,8 @@
 //! in [`cord_rooms`]; a cord's lines as the spine's rooms, in
 //! [`cord_lines`]; its chat spaces' messages, in [`cord_chat_queries`] and
 //! [`cord_chat_actions`], over the `cord_chat` tables, with the rules for
-//! text a member writes in [`cord_text`].
+//! text a member writes in [`cord_text`]; and each actor's place in a
+//! space, in [`cord_read_marker_queries`].
 
 pub mod app;
 pub mod cord_actions;
@@ -54,6 +55,7 @@ pub mod cord_lines;
 pub mod cord_member_actions;
 pub mod cord_member_queries;
 pub mod cord_queries;
+pub mod cord_read_marker_queries;
 pub mod cord_rooms;
 pub mod cord_space_actions;
 pub mod cord_space_queries;

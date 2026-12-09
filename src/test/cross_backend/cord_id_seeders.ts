@@ -128,5 +128,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		body: 'a seeded message',
 		nonce: 'a-seeded-nonce'
 	})),
-	cord_chat_message_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id }))
+	cord_chat_message_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
+	cord_chat_read_set: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, seq: 1 })),
+	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id }))
 };

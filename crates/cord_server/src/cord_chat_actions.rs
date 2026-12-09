@@ -19,26 +19,41 @@
 //!   that direction. At most `limit` messages
 //!   ([`CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT`] when absent, at most
 //!   [`CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`]).
+//! - `cord_chat_read_set`: any member, any credential. Moves the caller's
+//!   read marker in a chat space forward to `seq`, never past the space's
+//!   newest message, and answers it as stored (`read_seq`); a marker already
+//!   past `seq` stays. Private to the caller, so not audited.
+//! - `cord_chat_unread_list`: any member, any credential. For each live chat
+//!   space of a cord, its newest `seq` (`last_seq`), the caller's marker
+//!   (`read_seq`, `0` with none), and how many messages past it someone else
+//!   wrote and nobody deleted (`unread`, at most
+//!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]).
 //!
-//! Both name the cord and the space. Anyone outside the cord gets
+//! The message verbs and the read set name the cord and the space; the
+//! unread list names the cord. Anyone outside the cord gets
 //! `cord_not_found`, as for a cord that doesn't exist, before any space is
 //! looked up; a member naming a space that isn't a live chat space of that
 //! cord (a missing, deleted, or other cord's space, or a line) gets
 //! `cord_space_not_found`. The request's role-grant snapshot answers
-//! `cord_not_found` early; both verbs then pass the one gate every chat read
-//! and write goes through, which reads membership afresh
-//! ([`crate::cord_chat_queries::query_cord_chat_space_for_member`]).
+//! `cord_not_found` early; each verb then passes the gate pair every chat
+//! read and write goes through, which reads membership afresh
+//! ([`crate::cord_chat_queries::query_cord_chat_space_for_member`], and
+//! [`crate::cord_chat_queries::query_cord_chat_spaces_for_member`] for the
+//! unread list).
 //!
 //! **Credentials.** A message goes out in its author's name to everyone in
 //! the space, so create takes a cookie session only
 //! ([`CredentialGate::SESSION_ONLY`]), as the verbs that confer a role do:
 //! a leaked API token can't speak for anyone. A token gets the spine's
 //! `credential_type_required`. The list takes any credential: reading is
-//! what a member's token may do anywhere else in the cord.
+//! what a member's token may do anywhere else in the cord. So do the read
+//! set, which confers nothing and touches only the caller's own marker, and
+//! the unread list.
 //!
-//! **Budgets.** Create charges the per-account mutation budget, as the
-//! space writes do; the list charges the per-account budget, since each
-//! page reads the database and a client pages as it scrolls.
+//! **Budgets.** Create and the read set charge the per-account mutation
+//! budget, as the space writes do; the list and the unread list charge the
+//! per-account budget, since each reads the database and a client pages as
+//! it scrolls.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
@@ -55,8 +70,9 @@ use crate::cord_actions::cord_not_found;
 use crate::cord_chat_queries::{
     CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
     CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX, CordChatError, CordChatMessageDraft, CordChatMessagePage,
-    CordChatMessageRow, is_cord_chat_message_nonce, query_cord_chat_message_create,
-    query_cord_chat_message_list, validate_cord_chat_message_body,
+    CordChatMessageRow, CordChatUnread, is_cord_chat_message_nonce, query_cord_chat_message_create,
+    query_cord_chat_message_list, query_cord_chat_read_set, query_cord_chat_unread_list,
+    validate_cord_chat_message_body,
 };
 use crate::cord_member_actions::require_member;
 use crate::cord_rooms::CordRooms;
@@ -134,6 +150,37 @@ struct CordChatMessageListInput {
     _acting: Option<Uuid>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordChatReadSetInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    // the twin's integer schema: any integral spelling, never negative
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_int")]
+    seq: u64,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordChatUnreadListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
 // -- Wire outputs -------------------------------------------------------------
 
 /// A message as the space's readers see it: `CordChatMessageJson` in
@@ -161,6 +208,17 @@ fn to_cord_chat_event_params(cord_id: Uuid, message: &CordChatMessageRow) -> Val
         "cord_id": cord_id,
         "space_id": message.space_id,
         "message": to_cord_chat_message_json(message),
+    })
+}
+
+/// What's left to read in one chat space: `CordChatUnreadJson` in
+/// `cord_action_specs.ts`.
+fn to_cord_chat_unread_json(unread: &CordChatUnread) -> Value {
+    json!({
+        "space_id": unread.space_id,
+        "last_seq": unread.last_seq,
+        "read_seq": unread.read_seq,
+        "unread": unread.unread,
     })
 }
 
@@ -253,6 +311,17 @@ fn parse_cord_chat_message_list_params(
     Ok((input, page))
 }
 
+/// Decode `cord_chat_read_set`'s params and read its `seq`.
+fn parse_cord_chat_read_set_params(
+    params: Value,
+) -> Result<(CordChatReadSetInput, i64), JsonrpcError> {
+    let input: CordChatReadSetInput = parse_strict_params(params)?;
+    // a wire integer is at most `Number.MAX_SAFE_INTEGER`, so it fits
+    let seq =
+        i64::try_from(input.seq).map_err(|_| invalid_input_params("seq is out of range", None))?;
+    Ok((input, seq))
+}
+
 // -- Handlers -----------------------------------------------------------------
 
 async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
@@ -307,6 +376,39 @@ async fn handle_cord_chat_message_list<C: GenericClient + ?Sized>(
     Ok(json!({ "messages": messages, "has_more": listed.has_more }))
 }
 
+async fn handle_cord_chat_read_set<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordChatReadSetInput,
+    seq: i64,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let read_seq = query_cord_chat_read_set(
+        client,
+        input.cord_id,
+        input.space_id,
+        auth.actor.id,
+        auth.account.id,
+        seq,
+    )
+    .await
+    .map_err(|e| chat_error("cord_chat_read_set", e))?;
+    Ok(json!({ "read_seq": read_seq }))
+}
+
+async fn handle_cord_chat_unread_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordChatUnreadListInput,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let unread = query_cord_chat_unread_list(client, input.cord_id, auth.actor.id)
+        .await
+        .map_err(|e| chat_error("cord_chat_unread_list", e))?;
+    let spaces: Vec<Value> = unread.iter().map(to_cord_chat_unread_json).collect();
+    Ok(json!({ "spaces": spaces }))
+}
+
 // -- Specs --------------------------------------------------------------------
 
 /// The chat action specs, the create publishing to `rooms`.
@@ -349,6 +451,34 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
         )
         .with_id_access(space_access)
         .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::with_side_effects(
+            "cord_chat_read_set",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let (input, seq) = parse_cord_chat_read_set_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_chat_read_set(auth, &input, seq))
+                })
+            }),
+        )
+        .with_id_access(space_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::read_only(
+            "cord_chat_unread_list",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordChatUnreadListInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_chat_unread_list(auth, &input))
+                })
+            }),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Member)])
+        .with_rate_limit(RateLimitClass::Account),
     ]
 }
 
@@ -368,10 +498,15 @@ mod tests {
         let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
         assert_eq!(
             methods,
-            ["cord_chat_message_create", "cord_chat_message_list"]
+            [
+                "cord_chat_message_create",
+                "cord_chat_message_list",
+                "cord_chat_read_set",
+                "cord_chat_unread_list",
+            ]
         );
-        let [create, list] = specs.as_slice() else {
-            panic!("two specs");
+        let [create, list, read_set, unread_list] = specs.as_slice() else {
+            panic!("four specs");
         };
         assert!(create.side_effects);
         assert_eq!(create.auth.credentials, CredentialGate::SESSION_ONLY);
@@ -379,6 +514,12 @@ mod tests {
         assert!(!list.side_effects);
         assert_eq!(list.auth.credentials, CredentialGate::Any);
         assert_eq!(list.rate_limit, Some(RateLimitClass::Account));
+        assert!(read_set.side_effects);
+        assert_eq!(read_set.auth.credentials, CredentialGate::Any);
+        assert_eq!(read_set.rate_limit, Some(RateLimitClass::Mutation));
+        assert!(!unread_list.side_effects);
+        assert_eq!(unread_list.auth.credentials, CredentialGate::Any);
+        assert_eq!(unread_list.rate_limit, Some(RateLimitClass::Account));
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
             assert!(spec.auth.needs_actor(), "{}", spec.method);
@@ -524,6 +665,65 @@ mod tests {
                 &params.to_string(),
             );
         }
+    }
+
+    #[test]
+    fn a_read_set_reads_its_seq() {
+        let (input, seq) = parse_cord_chat_read_set_params(json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+            "seq": 12,
+        }))
+        .expect("parses");
+        assert_eq!(seq, 12);
+        assert_eq!(
+            input.space_id,
+            Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3333)
+        );
+        let (_, seq) = parse_cord_chat_read_set_params(json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+            "seq": 0,
+        }))
+        .expect("parses");
+        assert_eq!(seq, 0);
+    }
+
+    #[test]
+    fn a_bad_read_set_input_refuses_with_no_reason() {
+        for params in [
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID }),
+            json!({ "cord_id": CORD_ID, "seq": 1 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "seq": 1, "extra": 1 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "seq": -1 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "seq": 1.5 }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "seq": null }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "seq": "3" }),
+        ] {
+            assert_refused(
+                parse_cord_chat_read_set_params(params.clone()),
+                None,
+                &params.to_string(),
+            );
+        }
+    }
+
+    #[test]
+    fn unread_json_carries_the_marker_and_count() {
+        assert_eq!(
+            to_cord_chat_unread_json(&CordChatUnread {
+                space_id: Uuid::from_u128(2),
+                last_seq: 9,
+                read_seq: 4,
+                unread: 3,
+            }),
+            json!({
+                "space_id": Uuid::from_u128(2),
+                "last_seq": 9,
+                "read_seq": 4,
+                "unread": 3,
+            })
+        );
     }
 
     #[test]

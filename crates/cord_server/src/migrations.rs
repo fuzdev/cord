@@ -3,9 +3,9 @@
 //!
 //! The `cord` namespace is chained after the spine's auth and cell
 //! namespaces in [`crate::router::cord_base_migration_namespaces`]: the cord
-//! tables reference `actor`, `invite`, and `cell`. A space kind with tables
-//! of its own brings a namespace of its own ([`CordKindSchema`]), which runs
-//! only while the binary mounts the kind.
+//! tables reference `account`, `actor`, `invite`, and `cell`. A space kind
+//! with tables of its own brings a namespace of its own ([`CordKindSchema`]),
+//! which runs only while the binary mounts the kind.
 //!
 //! Forward-only: append new entries and never edit one that has shipped.
 //! Every statement is idempotent (`IF NOT EXISTS`, `IF EXISTS`, or an
@@ -36,6 +36,7 @@ use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
 use crate::cord_ban_queries::CORD_BAN_COLUMNS;
 use crate::cord_chat_queries::{CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_SPACE_COLUMNS};
+use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::invite::queries::CORD_INVITE_COLUMNS;
 use crate::invite::redemption_queries::CORD_INVITE_REDEMPTION_COLUMNS;
 
@@ -163,6 +164,32 @@ ALTER TABLE cord_ban ADD CONSTRAINT cord_ban_banned_as_manager
     CHECK (banned_as IN ('cord_owner', 'cord_steward'));
 ";
 
+/// `cord_read_marker`: how far each actor has read in each space, one row
+/// per actor and space ([`crate::cord_read_marker_queries`]).
+///
+/// - `seq` is the place in the space the actor has read through: a chat
+///   space's messages up to it count as read. It only moves forward. No row
+///   reads as `0`, nothing read.
+/// - In the base namespace, as a table the persisted kinds share: a kind's
+///   namespace references none of another's tables (§Kind namespaces).
+/// - The row goes with the actor (a purge) and with the space's cell; a
+///   space delete, a soft delete, keeps it beside the space's messages, and
+///   so does a member leaving or being removed, since every read of it is
+///   gated on membership.
+/// - `space_id` is indexed for the cascade that deletes a space's rows; the
+///   primary key serves an actor's reads.
+/// - Private to its actor: no verb shows another member's.
+const CORD_READ_MARKER_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_read_marker (
+    actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    space_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    seq BIGINT NOT NULL,
+    PRIMARY KEY (actor_id, space_id),
+    CONSTRAINT cord_read_marker_seq_nonnegative CHECK (seq >= 0)
+);
+CREATE INDEX IF NOT EXISTS cord_read_marker_space_idx ON cord_read_marker (space_id);
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_invite_schema",
@@ -179,6 +206,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_steward_role_rename",
         sql: CORD_STEWARD_RENAME,
+    },
+    Migration {
+        name: "cord_read_marker_schema",
+        sql: CORD_READ_MARKER_SCHEMA,
     },
 ];
 
@@ -209,6 +240,7 @@ pub const CORD_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_invite", &CORD_INVITE_COLUMNS),
         ("cord_invite_redemption", &CORD_INVITE_REDEMPTION_COLUMNS),
         ("cord_ban", &CORD_BAN_COLUMNS),
+        ("cord_read_marker", &CORD_READ_MARKER_COLUMNS),
     ],
     exempt: &[],
 };
