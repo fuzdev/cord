@@ -76,11 +76,16 @@ Skill(fuz-stack).
   servers, and the mesh over them), `cord_text_draft.svelte.ts` (a text
   form's draft, a line's and a chat space's, and the shape their sends
   answer in), `cord_chat_state.svelte.ts` (an open chat space's messages,
-  sending, and the pushed ones merged in), `cord_subscriptions_state.svelte.ts`
-  (the cords the tab hears live, the rail's, on the socket's current
-  connection, and the routing of their pushes), `cord_errors.ts` (refusal
-  reasons to words, the socket's and the room verbs' included, a call's
-  or a watch's end, and a line text's and a chat message's refusals),
+  sending, the pushed ones merged in, and what its reader has seen),
+  `cord_subscriptions_state.svelte.ts` (the cords the tab hears live, the
+  rail's, on the socket's current connection, and the routing of their
+  pushes), `cord_chat_read_state.svelte.ts` (the reader's place in each
+  chat space of the rail's cords, and what's left to read there),
+  `cord_page_visibility.svelte.ts` (whether the page is visible),
+  `cord_message_log.ts` (how a message log keeps the reader's place),
+  `cord_errors.ts` (refusal reasons to words, the socket's and the room
+  verbs' included, a call's or a watch's end, and a line text's and a chat
+  message's refusals),
   `route_params.ts`, `double_click.ts`, the `*_state.svelte.ts` classes,
   and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route
   tabs, a cord's space tabs among them, which `CordSpaceTabStrip`
@@ -673,8 +678,11 @@ account's `CordsState`, fetched when an account signs in and reset when it
 signs out), and, reset with it, `cord_spaces_state_context` (the one
 `CordSpacesState`) and `cord_space_tabs_context` (the one `CordSpaceTabs`),
 which live at the root rather than in the cord layout because the rail
-nests them, and `cord_call_state_context` (the one `CordCallState`, in a
-build that mounts lines), there so a call survives navigation; and it
+nests them, `cord_call_state_context` (the one `CordCallState`, in a
+build that mounts lines), there so a call survives navigation,
+`cord_page_visibility_context` (the page's visibility), and
+`cord_chat_read_state_context` (the one `CordChatReadState`, in a build
+that mounts chat), there because the rail shows its counts; and it
 checks the session on mount. It names the build's space kinds
 (`CORD_KIND_MOUNTS_ALL`) for `create_cord_rpc` and `CordSpacesState`
 (§Invariants, kinds mount at runtime).
@@ -798,19 +806,59 @@ queued sends. Pushes race by a commit's few
 milliseconds, so a gap past that edge is held back for
 `CORD_CHAT_GAP_GRACE`, then read to fill it; only a gap left after that
 shows in the log, which says some messages haven't loaded yet, and a hold
-hides only gaps newer than the log showed, so a marker showing stays.
-Pushes for a space nobody has open are dropped for now. The log is the same
-`CordMessageLog` with `live_from`: the messages written before the space
-opened sit in a list marked `aria-live="off"` inside the log, which ARIA's
-nearest-ancestor rule takes out of the live region, so opening the space or
-loading earlier pages isn't meant to read anything aloud, only messages sent
+hides only gaps newer than the log showed, so a marker showing stays. The log
+is the same `CordMessageLog` with `live_from`: the messages written before the
+space opened sit in a list marked `aria-live="off"` inside the log, which
+ARIA's nearest-ancestor rule takes out of the live region, so opening the space
+or loading earlier pages isn't meant to read anything aloud, only messages sent
 since (not yet checked with a screen reader); it's `aria-busy` while an
 earlier page loads. Each message names its author from the cord's member
 list, which opening the space refreshes (your own as "you", a
 purged author's as a deleted account, someone no longer in the cord's as a
 former member), with a relative time (fuz_app's `format_relative_time`, in
-a `<time>` titled with the full time). The rail shows no count for chat
-spaces.
+a `<time>` titled with the full time).
+
+Each reader's place is kept. The root layout holds one `CordChatReadState`
+(`ui/cord_chat_read_state.svelte.ts`, whose module doc has the detail) in a
+build that mounts chat: per chat space of the rail's cords, the newest
+`seq`, the reader's marker, and the count unread, loaded with
+`cord_chat_unread_list` each time a cord's subscription is answered (so a
+reconnect catches up) and again for every cord when the page comes back into
+view (`CordPageVisibility`, over `visibilitychange`), since another tab may
+have read and no push says so. `CordSubscriptionsState` hands it every
+`cord_chat_event` before routing it (`on_chat_event`), so a message the
+last load didn't cover counts one more when someone else wrote it, each
+`seq` once whatever order pushes arrive in, up to
+`CORD_CHAT_UNREAD_COUNT_MAX`; pushes heard during a load are applied again
+over its answer, and a push for a space it doesn't hold loads its cord
+again. The marker as the space opened is kept while it stays open
+(`opened_read_seq`), and the log shows a "new messages" divider above the
+first message past it someone else wrote, among those already written when
+the space opened: it doesn't move as you read, isn't shown when nothing was
+unread, and sits in the history list, out of the live region. With
+something unread, the space opens at the divider: when the newest page doesn't
+reach the marker, it first reads back to it in one page of at most
+`CORD_CHAT_MESSAGE_LIST_LIMIT_MAX` (the message read just before the first
+unread included), and a marker further back opens at the earliest message
+loaded, the divider at its top, earlier ones loading as you ask for them.
+Opened at the divider, the log loads no earlier page on its own until you
+scroll it, so the divider stays in view; the "earlier messages" button loads
+one any time. With nothing unread it opens at the bottom
+(`CordChatState.opened_at`), as it does, with no divider, when the marker isn't
+known `CORD_CHAT_OPEN_READ_WAIT` after the newest page loads. Arrivals while
+you're scrolled up keep your place. A message counts as read once it has
+been in view on a visible page: a chat space's page watches a sentinel below
+the log's messages (fuz_ui's `intersect`, against the viewport, so a log
+scrolled or pushed off the screen sees nothing) and the page's visibility, and
+while both hold, its `CordChatState` asks to mark the space read through the
+newest message held without a break, never past a gap, on every merge and
+change. So reaching the bottom marks everything above it, and opening at the
+divider marks nothing until you read down. The read state sends
+`cord_chat_read_set` only past the marker it holds, one at a time per space,
+the furthest asked winning; an answer at the newest clears the count, one short
+of it loads the cord's counts again unless a mark already asked reaches the
+newest, and a failure is logged at debug and asked again on the space's next
+merge or change.
 
 Signed in, every request goes over the account's WebSocket on `/api/ws`;
 signed out (an invite link's preview and redemption), over HTTP on
@@ -844,11 +892,16 @@ keep their in-text links (log in, claim it) but no link lists of their own.
 `/admin` nests its own section list in a `ColumnLayout` beside the rail.
 The cord you're on nests its lines with how many are on each, from a watch
 the rail holds while the line shows; a line deleted meanwhile ends its
-watch, and the spaces load again. While you're on a line, the call bar sits
-under the home link: the line and its cord, where the call stands, and its
-controls, with a plain count of the messages that came while the line's page
-wasn't open, linked to the line; a call the server ended says why there until
-dismissed.
+watch, and the spaces load again. Its chat spaces show how many messages are
+left to read in each, a plain count (the cap less one with a `+` past it,
+since the server counts no further), named in the row's accessible name; a
+cord whose spaces aren't nested shows a small dot while any of its chat
+spaces has something unread, named "unread" too, and the cord you're on
+shows none while its spaces are nested. While you're on a line, the call bar
+sits under the home link: the line and its cord, where the call stands, and
+its controls, with a plain count of the messages that came while the line's
+page wasn't open, linked to the line; a call the server ended says why there
+until dismissed.
 
 The state classes hold fuz_app `AsyncSlot`s (`KeyedAsyncSlot` for per-row
 writes) over the `api`, each keeping its failure as fuz_app's `RequestError`
@@ -1135,22 +1188,24 @@ dev-dependency for its database suites, an edge the audit ignores).
 generated surface (`action_specs.test.ts`; `to_cord_action_specs` in
 `cord_action_specs.test.ts`), and the state classes (a chat space's paging,
 its `seq` order, its sends, and its live merge among them: pushes, nonces,
-retries, catch-up, and the held gap; the subscriptions, over a fake of their
-verbs and over the socket; and the spaces list leaving out an unmounted kind),
-the text draft, the call's wire (`cord_line_wire.test.ts`), the words for a
-failure and for a call's or a watch's end (`cord_errors.test.ts`;
-`src/test/ui/cord_error_text.ts` words a slot's failure for a state class's
-test), the socket (its re-checks, reopens, and waiting requests), and the RPC
-client's routing and push dispatch (`src/test/ui/`: the socket over real
-`FrontendWebsocketClient`s on fuz_app's mock sockets, `socket_clients.ts`, and
-`FakeTimers`; the state classes over fuz_app's `create_stub_api`). Its setup
-files are `src/test/log_off.ts`, which turns every `Logger` off so a run's
-output is the tests', and `src/test/logged_error_gate.ts`, which installs
-fuz_app's logged-error gate: a test fails on any error it logs, through a
-`Logger` that's off included, unless it declares it (`expect_logged_error` for
-one it provokes, `allow_logged_error` with a reason for one it tolerates). A
-test file is named for its module, `.svelte.` included
-(`ui/cords_state.svelte.test.ts`).
+retries, catch-up, and the held gap, its read marks, its divider, and where
+it opens; the subscriptions, over a fake of their verbs and over the socket;
+the read state's loads, push counts (out of order included), and marks; and
+the spaces list leaving out an unmounted kind), a log's place-keeping
+(`cord_message_log.test.ts`), the text draft, the call's wire
+(`cord_line_wire.test.ts`), the words for a failure and for a call's or a
+watch's end (`cord_errors.test.ts`; `src/test/ui/cord_error_text.ts` words a
+slot's failure for a state class's test), the socket (its re-checks, reopens,
+and waiting requests), and the RPC client's routing and push dispatch
+(`src/test/ui/`: the socket over real `FrontendWebsocketClient`s on fuz_app's
+mock sockets, `socket_clients.ts`, and `FakeTimers`; the state classes over
+fuz_app's `create_stub_api`). Its setup files are `src/test/log_off.ts`, which
+turns every `Logger` off so a run's output is the tests', and
+`src/test/logged_error_gate.ts`, which installs fuz_app's logged-error gate: a
+test fails on any error it logs, through a `Logger` that's off included, unless
+it declares it (`expect_logged_error` for one it provokes, `allow_logged_error`
+with a reason for one it tolerates). A test file is named for its module,
+`.svelte.` included (`ui/cords_state.svelte.test.ts`).
 
 Every database test opens a database of its own through the spine's
 `fuz_testing::fresh_test_db`: an in-process pglet server by default, so
@@ -1275,13 +1330,14 @@ cord not theirs left out, a token refused, a removed member told
 `room_watch_ended` and hearing nothing after, a nonce's repeat pushing
 nothing, an unsubscribe, and the client's `CordSubscriptionsState` and
 `CordChatState` over a socket catching up on a message written before the
-subscription and taking one pushed after), and `cord_socket` cord verbs over
-`/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
-revocation and expiry alike, is the spine suites'); `action_manifest` holds
-`all_cord_action_specs` to the registry `testing_cordd` mounts (each
-method's input shape, auth, side effects, rate-limit class, id access, and
-transport, the room verbs and subscriptions `ws`), the protocol and
-`_testing_*` actions aside
+subscription and taking one pushed after, and the client's
+`CordChatReadState` counting pushed messages and clearing once marked read),
+and `cord_socket` cord verbs over `/api/ws`, end to end (the socket itself, its
+upgrade and every 4001 close, revocation and expiry alike, is the spine
+suites'); `action_manifest` holds `all_cord_action_specs` to the registry
+`testing_cordd` mounts (each method's input shape, auth, side effects,
+rate-limit class, id access, and transport, the room verbs and subscriptions
+`ws`), the protocol and `_testing_*` actions aside
 (`assert_frontend_specs_registered`). The config is `cord_backend_config.ts`,
 the declared surface `cord_surface_spec.ts`, the shared steps
 `cord_cross_helpers.ts`.

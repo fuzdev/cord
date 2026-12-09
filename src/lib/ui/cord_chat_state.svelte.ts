@@ -56,6 +56,38 @@
  * its way). A hold hides only gaps newer than the log showed when it
  * began, so a marker already showing stays through a later push.
  *
+ * **Reading.** The reader's marker as the space opened (`set_read_seq`,
+ * from the root's `CordChatReadState`) is kept for as long as it stays
+ * open (`opened_read_seq`): `entries` puts a `divider` above the first
+ * message past it that someone else wrote, among the messages already
+ * written when the space opened (up to `opened_seq`), so it marks what was
+ * unread then and doesn't move as the reader reads; nothing was unread, no
+ * divider.
+ *
+ * **Opening.** Where the log opens (`opened_at`) is settled once the newest
+ * page has loaded and the marker is known: with something unread, the state
+ * first reads back to the marker when the newest page doesn't reach it, in
+ * one page of at most `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX` messages, the one
+ * read just before the first unread included; then it opens at the
+ * `divider`. A marker further back than that page reaches opens at the
+ * earliest message loaded, the divider at its top and earlier messages
+ * loading as they do. With nothing unread, it opens at the `bottom`. A state
+ * built without `mark_read` opens at the bottom at once, and one whose
+ * marker isn't known `CORD_CHAT_OPEN_READ_WAIT` after its newest page has
+ * loaded opens at the bottom with no divider. A log open at the bottom
+ * shows no divider: a marker that arrives after the wait adds none, since
+ * the reader is already at the newest, and lets what's seen be marked.
+ *
+ * **Marking read.** A message counts as read once it has been in view while
+ * the page is visible: while the log's bottom is in view
+ * (`set_bottom_in_view`) and the page is visible (`set_visible`), once the
+ * log has opened and its marker is known, the state asks to mark the space
+ * read through the newest message held without a break (`mark_read`), never
+ * past a gap, on every message merged and every change of either. So
+ * reading down to the bottom marks everything above it. The root state
+ * sends only what moves its marker, so asking again is cheap, and a mark
+ * that failed is asked again on the next of those.
+ *
  * `fetch` reads no reactive state trackably, so a component may call it
  * from an `$effect`. Moving to another space forgets this one's messages,
  * and a response for a space the state has moved off is dropped, a send's
@@ -139,6 +171,15 @@ export const CORD_CHAT_SEND_DEADLINE = CORD_SOCKET_WAIT_TIMEOUT;
  */
 export const CORD_CHAT_SEND_STALL_MARGIN = 1_000;
 
+/**
+ * How long a space whose newest page has loaded waits for the reader's
+ * marker before opening at the bottom without it, in milliseconds.
+ */
+export const CORD_CHAT_OPEN_READ_WAIT = 3_000;
+
+/** Where a chat space's log opens: at the first message unread, or at the bottom. */
+export type CordChatOpenedAt = 'divider' | 'bottom';
+
 /** How long after a failed catch-up it's tried again, at first, in milliseconds. */
 export const CORD_CHAT_CATCH_UP_RETRY_DELAY = 2_000;
 
@@ -181,8 +222,22 @@ export interface CordChatGap {
 	key: string;
 }
 
+/** Where the messages unread when the space opened begin: above the first of them. */
+export interface CordChatDivider {
+	kind: 'divider';
+	key: string;
+}
+
 /** One entry in a chat space's log. */
-export type CordChatLogEntry = CordChatEntry | CordChatGap;
+export type CordChatLogEntry = CordChatEntry | CordChatGap | CordChatDivider;
+
+/** Which messages a log's divider stands above the first of. */
+export interface CordChatDividerRange {
+	/** The reader's marker as the space opened: the messages past it were unread then. */
+	after: number;
+	/** The newest `seq` written when the space opened: the ones past it came since. */
+	through: number;
+}
 
 /** The clock and timers a gap, a catch-up's retry, and a send's deadline wait on. */
 export interface CordChatTimers {
@@ -207,6 +262,11 @@ export interface CordChatStateOptions {
 	 * nonces. `null` while unknown; then nothing settles by nonce.
 	 */
 	get_self_actor_id?: () => Uuid | null;
+	/**
+	 * Marks the space read through a `seq` its reader has seen (the root's
+	 * `CordChatReadState.mark_read`); omitted, nothing is marked.
+	 */
+	mark_read?: (cord_id: Uuid, space_id: Uuid, seq: number) => void;
 	/** Where a failed catch-up goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
 }
@@ -216,6 +276,7 @@ export class CordChatState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #timers: CordChatTimers;
 	readonly #get_self_actor_id: () => Uuid | null;
+	readonly #mark_read: ((cord_id: Uuid, space_id: Uuid, seq: number) => void) | null;
 	readonly #log: Logger | null;
 
 	/** The newest page's load. */
@@ -252,10 +313,30 @@ export class CordChatState {
 	 * and stays marked.
 	 */
 	#gaps_shown_to = $state.raw(0);
+	/**
+	 * The reader's marker as the space opened, kept while it stays open, or
+	 * `null` until it's known (`set_read_seq`).
+	 */
+	opened_read_seq: number | null = $state.raw(null);
+	/** Where the log opens, or `null` until that's settled (the module doc). */
+	opened_at: CordChatOpenedAt | null = $state.raw(null);
 
-	/** The log: the messages in `seq` order with their gaps, unless held, then `unsent`. */
+	/**
+	 * The log: the messages in `seq` order with their gaps, unless held, and
+	 * the divider, then `unsent`.
+	 */
 	readonly entries: ReadonlyArray<CordChatLogEntry> = $derived.by(() =>
-		to_cord_chat_log(this.messages, this.unsent, this.gaps_held ? this.#gaps_shown_to : Infinity)
+		to_cord_chat_log(
+			this.messages,
+			this.unsent,
+			this.gaps_held ? this.#gaps_shown_to : Infinity,
+			this.opened_read_seq === null ||
+				this.opened_at === 'bottom' ||
+				!this.space_id ||
+				!this.is_loaded(this.space_id)
+				? null
+				: { after: this.opened_read_seq, through: this.opened_seq }
+		)
 	);
 
 	/** The first entry of `entries` that joined after the space opened, as a log's `live_from`. */
@@ -282,6 +363,14 @@ export class CordChatState {
 	#catch_up_retry_delay = CORD_CHAT_CATCH_UP_RETRY_DELAY;
 	#gap_timer: unknown = null;
 	#filling = false;
+	/** Whether the log's bottom is in view. */
+	#bottom_in_view = false;
+	/** Whether the page is visible. */
+	#visible = false;
+	/** Reading back to the marker as the space opens. */
+	#opening = false;
+	#open_wait_timer: unknown = null;
+	#open_wait_expired = false;
 	/** The sends waiting their turn, oldest first. */
 	#queue: Array<CordChatQueuedSend> = [];
 	/** The send on the wire the queue waits on, `null` with none. */
@@ -291,6 +380,7 @@ export class CordChatState {
 		this.#api = options.api;
 		this.#timers = options.timers ?? default_timers;
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
+		this.#mark_read = options.mark_read ?? null;
 		this.#log = options.log ?? null;
 	}
 
@@ -324,6 +414,8 @@ export class CordChatState {
 			if (since !== null && since === this.#subscribed_since) this.#caught_up_since = since;
 			// before its first page the log showed nothing, so every gap is held
 			this.#merge(page.messages, undefined, first ? 0 : undefined);
+			this.#maybe_open();
+			this.#maybe_mark();
 			this.#maybe_catch_up();
 		});
 	}
@@ -352,6 +444,117 @@ export class CordChatState {
 			this.#subscribed_since = since;
 			this.#maybe_catch_up();
 		});
+	}
+
+	/**
+	 * Say the reader's marker in the space, or `null` while it isn't known
+	 * (`CordChatReadState.read_seq`). The first known since the space opened
+	 * is kept as `opened_read_seq`, where the divider goes; later ones,
+	 * moved by this space's marks or another tab's, change nothing here.
+	 * Untracked, so a component may call it from an `$effect`.
+	 */
+	set_read_seq(read_seq: number | null): void {
+		untrack(() => {
+			if (read_seq === null || this.opened_read_seq !== null || !this.space_id) return;
+			this.opened_read_seq = read_seq;
+			this.#maybe_open();
+			// one known only after the log opened at the bottom marks what's seen
+			this.#maybe_mark();
+		});
+	}
+
+	/** Say whether the log's bottom is in view, which marks what's seen read. Untracked. */
+	set_bottom_in_view(in_view: boolean): void {
+		untrack(() => {
+			this.#bottom_in_view = in_view;
+			this.#maybe_mark();
+		});
+	}
+
+	/** Say whether the page is visible, which marks what's seen read. Untracked. */
+	set_visible(visible: boolean): void {
+		untrack(() => {
+			this.#visible = visible;
+			this.#maybe_mark();
+		});
+	}
+
+	/**
+	 * Ask to mark the space read through the newest message held without a
+	 * break, when it has been seen: the log opened, its bottom in view on a
+	 * visible page, and the marker the space opened with known. The root
+	 * state drops what doesn't move its marker.
+	 */
+	#maybe_mark(): void {
+		if (!this.#mark_read || !this.#bottom_in_view || !this.#visible) return;
+		const { cord_id, space_id } = this;
+		if (!cord_id || !space_id || !this.is_loaded(space_id)) return;
+		if (this.opened_at === null || this.opened_read_seq === null) return;
+		const edge = this.#edge();
+		if (edge > 0) this.#mark_read(cord_id, space_id, edge);
+	}
+
+	/** Settle where the log opens, once it can be (the module doc). */
+	#maybe_open(): void {
+		if (this.opened_at !== null || this.#opening) return;
+		const { cord_id, space_id } = this;
+		if (!cord_id || !space_id || !this.is_loaded(space_id)) return;
+		const read_seq = this.opened_read_seq;
+		if (read_seq === null) {
+			if (!this.#mark_read || this.#open_wait_expired) {
+				this.#settle_open();
+			} else if (this.#open_wait_timer === null) {
+				const epoch = this.#epoch;
+				this.#open_wait_timer = this.#timers.set_timeout(() => {
+					if (epoch !== this.#epoch) return;
+					this.#open_wait_timer = null;
+					this.#open_wait_expired = true;
+					this.#maybe_open();
+				}, CORD_CHAT_OPEN_READ_WAIT);
+			}
+			return;
+		}
+		if (this.#open_wait_timer !== null) this.#timers.clear_timeout(this.#open_wait_timer);
+		this.#open_wait_timer = null;
+		const first = this.messages[0]?.message.seq;
+		if (
+			read_seq < this.opened_seq &&
+			this.has_earlier &&
+			first !== undefined &&
+			first > read_seq + 1
+		) {
+			// the newest page doesn't reach the marker: read back to it, the one
+			// read just before the first unread included, in one bounded page
+			this.#opening = true;
+			const epoch = this.#epoch;
+			void this.earlier
+				.run(async (signal) => {
+					const page = await this.#api.cord_chat_message_list(
+						{
+							cord_id,
+							space_id,
+							before_seq: first,
+							limit: Math.min(first - read_seq, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX)
+						},
+						{ signal }
+					);
+					if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
+					this.#merge(page.messages);
+					this.has_earlier = page.has_more;
+				})
+				.then(() => {
+					if (epoch !== this.#epoch) return;
+					this.#opening = false;
+					this.#settle_open();
+				});
+			return;
+		}
+		this.#settle_open();
+	}
+
+	#settle_open(): void {
+		this.opened_at = this.entries.some((e) => e.kind === 'divider') ? 'divider' : 'bottom';
+		this.#maybe_mark();
 	}
 
 	/**
@@ -589,6 +792,13 @@ export class CordChatState {
 		this.unsent = [];
 		this.has_earlier = false;
 		this.opened_seq = 0;
+		this.opened_read_seq = null;
+		this.opened_at = null;
+		this.#opening = false;
+		if (this.#open_wait_timer !== null) this.#timers.clear_timeout(this.#open_wait_timer);
+		this.#open_wait_timer = null;
+		this.#open_wait_expired = false;
+		this.#bottom_in_view = false;
 		this.gaps_held = false;
 		if (this.#gap_timer !== null) this.#timers.clear_timeout(this.#gap_timer);
 		this.#gap_timer = null;
@@ -650,6 +860,7 @@ export class CordChatState {
 		if (unsent !== this.unsent) this.unsent = unsent;
 		this.messages = Array.from(by_seq.values()).sort((a, b) => a.message.seq - b.message.seq);
 		this.#check_gaps(shown_to);
+		this.#maybe_mark();
 	}
 
 	/**
@@ -802,24 +1013,33 @@ export class CordChatState {
 
 /**
  * The log of a chat space: `messages` in `seq` order with a `gap` wherever
- * two neighbours' `seq`s aren't consecutive, then `unsent`.
+ * two neighbours' `seq`s aren't consecutive, and a `divider` above the first
+ * message in `divider`'s range someone else wrote, then `unsent`.
  *
  * @param messages - the messages with a `seq`, in `seq` order
  * @param unsent - this tab's sends without one
  * @param show_gaps_to - mark only the gaps before a `seq` at most this; all
  *   by default, fewer while some are held back
+ * @param divider - the messages that were unread as the space opened; `null`
+ *   or omitted, no divider
  */
 export const to_cord_chat_log = (
 	messages: ReadonlyArray<CordChatMessageEntry>,
 	unsent: ReadonlyArray<CordChatUnsentEntry>,
-	show_gaps_to = Infinity
+	show_gaps_to = Infinity,
+	divider: CordChatDividerRange | null = null
 ): Array<CordChatLogEntry> => {
 	const log: Array<CordChatLogEntry> = [];
 	let previous: number | null = null;
+	let divided = false;
 	for (const entry of messages) {
 		const seq = entry.message.seq;
 		if (seq <= show_gaps_to && previous !== null && seq > previous + 1) {
 			log.push({ kind: 'gap', key: `gap:${seq}` });
+		}
+		if (divider && !divided && !entry.own && seq > divider.after && seq <= divider.through) {
+			log.push({ kind: 'divider', key: 'divider' });
+			divided = true;
 		}
 		log.push(entry);
 		previous = seq;

@@ -36,6 +36,14 @@
 		create_cord_subscription_handlers,
 		create_cord_subscriptions_rpc
 	} from '#lib/ui/cord_subscriptions_state.svelte.ts';
+	import {
+		CordChatReadState,
+		cord_chat_read_state_context
+	} from '#lib/ui/cord_chat_read_state.svelte.ts';
+	import {
+		CordPageVisibility,
+		cord_page_visibility_context
+	} from '#lib/ui/cord_page_visibility.svelte.ts';
 	import CordNav from '#lib/ui/CordNav.svelte';
 	import { CORD_KIND_MOUNTS_ALL } from '#lib/cord_action_specs.ts';
 	import type { FrontendActionHandlers } from '#lib/frontend_action_types.ts';
@@ -99,9 +107,27 @@
 		new CordSubscriptionsState({
 			rpc: create_cord_subscriptions_rpc(socket),
 			get_cord_ids: () => cords_state.cords.map((c) => c.id),
-			on_ended: (cord_id) => cords_state.remove_cord(cord_id)
+			on_ended: (cord_id) => cords_state.remove_cord(cord_id),
+			on_chat_event: (params) => read_state?.receive_chat_event(params)
 		})
 	);
+	// whether this page is visible: a chat message counts as read only once
+	// it's been in view on a visible page
+	const visibility = cord_page_visibility_context.set(new CordPageVisibility());
+	// what's left to read in each chat space of the rail's cords, loaded as
+	// each cord's subscription is answered and as the page comes back into
+	// view, and counted as messages are pushed; a build without chat has none
+	const read_state = mounts.chat
+		? cord_chat_read_state_context.set(
+				new CordChatReadState({
+					api,
+					get_cord_ids: () => cords_state.cords.map((c) => c.id),
+					get_subscribed: () => subscriptions.subscribed,
+					visibility,
+					get_self_actor_id: () => auth_state.actor?.id ?? null
+				})
+			)
+		: null;
 	// both hear `room_watch_ended`: the room client for a line, the
 	// subscriptions for a cord, each ignoring the other's
 	Object.assign(
@@ -134,6 +160,7 @@
 		space_tabs.reset();
 		call_state?.reset();
 		subscriptions.reset();
+		read_state?.reset();
 		if (account_id) void cords_state.fetch();
 	});
 	// a 4001 close, or reconnects that keep failing: ask whether the session

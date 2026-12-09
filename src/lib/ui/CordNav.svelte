@@ -31,6 +31,13 @@
 	 * cord's spaces load again. A build without lines (`CordRpc.mounts`) has
 	 * no call state, so the rail has no call bar and watches nothing.
 	 *
+	 * In a build with chat, a chat space nested under the cord you're on
+	 * shows how many messages are left to read in it, as a plain count
+	 * (`CordChatReadState`; past the server's cap, the cap less one with a
+	 * `+`), and a cord whose spaces aren't nested under it shows a quiet dot
+	 * while any of its chat spaces has something unread. The cord you're on
+	 * shows no dot while its spaces are nested, since their counts are there.
+	 *
 	 * @module
 	 */
 
@@ -51,6 +58,10 @@
 	import { cord_call_state_context, type CordCallPhase } from './cord_call_state.svelte.ts';
 	import { to_cord_call_ended_message, use_format_cord_error } from './cord_errors.ts';
 	import CordCallControls from './CordCallControls.svelte';
+	import {
+		cord_chat_read_state_context,
+		format_cord_chat_unread
+	} from './cord_chat_read_state.svelte.ts';
 	import { prevent_double_click_selection } from './double_click.ts';
 
 	const site = site_context.get();
@@ -63,6 +74,8 @@
 	const { socket } = cord_rpc_context.get();
 	// none in a build without lines
 	const call_state = cord_call_state_context.get_maybe();
+	// none in a build without chat
+	const read_state = cord_chat_read_state_context.get_maybe();
 
 	const signed_out = $derived(auth_state.session_checked && !auth_state.verified);
 
@@ -232,18 +245,25 @@
 		<ul class="unstyled pl_md">
 			{#each cords_state.cords as cord (cord.id)}
 				{@const href = resolve('/c/[cord_id]', { cord_id: cord.id })}
+				{@const spaces =
+					cord.id === selected_cord_id ? spaces_state.loaded_spaces(cord.id) : undefined}
+				<!-- the dot only where the spaces and their counts aren't nested below -->
+				{@const marked = !spaces?.length && !!read_state?.cord_has_unread(cord.id)}
 				<li>
 					<a
 						{href}
 						class="menuitem"
 						class:selected={is_selected(href)}
 						aria-current={to_aria_current(href)}
-						title={cord.name}
+						title={marked ? `${cord.name}, unread` : cord.name}
+						aria-label={marked ? `${cord.name}, unread` : undefined}
 					>
 						<span class="ellipsis min-width:0">{cord.name}</span>
+						{#if marked}
+							<span class="unread-mark" aria-hidden="true"></span>
+						{/if}
 					</a>
 					{#if cord.id === selected_cord_id}
-						{@const spaces = spaces_state.loaded_spaces(cord.id)}
 						{#if spaces?.length}
 							<ul class="unstyled pl_md">
 								{#each spaces as space (space.id)}
@@ -251,15 +271,26 @@
 										cord_id: cord.id,
 										space_id: space.id
 									})}
-									{@const on_line = call_state?.occupancy(space.id)?.length ?? 0}
+									{@const on_line =
+										space.kind === 'line' ? (call_state?.occupancy(space.id)?.length ?? 0) : 0}
+									{@const unread =
+										space.kind === 'chat' && read_state
+											? format_cord_chat_unread(read_state.unread(space.id))
+											: '0'}
+									{@const label =
+										on_line > 0
+											? `${space.name}, ${on_line} on the line`
+											: unread !== '0'
+												? `${space.name}, ${unread} unread`
+												: undefined}
 									<li>
 										<a
 											href={space_href}
 											class="menuitem"
 											class:selected={is_selected(space_href)}
 											aria-current={to_aria_current(space_href)}
-											title={on_line > 0 ? `${space.name}, ${on_line} on the line` : space.name}
-											aria-label={on_line > 0 ? `${space.name}, ${on_line} on the line` : undefined}
+											title={label ?? space.name}
+											aria-label={label}
 											onmousedown={prevent_double_click_selection}
 											ondblclick={(e) => {
 												e.preventDefault();
@@ -269,6 +300,8 @@
 											<span class="ellipsis min-width:0">{space.name}</span>
 											{#if on_line > 0}
 												<span class="text_50 font_size_sm" aria-hidden="true">{on_line}</span>
+											{:else if unread !== '0'}
+												<span class="font_size_sm" aria-hidden="true">{unread}</span>
 											{/if}
 										</a>
 									</li>
@@ -350,6 +383,14 @@
 		flex-direction: column;
 		align-items: flex-start;
 		gap: var(--space_xs);
+	}
+	/* a small dot, in the text's own colour, beside a cord with something unread */
+	.unread-mark {
+		flex-shrink: 0;
+		width: var(--space_xs);
+		height: var(--space_xs);
+		border-radius: 50%;
+		background-color: currentColor;
 	}
 	.nav-separator {
 		margin: var(--space_md) 0;

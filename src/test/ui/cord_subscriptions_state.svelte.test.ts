@@ -377,6 +377,24 @@ describe('CordSubscriptionsState', () => {
 			['b', 2]
 		]);
 	});
+
+	test('every chat event reaches `on_chat_event` first, listened to or not', () => {
+		const heard: Array<string> = [];
+		const subscriptions = new CordSubscriptionsState({
+			rpc: new FakeSubscriptionsRpc(),
+			get_cord_ids: () => [PORCH],
+			on_chat_event: (p) => heard.push(`counted ${p.message.seq}`),
+			timers: new FakeTimers()
+		});
+		subscriptions.listen_chat(HEARTH, (p) => heard.push(`shown ${p.message.seq}`));
+		subscriptions.receive_chat_event({ cord_id: PORCH, space_id: HEARTH, message: message(1) });
+		subscriptions.receive_chat_event({
+			cord_id: PORCH,
+			space_id: YARD,
+			message: message(2, YARD)
+		});
+		assert.deepEqual(heard, ['counted 1', 'shown 1', 'counted 2']);
+	});
 });
 
 describe('over the socket', () => {

@@ -36,6 +36,7 @@ import {
 } from './cord_cross_helpers.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CordChatState } from '#lib/ui/cord_chat_state.svelte.ts';
+import { CordChatReadState } from '#lib/ui/cord_chat_read_state.svelte.ts';
 import {
 	CordSubscriptionsState,
 	type CordSubscriptionsRpc
@@ -51,7 +52,8 @@ import {
  * and pushes nothing more; an unsubscribe stops the stream; and the
  * client's own states over a socket (`CordSubscriptionsState` subscribing,
  * `CordChatState` catching up and taking pushes) show another member's
- * message as it's written. Each test
+ * message as it's written, and `CordChatReadState` counts what's unread
+ * over the pushes and clears it once marked read. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`, which drops
  * every subscription too).
  */
@@ -162,7 +164,11 @@ const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActions
 		cord_chat_message_list: (input: unknown) =>
 			socket.request(`list_${++next_id}`, 'cord_chat_message_list', input, WAIT_MS),
 		cord_chat_message_create: (input: unknown) =>
-			socket.request(`create_${++next_id}`, 'cord_chat_message_create', input, WAIT_MS)
+			socket.request(`create_${++next_id}`, 'cord_chat_message_create', input, WAIT_MS),
+		cord_chat_unread_list: (input: unknown) =>
+			socket.request(`unread_${++next_id}`, 'cord_chat_unread_list', input, WAIT_MS),
+		cord_chat_read_set: (input: unknown) =>
+			socket.request(`read_${++next_id}`, 'cord_chat_read_set', input, WAIT_MS)
 	}) as unknown as ThrowingApi<FrontendActionsApi>;
 
 /** Close every socket, ignoring the ones already closed. */
@@ -339,7 +345,7 @@ describe("a cord's push room over the WebSocket", () => {
 			await send(fixture, ada, cord.id, table, 'before');
 			const chat = new CordChatState({ api: socket_chat_api(socket) });
 			const bodies = (): Array<string> =>
-				chat.entries.map((e) => (e.kind === 'gap' ? 'gap' : e.body));
+				chat.entries.map((e) => (e.kind === 'message' ? e.body : e.kind));
 			// the page is read before the cord is subscribed, so what's written
 			// in between reaches neither: the catch-up after the subscribe reads it
 			await chat.fetch(cord.id, table as Uuid);
@@ -370,6 +376,67 @@ describe("a cord's push room over the WebSocket", () => {
 				chat.messages.map((e) => e.message.seq),
 				[1, 2, 3]
 			);
+		} finally {
+			await socket.close();
+		}
+	});
+
+	test("the counts follow another member's messages as they're pushed, and clear once marked read", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = (await create_chat(fixture, cord.id, 'the table')) as Uuid;
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const socket = await open(bea);
+		try {
+			await send(fixture, ada, cord.id, table, 'before');
+			const subscriptions = new CordSubscriptionsState({
+				rpc: socket_subscriptions_rpc(socket),
+				get_cord_ids: () => [cord.id],
+				on_chat_event: (params) => read.receive_chat_event(params)
+			});
+			const read = new CordChatReadState({
+				api: socket_chat_api(socket),
+				get_cord_ids: () => [cord.id],
+				get_subscribed: () => subscriptions.subscribed,
+				visibility: { visible: true },
+				get_self_actor_id: () => bea.actor.id
+			});
+			subscriptions.sync();
+			await until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscribe');
+			read.sync();
+			await until(() => read.unread(table) === 1, 'the counts');
+
+			// pushed: ada's counts, bea's own doesn't
+			for (const [caller, body] of [
+				[ada, 'one'],
+				[bea, 'mine']
+			] as const) {
+				const written = await send(fixture, caller, cord.id, table, body);
+				const frame = await socket.wait_for(
+					is_notification_with<CordChatEventParams>(
+						'cord_chat_event',
+						(p) => p.message.id === written.id
+					),
+					WAIT_MS
+				);
+				subscriptions.receive_chat_event(parse_or_throw(CordChatEventParams, frame.params));
+			}
+			assert.deepEqual(read.get(table), {
+				cord_id: cord.id,
+				space_id: table,
+				last_seq: 3,
+				read_seq: 0,
+				unread: 2
+			});
+			assert.ok(read.cord_has_unread(cord.id));
+
+			read.mark_read(cord.id, table, 3);
+			await until(() => read.read_seq(table) === 3, 'the mark');
+			assert.strictEqual(read.unread(table), 0);
+			assert.ok(!read.cord_has_unread(cord.id));
 		} finally {
 			await socket.close();
 		}

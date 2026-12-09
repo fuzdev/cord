@@ -19,6 +19,20 @@
 	 * and a message that failed or may not have gone through can be sent
 	 * again.
 	 *
+	 * In a build with the root's `CordChatReadState`, the page reads the
+	 * reader's marker as the space opens, and a "new messages" divider stands
+	 * above the first message unread then until the page closes. With
+	 * something unread, the log opens at the divider, its messages read back
+	 * that far first; with nothing, at the bottom (`CordChatState.opened_at`).
+	 * What has been in view counts as read: while the log's bottom is in view
+	 * (a sentinel below the messages, seen by fuz_ui's `intersect` against
+	 * the viewport, so a log scrolled or pushed off the screen sees nothing)
+	 * and the page is visible, the chat state marks the space read through
+	 * the newest message held without a break, so reading down to the bottom
+	 * marks everything above it. A log that opens at the divider loads no
+	 * earlier page on its own until the reader scrolls it, so the divider
+	 * stays in view; the "earlier messages" button works throughout.
+	 *
 	 * @module
 	 */
 
@@ -30,6 +44,8 @@
 	import { cord_rpc_context } from './rpc.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
+	import { cord_chat_read_state_context } from './cord_chat_read_state.svelte.ts';
+	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
 	import { CordChatState, type CordChatLogEntry } from './cord_chat_state.svelte.ts';
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
 	import CordMessageLog, { type CordMessageLogEntry } from './CordMessageLog.svelte';
@@ -51,9 +67,18 @@
 	const { api } = cord_rpc_context.get();
 	const cord_page = cord_page_state_context.get();
 	const subscriptions = cord_subscriptions_state_context.get_maybe();
+	// none in a build without chat's read state
+	const read_state = cord_chat_read_state_context.get_maybe();
+	const visibility = cord_page_visibility_context.get_maybe();
 
 	// the signed-in actor's messages are yours, and only theirs settle a send
-	const chat = new CordChatState({ api, get_self_actor_id: () => cord_page.self_actor_id });
+	const chat = new CordChatState({
+		api,
+		get_self_actor_id: () => cord_page.self_actor_id,
+		mark_read: read_state
+			? (cord_id, space_id, seq) => read_state.mark_read(cord_id, space_id, seq)
+			: undefined
+	});
 	// closing the page stops its timers, catch-up, and queued sends
 	$effect(() => () => chat.reset());
 	// keyed on the ids, so a rename or a reload of the space list, which
@@ -68,6 +93,17 @@
 	});
 	$effect(() => {
 		void chat.fetch(cord_id, space_id);
+	});
+	// the reader's marker as the space opens, for the divider; a space made
+	// since the cord's counts loaded loads them again
+	$effect(() => {
+		read_state?.ensure_space(cord_id, space_id);
+	});
+	$effect(() => {
+		chat.set_read_seq(read_state?.read_seq(space_id) ?? null);
+	});
+	$effect(() => {
+		chat.set_visible(visibility?.visible ?? false);
 	});
 	// the member list names the authors, so opening the space refreshes it,
 	// as the members page does: someone who joined since the cord loaded is
@@ -97,17 +133,20 @@
 					key: entry.key,
 					text: "Some messages written here haven't loaded yet."
 				}
-			: {
-					kind: 'message',
-					key: entry.key,
-					name: entry.own ? 'you' : author_name(entry.message?.author_id ?? null),
-					body: entry.body,
-					status: entry.status,
-					error: entry.error,
-					created_at: entry.message?.created_at ?? null
-				};
+			: entry.kind === 'divider'
+				? { kind: 'divider', key: entry.key, text: 'new messages' }
+				: {
+						kind: 'message',
+						key: entry.key,
+						name: entry.own ? 'you' : author_name(entry.message?.author_id ?? null),
+						body: entry.body,
+						status: entry.status,
+						error: entry.error,
+						created_at: entry.message?.created_at ?? null
+					};
 	const entries = $derived(chat.entries.map(to_entry));
-	const loaded = $derived(chat.is_loaded(space_id));
+	// the log shows once it knows where to open
+	const loaded = $derived(chat.is_loaded(space_id) && chat.opened_at !== null);
 	const earliest_key = $derived(chat.messages[0]?.key);
 
 	const draft = new CordTextDraft();
@@ -151,6 +190,8 @@
 		busy={chat.earlier.loading}
 		{now}
 		top={chat.has_earlier ? earlier : undefined}
+		bottom={read_state ? seen : undefined}
+		open_at={chat.opened_at === 'divider' ? 'divider' : undefined}
 		retry={(key) => void chat.retry(String(key))}
 		bind:this={log}
 	/>
@@ -163,19 +204,23 @@
 	/>
 {/if}
 
-<!-- where earlier messages load: as it comes into view, or on its button -->
-{#snippet earlier(log_el: HTMLElement | undefined)}
+<!-- where earlier messages load: as it comes into view, or on its button; a log
+     opened at the divider loads nothing on its own until the reader scrolls it,
+     so the divider stays where they see it, and the button always works -->
+{#snippet earlier(log_el: HTMLElement | undefined, held: boolean)}
 	<div class="earlier" bind:this={earlier_el}>
-		<!-- remade after each page, so a new observer sees whether it's still in view;
-		     only this, so the button keeps its focus -->
-		{#key earliest_key}
+		<!-- remade after each page, and when the hold ends, so a new observer sees
+		     whether it's in view; only this, so the button keeps its focus -->
+		{#key `${earliest_key}:${held}`}
 			<div
 				class="sentinel"
 				{@attach intersect(() =>
 					log_el
 						? {
 								onintersect: ({ intersecting }) => {
-									if (intersecting && !chat.earlier.failed) void chat.load_earlier();
+									if (intersecting && !held && !chat.earlier.failed) {
+										void chat.load_earlier();
+									}
 								},
 								options: { root: log_el }
 							}
@@ -202,11 +247,23 @@
 	</div>
 {/snippet}
 
+<!-- where the log's bottom is seen: in view on a visible page, what's above it is read;
+     against the viewport, not the log, so a log off the screen sees nothing -->
+{#snippet seen()}
+	<div
+		class="sentinel"
+		{@attach intersect(() => ({
+			onintersect: ({ intersecting }) => chat.set_bottom_in_view(intersecting),
+			ondisconnect: () => chat.set_bottom_in_view(false)
+		}))}
+	></div>
+{/snippet}
+
 <style>
 	.earlier {
 		padding-bottom: var(--space_sm);
 	}
-	/* a sliver at the top, so the observer has an area to see */
+	/* a sliver, so the observer has an area to see */
 	.sentinel {
 		height: 1px;
 	}

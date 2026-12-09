@@ -30,8 +30,19 @@
 		text: string;
 	}
 
+	/**
+	 * A rule across the log with a few quiet words, as above the first
+	 * message unread.
+	 */
+	export interface CordMessageLogDivider {
+		kind: 'divider';
+		key: string | number;
+		text: string;
+	}
+
 	/** One entry in a `CordMessageLog`. */
-	export type CordMessageLogEntry = CordMessageLogMessage | CordMessageLogNote;
+	export type CordMessageLogEntry =
+		CordMessageLogMessage | CordMessageLogNote | CordMessageLogDivider;
 </script>
 
 <script lang="ts">
@@ -53,14 +64,24 @@
 	 * top keep the reader's place: the log holds its distance from the bottom
 	 * across the update. `top` renders above the messages, out of the live
 	 * region, as the place earlier messages load from, and `busy` marks the
-	 * log `aria-busy` meanwhile. With `retry`, a message that failed or whose
-	 * outcome is unknown offers to be sent again.
+	 * log `aria-busy` meanwhile; `bottom` renders below them, out of the live
+	 * region too, as where a log sees its bottom come into view. With
+	 * `open_at`, the log first shows that entry near its top rather than
+	 * the bottom, and stays put as messages arrive until you scroll down;
+	 * `top` is told it's `held` until the reader first scrolls the log, or
+	 * tries to scroll above its top, so nothing loads above that entry on its
+	 * own while it's the one they're meant to see.
+	 * With `retry`, a message that failed or whose outcome is unknown offers
+	 * to be sent again.
 	 *
 	 * @module
 	 */
 
 	import type { Snippet } from 'svelte';
+	import type { Attachment } from 'svelte/attachments';
 	import { format_relative_time } from '@fuzdev/fuz_app/ui/ui_format.ts';
+
+	import { cord_message_log_prepended, to_cord_message_log_kept_key } from './cord_message_log.ts';
 
 	const {
 		entries,
@@ -69,6 +90,8 @@
 		busy = false,
 		now,
 		top,
+		bottom,
+		open_at,
 		retry
 	}: {
 		entries: ReadonlyArray<CordMessageLogEntry>;
@@ -83,8 +106,19 @@
 		busy?: boolean;
 		/** The time relative times count from; absent, the time each one renders. */
 		now?: number;
-		/** Above the messages, out of the live region: where earlier ones load. */
-		top?: Snippet<[log_el: HTMLElement | undefined]>;
+		/**
+		 * Above the messages, out of the live region: where earlier ones load.
+		 * `held` is true while a log that opened at `open_at` hasn't been
+		 * scrolled by the reader yet.
+		 */
+		top?: Snippet<[log_el: HTMLElement | undefined, held: boolean]>;
+		/** Below the messages, out of the live region: where the log's bottom is seen. */
+		bottom?: Snippet;
+		/**
+		 * The key of the entry the log first shows, near its top; absent, it
+		 * opens at the bottom.
+		 */
+		open_at?: string | number;
 		/**
 		 * Sends a `failed` or `unknown` message again; absent, the log offers
 		 * no retry.
@@ -99,9 +133,38 @@
 	// read before each update lands, so new text keeps a reader at the
 	// bottom there and leaves one who scrolled up where they are
 	let pinned = true;
+	// the scroll the log last set itself, so a scroll event that lands
+	// elsewhere is the reader's
+	let scroll_set: number | null = null;
+	let reader_scrolled = $state.raw(false);
+	/**
+	 * Whether a log that opened at `open_at` is still where it opened,
+	 * unscrolled by the reader.
+	 */
+	const held = $derived(open_at !== undefined && !reader_scrolled);
 	const on_scroll = (): void => {
 		if (!log_el) return;
 		pinned = log_el.scrollHeight - log_el.scrollTop - log_el.clientHeight <= PINNED_SLACK;
+		if (scroll_set === null || Math.abs(log_el.scrollTop - scroll_set) > 1) reader_scrolled = true;
+	};
+	// at the top a reader's try to go up scrolls nothing, so no scroll event
+	// says so: a wheel up, any touch drag (one down would scroll anyway), or a
+	// key up releases the hold too. The wheel listener is passive (Svelte's
+	// `onwheel` isn't, its `ontouchmove` is), so it never holds up scrolling.
+	const on_wheel: Attachment<HTMLElement> = (el) => {
+		const listener = (e: WheelEvent): void => {
+			if (e.deltaY < 0) reader_scrolled = true;
+		};
+		el.addEventListener('wheel', listener, { passive: true });
+		return () => el.removeEventListener('wheel', listener);
+	};
+	const on_keydown = (e: KeyboardEvent): void => {
+		if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') reader_scrolled = true;
+	};
+	const scroll_to = (el: HTMLElement, top: number): void => {
+		el.scrollTop = top;
+		// read back, as the browser clamps it
+		scroll_set = el.scrollTop;
 	};
 
 	/** Move focus to the log, as when the control focus was on goes. */
@@ -123,17 +186,32 @@
 		if (!log_el || !entries.length) return;
 		from_bottom = log_el.scrollHeight - log_el.scrollTop;
 	});
+	// the first time there are entries, `open_at` places them; after that,
+	// the pin and the kept distance do
+	let opened = false;
 	$effect(() => {
 		const previous_first = first_key;
-		first_key = entries[0]?.key;
+		first_key = to_cord_message_log_kept_key(entries);
 		if (!log_el) return;
+		if (!opened && entries.length) {
+			opened = true;
+			const anchor =
+				open_at === undefined
+					? null
+					: [...log_el.querySelectorAll<HTMLElement>('[data-key]')].find(
+							(el) => el.dataset.key === String(open_at)
+						);
+			if (anchor) {
+				// a little of what was read stays in view above it
+				scroll_to(log_el, Math.max(0, anchor.offsetTop - log_el.clientHeight / 4));
+				pinned = log_el.scrollHeight - log_el.scrollTop - log_el.clientHeight <= PINNED_SLACK;
+				return;
+			}
+		}
 		if (entries.length && pinned) {
-			log_el.scrollTop = log_el.scrollHeight;
-		} else if (
-			previous_first !== undefined &&
-			entries.findIndex((e) => e.key === previous_first) > 0
-		) {
-			log_el.scrollTop = log_el.scrollHeight - from_bottom;
+			scroll_to(log_el, log_el.scrollHeight);
+		} else if (cord_message_log_prepended(previous_first, entries)) {
+			scroll_to(log_el, log_el.scrollHeight - from_bottom);
 		}
 	});
 
@@ -141,8 +219,9 @@
 	const live = $derived(live_from === undefined ? entries : entries.slice(live_from));
 </script>
 
-<!-- focusable so a keyboard can scroll it, as a scrolling region must be -->
-<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<!-- focusable so a keyboard can scroll it, as a scrolling region must be; its
+     keydown only notices a key that scrolls up, the keyboard's way to scroll it -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 <div
 	class="log"
 	role="log"
@@ -152,9 +231,14 @@
 	tabindex="0"
 	bind:this={log_el}
 	onscroll={on_scroll}
+	ontouchmove={() => {
+		reader_scrolled = true;
+	}}
+	onkeydown={on_keydown}
+	{@attach on_wheel}
 >
 	{#if top}
-		<div aria-live="off">{@render top(log_el)}</div>
+		<div aria-live="off">{@render top(log_el, held)}</div>
 	{/if}
 	{#if live_from !== undefined}
 		<ol class="unstyled history" aria-live="off">
@@ -168,13 +252,18 @@
 			{@render entry_item(entry)}
 		{/each}
 	</ol>
+	{#if bottom}
+		<div aria-live="off">{@render bottom()}</div>
+	{/if}
 </div>
 
 {#snippet entry_item(entry: CordMessageLogEntry)}
 	{#if entry.kind === 'note'}
-		<li class="text_50 font_size_sm">{entry.text}</li>
+		<li class="text_50 font_size_sm" data-key={entry.key}>{entry.text}</li>
+	{:else if entry.kind === 'divider'}
+		<li class="divider font_size_sm" data-key={entry.key}>{entry.text}</li>
 	{:else}
-		<li>
+		<li data-key={entry.key}>
 			<bdi class="text_50">{entry.name}</bdi>
 			{#if entry.created_at}
 				<time
@@ -201,13 +290,26 @@
 {/snippet}
 
 <style>
+	/* positioned, so an entry's offset is measured from the log */
 	.log {
+		position: relative;
 		max-height: 40vh;
 		overflow-y: auto;
 	}
 	/* the history and the live list read as one */
 	.history {
 		margin-bottom: 0;
+	}
+	/* a rule with its words in line, the words leading */
+	.divider {
+		display: flex;
+		align-items: center;
+		gap: var(--space_xs);
+	}
+	.divider::after {
+		content: '';
+		flex: 1;
+		border-top: 1px solid var(--ink_30);
 	}
 	/* a message of many lines scrolls in place rather than filling the log */
 	.message {

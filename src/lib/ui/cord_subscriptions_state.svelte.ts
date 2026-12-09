@@ -53,9 +53,10 @@
  * changes: only then is every message written after it certain to be
  * pushed, so a read made after it misses nothing a push won't bring.
  *
- * **Routing.** `receive_chat_event` hands a `cord_chat_event` to the views
- * listening on its space (`listen_chat`): an open chat space's page. Events
- * for a space nobody has open are dropped for now.
+ * **Routing.** `receive_chat_event` hands every `cord_chat_event` to
+ * `on_chat_event` first (the root's `CordChatReadState`, which counts what's
+ * unread in every space), then to the views listening on its space
+ * (`listen_chat`): an open chat space's page.
  *
  * Every method reads nothing trackably but `sync`, which the state's own
  * effect calls, so a component may call them from an `$effect`.
@@ -186,6 +187,8 @@ export interface CordSubscriptionsStateOptions {
 	get_cord_ids: () => ReadonlyArray<Uuid>;
 	/** Called with a cord the server took this account out of (`room_watch_ended`). */
 	on_ended?: (cord_id: Uuid) => void;
+	/** Called with every pushed chat message, before the views listening on its space. */
+	on_chat_event?: (params: CordChatEventParams) => void;
 	timers?: CordSubscriptionsTimers;
 	/** Where a runner failure goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
@@ -205,6 +208,7 @@ export class CordSubscriptionsState {
 	readonly #rpc: CordSubscriptionsRpc;
 	readonly #get_cord_ids: () => ReadonlyArray<Uuid>;
 	readonly #on_ended: ((cord_id: Uuid) => void) | null;
+	readonly #on_chat_event: ((params: CordChatEventParams) => void) | null;
 	readonly #timers: CordSubscriptionsTimers;
 	readonly #log: Logger | null;
 
@@ -227,6 +231,7 @@ export class CordSubscriptionsState {
 		this.#rpc = options.rpc;
 		this.#get_cord_ids = options.get_cord_ids;
 		this.#on_ended = options.on_ended ?? null;
+		this.#on_chat_event = options.on_chat_event ?? null;
 		this.#timers = options.timers ?? default_timers;
 		this.#log = options.log ?? null;
 		// follows the connection and the rail; on the server the compiler makes
@@ -295,8 +300,13 @@ export class CordSubscriptionsState {
 		});
 	}
 
-	/** Hand a pushed chat message to the views listening on its space. */
+	/** Hand a pushed chat message to `on_chat_event`, then the views listening on its space. */
 	receive_chat_event(params: CordChatEventParams): void {
+		try {
+			this.#on_chat_event?.(params);
+		} catch (error) {
+			this.#log?.error('[cord_subscriptions] chat event handler failed:', error);
+		}
 		const listeners = this.#chat_listeners.get(params.space_id);
 		if (!listeners) return;
 		for (const listener of [...listeners]) {

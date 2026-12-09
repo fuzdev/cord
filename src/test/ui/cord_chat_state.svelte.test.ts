@@ -16,6 +16,7 @@ import {
 import {
 	CORD_CHAT_CATCH_UP_RETRY_DELAY,
 	CORD_CHAT_GAP_GRACE,
+	CORD_CHAT_OPEN_READ_WAIT,
 	CORD_CHAT_SEND_DEADLINE,
 	CORD_CHAT_SEND_STALL_MARGIN,
 	CordChatState,
@@ -111,7 +112,7 @@ const seqs = (chat: CordChatState): Array<number> => chat.messages.map((e) => e.
 
 /** The log as `seq`s, `gap`s, and unsent bodies. */
 const log_shape = (chat: CordChatState): Array<number | string> =>
-	chat.entries.map((e) => (e.kind === 'gap' ? 'gap' : (e.message?.seq ?? `unsent:${e.body}`)));
+	chat.entries.map((e) => (e.kind === 'message' ? (e.message?.seq ?? `unsent:${e.body}`) : e.kind));
 
 /**
  * Open `HEARTH` with its newest page `page`, its cord subscribed as of
@@ -1051,6 +1052,293 @@ describe('CordChatState', () => {
 			assert.deepEqual(log_shape(chat), [1, 'gap', 3]);
 			timers.advance(CORD_CHAT_GAP_GRACE * 4);
 			assert.strictEqual(lists.length, 2, 'no loop');
+		});
+	});
+});
+
+describe('CordChatState reading', () => {
+	/** Open `HEARTH` with `page` as its newest page, recording what it marks read. */
+	const open_reading = async (page: Array<CordChatMessageJson>, has_more = false) => {
+		const held = create_held_api();
+		const timers = new FakeTimers();
+		const marks: Array<number> = [];
+		const chat = new CordChatState({
+			api: held.api,
+			timers,
+			get_self_actor_id: () => ME,
+			mark_read: (cord_id, space_id, seq) => {
+				assert.deepEqual([cord_id, space_id], [PORCH, HEARTH]);
+				marks.push(seq);
+			}
+		});
+		const fetched = chat.fetch(PORCH, HEARTH);
+		held.lists[0]!.answer({ messages: page, has_more });
+		await fetched;
+		return { ...held, chat, timers, marks };
+	};
+
+	/** Seen: the log's bottom in view on a visible page. */
+	const see = (chat: CordChatState): void => {
+		chat.set_visible(true);
+		chat.set_bottom_in_view(true);
+	};
+
+	describe('marking read', () => {
+		/** The `seq`s asked, each once, in the order first asked: what the read state would send. */
+		const asked = (marks: Array<number>): Array<number> => [...new Set(marks)];
+
+		test('marks through the newest once seen, the marker known', async () => {
+			const { chat, marks } = await open_reading(newest_first(5, 5));
+			see(chat);
+			assert.deepEqual(marks, [], 'not before the marker it opened with is known');
+			chat.set_read_seq(4);
+			assert.strictEqual(chat.opened_at, 'divider');
+			assert.deepEqual(asked(marks), [5]);
+		});
+
+		test('a hidden page marks nothing', async () => {
+			const { chat, marks } = await open_reading(newest_first(5, 5));
+			chat.set_read_seq(4);
+			chat.set_bottom_in_view(true);
+			assert.deepEqual(marks, []);
+			chat.set_visible(true);
+			assert.deepEqual(asked(marks), [5]);
+		});
+
+		test("a log whose bottom isn't in view marks nothing", async () => {
+			const { chat, marks } = await open_reading(newest_first(5, 5));
+			chat.set_read_seq(4);
+			chat.set_visible(true);
+			assert.deepEqual(marks, []);
+			chat.set_bottom_in_view(true);
+			assert.deepEqual(asked(marks), [5]);
+			chat.set_bottom_in_view(false);
+			push(chat, message(6));
+			assert.deepEqual(asked(marks), [5], 'scrolled up, the new one is unseen');
+			chat.set_bottom_in_view(true);
+			assert.deepEqual(asked(marks), [5, 6]);
+		});
+
+		test('asks again on every merge and change, so a failed mark is asked again', async () => {
+			const { chat, marks } = await open_reading(newest_first(5, 5));
+			chat.set_read_seq(4);
+			see(chat);
+			const before = marks.length;
+			chat.set_visible(false);
+			chat.set_visible(true);
+			assert.ok(marks.length > before, 'returning to the page asks again');
+			assert.deepEqual(asked(marks), [5]);
+			push(chat, message(6));
+			assert.strictEqual(marks.at(-1), 6);
+		});
+
+		test('nothing marks before the newest page has loaded', async () => {
+			const held = create_held_api();
+			const marks: Array<number> = [];
+			const chat = new CordChatState({
+				api: held.api,
+				timers: new FakeTimers(),
+				get_self_actor_id: () => ME,
+				mark_read: (_cord_id, _space_id, seq) => marks.push(seq)
+			});
+			const fetched = chat.fetch(PORCH, HEARTH);
+			chat.set_read_seq(2);
+			see(chat);
+			push(chat, message(3));
+			assert.deepEqual(marks, [], 'a push merged before the page loads marks nothing');
+			held.lists[0]!.answer({ messages: newest_first(3, 3), has_more: false });
+			await fetched;
+			assert.deepEqual(asked(marks), [3]);
+		});
+
+		test('never past a gap', async () => {
+			const { chat, marks, timers, lists } = await open_reading(newest_first(5, 5));
+			chat.set_read_seq(4);
+			see(chat);
+			push(chat, message(8));
+			assert.deepEqual(asked(marks), [5], 'held without a break only through 5');
+			timers.advance(CORD_CHAT_GAP_GRACE);
+			lists[1]!.answer({ messages: [message(6), message(7), message(8)], has_more: false });
+			await settle();
+			assert.deepEqual(asked(marks), [5, 8], 'once the gap fills');
+		});
+
+		test('an empty space marks nothing', async () => {
+			const { chat, marks } = await open_reading([]);
+			chat.set_read_seq(0);
+			see(chat);
+			assert.deepEqual(marks, []);
+		});
+	});
+
+	describe('opening', () => {
+		test('with nothing unread, opens at the bottom', async () => {
+			const { chat, lists } = await open_reading(newest_first(60, 50), true);
+			assert.strictEqual(chat.opened_at, null, 'not before the marker is known');
+			chat.set_read_seq(60);
+			assert.strictEqual(chat.opened_at, 'bottom');
+			assert.strictEqual(lists.length, 1);
+		});
+
+		test('reads back to the marker, then opens at the divider above the first unread', async () => {
+			const { chat, lists, marks } = await open_reading(newest_first(100, 50), true);
+			chat.set_read_seq(30);
+			assert.strictEqual(chat.opened_at, null, 'reading back first');
+			assert.deepEqual(lists[1]!.input, {
+				cord_id: PORCH,
+				space_id: HEARTH,
+				before_seq: 51,
+				limit: 21
+			});
+			lists[1]!.answer({ messages: newest_first(50, 21), has_more: true });
+			await settle();
+			assert.strictEqual(chat.opened_at, 'divider');
+			const shape = log_shape(chat);
+			assert.deepEqual(
+				shape.slice(0, 3),
+				[30, 'divider', 31],
+				'the one read, then the first unread'
+			);
+			assert.strictEqual(shape.length, 72);
+			assert.isTrue(chat.has_earlier);
+			chat.set_visible(true);
+			assert.deepEqual(marks, [], 'opened at the divider, the bottom unseen');
+			chat.set_bottom_in_view(true);
+			assert.deepEqual([...new Set(marks)], [100], 'reading to the bottom marks everything');
+		});
+
+		test('a marker past what one page reaches opens at the earliest loaded, the divider at its top', async () => {
+			const { chat, lists } = await open_reading(newest_first(1000, 50), true);
+			chat.set_read_seq(10);
+			assert.strictEqual(lists[1]!.input.limit, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX);
+			lists[1]!.answer({
+				messages: newest_first(950, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX),
+				has_more: true
+			});
+			await settle();
+			assert.strictEqual(chat.opened_at, 'divider');
+			assert.deepEqual(log_shape(chat).slice(0, 2), ['divider', 751]);
+			assert.isTrue(chat.has_earlier, 'earlier messages load as they do');
+			assert.strictEqual(lists.length, 2, 'one page back, no more');
+		});
+
+		test('opens at the divider without reading back when the newest page reaches the marker', async () => {
+			const { chat, lists } = await open_reading(newest_first(10, 10), false);
+			chat.set_read_seq(7);
+			assert.strictEqual(chat.opened_at, 'divider');
+			assert.strictEqual(lists.length, 1);
+		});
+
+		test('only your own unread: opens at the bottom', async () => {
+			const page = [mine(message(5), 'n5'), mine(message(4), 'n4'), message(3)];
+			const { chat } = await open_reading(page);
+			chat.set_read_seq(3);
+			assert.strictEqual(chat.opened_at, 'bottom');
+		});
+
+		test('a marker never known opens at the bottom after the wait, with no divider', async () => {
+			const { chat, timers } = await open_reading(newest_first(5, 5));
+			assert.strictEqual(chat.opened_at, null);
+			timers.advance(CORD_CHAT_OPEN_READ_WAIT);
+			assert.strictEqual(chat.opened_at, 'bottom');
+			assert.deepEqual(log_shape(chat), [1, 2, 3, 4, 5]);
+		});
+
+		test('a marker known after the wait adds no divider and marks what’s seen', async () => {
+			const { chat, timers, marks } = await open_reading(newest_first(5, 5));
+			timers.advance(CORD_CHAT_OPEN_READ_WAIT);
+			see(chat);
+			assert.deepEqual(marks, [], 'no marker yet');
+			chat.set_read_seq(2);
+			assert.strictEqual(chat.opened_at, 'bottom');
+			assert.deepEqual(log_shape(chat), [1, 2, 3, 4, 5]);
+			assert.deepEqual([...new Set(marks)], [5]);
+		});
+
+		test('a state that marks nothing opens at the bottom at once', async () => {
+			const { chat } = await open(newest_first(5, 5), false);
+			assert.strictEqual(chat.opened_at, 'bottom');
+		});
+	});
+
+	describe('the divider', () => {
+		test("stands above the first message unread as the space opened, someone else's", async () => {
+			const page = [message(5), mine(message(4), 'n4'), message(3), message(2), message(1)];
+			const { chat } = await open_reading(page);
+			assert.deepEqual(log_shape(chat), [1, 2, 3, 4, 5], 'none before the marker is known');
+			chat.set_read_seq(2);
+			assert.deepEqual(log_shape(chat), [1, 2, 'divider', 3, 4, 5]);
+			assert.strictEqual(chat.opened_read_seq, 2);
+			assert.strictEqual(chat.joined_from, 6, 'the divider is history');
+		});
+
+		test("doesn't move as the reader reads, nor for what comes after", async () => {
+			const { chat } = await open_reading(newest_first(5, 5));
+			chat.set_read_seq(2);
+			see(chat);
+			chat.set_read_seq(5);
+			push(chat, message(6));
+			assert.deepEqual(log_shape(chat), [1, 2, 'divider', 3, 4, 5, 6]);
+			assert.strictEqual(chat.joined_from, 6, 'the pushed one is announced');
+		});
+
+		test('none when nothing was unread as it opened', async () => {
+			const { chat } = await open_reading(newest_first(5, 5));
+			chat.set_read_seq(5);
+			push(chat, message(6));
+			assert.deepEqual(log_shape(chat), [1, 2, 3, 4, 5, 6]);
+		});
+
+		test('none above your own messages', async () => {
+			const page = [mine(message(4), 'n4'), mine(message(3), 'n3'), message(2), message(1)];
+			const { chat } = await open_reading(page);
+			chat.set_read_seq(2);
+			assert.deepEqual(log_shape(chat), [1, 2, 3, 4]);
+			assert.ok(chat.send('hello').ok);
+			assert.deepEqual(log_shape(chat), [1, 2, 3, 4, 'unsent:hello']);
+		});
+
+		test('forgotten with the space', async () => {
+			const { chat, lists } = await open_reading(newest_first(5, 5));
+			chat.set_read_seq(2);
+			const fetched = chat.fetch(PORCH, YARD);
+			assert.strictEqual(chat.opened_read_seq, null);
+			lists[1]!.answer({ messages: [message(1, YARD)], has_more: false });
+			await fetched;
+			assert.deepEqual(log_shape(chat), [1]);
+		});
+
+		test('to_cord_chat_log places it after a gap, before the message', () => {
+			const entry = (seq: number, own = false): CordChatMessageEntry => ({
+				kind: 'message',
+				key: `k${seq}`,
+				message: message(seq),
+				body: `m${seq}`,
+				status: 'sent',
+				error: null,
+				own
+			});
+			const keys = (log: Array<CordChatLogEntry>) => log.map((e) => e.key);
+			assert.deepEqual(
+				keys(
+					to_cord_chat_log([entry(1), entry(3), entry(4)], [], Infinity, { after: 1, through: 4 })
+				),
+				['k1', 'gap:3', 'divider', 'k3', 'k4']
+			);
+			assert.deepEqual(
+				keys(
+					to_cord_chat_log([entry(1), entry(2, true), entry(3)], [], Infinity, {
+						after: 1,
+						through: 2
+					})
+				),
+				['k1', 'k2', 'k3'],
+				'only your own in range: none'
+			);
+			assert.deepEqual(keys(to_cord_chat_log([entry(1), entry(2)], [], Infinity, null)), [
+				'k1',
+				'k2'
+			]);
 		});
 	});
 });
