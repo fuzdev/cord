@@ -36,7 +36,8 @@ use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
 use crate::cord_ban_queries::CORD_BAN_COLUMNS;
 use crate::cord_chat_queries::{
-    CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
+    CORD_CHAT_MENTION_COLUMNS, CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REVISION_COLUMNS,
+    CORD_CHAT_SPACE_COLUMNS,
 };
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::invite::queries::CORD_INVITE_COLUMNS;
@@ -362,6 +363,30 @@ CREATE TABLE IF NOT EXISTS cord_chat_revision (
 );
 ";
 
+/// `cord_chat_mention`: who each message mentions, one row per message and
+/// mentioned actor ([`crate::cord_chat_queries`] §Mentions).
+///
+/// - Written with the message from its body's `@username`s, resolved
+///   against the cord's live members then, and rewritten by an edit; a
+///   delete drops the message's rows.
+/// - `space_id` and `seq` repeat the message's, so a reader's count of what
+///   mentions them past their marker is a scan of the
+///   `(actor_id, space_id, seq)` index alone.
+/// - The rows go with the message, with the space's cell, and with the
+///   mentioned actor (a purge).
+const CORD_CHAT_MENTION_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_chat_mention (
+    message_id UUID NOT NULL REFERENCES cord_chat_message(id) ON DELETE CASCADE,
+    space_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    seq BIGINT NOT NULL,
+    actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    PRIMARY KEY (message_id, actor_id),
+    CONSTRAINT cord_chat_mention_seq_positive CHECK (seq > 0)
+);
+CREATE INDEX IF NOT EXISTS cord_chat_mention_actor_space_seq_idx
+    ON cord_chat_mention (actor_id, space_id, seq);
+";
+
 const CHAT_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_chat_space_schema",
@@ -379,6 +404,10 @@ const CHAT_MIGRATIONS: &[Migration] = &[
         name: "cord_chat_message_revision",
         sql: CORD_CHAT_MESSAGE_REVISION,
     },
+    Migration {
+        name: "cord_chat_mention_schema",
+        sql: CORD_CHAT_MENTION_SCHEMA,
+    },
 ];
 
 /// The chat kind's tables ([`crate::cord_chat_queries`]), which migrate and
@@ -395,6 +424,7 @@ pub const CORD_CHAT_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_chat_space", &CORD_CHAT_SPACE_COLUMNS),
         ("cord_chat_message", &CORD_CHAT_MESSAGE_COLUMNS),
         ("cord_chat_revision", &CORD_CHAT_REVISION_COLUMNS),
+        ("cord_chat_mention", &CORD_CHAT_MENTION_COLUMNS),
     ],
     exempt: &[],
 };

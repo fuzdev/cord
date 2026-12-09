@@ -67,6 +67,32 @@
 //! anyone else is refused as for a live one. `revision` orders the copies of
 //! one message a reader may hold, whatever order they arrive in.
 //!
+//! **Mentions.** A message's body may name members by `@username`
+//! (`crate::cord_text` §Mentions reads the names). The server resolves them
+//! as the message is written, against the cord's live members then: each
+//! name reaches every live actor of its account in the cord, an unknown
+//! name, a former member's, a purged one's, or a soft-deleted account's
+//! reaches no one, and nothing a body names refuses the message. The
+//! author's own account is never mentioned, none of its actors, since a
+//! name is the person who wrote it. Past [`CORD_CHAT_MESSAGE_MENTION_MAX`]
+//! actors, in the body's order, the later names reach no one. What's
+//! resolved is stored as `cord_chat_mention` rows and answered with the
+//! message as its `mentions` (sorted actor ids), so a later rule of who may
+//! mention whom lands in one place. The body stays plain text. An edit
+//! resolves its new body afresh against the members then, replacing the
+//! rows; an edit whose body and resolved mentions both match the message's
+//! changes nothing, while the same body reaching a different set (a member
+//! who has joined, or one mentioned who has gone, since) is a change. A
+//! mention an edit adds to a message past a reader's marker counts as one
+//! for them; one before it doesn't, as the message is read. A delete drops
+//! the rows with the revisions, and a purge of a mentioned actor takes
+//! theirs. The unread list counts, per space, the messages past the
+//! reader's marker that mention them, capped as the unread count is; no row
+//! is of the reader's own message or a deleted one, so the mentions are
+//! among the unread, and the count, read in a statement of its own, is
+//! clamped to the unread count, so a message committing between the two
+//! reads never makes it more.
+//!
 //! **Locks.** A message create takes no cord lock and adds nothing to the
 //! membership changes' order (`cord_member_queries`): it takes the author's
 //! account row `FOR KEY SHARE`, then reads the gate, then locks the space's
@@ -85,6 +111,29 @@
 //! the spine takes on the row, so a create never waits on a login or a soft
 //! delete. Two creates in one space run one at a time from the counter's
 //! update to commit; creates in different spaces don't meet.
+//!
+//! A body that names anyone adds one step between the gate and the counter:
+//! the cord's live members among the names (the author's own account left
+//! out) are read with no lock; the accounts of the first
+//! [`CORD_CHAT_MESSAGE_MENTION_MAX`] of them in the body's order, and no
+//! others, are locked `FOR KEY SHARE` in account id order, in one
+//! statement; then those actors are read again under the locks, so one who
+//! left or was purged meanwhile drops. No account outside the cord is
+//! locked, and at most the cap's worth are. So a purge of a mentioned member
+//! is waited out, and the read then finds them gone and mentions no one, or
+//! waits for the create to commit, after which its cascade takes the new
+//! mention row. The step adds no edge: `FOR KEY SHARE`
+//! conflicts only with a purge's `FOR UPDATE` and its delete (the spine's
+//! revoke and last-admin guard take `FOR NO KEY UPDATE`, and a ban `FOR KEY
+//! SHARE`, none of which conflict); the step comes before the counter, so a
+//! create never waits on an account while holding the counter; and a purge
+//! holding a mentioned account needs nothing a create holds by then (the
+//! author's account and the other named ones, key share, which it doesn't
+//! write): the counter not at all, and the new message's rows only once the
+//! create commits. The mention rows' inserts take foreign-key `KEY SHARE`
+//! locks on the mentioned actors, whose accounts are already held, on the
+//! new message, and on the space's cell, which a space delete's `FOR NO KEY
+//! UPDATE` doesn't conflict with.
 //!
 //! A space delete drops the counter row in its transaction, after locking
 //! the space's cell (`FOR NO KEY UPDATE`, which the message insert's
@@ -124,6 +173,18 @@
 //! cord's lock too, and a role change that commits after the read serializes as
 //! the delete first. No change adds an edge to the membership changes' order.
 //!
+//! An edit locks the accounts its new body names right after the gate, as a
+//! create does, before the counter and the message's row, then replaces the
+//! message's mention rows; a delete drops them. Either may meet a purge of
+//! an actor the message mentioned before: the purge's cascade deletes that
+//! actor's rows while the edit or delete deletes the message's, and
+//! whichever reaches a row second waits for the first to commit. The edit or
+//! delete waits on no account by then, and the purge needs nothing else it
+//! holds (an edited message is its live author's, whose account the edit
+//! holds and the purge of another account doesn't write; a moderated
+//! delete's message is the race above when the one purged wrote it), so the
+//! wait never closes a cycle.
+//!
 //! The list reads with no lock, under the same gate.
 //!
 //! A read set takes the reader's account row `FOR KEY SHARE` first, as a
@@ -156,13 +217,18 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
 use crate::cord_authz::CordRole;
-use crate::cord_member_queries::{query_cord_member_ever, query_cord_member_role};
+use crate::cord_member_queries::{
+    live_cord_grant_sql, query_cord_member_ever, query_cord_member_role,
+};
 use crate::cord_read_marker_queries::query_cord_read_marker_advance;
 use crate::cord_space_queries::{
     CORD_SPACE_CELL_KIND, CordKindMounts, CordSpaceKind, CordSpaceRow, LIVE_SPACES_OF_CORD,
     query_cord_space_get, query_cord_spaces,
 };
-use crate::cord_text::{cord_text_is_blank, cord_text_length, cord_text_trim};
+use crate::cord_text::{
+    cord_text_is_blank, cord_text_length, cord_text_mention_usernames, cord_text_trim,
+};
+use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
 
 /// The longest message body, in code points after trimming
 /// (`crate::cord_text`). The TS twin is `CORD_CHAT_MESSAGE_MAX` in
@@ -206,6 +272,15 @@ pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 12] = [
 /// §Edits and deletes). No verb reads them yet.
 pub const CORD_CHAT_REVISION_COLUMNS: [&str; 4] = ["message_id", "revision", "body", "created_at"];
 
+/// `cord_chat_mention`'s columns: who each message mentions (module doc
+/// §Mentions).
+pub const CORD_CHAT_MENTION_COLUMNS: [&str; 4] = ["message_id", "space_id", "seq", "actor_id"];
+
+/// The most actors one message mentions: past it, the names written later
+/// in the body mention no one. The TS twin is
+/// `CORD_CHAT_MESSAGE_MENTION_MAX` in `cord_action_specs.ts`.
+pub const CORD_CHAT_MESSAGE_MENTION_MAX: usize = 20;
+
 /// The longest message nonce, in characters. The TS twin is
 /// `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` in `cord_action_specs.ts`.
 pub const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX: usize = 64;
@@ -238,6 +313,10 @@ pub struct CordChatMessageRow {
     /// steward did); `None` while it isn't deleted. Outlives a purge of
     /// either.
     pub deleted_by_author: Option<bool>,
+    /// The actors it mentions, sorted, from `cord_chat_mention` (module doc
+    /// §Mentions); empty once deleted. Not a column: `decode_message_row`
+    /// leaves it empty, and each read that answers a message fills it.
+    pub mentions: Vec<Uuid>,
 }
 
 /// A message create's outcome: the message, and whether this create wrote
@@ -373,7 +452,148 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
         nonce: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "nonce")),
         revision: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "revision")),
         deleted_by_author: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "deleted_by_author")),
+        mentions: Vec::new(),
     }
+}
+
+/// Read whom `body` mentions in the cord `cord_id` now, as written by an
+/// actor of the account `author_account_id`, locking their accounts (module
+/// doc §Mentions, §Locks): every live actor in the cord of each account
+/// named, but none of the author's own account, the first
+/// [`CORD_CHAT_MESSAGE_MENTION_MAX`] in the body's order, answered sorted.
+///
+/// Three statements: the cord's live members among the names, read with no
+/// lock; then the accounts of the first [`CORD_CHAT_MESSAGE_MENTION_MAX`] of
+/// them, and only those, locked `FOR KEY SHARE` in id order; then those
+/// actors read again under the locks, so one who left or was purged
+/// meanwhile drops. No one outside the cord is locked.
+async fn query_cord_chat_mention_resolve<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    author_account_id: Uuid,
+    body: &str,
+) -> Result<Vec<Uuid>, CellError> {
+    let mut usernames: Vec<String> = Vec::new();
+    for username in cord_text_mention_usernames(body) {
+        if !usernames.contains(&username) {
+            usernames.push(username);
+        }
+    }
+    if usernames.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = live_cord_grant_sql(
+        "ac.id, a.id, a.username",
+        "rg.scope_id = $3 AND a.username = ANY($4) AND a.id <> $5 ORDER BY ac.id",
+    );
+    let rows = client
+        .query(
+            &sql,
+            &[
+                &CORD_SCOPE_KIND,
+                &CORD_ROLES.as_slice(),
+                &cord_id,
+                &usernames,
+                &author_account_id,
+            ],
+        )
+        .await?;
+    let members: Vec<(Uuid, Uuid, String)> = rows
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2)))
+        .collect();
+    // the first actors in the body's order, and their accounts
+    let mut chosen: Vec<Uuid> = Vec::new();
+    let mut account_ids: Vec<Uuid> = Vec::new();
+    'names: for username in &usernames {
+        for (actor_id, account_id, _) in members.iter().filter(|(.., name)| name == username) {
+            if chosen.len() == CORD_CHAT_MESSAGE_MENTION_MAX {
+                break 'names;
+            }
+            if !chosen.contains(actor_id) {
+                chosen.push(*actor_id);
+            }
+            if !account_ids.contains(account_id) {
+                account_ids.push(*account_id);
+            }
+        }
+    }
+    if chosen.is_empty() {
+        return Ok(Vec::new());
+    }
+    client
+        .query(
+            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+            &[&account_ids],
+        )
+        .await?;
+    // under the locks, a purge that committed while one waited is seen gone,
+    // and so is a member who left meanwhile
+    let sql = live_cord_grant_sql("DISTINCT ac.id", "rg.scope_id = $3 AND ac.id = ANY($4)");
+    let rows = client
+        .query(
+            &sql,
+            &[&CORD_SCOPE_KIND, &CORD_ROLES.as_slice(), &cord_id, &chosen],
+        )
+        .await?;
+    let mut mentions: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    mentions.sort_unstable();
+    Ok(mentions)
+}
+
+/// Write `message`'s mention rows, one per actor of `mentions`, in place of
+/// any it has.
+async fn query_cord_chat_mention_write<C: GenericClient + ?Sized>(
+    client: &C,
+    message: &CordChatMessageRow,
+    mentions: &[Uuid],
+) -> Result<(), CellError> {
+    client
+        .execute(
+            "DELETE FROM cord_chat_mention WHERE message_id = $1",
+            &[&message.id],
+        )
+        .await?;
+    for actor_id in mentions {
+        client
+            .execute(
+                "INSERT INTO cord_chat_mention (message_id, space_id, seq, actor_id)
+                 VALUES ($1, $2, $3, $4)",
+                &[&message.id, &message.space_id, &message.seq, actor_id],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Fill each of `messages`' `mentions` from `cord_chat_mention`, in one
+/// read.
+async fn query_cord_chat_mentions_fill<C: GenericClient + ?Sized>(
+    client: &C,
+    messages: &mut [CordChatMessageRow],
+) -> Result<(), CellError> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+    let rows = client
+        .query(
+            "SELECT message_id, actor_id FROM cord_chat_mention
+             WHERE message_id = ANY($1)
+             ORDER BY message_id, actor_id",
+            &[&ids],
+        )
+        .await?;
+    for row in &rows {
+        let message_id: Uuid = row.get(0);
+        if let Some(message) = messages.iter_mut().find(|m| m.id == message_id) {
+            message.mentions.push(row.get(1));
+        }
+    }
+    for message in messages.iter_mut() {
+        message.mentions.sort_unstable();
+    }
+    Ok(())
 }
 
 /// Make the counter row of the new chat space `space_id`, in the
@@ -536,6 +756,8 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         return Err(CordChatError::CordNotFound);
     }
     query_cord_chat_space_for_member(client, cord_id, space_id, author_id).await?;
+    let mentions =
+        query_cord_chat_mention_resolve(client, cord_id, author_account_id, body).await?;
     // a live chat space has its counter; a delete that committed since the
     // gate's read took it away
     if client
@@ -559,8 +781,11 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         .query_opt(&sql, &[&space_id, &author_id, &nonce])
         .await?
     {
+        let mut message = [decode_message_row(&row)];
+        query_cord_chat_mentions_fill(client, &mut message).await?;
+        let [message] = message;
         return Ok(CordChatMessageCreated {
-            message: decode_message_row(&row),
+            message,
             created: false,
         });
     }
@@ -582,8 +807,11 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     let row = client
         .query_one(&sql, &[&space_id, &seq, &author_id, &body, &nonce])
         .await?;
+    let mut message = decode_message_row(&row);
+    query_cord_chat_mention_write(client, &message, &mentions).await?;
+    message.mentions = mentions;
     Ok(CordChatMessageCreated {
-        message: decode_message_row(&row),
+        message,
         created: true,
     })
 }
@@ -620,12 +848,14 @@ pub struct CordChatMessageDeleted {
 
 /// Lock and read the message `target` names, after the locks every edit and
 /// delete takes first (module doc §Edits and deletes): the actor's account,
-/// the gate, the space's counter, then the message's row. Answers it with
-/// the actor's role as the gate read it.
+/// the gate, for an edit the accounts its new body mentions (`mentions_of`,
+/// answered resolved), the space's counter, then the message's row, its
+/// mentions filled. Answers it with the actor's role as the gate read it.
 async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
-) -> Result<(CordChatMessageRow, CordRole), CordChatError> {
+    mentions_of: Option<&str>,
+) -> Result<(CordChatMessageRow, CordRole, Vec<Uuid>), CordChatError> {
     let CordChatMessageTarget {
         cord_id,
         space_id,
@@ -645,6 +875,10 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         return Err(CordChatError::CordNotFound);
     }
     let (_, role) = query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
+    let mentions = match mentions_of {
+        Some(body) => query_cord_chat_mention_resolve(client, cord_id, account_id, body).await?,
+        None => Vec::new(),
+    };
     // a space delete that committed since the gate's read took the counter
     // away; one that comes after waits on this lock
     if client
@@ -667,7 +901,10 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         .query_opt(&sql, &[&message_id, &space_id])
         .await?
         .ok_or(CordChatError::MessageNotFound)?;
-    Ok((decode_message_row(&row), role))
+    let mut message = [decode_message_row(&row)];
+    query_cord_chat_mentions_fill(client, &mut message).await?;
+    let [message] = message;
+    Ok((message, role, mentions))
 }
 
 /// Replace the body of the message `target` names with `body`, as its
@@ -686,14 +923,14 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     target: &CordChatMessageTarget,
     body: &str,
 ) -> Result<CordChatMessageChanged, CordChatError> {
-    let (message, _) = lock_cord_chat_message(client, target).await?;
+    let (message, _, mentions) = lock_cord_chat_message(client, target, Some(body)).await?;
     if message.deleted_at.is_some() {
         return Err(CordChatError::MessageNotFound);
     }
     if message.author_id != Some(target.actor_id) {
         return Err(CordChatError::MessageForbidden);
     }
-    if message.body == body {
+    if message.body == body && message.mentions == mentions {
         return Ok(CordChatMessageChanged {
             message,
             changed: false,
@@ -713,8 +950,11 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
         message_columns("cord_chat_message"),
     );
     let row = client.query_one(&sql, &[&message.id, &body]).await?;
+    let mut message = decode_message_row(&row);
+    query_cord_chat_mention_write(client, &message, &mentions).await?;
+    message.mentions = mentions;
     Ok(CordChatMessageChanged {
-        message: decode_message_row(&row),
+        message,
         changed: true,
     })
 }
@@ -739,7 +979,7 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
 ) -> Result<CordChatMessageDeleted, CordChatError> {
-    let (message, role) = lock_cord_chat_message(client, target).await?;
+    let (message, role, _) = lock_cord_chat_message(client, target, None).await?;
     let by_author = message.author_id == Some(target.actor_id);
     if !by_author && !query_cord_chat_may_moderate(client, target.cord_id, &message, role).await? {
         return Err(CordChatError::MessageForbidden);
@@ -756,6 +996,12 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
     client
         .execute(
             "DELETE FROM cord_chat_revision WHERE message_id = $1",
+            &[&message.id],
+        )
+        .await?;
+    client
+        .execute(
+            "DELETE FROM cord_chat_mention WHERE message_id = $1",
             &[&message.id],
         )
         .await?;
@@ -849,11 +1095,12 @@ pub async fn query_cord_chat_message_list<C: GenericClient + ?Sized>(
     );
     let rows = client.query(&sql, &params).await?;
     let has_more = rows.len() > page.limit;
-    let messages = rows
+    let mut messages: Vec<CordChatMessageRow> = rows
         .iter()
         .take(page.limit)
         .map(decode_message_row)
         .collect();
+    query_cord_chat_mentions_fill(client, &mut messages).await?;
     Ok(CordChatMessages { messages, has_more })
 }
 
@@ -868,6 +1115,9 @@ pub struct CordChatUnread {
     /// The messages past `read_seq` that another actor wrote and nobody
     /// deleted, at most [`CORD_CHAT_UNREAD_COUNT_MAX`].
     pub unread: i64,
+    /// Those of them that mention the reader, at most
+    /// [`CORD_CHAT_UNREAD_COUNT_MAX`] too; never more than `unread`.
+    pub mentions: i64,
 }
 
 /// Move the actor `actor_id`'s read marker in the chat space `space_id` of
@@ -970,9 +1220,10 @@ pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
     }
     let space_ids: Vec<Uuid> = spaces.iter().map(|space| space.id).collect();
     let cap = i64::try_from(CORD_CHAT_UNREAD_COUNT_MAX).unwrap_or(i64::MAX);
-    // each space's count stops at the cap's worth of matching rows, in
-    // `seq` order over the space's unique index; the reader's own and
-    // deleted messages past the marker are scanned past, not counted
+    // each space's counts stop at the cap's worth of matching rows, in `seq`
+    // order over an index. Unread, over the messages' unique one: the
+    // reader's own and deleted messages past the marker are scanned past,
+    // not counted.
     let rows = client
         .query(
             "SELECT s.space_id, s.last_seq, COALESCE(r.seq, 0) AS read_seq,
@@ -992,6 +1243,33 @@ pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
             &[&space_ids, &actor_id, &cap],
         )
         .await?;
+    // Mentions, over `(actor_id, space_id, seq)`: a mention row is never of
+    // the reader's own message (no message mentions its author's account)
+    // nor of a deleted one (a delete drops its rows), so every row past the
+    // marker counts, and the mentions are a subset of the unread.
+    let mention_rows = client
+        .query(
+            "SELECT s.space_id, COUNT(n.seq) AS mentions
+             FROM cord_chat_space s
+             LEFT JOIN cord_read_marker r ON r.space_id = s.space_id AND r.actor_id = $2
+             LEFT JOIN LATERAL (
+                 SELECT c.seq FROM cord_chat_mention c
+                 WHERE c.actor_id = $2 AND c.space_id = s.space_id
+                   AND c.seq > COALESCE(r.seq, 0)
+                 ORDER BY c.seq
+                 LIMIT $3
+             ) n ON true
+             WHERE s.space_id = ANY($1)
+             GROUP BY s.space_id",
+            &[&space_ids, &actor_id, &cap],
+        )
+        .await?;
+    let mentions_of = |space_id: Uuid| -> i64 {
+        mention_rows
+            .iter()
+            .find(|row| row.get::<_, Uuid>(0) == space_id)
+            .map_or(0, |row| row.get(1))
+    };
     let mut unread: Vec<CordChatUnread> = rows
         .iter()
         .map(|row| CordChatUnread {
@@ -999,6 +1277,8 @@ pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
             last_seq: row.get(1),
             read_seq: row.get(2),
             unread: row.get(3),
+            // two statements, two snapshots: never more than the unread
+            mentions: mentions_of(row.get(0)).min(row.get(3)),
         })
         .collect();
     unread.sort_by_key(|u| space_ids.iter().position(|id| *id == u.space_id));

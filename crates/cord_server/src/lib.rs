@@ -60,6 +60,7 @@ pub mod cord_rooms;
 pub mod cord_space_actions;
 pub mod cord_space_queries;
 pub mod cord_text;
+pub mod cord_text_word_chars;
 pub mod invite;
 pub mod migrations;
 pub mod roles;

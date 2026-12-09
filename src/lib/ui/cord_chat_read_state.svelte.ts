@@ -3,7 +3,9 @@
  * and what's left to read there: per space, the newest message's `seq`
  * (`last_seq`), the reader's marker (`read_seq`), and how many messages past
  * it someone else wrote (`unread`, at most `CORD_CHAT_UNREAD_COUNT_MAX`, so
- * a count at the cap means at least that many). The rail shows the counts,
+ * a count at the cap means at least that many), and how many of those
+ * mention the reader (`mentions`, under the same cap, never more than
+ * `unread`). The rail shows the counts, marking a space that mentions you,
  * and an open chat space reads the marker as it opens, for its divider.
  *
  * One `CordChatReadState` lives in the root layout's context in a build that
@@ -25,7 +27,8 @@
  * whether or not anyone has its space open. A message the last load didn't
  * cover, past the marker, and not pushed before moves `last_seq` up to it,
  * and one someone else wrote and nobody deleted counts one more unread, up
- * to the cap; the reader's own counts nothing, as the server counts. Pushes
+ * to the cap, and one more mention when its `mentions` name the reader's
+ * actor; the reader's own counts nothing, as the server counts. Pushes
  * race by a commit's few milliseconds, so they can arrive out of order:
  * what's counted is each `seq` once, not only those past `last_seq`. A
  * load's answer can be older than a push that came while it was on its way,
@@ -36,13 +39,17 @@
  * counts nothing new; a delete of a message counted unread (someone else's,
  * past the marker, and counted by the last load or a push) loads the cord's
  * counts again rather than guessing whether it was counted, since a delete
- * is rare and loads coalesce.
+ * is rare and loads coalesce. An edit can add or drop a mention of the
+ * reader, so an edit of someone else's message past the marker, already
+ * counted, loads them again too, when either its old copy might have
+ * mentioned the reader (the space counts a mention) or the new one does.
  *
  * **Marking read.** An open chat space says how far its reader has seen
  * (`mark_read`); the state sends `cord_chat_read_set` only past the marker
  * it holds, one at a time per space, the furthest asked winning once the
  * one on its way answers. The answer moves the marker; once it reaches
- * `last_seq` nothing is left unread, and short of it the cord's counts load
+ * `last_seq` nothing is left unread or mentioning the reader, and short of
+ * it the cord's counts load
  * again rather than guessing which messages in between were someone else's,
  * unless a mark already asked reaches `last_seq` and will answer for it. A
  * failed mark is logged at debug, and dropped unless a further one was asked
@@ -79,6 +86,8 @@ export interface CordChatReadSpace {
 	read_seq: number;
 	/** Messages past the marker someone else wrote, at most `CORD_CHAT_UNREAD_COUNT_MAX`. */
 	unread: number;
+	/** Those of them that mention the reader, at most `unread`. */
+	mentions: number;
 }
 
 export interface CordChatReadStateOptions {
@@ -168,6 +177,19 @@ export class CordChatReadState {
 		return this.spaces.get(space_id)?.unread ?? 0;
 	}
 
+	/** How many left to read in `space_id` mention the reader; `0` unknown. */
+	mentions(space_id: Uuid): number {
+		return this.spaces.get(space_id)?.mentions ?? 0;
+	}
+
+	/** Whether anything left to read in `cord_id` mentions the reader. */
+	cord_has_mention(cord_id: Uuid): boolean {
+		for (const space of this.spaces.values()) {
+			if (space.cord_id === cord_id && space.mentions > 0) return true;
+		}
+		return false;
+	}
+
 	/** Whether any chat space of `cord_id` has something left to read. */
 	cord_has_unread(cord_id: Uuid): boolean {
 		for (const space of this.spaces.values()) {
@@ -245,7 +267,7 @@ export class CordChatReadState {
 			const cord = this.#cords.get(params.cord_id);
 			if (!cord) return;
 			if (cord.loading) cord.heard.push(params);
-			const recount = this.#deletes_unread(params);
+			const recount = this.#deletes_unread(params) || this.#edits_mentions(params);
 			const spaces = new Map(this.spaces);
 			const before = spaces.get(params.space_id);
 			const known = this.#count(spaces, params);
@@ -327,7 +349,12 @@ export class CordChatReadState {
 		if (space && read_seq > space.read_seq) {
 			const done = read_seq >= space.last_seq;
 			const spaces = new Map(this.spaces);
-			spaces.set(space_id, { ...space, read_seq, unread: done ? 0 : space.unread });
+			spaces.set(space_id, {
+				...space,
+				read_seq,
+				unread: done ? 0 : space.unread,
+				mentions: done ? 0 : space.mentions
+			});
 			this.spaces = spaces;
 			// short of the newest, which of the messages in between were someone
 			// else's is the server's to count, unless a mark already asked reaches
@@ -390,7 +417,7 @@ export class CordChatReadState {
 		for (const [space_id, space] of this.spaces) {
 			if (space.cord_id === cord_id) this.#counted.delete(space_id);
 		}
-		for (const { space_id, last_seq, read_seq, unread } of output.spaces) {
+		for (const { space_id, last_seq, read_seq, unread, mentions } of output.spaces) {
 			this.#counted.set(space_id, { loaded_seq: last_seq, seqs: new Set() });
 			const marker = Math.max(read_seq, this.spaces.get(space_id)?.read_seq ?? 0);
 			spaces.set(space_id, {
@@ -398,7 +425,8 @@ export class CordChatReadState {
 				space_id,
 				last_seq,
 				read_seq: marker,
-				unread: marker >= last_seq ? 0 : unread
+				unread: marker >= last_seq ? 0 : unread,
+				mentions: marker >= last_seq ? 0 : mentions
 			});
 		}
 		for (const params of heard) this.#count(spaces, params);
@@ -422,6 +450,24 @@ export class CordChatReadState {
 	}
 
 	/**
+	 * Whether a pushed message is an edit that may change what mentions the
+	 * reader: someone else's, standing, past the marker, counted by the last
+	 * load or by a push, and either mentioning the reader now or in a space
+	 * that counts a mention, which its earlier copy may have been.
+	 */
+	#edits_mentions(params: CordChatEventParams): boolean {
+		const { message } = params;
+		if (message.revision === 0 || message.deleted_at !== null) return false;
+		const space = this.spaces.get(params.space_id);
+		if (!space || space.cord_id !== params.cord_id || message.seq <= space.read_seq) return false;
+		const self = this.#get_self_actor_id();
+		if (self === null || message.author_id === self) return false;
+		if (space.mentions === 0 && !message.mentions.includes(self)) return false;
+		const counted = this.#counted.get(params.space_id);
+		return !!counted && (message.seq <= counted.loaded_seq || counted.seqs.has(message.seq));
+	}
+
+	/**
 	 * Count one pushed message into `spaces`.
 	 *
 	 * @mutates spaces - the message's space, when it's new there
@@ -440,10 +486,14 @@ export class CordChatReadState {
 		counted.seqs.add(seq);
 		const self = this.#get_self_actor_id();
 		const theirs = (self === null || message.author_id !== self) && message.deleted_at === null;
+		const mentions_me = theirs && self !== null && message.mentions.includes(self);
 		spaces.set(params.space_id, {
 			...space,
 			last_seq: Math.max(space.last_seq, seq),
-			unread: theirs ? Math.min(space.unread + 1, CORD_CHAT_UNREAD_COUNT_MAX) : space.unread
+			unread: theirs ? Math.min(space.unread + 1, CORD_CHAT_UNREAD_COUNT_MAX) : space.unread,
+			mentions: mentions_me
+				? Math.min(space.mentions + 1, CORD_CHAT_UNREAD_COUNT_MAX)
+				: space.mentions
 		});
 		return true;
 	}

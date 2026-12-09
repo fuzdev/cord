@@ -59,8 +59,9 @@ const unread_json = (
 	space_id: Uuid,
 	last_seq: number,
 	read_seq: number,
-	unread: number
-): CordChatUnreadJson => ({ space_id, last_seq, read_seq, unread });
+	unread: number,
+	mentions = 0
+): CordChatUnreadJson => ({ space_id, last_seq, read_seq, unread, mentions });
 
 /** A message of `space_id` numbered `seq`, by `author_id`. */
 const message = (
@@ -78,7 +79,8 @@ const message = (
 	deleted_at: null,
 	nonce: `n${seq}`,
 	revision: 0,
-	deleted_by_author: null
+	deleted_by_author: null,
+	mentions: []
 });
 
 /** `m` edited, as its push carries it. */
@@ -148,7 +150,8 @@ describe('CordChatReadState loading', () => {
 			space_id: HEARTH,
 			last_seq: 5,
 			read_seq: 2,
-			unread: 3
+			unread: 3,
+			mentions: 0
 		});
 		assert.strictEqual(read.unread(TABLE), 0);
 		assert.strictEqual(read.read_seq(TABLE), 0);
@@ -402,7 +405,8 @@ describe('CordChatReadState marking read', () => {
 			space_id: HEARTH,
 			last_seq: 9,
 			read_seq: 9,
-			unread: 0
+			unread: 0,
+			mentions: 0
 		});
 		assert.ok(!read.cord_has_unread(PORCH));
 		assert.strictEqual(lists.length, 1, 'nothing to load');
@@ -530,6 +534,71 @@ describe('CordChatReadState marking read', () => {
 		assert.strictEqual(sets.length, 1);
 		assert.strictEqual(read.unread(HEARTH), 0);
 		assert.strictEqual(lists.length, 1);
+	});
+});
+
+describe('CordChatReadState mentions', () => {
+	/** `m`, mentioning `actor_ids`. */
+	const naming = (m: CordChatMessageJson, ...actor_ids: Array<Uuid>): CordChatMessageJson => ({
+		...m,
+		mentions: actor_ids
+	});
+
+	test("a load answers each space's mentions, and a cord with any is marked", async () => {
+		const { read } = await loaded([unread_json(HEARTH, 9, 2, 7, 2), unread_json(TABLE, 3, 0, 3)]);
+		assert.strictEqual(read.mentions(HEARTH), 2);
+		assert.strictEqual(read.mentions(TABLE), 0);
+		assert.strictEqual(read.mentions(LOFT), 0, 'unknown');
+		assert.ok(read.cord_has_mention(PORCH));
+		assert.ok(!read.cord_has_mention(BARN));
+	});
+
+	test('a push from someone else naming the reader counts one mention, once per seq', async () => {
+		const { read, lists } = await loaded([unread_json(HEARTH, 5, 5, 0)]);
+		push(read, naming(message(6), ME));
+		push(read, naming(message(6), ME));
+		push(read, naming(message(7), MAL));
+		push(read, message(8));
+		assert.strictEqual(read.unread(HEARTH), 3);
+		assert.strictEqual(read.mentions(HEARTH), 1);
+		// the reader's own naming themself counts nothing, nor one already read
+		push(read, naming(message(9, HEARTH, ME), ME));
+		push(read, naming(message(4), ME));
+		assert.strictEqual(read.mentions(HEARTH), 1);
+		assert.ok(read.cord_has_mention(PORCH));
+		assert.strictEqual(lists.length, 1, 'nothing to load');
+	});
+
+	test('an edit that may change a mention loads the counts again; one that cannot, nothing', async () => {
+		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		// no mention counted and none now: nothing can have changed
+		push(read, edited(message(4)));
+		assert.strictEqual(lists.length, 1);
+		// an edit naming the reader now
+		push(read, naming(edited(message(4)), ME));
+		assert.strictEqual(lists.length, 2);
+		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3, 1)]);
+		await settle();
+		assert.strictEqual(read.mentions(HEARTH), 1);
+		// an edit dropping the name: the space counts a mention, maybe this one
+		push(read, edited(edited(message(4))));
+		assert.strictEqual(lists.length, 3);
+		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3, 0)]);
+		await settle();
+		assert.strictEqual(read.mentions(HEARTH), 0);
+		// read already, or the reader's own: nothing
+		push(read, naming(edited(message(2)), ME));
+		push(read, naming(edited(message(5, HEARTH, ME)), ME));
+		assert.strictEqual(lists.length, 3);
+	});
+
+	test('a mark reaching the newest leaves no mention', async () => {
+		const { read, sets } = await loaded([unread_json(HEARTH, 9, 2, 7, 3)]);
+		read.mark_read(PORCH, HEARTH, 9);
+		sets[0]!.answer(9);
+		await settle();
+		assert.strictEqual(read.mentions(HEARTH), 0);
+		assert.ok(!read.cord_has_mention(PORCH));
 	});
 });
 

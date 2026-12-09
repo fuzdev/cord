@@ -1,4 +1,10 @@
 {
+  "cord_chat_mention": [
+    "actor_id",
+    "message_id",
+    "seq",
+    "space_id"
+  ],
   "cord_chat_message": [
     "author_id",
     "body",

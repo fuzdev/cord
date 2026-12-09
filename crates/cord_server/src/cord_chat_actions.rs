@@ -9,8 +9,11 @@
 //!   so every tab subscribed to the cord hears it, the author's included
 //!   ([`crate::cord_rooms`]). It takes the client's `nonce`: a create
 //!   repeating a nonce its author already used in the space answers that
-//!   message and publishes nothing. Not audited: a message is the record of
-//!   itself, with its author.
+//!   message and publishes nothing. The body's `@username`s are resolved
+//!   against the cord's members as it's written and answered as the
+//!   message's `mentions`, actor ids, sorted
+//!   ([`crate::cord_chat_queries`] §Mentions); output only, no input names
+//!   them. Not audited: a message is the record of itself, with its author.
 //! - `cord_chat_message_list`: any member, any credential. A page of a chat
 //!   space's messages by their `seq`: the newest first, below `before_seq`
 //!   when given, or, given `after_seq`, the ones after it oldest first (a
@@ -23,17 +26,20 @@
 //!   only. Replaces its body (the create's rules), keeping the one it
 //!   replaced, bumping its `revision`, and stamping `edited_at`; answers the
 //!   message and publishes it as [`CORD_CHAT_EVENT_METHOD`], so readers
-//!   holding the older copy keep the higher revision. Nobody edits another's
+//!   holding the older copy keep the higher revision. Its mentions are
+//!   resolved afresh from the new body. Nobody edits another's
 //!   message, a purged author's included (`cord_chat_message_forbidden`),
 //!   and a deleted one is `cord_chat_message_not_found`. An edit to the body
-//!   it has writes, publishes, and answers nothing new. Not audited.
+//!   it has, reaching the same mentions, writes, publishes, and answers
+//!   nothing new. Not audited.
 //! - `cord_chat_message_delete`: the message's author, or an owner or
 //!   steward whose role may remove its author's (`CordRole::can_remove`,
 //!   against the author's role now, or a former author's newest grant's;
 //!   any owner or steward once the author is purged), over a cookie session
 //!   only. Empties the body, drops its revisions, bumps `revision`, and records
 //!   whether the author deleted it (`deleted_by_author`, the only word on the
-//!   wire of who did); answers the tombstone and publishes it as the edit
+//!   wire of who did), and drops its mentions; answers the tombstone and
+//!   publishes it as the edit
 //!   does. A message already deleted changes nothing for anyone who may
 //!   delete it, and anyone else is refused as for a live one. Audited as
 //!   [`CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT`] only when the deleter isn't the
@@ -44,9 +50,10 @@
 //!   past `seq` stays. Private to the caller, so not audited.
 //! - `cord_chat_unread_list`: any member, any credential. For each live chat
 //!   space of a cord, its newest `seq` (`last_seq`), the caller's marker
-//!   (`read_seq`, `0` with none), and how many messages past it someone else
+//!   (`read_seq`, `0` with none), how many messages past it someone else
 //!   wrote and nobody deleted (`unread`, at most
-//!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]).
+//!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]), and how many
+//!   of those mention the caller (`mentions`, under the same cap).
 //!
 //! The message verbs and the read set name the cord and the space, the edit and
 //! the delete a message too; the unread list names the cord. Anyone outside the
@@ -267,6 +274,7 @@ fn to_cord_chat_message_json(message: &CordChatMessageRow) -> Value {
         "nonce": message.nonce,
         "revision": message.revision,
         "deleted_by_author": message.deleted_by_author,
+        "mentions": message.mentions,
     })
 }
 
@@ -288,6 +296,7 @@ fn to_cord_chat_unread_json(unread: &CordChatUnread) -> Value {
         "last_seq": unread.last_seq,
         "read_seq": unread.read_seq,
         "unread": unread.unread,
+        "mentions": unread.mentions,
     })
 }
 
@@ -996,12 +1005,14 @@ mod tests {
                 last_seq: 9,
                 read_seq: 4,
                 unread: 3,
+                mentions: 1,
             }),
             json!({
                 "space_id": Uuid::from_u128(2),
                 "last_seq": 9,
                 "read_seq": 4,
                 "unread": 3,
+                "mentions": 1,
             })
         );
     }
@@ -1046,6 +1057,7 @@ mod tests {
             nonce: "n".to_owned(),
             revision: 2,
             deleted_by_author: Some(false),
+            mentions: vec![Uuid::from_u128(4), Uuid::from_u128(5)],
         };
         assert_eq!(
             to_cord_chat_message_json(&message),
@@ -1061,6 +1073,7 @@ mod tests {
                 "nonce": "n",
                 "revision": 2,
                 "deleted_by_author": false,
+                "mentions": [Uuid::from_u128(4), Uuid::from_u128(5)],
             })
         );
         assert_eq!(

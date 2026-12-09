@@ -388,7 +388,11 @@ async fn scenario_a_message_reaches_every_subscriber_once(
     let (theirs, mut strangers) = world.connect();
     assert!(world.subscribe(stranger, theirs, &[cord]).await.is_empty());
 
-    let message = world.send(member, cord, table, "hello yard", "n-1").await;
+    let message = world
+        .send(member, cord, table, "hello yard, @rooms_owner", "n-1")
+        .await;
+    // the push carries the message whole, its mentions included
+    assert_eq!(message["mentions"], json!([owner]));
     let expected = json!({ "cord_id": cord, "space_id": table, "message": message });
     for receiver in [&mut owners, &mut members] {
         let frames = frames(receiver);
@@ -406,7 +410,9 @@ async fn scenario_a_message_reaches_every_subscriber_once(
 
     // the retry answers the message, and nobody hears it twice
     assert_eq!(
-        world.send(member, cord, table, "hello yard", "n-1").await,
+        world
+            .send(member, cord, table, "hello yard, @rooms_owner", "n-1")
+            .await,
         message
     );
     assert!(frames(&mut owners).is_empty());

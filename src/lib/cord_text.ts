@@ -10,9 +10,26 @@
  * - **Length**: code points, never UTF-16 units.
  * - **Blank**: nothing but white space and invisible characters
  *   (`CORD_TEXT_INVISIBLE_CHAR_RANGES`).
+ * - **Mentions**: an `@username` names an account (`cord_text_mentions`);
+ *   the text stays plain. A mention is an `@` that starts the text or
+ *   follows a character that can't sit beside a username (anything but an
+ *   ASCII letter, digit, `_`, or `-`, a Unicode letter, mark, or digit, as
+ *   `cord_text_word_chars.ts` lists them, or a `/`), so the `@` of
+ *   `ada@example.com`, `café@ada.com`, or a profile link
+ *   (`https://mastodon.social/@ada`) starts none. The name is the longest
+ *   run of username characters after it, less any `_` and `-` at its end,
+ *   lowercased. A run followed by a Unicode letter, mark, or digit (`@josé`)
+ *   or by an `@` (`@ada@mastodon.social`) is no mention, nor is one that
+ *   isn't a username by the creation rules (3 to 39 characters, a letter
+ *   first, a letter or digit last), never cut down to one. The server's test
+ *   cases (`MENTION_CASES` in `cord_text.rs`) are replayed here.
  *
  * @module
  */
+
+import { USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN } from '@fuzdev/fuz_app/primitive_schemas.ts';
+
+import { CORD_TEXT_WORD_CHAR_RANGES } from './cord_text_word_chars.ts';
 
 /**
  * The invisible characters: Unicode's `Default_Ignorable_Code_Point`, as of
@@ -80,4 +97,92 @@ export const cord_text_is_blank = (text: string): boolean => {
 		if (!WHITE_SPACE_PATTERN.test(c) && !is_cord_text_invisible_char(c)) return false;
 	}
 	return true;
+};
+
+const USERNAME_CHAR_PATTERN = /^[A-Za-z0-9_-]$/;
+
+const is_username_char = (c: string | undefined): boolean =>
+	c !== undefined && USERNAME_CHAR_PATTERN.test(c);
+
+/**
+ * Whether a character is a Unicode letter, mark, or digit beyond ASCII
+ * (`CORD_TEXT_WORD_CHAR_RANGES`); the twin of the server's
+ * `is_cord_text_word_char`.
+ */
+export const is_cord_text_word_char = (c: string): boolean => {
+	const code = c.codePointAt(0);
+	if (code === undefined || code < 0x80) return false;
+	let low = 0;
+	let high = CORD_TEXT_WORD_CHAR_RANGES.length - 1;
+	while (low <= high) {
+		const mid = (low + high) >> 1;
+		const [start, end] = CORD_TEXT_WORD_CHAR_RANGES[mid]!;
+		if (code < start) high = mid - 1;
+		else if (code > end) low = mid + 1;
+		else return true;
+	}
+	return false;
+};
+
+/** Whether a character keeps an `@` after it from starting a mention. */
+const blocks_mention_start = (c: string): boolean =>
+	is_username_char(c) || is_cord_text_word_char(c) || c === '/';
+
+/** One `@username` in a text: where it is, `@` included, and its name. */
+export interface CordTextMention {
+	/** The `@`'s index, in UTF-16 units. */
+	start: number;
+	/** Just past the name's last character, in UTF-16 units. */
+	end: number;
+	/** The name, lowercased, as usernames are stored. */
+	username: string;
+}
+
+/**
+ * The `@username`s in `text`, in the order written, a name written twice
+ * listed twice (the module doc's rules). The twin of the server's
+ * `cord_text_mention_usernames`, which answers the names alone. Scanned by
+ * code point, as the server scans by `char`, so a character outside the
+ * Basic Multilingual Plane is one character beside an `@`, as there.
+ */
+export const cord_text_mentions = (text: string): Array<CordTextMention> => {
+	const chars = Array.from(text);
+	// each code point's index in UTF-16 units
+	const offsets: Array<number> = [];
+	let offset = 0;
+	for (const c of chars) {
+		offsets.push(offset);
+		offset += c.length;
+	}
+	const mentions: Array<CordTextMention> = [];
+	let i = 0;
+	while (i < chars.length) {
+		if (chars[i] !== '@' || (i > 0 && blocks_mention_start(chars[i - 1]!))) {
+			i++;
+			continue;
+		}
+		let end = i + 1;
+		while (end < chars.length && is_username_char(chars[end])) end++;
+		const next = chars[end];
+		const joined = next !== undefined && (next === '@' || is_cord_text_word_char(next));
+		let name_end = end;
+		while (name_end > i + 1 && (chars[name_end - 1] === '_' || chars[name_end - 1] === '-')) {
+			name_end--;
+		}
+		const name = chars.slice(i + 1, name_end).join('');
+		if (
+			!joined &&
+			name.length >= USERNAME_LENGTH_MIN &&
+			name.length <= USERNAME_LENGTH_MAX &&
+			/^[A-Za-z]/.test(name)
+		) {
+			mentions.push({
+				start: offsets[i]!,
+				end: offsets[i]! + 1 + name.length,
+				username: name.toLowerCase()
+			});
+		}
+		i = Math.max(end, i + 1);
+	}
+	return mentions;
 };

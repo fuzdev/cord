@@ -7,6 +7,13 @@
 	 */
 	export type CordMessageLogStatus = 'pending' | 'sent' | 'failed' | 'unknown';
 
+	/** A run of a message's body: plain text, or a mention shown as one. */
+	export interface CordMessageLogSegment {
+		text: string;
+		/** Whether the run is an `@username` that names someone it mentions. */
+		mention: boolean;
+	}
+
 	/** A message in a `CordMessageLog`, named and in words, ready to show. */
 	export interface CordMessageLogMessage {
 		kind: 'message';
@@ -16,6 +23,16 @@
 		name: string;
 		/** Plain text, shown as written. */
 		body: string;
+		/**
+		 * `body` split into runs, its mentions marked; absent, the body shows
+		 * as one plain run. The runs' texts join to `body`.
+		 */
+		segments?: ReadonlyArray<CordMessageLogSegment> | null;
+		/**
+		 * Whether it mentions the reader, shown by a rule beside it and said in
+		 * words.
+		 */
+		mentions_you?: boolean;
 		status: CordMessageLogStatus;
 		/** The words for a `failed` or `unknown` send, else `null`. */
 		error: string | null;
@@ -88,9 +105,14 @@
 	 * A chat space's messages change after they're written: an edited one shows
 	 * a quiet "edited" after its time, titled with the edit's, and a deleted one
 	 * keeps its place, its name, and its time, its body replaced by quiet words
-	 * (`tombstone`). `actions` renders on a message's first line, after its
-	 * time, shown while the message is hovered or holds focus (always, where
-	 * nothing hovers), and always in the tab order, so a keyboard reaches it;
+	 * (`tombstone`). A body's mentions (`segments`) show in bold on a faint
+	 * background, each in its own bidi isolate, so the mark isn't colour alone
+	 * and a name written left to right keeps its place in a body written right
+	 * to left; a message that mentions the reader (`mentions_you`) has a rule
+	 * down its left side, and says "mentions you" to a screen reader.
+	 * `actions` renders on a message's first line, after its time, shown
+	 * while the message is hovered or holds focus (always, where nothing
+	 * hovers), and always in the tab order, so a keyboard reaches it;
 	 * `editor` takes the body's place while the message is `editing`.
 	 *
 	 * @module
@@ -291,7 +313,8 @@
 	{:else if entry.kind === 'divider'}
 		<li class="divider font_size_sm" data-key={entry.key}>{entry.text}</li>
 	{:else}
-		<li data-key={entry.key}>
+		<li data-key={entry.key} class:mentions-you={entry.mentions_you}>
+			{#if entry.mentions_you}<span class="sr_only">mentions you:</span>{/if}
 			<bdi class="text_50">{entry.name}</bdi>
 			{#if entry.created_at}
 				<time
@@ -318,6 +341,13 @@
 				{@render editor(entry)}
 			{:else if entry.tombstone}
 				<span class="message text_50 font_size_sm">{entry.tombstone}</span>
+			{:else if entry.segments}
+				<!-- one line, so no white space joins the runs -->
+				<span class="message" dir="auto">
+					{#each entry.segments as segment, i (i)}
+						{#if segment.mention}<bdi class="mention">{segment.text}</bdi>{:else}{segment.text}{/if}
+					{/each}
+				</span>
 			{:else}
 				<span class="message" dir="auto">{entry.body}</span>
 			{/if}
@@ -380,6 +410,17 @@
 		.actions {
 			opacity: 1;
 		}
+	}
+	/* a mention, by weight and a faint ground rather than colour alone */
+	.mention {
+		font-weight: bold;
+		background-color: var(--ink_10);
+		border-radius: var(--border_radius_xs);
+	}
+	/* a message that mentions the reader: a rule down its left side, a shape */
+	.mentions-you {
+		border-left: var(--border_width_3) solid var(--ink_50);
+		padding-left: var(--space_xs);
 	}
 	/* a message of many lines scrolls in place rather than filling the log */
 	.message {

@@ -37,7 +37,15 @@
 //! ordinary link or a newcomer one, sets their marker in each live chat space
 //! to its newest message, moves a returning former member's forward, and leaves
 //! alone the place of one already in the cord; a space created after starts
-//! them at nothing read.
+//! them at nothing read. Mentions: a body's `@username`s resolved against the
+//! cord's live members and answered as `mentions` by the create, the list,
+//! and a nonce's repeat; the author's own account, a stranger, a former
+//! member, and an unknown name left out; every live actor of a name in the
+//! cord mentioned; the cap; an edit recomputing them, a no-op only when the
+//! body and the mentions both match; a delete and a purge dropping the rows;
+//! the unread list's `mentions` past the marker, capped; and a write
+//! mentioning a member and a purge of that member each waiting the other out
+//! (PostgreSQL only).
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -66,10 +74,11 @@ use cord_server::cord_chat_actions::{
     ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 };
 use cord_server::cord_chat_queries::{
-    CORD_CHAT_MESSAGE_MAX, CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft,
-    CordChatMessageRow, CordChatMessageTarget, query_cord_chat_message_create,
-    query_cord_chat_message_delete, query_cord_chat_message_update, query_cord_chat_read_set,
-    query_cord_chat_space_delete, query_cord_chat_spaces_for_member, query_cord_chat_unread_list,
+    CORD_CHAT_MESSAGE_MAX, CORD_CHAT_MESSAGE_MENTION_MAX, CORD_CHAT_UNREAD_COUNT_MAX,
+    CordChatError, CordChatMessageDraft, CordChatMessageRow, CordChatMessageTarget,
+    query_cord_chat_message_create, query_cord_chat_message_delete, query_cord_chat_message_update,
+    query_cord_chat_read_set, query_cord_chat_space_delete, query_cord_chat_spaces_for_member,
+    query_cord_chat_unread_list,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_queries::{CordKindMounts, query_cord_space_delete};
@@ -727,6 +736,7 @@ async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, 
             "deleted_by_author",
             "edited_at",
             "id",
+            "mentions",
             "nonce",
             "revision",
             "seq",
@@ -1572,6 +1582,359 @@ async fn scenario_a_removed_author_changes_nothing(
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chat_messages_mention_members() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_actor(pool, "mention_owner").await;
+    let member = seed_actor(pool, "mention_ada").await;
+    let cord = create_cord(pool, "the mentions", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+
+    scenario_mentions_are_stored_and_answered(&world, cord, owner, member).await;
+    scenario_mentions_leave_out_the_author_and_strangers(&world, cord, owner, member).await;
+    scenario_every_actor_of_a_name_is_mentioned(&world, cord, owner).await;
+    scenario_mentions_are_capped(&world, cord, owner).await;
+    scenario_an_edit_recomputes_the_mentions(&world, cord, owner, member).await;
+    scenario_a_delete_drops_the_mentions(&world, cord, owner, member).await;
+    scenario_a_purge_takes_its_mentions(&world, cord, owner).await;
+    scenario_unread_counts_mentions(&world, cord, owner, member).await;
+}
+
+/// The actor ids of a message's `mentions`.
+fn mentions(message: &Value) -> Vec<Uuid> {
+    serde_json::from_value(message["mentions"].clone()).expect("mentions")
+}
+
+/// `ids`, sorted, as the server answers mentions.
+fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
+    ids.sort_unstable();
+    ids
+}
+
+/// How many mention rows `message` has.
+async fn mention_rows(pool: &Pool, message: &Value) -> i64 {
+    let id: Uuid = serde_json::from_value(message["id"].clone()).expect("an id");
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM cord_chat_mention WHERE message_id = $1",
+            &[&id],
+        )
+        .await
+        .expect("count the mentions")
+        .get(0)
+}
+
+/// `actor`'s unread mentions in `space` of `cord`, acting as that actor.
+async fn mentions_in(world: &World, actor: Uuid, cord: Uuid, space: Uuid) -> (i64, i64) {
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                actor,
+                "cord_chat_unread_list",
+                json!({ "cord_id": cord, "acting": actor }),
+            )
+            .await,
+    );
+    let space = listed["spaces"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .find(|s| s["space_id"] == json!(space))
+        .expect("the space is listed")
+        .clone();
+    (
+        space["unread"].as_i64().expect("unread"),
+        space["mentions"].as_i64().expect("mentions"),
+    )
+}
+
+/// A message's `@username`s, matched without regard to case, are answered
+/// as the members' actor ids, sorted, by the create, the list, and a
+/// repeat of its nonce; a body naming no one answers none.
+async fn scenario_mentions_are_stored_and_answered(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let space = world.space(owner, cord, "chat", "the hall").await;
+    let plain = world.send(owner, cord, space, "nobody here").await;
+    assert_eq!(plain["mentions"], json!([]));
+    let nonce = Uuid::new_v4();
+    let create =
+        |body: &str| json!({ "cord_id": cord, "space_id": space, "body": body, "nonce": nonce });
+    let sent = assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_chat_message_create",
+                create("@Mention_Ada look, @mention_ada"),
+            )
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(mentions(&sent), [member]);
+    assert_eq!(mention_rows(&world.pool, &sent).await, 1);
+    // a repeat answers the first, mentions and all
+    let repeated = assert_rpc_ok(
+        world
+            .call(owner, "cord_chat_message_create", create("whatever"))
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(repeated, sent);
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                member,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": space }),
+            )
+            .await,
+    );
+    assert_eq!(listed["messages"][0], sent);
+    assert_eq!(listed["messages"][1]["mentions"], json!([]));
+    // an email address and a name glued to a word mention no one
+    let glued = world
+        .send(
+            owner,
+            cord,
+            space,
+            "mail mention_ada@example.com or x@mention_ada",
+        )
+        .await;
+    assert_eq!(glued["mentions"], json!([]));
+}
+
+/// The author's own name, a stranger's, a former member's, and a name no
+/// account has mention no one, and never refuse the message.
+async fn scenario_mentions_leave_out_the_author_and_strangers(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let space = world.space(owner, cord, "chat", "the porch").await;
+    seed_actor(pool, "mention_stranger").await;
+    let former = seed_actor(pool, "mention_former").await;
+    add_member(pool, cord, former, CordRole::Member).await;
+    assert_rpc_ok(
+        world
+            .call(former, "cord_leave", json!({ "cord_id": cord }))
+            .await,
+    );
+    let sent = world
+        .send(
+            owner,
+            cord,
+            space,
+            "@mention_owner @mention_stranger @mention_former @mention_nobody @mention_ada",
+        )
+        .await;
+    assert_eq!(mentions(&sent), [member]);
+    // the author's own account mentions none of its actors, the other one
+    // in the cord included
+    let (account, author) = fuz_testing::seed_account_actor(pool, "mention_self").await;
+    let alt = fuz_testing::seed_extra_actor(pool, account, "self alt").await;
+    add_member(pool, cord, author, CordRole::Member).await;
+    add_member(pool, cord, alt, CordRole::Member).await;
+    let own = in_tx!(pool, |tx| write_message(
+        &tx,
+        cord,
+        space,
+        author,
+        account,
+        "@mention_self hi me, and @mention_ada"
+    ))
+    .expect("the write commits");
+    assert_eq!(own.mentions, [member]);
+}
+
+/// A name reaches every live actor of its account in the cord, and only
+/// those in it.
+async fn scenario_every_actor_of_a_name_is_mentioned(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let space = world.space(owner, cord, "chat", "the twins").await;
+    let (account, first) = fuz_testing::seed_account_actor(pool, "mention_twin").await;
+    let second = fuz_testing::seed_extra_actor(pool, account, "twin second").await;
+    let outside = fuz_testing::seed_extra_actor(pool, account, "twin outside").await;
+    add_member(pool, cord, first, CordRole::Member).await;
+    add_member(pool, cord, second, CordRole::Member).await;
+    let sent = world
+        .send(owner, cord, space, "@mention_twin both of you")
+        .await;
+    assert_eq!(mentions(&sent), sorted(vec![first, second]));
+    assert!(!mentions(&sent).contains(&outside));
+}
+
+/// Past `CORD_CHAT_MESSAGE_MENTION_MAX` actors, the names written later
+/// mention no one; the message still goes.
+async fn scenario_mentions_are_capped(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let space = world.space(owner, cord, "chat", "the crowd").await;
+    let mut crowd = Vec::new();
+    for i in 0..=CORD_CHAT_MESSAGE_MENTION_MAX {
+        let actor = seed_actor(pool, &format!("crowd{i:02}")).await;
+        add_member(pool, cord, actor, CordRole::Member).await;
+        crowd.push(actor);
+    }
+    // written last to first, so the cap keeps the last ones named first
+    let body: Vec<String> = (0..=CORD_CHAT_MESSAGE_MENTION_MAX)
+        .rev()
+        .map(|i| format!("@crowd{i:02}"))
+        .collect();
+    let sent = world.send(owner, cord, space, &body.join(" ")).await;
+    assert_eq!(mentions(&sent), sorted(crowd[1..].to_vec()));
+}
+
+/// An edit resolves its body's mentions afresh, replacing the rows; an
+/// edit to the same body with the same mentions changes nothing, while one
+/// whose names now reach someone else is a change.
+async fn scenario_an_edit_recomputes_the_mentions(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let space = world.space(owner, cord, "chat", "the drafts").await;
+    let sent = world
+        .send(owner, cord, space, "@mention_ada and @mention_late")
+        .await;
+    assert_eq!(mentions(&sent), [member]);
+    let same = assert_rpc_ok(
+        world
+            .edit(owner, cord, space, &sent, "@mention_ada and @mention_late")
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(same, sent, "the same body and mentions change nothing");
+    let late = seed_actor(pool, "mention_late").await;
+    add_member(pool, cord, late, CordRole::Member).await;
+    let refreshed = assert_rpc_ok(
+        world
+            .edit(owner, cord, space, &sent, "@mention_ada and @mention_late")
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(refreshed["revision"], 1);
+    assert_eq!(mentions(&refreshed), sorted(vec![member, late]));
+    let moved = assert_rpc_ok(
+        world
+            .edit(owner, cord, space, &sent, "only @mention_late now")
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(moved["revision"], 2);
+    assert_eq!(mentions(&moved), [late]);
+    assert_eq!(mention_rows(pool, &moved).await, 1);
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": space }),
+            )
+            .await,
+    );
+    assert_eq!(listed["messages"][0]["mentions"], json!([late]));
+}
+
+/// A delete drops the message's mention rows, and its tombstone mentions
+/// no one.
+async fn scenario_a_delete_drops_the_mentions(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let space = world.space(owner, cord, "chat", "the shredder").await;
+    let sent = world
+        .send(owner, cord, space, "@mention_ada see this")
+        .await;
+    assert_eq!(mention_rows(&world.pool, &sent).await, 1);
+    let deleted = assert_rpc_ok(world.delete(owner, cord, space, &sent).await)["message"].clone();
+    assert_eq!(deleted["mentions"], json!([]));
+    assert_eq!(mention_rows(&world.pool, &sent).await, 0);
+    assert_eq!(mentions_in(world, member, cord, space).await, (0, 0));
+}
+
+/// A purge of a mentioned member takes their mention rows; the message
+/// stays, mentioning the rest.
+async fn scenario_a_purge_takes_its_mentions(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let space = world.space(owner, cord, "chat", "the archive").await;
+    let leaving = seed_actor(pool, "mention_purged").await;
+    let staying = seed_actor(pool, "mention_staying").await;
+    add_member(pool, cord, leaving, CordRole::Member).await;
+    add_member(pool, cord, staying, CordRole::Member).await;
+    let sent = world
+        .send(owner, cord, space, "@mention_purged @mention_staying")
+        .await;
+    assert_eq!(mention_rows(pool, &sent).await, 2);
+    Remover::seed(pool)
+        .await
+        .purge(pool, account_of(pool, leaving).await)
+        .await
+        .expect("the purge commits");
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": space }),
+            )
+            .await,
+    );
+    assert_eq!(listed["messages"][0]["mentions"], json!([staying]));
+}
+
+/// The unread list counts what mentions the reader past their marker,
+/// within the unread and capped as it is; a mention an edit adds counts
+/// only past the marker.
+async fn scenario_unread_counts_mentions(world: &World, cord: Uuid, owner: Uuid, member: Uuid) {
+    let pool = &world.pool;
+    let space = world.space(owner, cord, "chat", "the pings").await;
+    let first = world.send(owner, cord, space, "hello all").await;
+    world.send(owner, cord, space, "@mention_ada one").await;
+    world.send(member, cord, space, "@mention_owner back").await;
+    world.send(owner, cord, space, "@mention_ada two").await;
+    assert_eq!(mentions_in(world, member, cord, space).await, (3, 2));
+    assert_eq!(mentions_in(world, owner, cord, space).await, (1, 1));
+    // past the marker only, an edit's mention included
+    assert_eq!(world.read_set(member, cord, space, 2).await, 2);
+    assert_eq!(mentions_in(world, member, cord, space).await, (1, 1));
+    assert_rpc_ok(
+        world
+            .edit(owner, cord, space, &first, "hello @mention_ada")
+            .await,
+    );
+    assert_eq!(mentions_in(world, member, cord, space).await, (1, 1));
+    assert_eq!(world.read_set(member, cord, space, 4).await, 4);
+    assert_eq!(mentions_in(world, member, cord, space).await, (0, 0));
+    // capped as the unread count is
+    let account = account_of(pool, owner).await;
+    let cap = i64::try_from(CORD_CHAT_UNREAD_COUNT_MAX).expect("a count");
+    for i in 0..cap + 3 {
+        in_tx!(world.pool, |tx| write_message(
+            &tx,
+            cord,
+            space,
+            owner,
+            account,
+            &format!("@mention_ada wave {i}")
+        ))
+        .expect("the write commits");
+    }
+    assert_eq!(mentions_in(world, member, cord, space).await, (cap, cap));
+}
+
 /// How many messages `space` holds, deleted space or not.
 async fn message_count(pool: &Pool, space: Uuid) -> i64 {
     pool.get()
@@ -1857,6 +2220,125 @@ async fn scenario_a_purge_waits_out_a_write_of_its_author(world: &World) {
     assert_eq!(listed["messages"][0]["id"], json!(message.id));
     assert_eq!(listed["messages"][0]["author_id"], Value::Null);
     assert_eq!(listed["messages"][0]["body"], "just in time");
+}
+
+/// The races between a write mentioning a member and a purge of that
+/// member, on real row locks, which only PostgreSQL shows waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn a_mention_and_a_purge_of_the_mentioned_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_a_mention_waits_out_a_purge_of_the_mentioned(&world).await;
+    scenario_a_purge_waits_out_a_mention_of_the_purged(&world).await;
+}
+
+/// The purge holds the mentioned member's account first: the write waits
+/// on it, then reads them gone and writes its message mentioning no one.
+async fn scenario_a_mention_waits_out_a_purge_of_the_mentioned(world: &World) {
+    let pool = &world.pool;
+    let (owner_account, owner) = fuz_testing::seed_account_actor(pool, "named_first_owner").await;
+    let (account, named) = fuz_testing::seed_account_actor(pool, "named_first").await;
+    let cord = create_cord(pool, "named first", owner).await.id;
+    add_member(pool, cord, named, CordRole::Member).await;
+    let space = world.space(owner, cord, "chat", "the stoop").await;
+
+    let remover = Remover::seed(pool).await;
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    let purge_pid = backend_pid(&purge).await;
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    let writing = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            in_tx!(pool, |tx| write_message(
+                &tx,
+                cord,
+                space,
+                owner,
+                owner_account,
+                "@named_first are you there?"
+            ))
+        }
+    });
+    until_blocked_by(pool, purge_pid, "the write waits on the mentioned account").await;
+    let purged = match remover.cascade(&purge, account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    assert!(purged.is_ok(), "the purge commits: {purged:?}");
+    let written = writing
+        .await
+        .expect("the write task")
+        .expect("the write commits");
+    assert!(written.mentions.is_empty(), "{written:?}");
+    assert_eq!(mention_count(pool, space).await, 0);
+}
+
+/// The write holds the mentioned member's account first: the purge waits on
+/// it, then commits after it, its cascade taking the new mention row.
+async fn scenario_a_purge_waits_out_a_mention_of_the_purged(world: &World) {
+    let pool = &world.pool;
+    let (owner_account, owner) = fuz_testing::seed_account_actor(pool, "write_named_owner").await;
+    let (account, named) = fuz_testing::seed_account_actor(pool, "write_named").await;
+    let cord = create_cord(pool, "write named", owner).await.id;
+    add_member(pool, cord, named, CordRole::Member).await;
+    let space = world.space(owner, cord, "chat", "the stoop").await;
+
+    let mut write_client = pool.get().await.expect("pool.get");
+    let write = write_client.transaction().await.expect("begin");
+    let write_pid = backend_pid(&write).await;
+    let message = write_message(
+        &write,
+        cord,
+        space,
+        owner,
+        owner_account,
+        "@write_named just in time",
+    )
+    .await
+    .expect("the write");
+    assert_eq!(message.mentions, [named]);
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    until_blocked_by(pool, write_pid, "the purge waits on the write").await;
+    write.commit().await.expect("the write commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    assert_eq!(mention_count(pool, space).await, 0);
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": space }),
+            )
+            .await,
+    );
+    assert_eq!(listed["messages"][0]["id"], json!(message.id));
+    assert_eq!(listed["messages"][0]["mentions"], json!([]));
+}
+
+/// How many mention rows `space` holds.
+async fn mention_count(pool: &Pool, space: Uuid) -> i64 {
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM cord_chat_mention WHERE space_id = $1",
+            &[&space],
+        )
+        .await
+        .expect("count the mentions")
+        .get(0)
 }
 
 /// The races between an author's edit and a purge of the author, on real

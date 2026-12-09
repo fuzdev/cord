@@ -199,7 +199,9 @@ describe("a cord's push room over the WebSocket", () => {
 			assert.deepEqual(await subscribe(ada_socket, [cord.id]), [cord.id]);
 			assert.deepEqual(await subscribe(bea_socket, [cord.id, cord.id]), [cord.id]);
 
-			const message = await send(fixture, ada, cord.id, table, 'hello, table', 'n-hello');
+			const message = await send(fixture, ada, cord.id, table, 'hello, table, @bea', 'n-hello');
+			// the push carries the message whole, its mentions included
+			assert.deepEqual(message.mentions, [bea.actor.id]);
 			const expected = { cord_id: cord.id, space_id: table, message };
 			for (const socket of sockets) {
 				const frame = await socket.wait_for(
@@ -214,7 +216,7 @@ describe("a cord's push room over the WebSocket", () => {
 
 			// the retry answers the same message and pushes nothing more
 			assert.deepEqual(
-				await send(fixture, ada, cord.id, table, 'hello, table', 'n-hello'),
+				await send(fixture, ada, cord.id, table, 'hello, table, @bea', 'n-hello'),
 				message
 			);
 			for (const socket of sockets) {
@@ -544,9 +546,9 @@ describe("a cord's push room over the WebSocket", () => {
 			read.sync();
 			await until(() => read.unread(table) === 1, 'the counts');
 
-			// pushed: ada's counts, bea's own doesn't
+			// pushed: ada's counts, naming bea a mention too; bea's own doesn't
 			for (const [caller, body] of [
-				[ada, 'one'],
+				[ada, '@bea one'],
 				[bea, 'mine']
 			] as const) {
 				const written = await send(fixture, caller, cord.id, table, body);
@@ -564,13 +566,16 @@ describe("a cord's push room over the WebSocket", () => {
 				space_id: table,
 				last_seq: 3,
 				read_seq: 0,
-				unread: 2
+				unread: 2,
+				mentions: 1
 			});
 			assert.ok(read.cord_has_unread(cord.id));
+			assert.ok(read.cord_has_mention(cord.id));
 
 			read.mark_read(cord.id, table, 3);
 			await until(() => read.read_seq(table) === 3, 'the mark');
 			assert.strictEqual(read.unread(table), 0);
+			assert.strictEqual(read.mentions(table), 0);
 			assert.ok(!read.cord_has_unread(cord.id));
 		} finally {
 			await socket.close();

@@ -5,9 +5,12 @@ import {
 	CORD_TEXT_INVISIBLE_CHAR_RANGES,
 	cord_text_is_blank,
 	cord_text_length,
+	cord_text_mentions,
 	cord_text_trim,
+	is_cord_text_word_char,
 	is_cord_text_invisible_char
 } from '#lib/cord_text.ts';
+import { CORD_TEXT_WORD_CHAR_RANGES } from '#lib/cord_text_word_chars.ts';
 
 describe('the invisible characters', () => {
 	test('match the server and the Unicode property', () => {
@@ -82,5 +85,85 @@ describe('cord_text_is_blank', () => {
 		for (const shown of ['x', '\u200Bx', '🌊', '\u0600', '.']) {
 			assert.isFalse(cord_text_is_blank(shown), JSON.stringify(shown));
 		}
+	});
+});
+
+describe('the word characters', () => {
+	test('match the server and the Unicode properties', () => {
+		// the server's list, copied: keep the two in step
+		const rust_source = readFileSync('crates/cord_server/src/cord_text_word_chars.rs', 'utf8');
+		const start = rust_source.indexOf('pub const CORD_TEXT_WORD_CHAR_RANGES');
+		const list = rust_source.slice(start, rust_source.indexOf('];', start));
+		const rust_ranges = Array.from(
+			list.matchAll(/\('\\u\{([0-9A-F]+)\}', '\\u\{([0-9A-F]+)\}'\)/g),
+			(m) => [parseInt(m[1]!, 16), parseInt(m[2]!, 16)]
+		);
+		assert.deepEqual(
+			rust_ranges,
+			CORD_TEXT_WORD_CHAR_RANGES.map((r) => [...r])
+		);
+		// both directions at once, past ASCII: a listed code point is exactly a
+		// letter, mark, or digit; the properties come from Node's ICU, so a
+		// Node upgrade that adds some fails this on purpose until both twins'
+		// lists are updated
+		const mismatches: Array<string> = [];
+		for (let code = 0x80; code <= 0x10ffff; code++) {
+			if (code >= 0xd800 && code <= 0xdfff) continue;
+			const c = String.fromCodePoint(code);
+			if (is_cord_text_word_char(c) !== /[\p{L}\p{M}\p{N}]/u.test(c)) {
+				mismatches.push(code.toString(16));
+			}
+		}
+		assert.deepEqual(mismatches, []);
+		for (const c of ['a', '9', '_', '@', '/']) assert.isFalse(is_cord_text_word_char(c), c);
+	});
+});
+
+describe('cord_text_mentions', () => {
+	test('agrees with the server on every case of its table', () => {
+		// the server's cases, read out of its source: keep the two in step
+		const rust_source = readFileSync('crates/cord_server/src/cord_text.rs', 'utf8');
+		const start = rust_source.indexOf('const MENTION_CASES');
+		const table = rust_source.slice(start, rust_source.indexOf('\n    ];', start));
+		const literal = String.raw`"((?:[^"\\]|\\.)*)"`;
+		const unescape = (s: string): string =>
+			s.replace(/\\(u\{([0-9A-Fa-f]+)\}|n|t|r|\\|")/g, (_, esc: string, hex?: string) =>
+				hex
+					? String.fromCodePoint(parseInt(hex, 16))
+					: ({ n: '\n', t: '\t', r: '\r', '\\': '\\', '"': '"' } as Record<string, string>)[esc]!
+			);
+		const cases = Array.from(
+			table.matchAll(new RegExp(String.raw`\(\s*${literal},\s*&\[([^\]]*)\],?\s*\)`, 'g')),
+			(m) =>
+				[
+					unescape(m[1]!),
+					Array.from(m[2]!.matchAll(new RegExp(literal, 'g')), (n) => unescape(n[1]!))
+				] as const
+		);
+		assert.strictEqual(
+			cases.length,
+			(table.match(/^\s*\(/gm) ?? []).length,
+			'the sweep reads every case of the Rust table'
+		);
+		for (const [text, names] of cases) {
+			assert.deepEqual(
+				cord_text_mentions(text).map((m) => m.username),
+				names,
+				JSON.stringify(text)
+			);
+		}
+	});
+
+	test('answers where each mention is, its @ included', () => {
+		const text = '🌊 hi @Ada_, and @bea.';
+		const mentions = cord_text_mentions(text);
+		assert.deepEqual(mentions, [
+			{ start: 6, end: 10, username: 'ada' },
+			{ start: 17, end: 21, username: 'bea' }
+		]);
+		assert.deepEqual(
+			mentions.map((m) => text.slice(m.start, m.end)),
+			['@Ada', '@bea']
+		);
 	});
 });

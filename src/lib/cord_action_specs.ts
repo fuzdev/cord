@@ -196,6 +196,12 @@ export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
 /** The most messages one `cord_chat_message_list` answers; the twin of the server's constant. */
 export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
 
+/**
+ * The most actors one chat message mentions; past it, the names written later
+ * in its body mention no one. The twin of the server's constant.
+ */
+export const CORD_CHAT_MESSAGE_MENTION_MAX = 20;
+
 /** The longest chat message nonce, in characters; the twin of the server's constant. */
 export const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX = 64;
 
@@ -553,7 +559,11 @@ export type CordChatMessageNonce = Infer<typeof CordChatMessageNonce>;
  * it stands. `revision` counts its changes, `0` as written, one more per
  * edit and for the delete, so of two copies of a message the higher
  * revision is the newer. `nonce` is its author's client's key for it, shown
- * to everyone, opaque.
+ * to everyone, opaque. `mentions` is the actors its body's `@username`s
+ * reached when it was written or last edited (`cord_text_mentions` reads
+ * them), sorted, at most `CORD_CHAT_MESSAGE_MENTION_MAX`: the server
+ * resolves them against the cord's members, never its author's own account;
+ * empty once it's deleted.
  */
 export const CordChatMessageJson = object({
 	id: Uuid,
@@ -566,7 +576,8 @@ export const CordChatMessageJson = object({
 	deleted_at: nullable(Timestamp),
 	nonce: CordChatMessageNonce,
 	revision: pipe(number, safe_integer, min_value(0)),
-	deleted_by_author: nullable(boolean)
+	deleted_by_author: nullable(boolean),
+	mentions: pipe(array(Uuid), max_length(CORD_CHAT_MESSAGE_MENTION_MAX))
 });
 export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
@@ -1028,14 +1039,16 @@ export type CordChatReadSetOutput = Infer<typeof CordChatReadSetOutput>;
 /**
  * What the caller has left to read in one chat space: its newest message's
  * `seq` (`last_seq`, `0` before the first), the caller's read marker
- * (`read_seq`, `0` with none), and how many messages past it someone else
- * wrote and nobody deleted (`unread`, at most `CORD_CHAT_UNREAD_COUNT_MAX`).
+ * (`read_seq`, `0` with none), how many messages past it someone else
+ * wrote and nobody deleted (`unread`, at most `CORD_CHAT_UNREAD_COUNT_MAX`),
+ * and how many of those mention the caller (`mentions`, under the same cap).
  */
 export const CordChatUnreadJson = object({
 	space_id: Uuid,
 	last_seq: pipe(number, safe_integer, min_value(0)),
 	read_seq: pipe(number, safe_integer, min_value(0)),
-	unread: pipe(number, integer, min_value(0), max_value(CORD_CHAT_UNREAD_COUNT_MAX))
+	unread: pipe(number, integer, min_value(0), max_value(CORD_CHAT_UNREAD_COUNT_MAX)),
+	mentions: pipe(number, integer, min_value(0), max_value(CORD_CHAT_UNREAD_COUNT_MAX))
 });
 export type CordChatUnreadJson = Infer<typeof CordChatUnreadJson>;
 
@@ -1409,7 +1422,7 @@ export const cord_chat_message_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Write a message to a chat space. Any member of the cord. It's numbered next in the space and answered, and once written it's pushed to every socket subscribed to the cord as `cord_chat_event`. A `nonce` its author already used in the space answers the message it wrote, writing and pushing nothing. A cookie session only, since it speaks in its author's name."
+		"Write a message to a chat space. Any member of the cord. It's numbered next in the space and answered, and once written it's pushed to every socket subscribed to the cord as `cord_chat_event`. The body's `@username`s that name members of the cord are answered as its `mentions`. A `nonce` its author already used in the space answers the message it wrote, writing and pushing nothing. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_chat_message_list_action_spec = {
@@ -1436,7 +1449,7 @@ export const cord_chat_message_update_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Edit a message: its author only, never a deleted one. The body it replaces is kept on the server, and the message's `revision` goes up; the message is answered and pushed as `cord_chat_event`. The body it already has changes nothing. A cookie session only, since it speaks in its author's name."
+		"Edit a message: its author only, never a deleted one. The body it replaces is kept on the server, and the message's `revision` goes up; its `mentions` are read afresh from the new body; the message is answered and pushed as `cord_chat_event`. The body it already has, reaching the same mentions, changes nothing. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_chat_message_delete_action_spec = {
@@ -1477,7 +1490,7 @@ export const cord_chat_unread_list_action_spec = {
 	output: CordChatUnreadListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `What the caller has left to read in each of a cord's chat spaces: the newest message's \`seq\`, where the caller's mark stands, and how many messages past it someone else wrote, up to ${CORD_CHAT_UNREAD_COUNT_MAX}. Members only.`
+	description: `What the caller has left to read in each of a cord's chat spaces: the newest message's \`seq\`, where the caller's mark stands, and how many messages past it someone else wrote, up to ${CORD_CHAT_UNREAD_COUNT_MAX}, and how many of those mention the caller. Members only.`
 } satisfies RequestResponseActionSpec;
 
 /**

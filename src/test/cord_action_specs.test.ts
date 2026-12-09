@@ -56,6 +56,7 @@ import {
 	CordChatMessageListInput,
 	CordChatMessageNonce,
 	CordChatEventParams,
+	CORD_CHAT_MESSAGE_MENTION_MAX,
 	CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX,
 	CORD_SUBSCRIBE_CORD_IDS_MAX,
 	CordSubscribeInput,
@@ -747,7 +748,8 @@ describe('the output shapes', () => {
 				deleted_at: AT,
 				nonce: 'n-1',
 				revision: 2,
-				deleted_by_author: true
+				deleted_by_author: true,
+				mentions: [id]
 			},
 			nullable: ['author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
 		}
@@ -793,7 +795,8 @@ describe('the output shapes', () => {
 			deleted_at: null,
 			nonce: crypto.randomUUID(),
 			revision: 0,
-			deleted_by_author: null
+			deleted_by_author: null,
+			mentions: [] as Array<string>
 		};
 		for (const seq of [0, 1.5, -1]) {
 			assert.ok(!is(CordChatMessageJson, { ...message, seq }), String(seq));
@@ -803,6 +806,11 @@ describe('the output shapes', () => {
 		}
 		assert.ok(is(CordChatMessageJson, { ...message, deleted_at: AT, deleted_by_author: false }));
 		assert.ok(!is(CordChatMessageJson, { ...message, deleted_by_author: 'yes' }));
+		// at most the cap's worth of mentioned actors, each an id
+		const crowd = Array.from({ length: CORD_CHAT_MESSAGE_MENTION_MAX + 1 }, () => id);
+		assert.ok(is(CordChatMessageJson, { ...message, mentions: crowd.slice(1) }));
+		assert.ok(!is(CordChatMessageJson, { ...message, mentions: crowd }));
+		assert.ok(!is(CordChatMessageJson, { ...message, mentions: ['ada'] }));
 		assert.ok(is(CordChatEventParams, { cord_id: id, space_id: id, message }));
 		assert.ok(!is(CordAdminJson, { id, name: 'n', member_count: 0.5, created_at: AT }));
 		// a timestamp is the wire's, UTC seconds with a `Z`

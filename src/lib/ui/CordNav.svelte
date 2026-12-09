@@ -37,6 +37,10 @@
 	 * `+`), and a cord whose spaces aren't nested under it shows a quiet dot
 	 * while any of its chat spaces has something unread. The cord you're on
 	 * shows no dot while its spaces are nested, since their counts are there.
+	 * While something unread in a space mentions you, its count reads `@3`,
+	 * and its name for a screen reader says how many mention you; a cord's dot
+	 * becomes an `@` while any of its spaces mentions you. A shape, not a
+	 * colour, tells the two apart.
 	 *
 	 * @module
 	 */
@@ -249,17 +253,25 @@
 					cord.id === selected_cord_id ? spaces_state.loaded_spaces(cord.id) : undefined}
 				<!-- the dot only where the spaces and their counts aren't nested below -->
 				{@const marked = !spaces?.length && !!read_state?.cord_has_unread(cord.id)}
+				{@const mentioned = marked && !!read_state?.cord_has_mention(cord.id)}
+				{@const cord_label = mentioned
+					? `${cord.name}, unread, mentioning you`
+					: marked
+						? `${cord.name}, unread`
+						: undefined}
 				<li>
 					<a
 						{href}
 						class="menuitem"
 						class:selected={is_selected(href)}
 						aria-current={to_aria_current(href)}
-						title={marked ? `${cord.name}, unread` : cord.name}
-						aria-label={marked ? `${cord.name}, unread` : undefined}
+						title={cord_label ?? cord.name}
+						aria-label={cord_label}
 					>
 						<span class="ellipsis min-width:0">{cord.name}</span>
-						{#if marked}
+						{#if mentioned}
+							<span class="font_size_sm bold" aria-hidden="true">@</span>
+						{:else if marked}
 							<span class="unread-mark" aria-hidden="true"></span>
 						{/if}
 					</a>
@@ -277,11 +289,16 @@
 										space.kind === 'chat' && read_state
 											? format_cord_chat_unread(read_state.unread(space.id))
 											: '0'}
+									{@const mentions =
+										space.kind === 'chat' && read_state
+											? format_cord_chat_unread(read_state.mentions(space.id))
+											: '0'}
 									{@const label =
 										on_line > 0
 											? `${space.name}, ${on_line} on the line`
 											: unread !== '0'
-												? `${space.name}, ${unread} unread`
+												? `${space.name}, ${unread} unread` +
+													(mentions !== '0' ? `, ${mentions} mentioning you` : '')
 												: undefined}
 									<li>
 										<a
@@ -301,7 +318,12 @@
 											{#if on_line > 0}
 												<span class="text_50 font_size_sm" aria-hidden="true">{on_line}</span>
 											{:else if unread !== '0'}
-												<span class="font_size_sm" aria-hidden="true">{unread}</span>
+												<span
+													class={['font_size_sm', mentions !== '0' && 'bold']}
+													aria-hidden="true"
+												>
+													{mentions !== '0' ? '@' : ''}{unread}
+												</span>
 											{/if}
 										</a>
 									</li>

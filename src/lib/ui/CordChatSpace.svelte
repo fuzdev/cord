@@ -45,6 +45,12 @@
 	 * once the server has it. A deleted message keeps its place with quiet
 	 * words for whether its author took it down, and an edited one says so.
 	 *
+	 * A message's mentions are the server's (`mentions`, actor ids): an
+	 * `@username` in its body shows as a mention only when one of those is a
+	 * member here with that username, so a name it didn't reach (a stranger's,
+	 * or a member who has since gone) stays plain; one mentioning you is marked
+	 * beside it (`CordMessageLog`'s `mentions_you`).
+	 *
 	 * @module
 	 */
 
@@ -71,6 +77,7 @@
 		type CordMessageLogMessage
 	} from './CordMessageLog.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
+	import { to_cord_message_log_segments } from './cord_message_log.ts';
 	import { CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS, use_format_cord_error } from './cord_errors.ts';
 
 	const format_error = use_format_cord_error();
@@ -148,6 +155,15 @@
 		return member ? (member.display_name ?? member.username) : 'a former member';
 	};
 
+	/** The lowercased usernames of the members `mentions` names. */
+	const mentioned_usernames = (mentions: ReadonlyArray<Uuid>): ReadonlySet<string> =>
+		new Set(
+			mentions.flatMap((actor_id) => {
+				const member = cord_page.members_state.get_member(actor_id);
+				return member ? [member.username.toLowerCase()] : [];
+			})
+		);
+
 	/** A deleted message's words, by whether its author took it down. */
 	const tombstone = (deleted_by_author: boolean | null): string =>
 		deleted_by_author === false ? 'removed by an owner or steward' : 'deleted';
@@ -166,6 +182,18 @@
 						key: entry.key,
 						name: entry.own ? 'you' : author_name(entry.message?.author_id ?? null),
 						body: entry.body,
+						segments:
+							entry.message && entry.message.deleted_at === null && cord_page.members_loaded
+								? to_cord_message_log_segments(
+										entry.body,
+										mentioned_usernames(entry.message.mentions)
+									)
+								: null,
+						mentions_you:
+							!!entry.message &&
+							entry.message.deleted_at === null &&
+							cord_page.self_actor_id !== null &&
+							entry.message.mentions.includes(cord_page.self_actor_id),
 						status: entry.status,
 						error: entry.error,
 						created_at: entry.message?.created_at ?? null,

@@ -25,8 +25,10 @@ scroll up, and new ones arriving as they're written: each tab hears every
 cord in its rail, catching up on what it missed when it reconnects. Members
 edit and delete their own messages, and owners and stewards remove others'
 by the same tiers as removing a member; a deleted message keeps its place,
-saying only whether its author took it down. Don't describe planned
-features as working.
+saying only whether its author took it down. An `@username` in a message
+mentions that member: the name is marked in the log, a message mentioning
+you is marked beside it, and the rail counts what's unread with an `@`
+while some of it mentions you. Don't describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -70,7 +72,8 @@ Skill(fuz-stack).
 - `src/lib/` — `cord_action_specs.ts` (the cord wire's TS twin),
   `cord_roles.ts` (the roles and member rules' twin), `cord_text.ts` (the
   rules for text a member writes, a line's and a chat message's, and
-  their twin), `action_specs.ts` and the generated `action_*` and
+  their twin; `cord_text_word_chars.ts` holds the letters, marks, and
+  digits its mentions read), `action_specs.ts` and the generated `action_*` and
   `frontend_action_types` modules; `ui/` holds `rpc.ts`,
   `cord_socket.svelte.ts` (the signed-in account's WebSocket),
   `cord_call_state.svelte.ts` (the call state: the line you're on and the
@@ -159,7 +162,9 @@ Skill(fuz-stack).
 - `cord_read_marker_queries.rs` — the `cord_read_marker` table, each
   actor's place in each space
 - `cord_text.rs` — the rules for text a member writes (trim, length,
-  blank), the TS `cord_text.ts`'s twin
+  blank, and the `@username` tokenizer), the TS `cord_text.ts`'s twin;
+  `cord_text_word_chars.rs`, the Unicode letters, marks, and digits a
+  username can't sit beside, the TS `cord_text_word_chars.ts`'s twin
 - `cord_kinds.rs` — `CordKinds`, the mounted kinds' state on `CordApp`,
   their own verbs, and the hooks the member and space verbs call after
   commit
@@ -301,7 +306,23 @@ The load-bearing rules. Each module named holds the full reasoning.
   publishing nothing; the lookup runs under the counter's lock, so a
   concurrent repeat waits for the first to commit and finds it. A purge's
   null author never collides, and a repeat of a since-deleted message's
-  nonce answers its tombstone. A created, edited, or deleted message is
+  nonce answers its tombstone. **Mentions**: a body's `@username`s
+  (`cord_text`'s tokenizer, twinned, its `MENTION_CASES` replayed on both
+  sides; a name glued to a Unicode letter, mark, or digit on either side,
+  followed by an `@`, or after a `/` is none, so `@josé`, `café@ada.com`,
+  `@ada@mastodon.social`, and a profile link mention no one) are resolved by
+  the server as the message is written, against the cord's live members
+  then: a name reaches every live actor of its account in the cord; an
+  unknown, former, purged, or soft-deleted one reaches no one and never
+  refuses the message; the author's own account is never mentioned (the
+  person, not the actor); past `CORD_CHAT_MESSAGE_MENTION_MAX` actors in the
+  body's order the rest reach no one. They're stored as `cord_chat_mention`
+  rows (`seq` repeated, so a reader's count is an index scan) and answered
+  as the message's `mentions` (sorted actor ids, output only); the body
+  stays plain text. An edit resolves afresh and replaces the rows (the same
+  body and mentions is no change; the same body reaching a different set,
+  someone joined or gone since, is one), a delete drops them, and a purge of
+  a mentioned actor takes theirs. A created, edited, or deleted message is
   published, once it commits, to its cord's push room as `cord_chat_event`
   (`{cord_id, space_id, message}`, the message as the list answers it),
   reaching every subscribed socket of the cord, its author's included
@@ -317,7 +338,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_chat_unread_list` answers each live chat space's `last_seq`, the
   marker (`0` with none), and the messages past it that another actor than
   the reader wrote and nobody deleted, counted up to
-  `CORD_CHAT_UNREAD_COUNT_MAX`. A joiner starts at the newest message: an
+  `CORD_CHAT_UNREAD_COUNT_MAX`, and of those the ones mentioning the reader
+  (`mentions`, under the same cap and clamped to `unread`, since it's read
+  in a statement of its own; a mention an edit adds counts only past the
+  marker). A joiner starts at the newest message: an
   invite accept that grants a role sets the joiner's marker in each live
   chat space to its `last_seq` in its transaction
   (`CordKinds::member_joined_rows`, the forward-only upsert, so a returning
@@ -471,7 +495,21 @@ The load-bearing rules. Each module named holds the full reasoning.
   purge of the author meets an author's own change at the account (one
   waits the other out) and a moderator's delete at the message's row, the
   delete then reading the author nulled, a purged author's message, or
-  making the purge's cascade wait for it. No edge is added. A membership change that commits after a
+  making the purge's cascade wait for it. No edge is added. A body naming
+  anyone adds a step after the gate, before the counter, on a create and an
+  edit: the cord's live members among the names (the author's own account
+  left out) read unlocked, the accounts of the first
+  `CORD_CHAT_MESSAGE_MENTION_MAX` of them, and only those, locked `FOR KEY
+  SHARE` in account-id order, then those actors read again under the
+  locks, so one who left or was purged meanwhile drops; no one outside the
+  cord is locked. A purge of a mentioned member is waited out (the mention
+  then dropped) or waits for the write, its cascade then taking the new
+  row. `FOR KEY SHARE` meets only a purge (a revoke and the last-admin
+  guard take `FOR NO KEY UPDATE`, a ban `FOR KEY SHARE`), the step comes
+  before the counter, and a purge holding a named account needs nothing the
+  write holds by then; an edit or delete replacing a message's mention rows
+  meets a purge's cascade only at those rows, neither waiting on anything
+  else of the other. No edge is added. A membership change that commits after a
   create's gate read doesn't stop its message; the two serialize as the
   message first, and the cord guard then holds its publish until the
   change's eviction has run. The cord guard (§The cord rooms) comes after
@@ -605,10 +643,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   verbs `cord_chat_actions.rs` builds and a line's to the spine's room
   verbs (the `cross_backend_rust_no_kinds` project holds both to what the
   server leaves out); `cord_text.ts` twins `cord_text.rs`, and
-  `src/test/cord_text.test.ts` holds the two invisible-character lists
-  identical and to their Unicode property, while `cord_action_specs.test.ts`
-  replays the server's message-body cases (`BODY_CASES`) against
-  `CordChatMessageBody`; `CordChatMessageNonce` twins
+  `src/test/cord_text.test.ts` holds the two invisible-character lists and
+  the two word-character lists identical and to their Unicode properties,
+  and replays the server's mention cases (`MENTION_CASES`) against
+  `cord_text_mentions`, while `cord_action_specs.test.ts` replays the server's
+  message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
+  `CordChatMessageNonce` twins
   `is_cord_chat_message_nonce`, each side testing the same cases;
   `action_specs.test.ts` pins the generated modules.
 
@@ -634,7 +674,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   delete, the tombstone), `cord_chat_read_set` (`{cord_id,
   space_id, seq}`, answering the marker as stored, `read_seq`),
   `cord_chat_unread_list` (`{cord_id}`, answering `spaces`, each
-  `{space_id, last_seq, read_seq, unread}`)
+  `{space_id, last_seq, read_seq, unread, mentions}`); every message
+  answered or pushed carries `mentions`, the actors it mentions
 - the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
@@ -914,6 +955,17 @@ closes it. Each runs on a keyed slot by the message's id (`message_update`,
 instance, for its operator, and a delete takes the text away. A line's text has
 none of this.
 
+A message's mentions are the server's (`mentions`): the log marks an
+`@username` in its body (`to_cord_message_log_segments` in
+`ui/cord_message_log.ts`, over `cord_text_mentions`) only when one of those
+actors is a member in the list with that username, so a stranger's, a former
+member's, or a purged account's name stays plain. A mention is set in bold on a
+faint ground, in its own bidi isolate; a message mentioning you has a rule down
+its left side (a shape, not a colour) and "mentions you" for a screen reader,
+part of the owed screen-reader check. With `dir="auto"`, a body that
+starts with a mention takes its direction from the text after it (the
+name's own isolate doesn't count), to look at with the owed bidi check.
+
 Each reader's place is kept. The root layout holds one `CordChatReadState`
 (`ui/cord_chat_read_state.svelte.ts`, whose module doc has the detail) in a
 build that mounts chat: per chat space of the rail's cords, the newest
@@ -927,10 +979,13 @@ last load didn't cover counts one more when someone else wrote it, each
 `seq` once whatever order pushes arrive in, up to
 `CORD_CHAT_UNREAD_COUNT_MAX`; pushes heard during a load are applied again
 over its answer, and a push for a space it doesn't hold loads its cord
-again. An edit or a delete is the same `seq` again, so it counts nothing new; a
+again. Of those, one whose `mentions` hold the reader's actor counts a mention
+too. An edit or a delete is the same `seq` again, so it counts nothing new; a
 delete of a message counted unread (someone else's, past the marker) loads its
-cord's counts again. The marker as the space opened is kept while it stays open
-(`opened_read_seq`), and the log shows a "new messages" divider above the first
+cord's counts again, and so does an edit of one that may change a mention (the
+space counts one, or the edit names the reader). The marker as the space opened
+is kept while it stays open (`opened_read_seq`), and the log shows a "new
+messages" divider above the first
 message past it someone else wrote, among those already written when the space
 opened and nobody deleted: it doesn't move as you read, isn't shown when nothing
 was unread, and sits in the history list, out of the live region. With
@@ -995,7 +1050,10 @@ left to read in each, a plain count (the cap less one with a `+` past it,
 since the server counts no further), named in the row's accessible name; a
 cord whose spaces aren't nested shows a small dot while any of its chat
 spaces has something unread, named "unread" too, and the cord you're on
-shows none while its spaces are nested. While you're on a line, the call bar
+shows none while its spaces are nested. While something unread mentions you,
+a space's count reads `@3` (named "…, 3 unread, 1 mentioning you") and a
+collapsed cord's dot becomes an `@` (named "…, unread, mentioning you"), bold,
+no colour and no second badge. While you're on a line, the call bar
 sits under the home link: the line and its cord, where the call stands, and
 its controls, with a plain count of the messages that came while the line's
 page wasn't open, linked to the line; a call the server ended says why there
@@ -1290,9 +1348,10 @@ retries, catch-up, and the held gap, its read marks, its divider, and where
 it opens, and its revisions: the higher revision kept, a push below the loaded
 window dropped, pushes waiting for a page on its way, and the edit and delete
 state; the subscriptions, over a fake of their verbs and over the socket; the
-read state's loads, push counts (out of order, edits, and deletes included), and
-marks; and the spaces list leaving out an unmounted kind), a log's place-keeping
-(`cord_message_log.test.ts`), the text draft (an edit's kept one included), the
+read state's loads, push counts (out of order, edits, and deletes included),
+mention counts, and marks; and the spaces list leaving out an unmounted kind),
+a log's place-keeping and its mention runs (`cord_message_log.test.ts`), the
+text draft (an edit's kept one included), the
 call's wire (`cord_line_wire.test.ts`), the words for a failure and for a call's
 or a watch's end (`cord_errors.test.ts`; `src/test/ui/cord_error_text.ts` words
 a slot's failure for a state class's test), the socket (its re-checks, reopens,
@@ -1343,12 +1402,20 @@ marker round trip, only forward and clamped to the newest message, unread
 counts leaving out the reader's own and deleted messages, capped, over live
 chat spaces only, the masks, a removed member refused, a purge taking the
 markers, and a joiner, through an ordinary or a newcomer link, starting read
-through, a returning former member moved forward), `cord_rooms.rs` (the cord
+through, a returning former member moved forward; and mentions: stored and
+answered by create, list, and a nonce's repeat, the author's own account, a
+stranger, a former member, and an unknown name left out, every live actor of a
+name in the cord mentioned, the cap, an edit recomputing (the same body and
+mentions a no-op, the same body reaching a newcomer a change), a delete and a
+purge dropping the rows, and the unread `mentions` count past the marker and
+capped; and, on PostgreSQL only, a write mentioning a member and a purge of
+that member each waiting the other out), `cord_rooms.rs` (the cord
 rooms through the dispatcher, each subscription on a connection
 the test reads: a subscribe answering the caller's cords only and refusing a
 token, a subscribe past the cap refused and admitting none, a message
-reaching every subscriber once, a nonce's repeat publishing nothing, an edit
-and a delete each reaching every subscriber and a no-op change none, a
+reaching every subscriber once, its mentions included, a nonce's repeat
+publishing nothing, an edit and a delete each reaching every subscriber and a
+no-op change none, a
 publish waiting while a removal holds the cord's guard and then missing the
 evicted, remove, leave, and ban ending subscriptions so nothing written
 after reaches them, and an unsubscribe),
@@ -1432,20 +1499,23 @@ invite links and members, `cord_newcomers` newcomer links, `cord_spaces` the
 space verbs, `cord_chat` the chat verbs (a message written and read back over
 HTTP and over `/api/ws`, paging, a token refused on create, edit, and delete,
 an author's edit and delete and an owner's delete of a member's message, a
-member's own read mark and unread counts, which a token reads and sets, and
-the masks), `cord_lines` the room verbs over a cord's lines (joining, the ICE
-servers a join answers, which the config's `extra_env` sets, a token refused,
+member's own read mark and unread counts, which a token reads and sets, a
+message's mentions and each reader's mention count, an edit re-reading them,
+and the masks), `cord_lines` the room verbs over a cord's lines (joining, the
+ICE servers a join answers, which the config's `extra_env` sets, a token
+refused,
 the mask, the cap, and eviction), `cord_subscriptions` the cord rooms over
 `/api/ws` (two members' sockets each hearing a message once, the author's
-included, a cord not theirs left out, a token refused, a removed member told
-`room_watch_ended` and hearing nothing after, a nonce's repeat pushing
+included, its mentions with it, a cord not theirs left out, a token refused, a
+removed member told `room_watch_ended` and hearing nothing after, a nonce's
+repeat pushing
 nothing, an edit and a delete each pushed as a higher revision, an
 unsubscribe, and the client's `CordSubscriptionsState` and `CordChatState`
 over a socket catching up on a message written before the subscription and
 taking one pushed after, showing the latest of an edit and a delete whatever
 order their pushes are taken in, and editing and deleting its own, and the
-client's `CordChatReadState` counting pushed messages and clearing once marked
-read), and `cord_socket` cord verbs over
+client's `CordChatReadState` counting pushed messages and mentions and
+clearing once marked read), and `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds
 `all_cord_action_specs` to the registry `testing_cordd` mounts (each method's

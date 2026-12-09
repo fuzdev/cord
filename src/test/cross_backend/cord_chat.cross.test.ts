@@ -356,19 +356,25 @@ describe('cord chat', () => {
 			).read_seq;
 
 		// no mark yet: everything others wrote, the line left out
-		assert.deepEqual(await unread(ada), [{ space_id: table, last_seq: 4, read_seq: 0, unread: 3 }]);
+		assert.deepEqual(await unread(ada), [
+			{ space_id: table, last_seq: 4, read_seq: 0, unread: 3, mentions: 0 }
+		]);
 		assert.deepEqual(await unread(fixture), [
-			{ space_id: table, last_seq: 4, read_seq: 0, unread: 1 }
+			{ space_id: table, last_seq: 4, read_seq: 0, unread: 1, mentions: 0 }
 		]);
 		assert.strictEqual(await read_set(ada, 2), 2);
 		// backward keeps it; past the newest is the newest
 		assert.strictEqual(await read_set(ada, 1), 2);
-		assert.deepEqual(await unread(ada), [{ space_id: table, last_seq: 4, read_seq: 2, unread: 1 }]);
+		assert.deepEqual(await unread(ada), [
+			{ space_id: table, last_seq: 4, read_seq: 2, unread: 1, mentions: 0 }
+		]);
 		assert.strictEqual(await read_set(ada, 99), 4);
-		assert.deepEqual(await unread(ada), [{ space_id: table, last_seq: 4, read_seq: 4, unread: 0 }]);
+		assert.deepEqual(await unread(ada), [
+			{ space_id: table, last_seq: 4, read_seq: 4, unread: 0, mentions: 0 }
+		]);
 		// ada's mark is hers alone
 		assert.deepEqual(await unread(fixture), [
-			{ space_id: table, last_seq: 4, read_seq: 0, unread: 1 }
+			{ space_id: table, last_seq: 4, read_seq: 0, unread: 1, mentions: 0 }
 		]);
 
 		// a token reads and sets, since a mark confers nothing
@@ -393,8 +399,62 @@ describe('cord chat', () => {
 				await bearer('cord_chat_unread_list', { cord_id: cord.id }),
 				CordChatUnreadListOutput
 			).spaces,
-			[{ space_id: table, last_seq: 5, read_seq: 5, unread: 0 }]
+			[{ space_id: table, last_seq: 5, read_seq: 5, unread: 0, mentions: 0 }]
 		);
+	});
+
+	test('a message mentions the members its @usernames name, and each reader counts theirs', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		await send(fixture, ada, cord.id, table, 'hi');
+		const bea_id = (await send(fixture, bea, cord.id, table, 'hi')).author_id!;
+
+		const sent = await send(
+			fixture,
+			ada,
+			cord.id,
+			table,
+			'@Bea and @ada, not @nobody, nor mail ada@example.com'
+		);
+		// the author's own name mentions no one, nor a name no member has
+		assert.deepEqual(sent.mentions, [bea_id]);
+		const listed = expect_output(
+			await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
+			CordChatMessageListOutput
+		);
+		assert.deepEqual(listed.messages[0], sent);
+		const unread = async (caller: Caller): Promise<CordChatUnreadListOutput['spaces']> =>
+			expect_output(
+				await call(fixture, caller, 'cord_chat_unread_list', { cord_id: cord.id }),
+				CordChatUnreadListOutput
+			).spaces;
+		assert.deepEqual(await unread(bea), [
+			{ space_id: table, last_seq: 3, read_seq: 0, unread: 2, mentions: 1 }
+		]);
+		assert.deepEqual(await unread(ada), [
+			{ space_id: table, last_seq: 3, read_seq: 0, unread: 1, mentions: 0 }
+		]);
+
+		// an edit reads its mentions afresh
+		const { message: edited } = expect_output(
+			await call(fixture, ada, 'cord_chat_message_update', {
+				cord_id: cord.id,
+				space_id: table,
+				message_id: sent.id,
+				body: 'only @ADA now'
+			}),
+			CordChatMessageUpdateOutput
+		);
+		assert.deepEqual(edited.mentions, []);
+		assert.strictEqual(edited.revision, 1);
+		assert.deepEqual(await unread(bea), [
+			{ space_id: table, last_seq: 3, read_seq: 0, unread: 2, mentions: 0 }
+		]);
 	});
 
 	test('a member who joins starts at the newest message', async () => {
@@ -415,14 +475,14 @@ describe('cord chat', () => {
 
 		// the history is read, an empty space has nothing to read
 		assert.deepEqual(await unread(), [
-			{ space_id: table, last_seq: 3, read_seq: 3, unread: 0 },
-			{ space_id: shelf, last_seq: 0, read_seq: 0, unread: 0 }
+			{ space_id: table, last_seq: 3, read_seq: 3, unread: 0, mentions: 0 },
+			{ space_id: shelf, last_seq: 0, read_seq: 0, unread: 0, mentions: 0 }
 		]);
 		// what's written after is unread
 		await send(fixture, fixture, cord.id, table, 'after');
 		assert.deepEqual(await unread(), [
-			{ space_id: table, last_seq: 4, read_seq: 3, unread: 1 },
-			{ space_id: shelf, last_seq: 0, read_seq: 0, unread: 0 }
+			{ space_id: table, last_seq: 4, read_seq: 3, unread: 1, mentions: 0 },
+			{ space_id: shelf, last_seq: 0, read_seq: 0, unread: 0, mentions: 0 }
 		]);
 	});
 
