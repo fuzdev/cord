@@ -100,7 +100,8 @@ database.
   passes through the instance's server, which can read it but keeps none
   of it; each person's copy is gone when they leave, and nobody who joins
   later sees it; the call bar counts messages that came while the line's page
-  wasn't open
+  wasn't open; anyone on the line can react to a message from a small set of
+  emoji, and those reactions go when the text does
 - chat: a cord's members write to a chat space and read back through
   everything said there, loading earlier messages as they scroll up; the
   messages are kept on the instance, where its operator can read them
@@ -108,19 +109,26 @@ database.
   delete their own (the operator can still see what an edited message
   said before; a delete takes the text away), and owners and stewards can
   remove others' by the same rules as removing a member, the message
-  keeping its place with a note that it was removed
+  keeping its place with a note that it was removed; the instance keeps
+  each member's place in each chat space, so a space opens at the first
+  message they haven't read, and the rail counts what's unread; an
+  `@username` mentions a member, typing an `@` offers the cord's members
+  to pick from, and a message mentioning you is marked, as is its count in
+  the rail; members react to messages from a small set of emoji, each
+  reaction showing who it's from
 - an a/v check page, for anyone: your camera, mic, screen share, and
   output, a recording, and a WebRTC call to itself, all local to the
   browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
   sessions, invite-gated signup, first-account bootstrap, the cord, invite,
-  member, and space actions, the actions that write to a chat space, edit and
-  delete its messages, and page through them, the room actions a line's call
+  member, and space actions, the chat actions (writing, paging, editing,
+  deleting, reacting, and read state), the subscriptions that push a cord's
+  chat to its members' open tabs, the room actions a line's call
   runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 
-The live room came first, since hanging out is the point; chat has begun to
-layer on it, and forums and feeds come after.
+The live room came first, since hanging out is the point; chat layers on it,
+and forums and feeds come after.
 
 ## Planned shape
 
