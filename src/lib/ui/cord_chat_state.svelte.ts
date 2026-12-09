@@ -37,6 +37,37 @@
  * `retry` sends a `failed` or `unknown` one again with the same nonce, which
  * the server answers with the message it already wrote, if it did.
  *
+ * **Revisions.** A message changes after it's written: its author edits it,
+ * or it's deleted, by its author or by an owner or steward, leaving a
+ * tombstone in its place (an empty body, `deleted_at` set). Each change
+ * bumps its `revision` and is pushed like a new message, and pushes and
+ * pages race, so a copy of a message replaces the one held only when its
+ * `revision` is at least as high: a late page or an out-of-order push never
+ * brings back text an edit or a delete took away. An equal one replaces it,
+ * since a purge nulls a message's author without a new revision, except
+ * that a null author held stays (a page read before the purge). A push for
+ * a message older than the earliest loaded, while earlier ones are still to
+ * load, is dropped: the page that loads it brings its current copy. A push
+ * that comes while a page is on its way that could decide that (the newest
+ * page, before it has loaded; an earlier page, for a push below the
+ * earliest held) waits for that page, then goes through the same rule, so
+ * a page read before an edit or a delete committed can't bring the old text
+ * back, and an old message's push can't open a false gap ahead of the
+ * newest page. At most `CORD_CHAT_HELD_PUSHES_MAX` wait, the oldest dropped
+ * past that.
+ *
+ * **Editing and deleting.** One of the signed-in actor's own messages at a
+ * time is open for editing (`editing`, its entry's key; `start_edit`,
+ * `cancel_edit`). `save_edit` answers as `send` does, refusing a blank text
+ * or one over `CORD_CHAT_MESSAGE_MAX` with words, but isn't optimistic: the
+ * message keeps its text until the server answers, then takes the row it
+ * answers, and the edit closes; a failure keeps it open with words. An
+ * unchanged text just closes it. `delete_message` deletes one, the caller's
+ * own or, for an owner or steward, another's the tiers allow (the server
+ * judges), merging the tombstone it answers. Each runs on a keyed slot by
+ * the message's id (`message_update`, `message_delete`), whose failure a
+ * component words. An edit open on a message that's deleted closes.
+ *
  * **Catching up.** A push reaches the space only while its cord is
  * subscribed on the socket's current connection, so whatever was written
  * before that is read: once the cord's subscription is answered
@@ -99,6 +130,7 @@
 import { untrack } from 'svelte';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { AsyncSlot } from '@fuzdev/fuz_app/ui/async_slot.svelte.ts';
+import { KeyedAsyncSlot } from '@fuzdev/fuz_app/ui/keyed_async_slot.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type { Logger } from '@fuzdev/fuz_util/log.ts';
@@ -108,16 +140,22 @@ import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	type CordChatEventParams,
-	type CordChatMessageJson
+	type CordChatMessageDeleteOutput,
+	type CordChatMessageJson,
+	type CordChatMessageUpdateOutput
 } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import {
+	CORD_CHAT_EDIT_EMPTY_MESSAGE,
+	CORD_CHAT_EDIT_GONE_MESSAGE,
+	CORD_CHAT_EDIT_TOO_LONG_MESSAGE,
 	CORD_CHAT_MESSAGE_DEADLINE_MESSAGE,
 	CORD_CHAT_MESSAGE_EMPTY_MESSAGE,
 	CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE,
 	CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE,
 	CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE,
 	is_cord_connection_failure,
+	to_cord_chat_edit_failure,
 	to_cord_chat_send_failure
 } from './cord_errors.ts';
 import { CORD_SOCKET_WAIT_TIMEOUT } from './cord_socket.svelte.ts';
@@ -179,6 +217,15 @@ export const CORD_CHAT_OPEN_READ_WAIT = 3_000;
 
 /** Where a chat space's log opens: at the first message unread, or at the bottom. */
 export type CordChatOpenedAt = 'divider' | 'bottom';
+
+/**
+ * The most pushes that wait for a page on its way (the module doc), the
+ * oldest dropped past it: a burst that big while one page loads is far past
+ * what a space sees. A dropped new message's comes back through a gap's read
+ * or a catch-up; a dropped edit or delete can leave a page's older copy
+ * showing until the space opens again.
+ */
+export const CORD_CHAT_HELD_PUSHES_MAX = 1_000;
 
 /** How long after a failed catch-up it's tried again, at first, in milliseconds. */
 export const CORD_CHAT_CATCH_UP_RETRY_DELAY = 2_000;
@@ -283,6 +330,10 @@ export class CordChatState {
 	readonly list: AsyncSlot = new AsyncSlot();
 	/** An earlier page's load. */
 	readonly earlier: AsyncSlot = new AsyncSlot();
+	/** Edits, by the message's id. */
+	readonly message_update: KeyedAsyncSlot<Uuid, CordChatMessageUpdateOutput> = new KeyedAsyncSlot();
+	/** Deletes, by the message's id. */
+	readonly message_delete: KeyedAsyncSlot<Uuid, CordChatMessageDeleteOutput> = new KeyedAsyncSlot();
 
 	/** The cord of the space the state is for, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);
@@ -320,6 +371,8 @@ export class CordChatState {
 	opened_read_seq: number | null = $state.raw(null);
 	/** Where the log opens, or `null` until that's settled (the module doc). */
 	opened_at: CordChatOpenedAt | null = $state.raw(null);
+	/** The key of the message open for editing, `null` with none. */
+	editing: string | null = $state.raw(null);
 
 	/**
 	 * The log: the messages in `seq` order with their gaps, unless held, and
@@ -371,6 +424,8 @@ export class CordChatState {
 	#opening = false;
 	#open_wait_timer: unknown = null;
 	#open_wait_expired = false;
+	/** Pushes waiting for a page on its way, in the order they came (the module doc). */
+	#held_pushes: Array<CordChatMessageJson> = [];
 	/** The sends waiting their turn, oldest first. */
 	#queue: Array<CordChatQueuedSend> = [];
 	/** The send on the wire the queue waits on, `null` with none. */
@@ -414,22 +469,66 @@ export class CordChatState {
 			if (since !== null && since === this.#subscribed_since) this.#caught_up_since = since;
 			// before its first page the log showed nothing, so every gap is held
 			this.#merge(page.messages, undefined, first ? 0 : undefined);
+			this.#merge(this.#take_held_pushes());
 			this.#maybe_open();
 			this.#maybe_mark();
 			this.#maybe_catch_up();
 		});
+		this.#replay_held_pushes();
 	}
 
 	/**
-	 * Take a message pushed as it was written (`cord_chat_event`): merged by
-	 * its `seq` when it's for the open space, else dropped. Untracked.
+	 * Take a message pushed as it was written, edited, or deleted
+	 * (`cord_chat_event`): merged by its `seq` when it's for the open space,
+	 * else dropped, as is one older than the earliest loaded while earlier
+	 * ones are still to load (the module doc). Untracked.
 	 */
 	receive(params: CordChatEventParams): void {
 		untrack(() => {
 			if (!this.#is_on(params.cord_id, params.space_id)) return;
 			if (params.message.space_id !== params.space_id) return;
-			this.#merge([params.message]);
+			const { message } = params;
+			if (this.#waits_for_page(message)) {
+				this.#held_pushes.push(message);
+				if (this.#held_pushes.length > CORD_CHAT_HELD_PUSHES_MAX) this.#held_pushes.shift();
+				return;
+			}
+			if (this.#below_window(message)) return;
+			this.#merge([message]);
 		});
+	}
+
+	/**
+	 * Whether a push waits for a page on its way: the newest page, before it
+	 * has loaded, or an earlier one, for a push below the earliest held.
+	 */
+	#waits_for_page(message: CordChatMessageJson): boolean {
+		if (!this.space_id || !this.is_loaded(this.space_id)) return true;
+		const earliest = this.messages[0]?.message.seq;
+		return this.earlier.loading && earliest !== undefined && message.seq < earliest;
+	}
+
+	/** Whether a push is for a message older than the earliest loaded, while earlier ones are still to load. */
+	#below_window(message: CordChatMessageJson): boolean {
+		const earliest = this.messages[0]?.message.seq;
+		return this.has_earlier && earliest !== undefined && message.seq < earliest;
+	}
+
+	/** The pushes that waited for a page, less the ones below the window it left. */
+	#take_held_pushes(): Array<CordChatMessageJson> {
+		const held = this.#held_pushes;
+		this.#held_pushes = [];
+		return held.filter((m) => !this.#below_window(m));
+	}
+
+	/**
+	 * Put the pushes that waited through the rule once no page they wait for
+	 * is on its way, as after a page that failed.
+	 */
+	#replay_held_pushes(): void {
+		if (!this.#held_pushes.length || !this.space_id || !this.is_loaded(this.space_id)) return;
+		if (this.earlier.loading) return;
+		this.#merge(this.#take_held_pushes());
 	}
 
 	/**
@@ -541,9 +640,11 @@ export class CordChatState {
 					if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
 					this.#merge(page.messages);
 					this.has_earlier = page.has_more;
+					this.#merge(this.#take_held_pushes());
 				})
 				.then(() => {
 					if (epoch !== this.#epoch) return;
+					this.#replay_held_pushes();
 					this.#opening = false;
 					this.#settle_open();
 				});
@@ -576,7 +677,9 @@ export class CordChatState {
 			if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
 			this.#merge(page.messages);
 			this.has_earlier = page.has_more;
+			this.#merge(this.#take_held_pushes());
 		});
+		if (this.#is_on(cord_id, space_id)) this.#replay_held_pushes();
 	}
 
 	/**
@@ -770,6 +873,111 @@ export class CordChatState {
 		this.unsent = this.unsent.map((e) => (e.key === send.key ? { ...e, status, error } : e));
 	}
 
+	/**
+	 * Open one of the signed-in actor's own messages for editing, closing any
+	 * other. A message not yet sent, someone else's, or deleted isn't
+	 * editable. Untracked.
+	 *
+	 * @param key - the message's entry key
+	 * @returns whether it opened
+	 */
+	start_edit(key: string): boolean {
+		return untrack(() => {
+			const entry = this.messages.find((e) => e.key === key);
+			if (!entry?.own || entry.message.deleted_at !== null) return false;
+			this.editing = key;
+			return true;
+		});
+	}
+
+	/** Close the edit open, if any; one on its way still lands. Untracked. */
+	cancel_edit(): void {
+		untrack(() => {
+			this.editing = null;
+		});
+	}
+
+	/**
+	 * Save `text` as the new body of the message open for editing. Trimmed
+	 * first (`cord_text.ts`); a blank one, one over `CORD_CHAT_MESSAGE_MAX`,
+	 * and one for a message that's gone are refused with words and nothing
+	 * sent, and one unchanged closes the edit, sending nothing. A taken one
+	 * isn't shown until the server answers: then its row is merged and the
+	 * edit closes, or it settles `failed` or `unknown` with words, the edit
+	 * still open.
+	 *
+	 * @returns at once, whether it took the text, and how it will settle
+	 */
+	save_edit(text: string): CordTextSent {
+		return untrack((): CordTextSent => {
+			const key = this.editing;
+			const entry = key === null ? undefined : this.messages.find((e) => e.key === key);
+			const { cord_id, space_id } = this;
+			if (!key || !entry || entry.message.deleted_at !== null || !cord_id || !space_id) {
+				return { ok: false, message: CORD_CHAT_EDIT_GONE_MESSAGE };
+			}
+			const body = cord_text_trim(text);
+			if (cord_text_is_blank(body)) return { ok: false, message: CORD_CHAT_EDIT_EMPTY_MESSAGE };
+			if (cord_text_length(body) > CORD_CHAT_MESSAGE_MAX) {
+				return { ok: false, message: CORD_CHAT_EDIT_TOO_LONG_MESSAGE };
+			}
+			if (body === entry.message.body) {
+				this.editing = null;
+				return { ok: true, settled: Promise.resolve({ ok: true }) };
+			}
+			const message_id = entry.message.id;
+			let thrown: unknown;
+			const settled = this.message_update
+				.run(message_id, async (signal) => {
+					try {
+						return await this.#api.cord_chat_message_update(
+							{ cord_id, space_id, message_id, body },
+							{ signal }
+						);
+					} catch (error) {
+						thrown = error;
+						throw error;
+					}
+				})
+				.then((output): CordTextSettled => {
+					if (!output) {
+						return thrown === undefined
+							? { ok: false, status: 'failed', message: CORD_CHAT_EDIT_GONE_MESSAGE }
+							: { ok: false, ...to_cord_chat_edit_failure(thrown) };
+					}
+					if (this.#is_on(cord_id, space_id)) {
+						this.#merge([output.message]);
+						if (this.editing === key) this.editing = null;
+					}
+					return { ok: true };
+				});
+			return { ok: true, settled };
+		});
+	}
+
+	/**
+	 * Delete the message `key`, merging the tombstone the server answers.
+	 * The server judges whether it's the caller's to delete; a refusal is on
+	 * `message_delete`. Reads nothing trackably.
+	 *
+	 * @returns whether it was deleted
+	 */
+	async delete_message(key: string): Promise<boolean> {
+		const target = untrack(() => {
+			const entry = this.messages.find((e) => e.key === key);
+			const { cord_id, space_id } = this;
+			if (!entry || entry.message.deleted_at !== null || !cord_id || !space_id) return null;
+			return { cord_id, space_id, message_id: entry.message.id };
+		});
+		if (!target) return false;
+		const output = await this.message_delete.run(target.message_id, (signal) =>
+			this.#api.cord_chat_message_delete(target, { signal })
+		);
+		if (!output) return false;
+		if (this.#is_on(target.cord_id, target.space_id)) this.#merge([output.message]);
+		return true;
+	}
+
 	/** Forget the space, as when the page closes or the account changes. Untracked. */
 	reset(): void {
 		untrack(() => {
@@ -794,6 +1002,10 @@ export class CordChatState {
 		this.opened_seq = 0;
 		this.opened_read_seq = null;
 		this.opened_at = null;
+		this.editing = null;
+		this.#held_pushes = [];
+		this.message_update.reset();
+		this.message_delete.reset();
 		this.#opening = false;
 		if (this.#open_wait_timer !== null) this.#timers.clear_timeout(this.#open_wait_timer);
 		this.#open_wait_timer = null;
@@ -824,12 +1036,15 @@ export class CordChatState {
 	}
 
 	/**
-	 * Merge messages into `messages` by `seq`: one already there keeps its
-	 * key and takes the new row; a new one is keyed by its id, by `own_key`
-	 * for this tab's own send, or, when the signed-in actor wrote it with
-	 * the nonce of a send still in `unsent`, by that send's key, settling
-	 * it. Then hold or fill a gap it opened, hiding only gaps above
-	 * `shown_to`, by default the newest `seq` before the merge.
+	 * Merge messages into `messages` by `seq`: one already there keeps its key
+	 * and takes the new row unless its `revision` is lower than the one held, or
+	 * the same with a null author held (the module doc), forgetting a refused
+	 * delete's failure once it changes, closing an edit open on it once it's
+	 * deleted; a new one is keyed by its id, by `own_key` for this tab's own
+	 * send, or, when the signed-in actor wrote it with the nonce of a send still
+	 * in `unsent`, by that send's key, settling it. Then hold or fill a gap it
+	 * opened, hiding only gaps above `shown_to`, by default the newest `seq`
+	 * before the merge.
 	 */
 	#merge(
 		incoming: ReadonlyArray<CordChatMessageJson>,
@@ -842,6 +1057,25 @@ export class CordChatState {
 		let unsent = this.unsent;
 		for (const message of incoming) {
 			const existing = by_seq.get(message.seq);
+			if (existing) {
+				// a late page or an out-of-order push never undoes an edit or a delete
+				if (message.revision < existing.message.revision) continue;
+				// nor, at the same revision, a purge's null author (a page read before it)
+				if (
+					message.revision === existing.message.revision &&
+					existing.message.author_id === null &&
+					message.author_id !== null
+				) {
+					continue;
+				}
+				// a change to it since a delete was refused leaves those words behind
+				if (
+					message.revision > existing.message.revision &&
+					this.message_delete.failed(message.id)
+				) {
+					this.message_delete.delete(message.id);
+				}
+			}
 			// only the signed-in actor's own message settles a send by its nonce:
 			// every reader sees the nonces, so anyone could repeat one
 			const by_self = self !== null && message.author_id === self;
@@ -859,6 +1093,10 @@ export class CordChatState {
 		}
 		if (unsent !== this.unsent) this.unsent = unsent;
 		this.messages = Array.from(by_seq.values()).sort((a, b) => a.message.seq - b.message.seq);
+		if (this.editing !== null) {
+			const editing = this.messages.find((e) => e.key === this.editing);
+			if (editing && editing.message.deleted_at !== null) this.editing = null;
+		}
 		this.#check_gaps(shown_to);
 		this.#maybe_mark();
 	}
@@ -1014,7 +1252,8 @@ export class CordChatState {
 /**
  * The log of a chat space: `messages` in `seq` order with a `gap` wherever
  * two neighbours' `seq`s aren't consecutive, and a `divider` above the first
- * message in `divider`'s range someone else wrote, then `unsent`.
+ * message in `divider`'s range someone else wrote and nobody deleted (as the
+ * server counts what's unread), then `unsent`.
  *
  * @param messages - the messages with a `seq`, in `seq` order
  * @param unsent - this tab's sends without one
@@ -1037,7 +1276,14 @@ export const to_cord_chat_log = (
 		if (seq <= show_gaps_to && previous !== null && seq > previous + 1) {
 			log.push({ kind: 'gap', key: `gap:${seq}` });
 		}
-		if (divider && !divided && !entry.own && seq > divider.after && seq <= divider.through) {
+		if (
+			divider &&
+			!divided &&
+			!entry.own &&
+			entry.message.deleted_at === null &&
+			seq > divider.after &&
+			seq <= divider.through
+		) {
 			log.push({ kind: 'divider', key: 'divider' });
 			divided = true;
 		}

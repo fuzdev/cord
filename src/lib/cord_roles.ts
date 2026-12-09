@@ -73,6 +73,23 @@ export const cord_role_can_remove = (role: CordRole, target: CordRole): boolean 
 };
 
 /**
+ * Whether `role` may delete a chat message someone else wrote, whose author
+ * holds `author_role` in the cord: by `cord_role_can_remove`'s tiers, and by
+ * any owner or steward when the author's role isn't known (`null`). The
+ * server judges a former author by their last role and a purged one as
+ * unknown; the client knows only the live members' roles, so it offers the
+ * delete to every owner and steward for a former author's message, and the
+ * server refuses one past their tier. It mirrors the rule
+ * `query_cord_chat_may_moderate` applies past its reads; the server's is
+ * the one that decides.
+ */
+export const cord_role_can_delete_message = (
+	role: CordRole,
+	author_role: CordRole | null
+): boolean =>
+	author_role === null ? cord_role_can_manage(role) : cord_role_can_remove(role, author_role);
+
+/**
  * Whether moving one member from `current` to `next` (`null` when they leave
  * or are removed) would leave the cord with no owner, given `owner_count`
  * owners before the change. A cord always keeps an owner: the last one can't

@@ -21,6 +21,17 @@
 		error: string | null;
 		/** When it was written, for a log that shows it; absent shows no time. */
 		created_at?: string | null;
+		/** When it was last edited, shown as a quiet "edited"; absent or `null`, never. */
+		edited_at?: string | null;
+		/**
+		 * The quiet words standing in for a deleted message's body; absent or
+		 * `null` for one that stands.
+		 */
+		tombstone?: string | null;
+		/** Whether the log's `editor` takes the body's place. */
+		editing?: boolean;
+		/** The words for a change to it that failed, as a delete refused; absent or `null`, none. */
+		change_error?: string | null;
 	}
 
 	/** A quiet line in a log between messages, as when some may be missing. */
@@ -74,6 +85,14 @@
 	 * With `retry`, a message that failed or whose outcome is unknown offers
 	 * to be sent again.
 	 *
+	 * A chat space's messages change after they're written: an edited one shows
+	 * a quiet "edited" after its time, titled with the edit's, and a deleted one
+	 * keeps its place, its name, and its time, its body replaced by quiet words
+	 * (`tombstone`). `actions` renders on a message's first line, after its
+	 * time, shown while the message is hovered or holds focus (always, where
+	 * nothing hovers), and always in the tab order, so a keyboard reaches it;
+	 * `editor` takes the body's place while the message is `editing`.
+	 *
 	 * @module
 	 */
 
@@ -92,7 +111,9 @@
 		top,
 		bottom,
 		open_at,
-		retry
+		retry,
+		actions,
+		editor
 	}: {
 		entries: ReadonlyArray<CordMessageLogEntry>;
 		/** The log's accessible name. */
@@ -124,6 +145,10 @@
 		 * no retry.
 		 */
 		retry?: (key: string | number) => void;
+		/** A message's controls, on its first line after its time; absent, none. */
+		actions?: Snippet<[entry: CordMessageLogMessage]>;
+		/** What takes an `editing` message's body's place. */
+		editor?: Snippet<[entry: CordMessageLogMessage]>;
 	} = $props();
 
 	/** How near the bottom, in pixels, still counts as at the bottom, for the pin. */
@@ -159,6 +184,9 @@
 		return () => el.removeEventListener('wheel', listener);
 	};
 	const on_keydown = (e: KeyboardEvent): void => {
+		// keys in a field, as an edit's, move its caret, not the log
+		const target = e.target as HTMLElement | null;
+		if (target?.closest('textarea, input')) return;
 		if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') reader_scrolled = true;
 	};
 	const scroll_to = (el: HTMLElement, top: number): void => {
@@ -274,7 +302,25 @@
 					{format_relative_time(entry.created_at, now)}
 				</time>
 			{/if}
-			<span class="message" dir="auto">{entry.body}</span>
+			{#if entry.edited_at && !entry.tombstone}
+				<time
+					class="text_50 font_size_sm"
+					datetime={entry.edited_at}
+					title="edited {new Date(entry.edited_at).toLocaleString()}"
+				>
+					edited
+				</time>
+			{/if}
+			{#if actions && !entry.editing}
+				<div class="actions">{@render actions(entry)}</div>
+			{/if}
+			{#if entry.editing && editor}
+				{@render editor(entry)}
+			{:else if entry.tombstone}
+				<span class="message text_50 font_size_sm">{entry.tombstone}</span>
+			{:else}
+				<span class="message" dir="auto">{entry.body}</span>
+			{/if}
 			{#if entry.status === 'pending'}
 				<span class="text_50 font_size_sm" aria-hidden="true">sending…</span>
 			{:else if entry.status === 'failed'}
@@ -285,14 +331,19 @@
 			{#if retry && (entry.status === 'failed' || entry.status === 'unknown')}
 				<button type="button" class="sized_sm" onclick={() => retry(entry.key)}>try again</button>
 			{/if}
+			{#if entry.change_error}
+				<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{entry.change_error}</p>
+			{/if}
 		</li>
 	{/if}
 {/snippet}
 
 <style>
-	/* positioned, so an entry's offset is measured from the log */
+	/* positioned, so an entry's offset is measured from the log, and padded,
+	   so a focus ring on the first or last message's controls isn't clipped */
 	.log {
 		position: relative;
+		padding-block: var(--space_xs);
 		max-height: 40vh;
 		overflow-y: auto;
 	}
@@ -310,6 +361,25 @@
 		content: '';
 		flex: 1;
 		border-top: 1px solid var(--ink_30);
+	}
+	/* a message's controls show while it's hovered or holds focus, or one's
+	   popover is open (a click doesn't focus a button everywhere), and always
+	   where nothing hovers; they stay in the tab order throughout */
+	.actions {
+		display: inline-flex;
+		gap: var(--space_xs);
+		margin-left: var(--space_xs);
+		opacity: 0;
+	}
+	li:hover > .actions,
+	li:focus-within > .actions,
+	.actions:has(:global([aria-expanded='true'])) {
+		opacity: 1;
+	}
+	@media (hover: none) {
+		.actions {
+			opacity: 1;
+		}
 	}
 	/* a message of many lines scrolls in place rather than filling the log */
 	.message {

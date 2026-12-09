@@ -22,8 +22,11 @@ the others, relayed by the server without storing it, each person's copy
 gone when they leave. Chat spaces work: a cord's members write to one and
 read back through its messages, kept in order, earlier ones loading as they
 scroll up, and new ones arriving as they're written: each tab hears every
-cord in its rail, catching up on what it missed when it reconnects. Don't
-describe planned features as working.
+cord in its rail, catching up on what it missed when it reconnects. Members
+edit and delete their own messages, and owners and stewards remove others'
+by the same tiers as removing a member; a deleted message keeps its place,
+saying only whether its author took it down. Don't describe planned
+features as working.
 
 ## Vocabulary and voice
 
@@ -74,9 +77,10 @@ Skill(fuz-stack).
   lines watched), `cord_line_wire.ts` (what a call reads and writes on the
   wire: the slots, the member state, the text envelope, and a join's ICE
   servers, and the mesh over them), `cord_text_draft.svelte.ts` (a text
-  form's draft, a line's and a chat space's, and the shape their sends
-  answer in), `cord_chat_state.svelte.ts` (an open chat space's messages,
-  sending, the pushed ones merged in, and what its reader has seen),
+  form's draft, a line's, a chat space's, and a chat message's edit, and
+  the shape their sends answer in), `cord_chat_state.svelte.ts` (an open
+  chat space's messages, sending, editing and deleting, the pushed ones
+  merged in, and what its reader has seen),
   `cord_subscriptions_state.svelte.ts` (the cords the tab hears live, the
   rail's, on the socket's current connection, and the routing of their
   pushes), `cord_chat_read_state.svelte.ts` (the reader's place in each
@@ -869,6 +873,47 @@ purged author's as a deleted account, someone no longer in the cord's as a
 former member), with a relative time (fuz_app's `format_relative_time`, in
 a `<time>` titled with the full time).
 
+Messages change after they're written. An edit or a delete is pushed as the
+message again, the same `seq` and a higher `revision`, and the state keeps the
+copy with the higher revision (or an equal one, a purge's null author, though a
+null author held stays), so a late page or an out-of-order push never brings
+back text an edit or a delete took away; a push for a message older than the
+earliest loaded, while earlier ones are still to load, is dropped, since the
+page that loads it brings its current copy. A push that comes while a page that
+could decide that is on its way (the newest page before it has loaded, or an
+earlier page for a push below the earliest held) waits for the page, then goes
+through the same rule, at most `CORD_CHAT_HELD_PUSHES_MAX` of them. An edited
+message shows a quiet "edited" after its time, in a `<time>` titled with the
+edit's; a deleted one keeps its place, its author's name, and its time, its body
+replaced by quiet words ("deleted", or "removed by an owner or steward" when
+`deleted_by_author` is false). Your own messages, once sent, offer `edit` and
+`delete`; an owner's or steward's view offers `remove` on someone else's where
+the tiers allow (`cord_role_can_delete_message` in `cord_roles.ts`, against the
+author's role in the member list; a former member's role isn't known to the
+client, so it's offered to every owner and steward and the server judges). The
+controls sit on the message's first line, shown while it's hovered or holds
+focus (always where nothing hovers) and always in the tab order, each named for
+its message ("edit your message from …", "remove bea's message from …"). A
+delete confirms through fuz_app's `ConfirmButton` ("yes, delete it", "yes,
+remove it") and merges the tombstone it's answered with, a refusal in words
+under the message (`CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS` for an owner's or
+steward's), gone once the message changes. Controls for others' messages wait
+for the member list, which names the authors' roles. Whether the controls inside
+the log's live list are read aloud with each new message is part of the owed
+screen-reader check (one "message options" button per message is the fallback if
+they are). An edit is inline and not optimistic: the body swaps for a
+`CordMessageForm` over a `CordTextDraft` that keeps its text (`keep`),
+prefilled; Enter saves, Shift+Enter a new line, Escape or cancel closes it, and
+focus goes back to the message's `edit` button. The text follows the send's
+rules, an unchanged one just closes the form, and the form stays open until the
+server answers, then the message takes the returned row and the form closes, or
+the form keeps the text with words (`to_cord_chat_edit_failure`). One message is
+open for editing at a time (`CordChatState.editing`); one deleted meanwhile
+closes it. Each runs on a keyed slot by the message's id (`message_update`,
+`message_delete`). The page's note says an edit keeps the earlier wording on the
+instance, for its operator, and a delete takes the text away. A line's text has
+none of this.
+
 Each reader's place is kept. The root layout holds one `CordChatReadState`
 (`ui/cord_chat_read_state.svelte.ts`, whose module doc has the detail) in a
 build that mounts chat: per chat space of the rail's cords, the newest
@@ -882,11 +927,13 @@ last load didn't cover counts one more when someone else wrote it, each
 `seq` once whatever order pushes arrive in, up to
 `CORD_CHAT_UNREAD_COUNT_MAX`; pushes heard during a load are applied again
 over its answer, and a push for a space it doesn't hold loads its cord
-again. The marker as the space opened is kept while it stays open
-(`opened_read_seq`), and the log shows a "new messages" divider above the
-first message past it someone else wrote, among those already written when
-the space opened: it doesn't move as you read, isn't shown when nothing was
-unread, and sits in the history list, out of the live region. With
+again. An edit or a delete is the same `seq` again, so it counts nothing new; a
+delete of a message counted unread (someone else's, past the marker) loads its
+cord's counts again. The marker as the space opened is kept while it stays open
+(`opened_read_seq`), and the log shows a "new messages" divider above the first
+message past it someone else wrote, among those already written when the space
+opened and nobody deleted: it doesn't move as you read, isn't shown when nothing
+was unread, and sits in the history list, out of the live region. With
 something unread, the space opens at the divider: when the newest page doesn't
 reach the marker, it first reads back to it in one page of at most
 `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX` (the message read just before the first
@@ -1240,13 +1287,15 @@ generated surface (`action_specs.test.ts`; `to_cord_action_specs` in
 `cord_action_specs.test.ts`), and the state classes (a chat space's paging,
 its `seq` order, its sends, and its live merge among them: pushes, nonces,
 retries, catch-up, and the held gap, its read marks, its divider, and where
-it opens; the subscriptions, over a fake of their verbs and over the socket;
-the read state's loads, push counts (out of order included), and marks; and
-the spaces list leaving out an unmounted kind), a log's place-keeping
-(`cord_message_log.test.ts`), the text draft, the call's wire
-(`cord_line_wire.test.ts`), the words for a failure and for a call's or a
-watch's end (`cord_errors.test.ts`; `src/test/ui/cord_error_text.ts` words a
-slot's failure for a state class's test), the socket (its re-checks, reopens,
+it opens, and its revisions: the higher revision kept, a push below the loaded
+window dropped, pushes waiting for a page on its way, and the edit and delete
+state; the subscriptions, over a fake of their verbs and over the socket; the
+read state's loads, push counts (out of order, edits, and deletes included), and
+marks; and the spaces list leaving out an unmounted kind), a log's place-keeping
+(`cord_message_log.test.ts`), the text draft (an edit's kept one included), the
+call's wire (`cord_line_wire.test.ts`), the words for a failure and for a call's
+or a watch's end (`cord_errors.test.ts`; `src/test/ui/cord_error_text.ts` words
+a slot's failure for a state class's test), the socket (its re-checks, reopens,
 and waiting requests), and the RPC client's routing and push dispatch
 (`src/test/ui/`: the socket over real `FrontendWebsocketClient`s on fuz_app's
 mock sockets, `socket_clients.ts`, and `FakeTimers`; the state classes over
@@ -1393,8 +1442,10 @@ included, a cord not theirs left out, a token refused, a removed member told
 nothing, an edit and a delete each pushed as a higher revision, an
 unsubscribe, and the client's `CordSubscriptionsState` and `CordChatState`
 over a socket catching up on a message written before the subscription and
-taking one pushed after, and the client's `CordChatReadState` counting pushed
-messages and clearing once marked read), and `cord_socket` cord verbs over
+taking one pushed after, showing the latest of an edit and a delete whatever
+order their pushes are taken in, and editing and deleting its own, and the
+client's `CordChatReadState` counting pushed messages and clearing once marked
+read), and `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds
 `all_cord_action_specs` to the registry `testing_cordd` mounts (each method's

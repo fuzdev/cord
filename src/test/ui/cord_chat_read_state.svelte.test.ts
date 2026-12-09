@@ -81,6 +81,23 @@ const message = (
 	deleted_by_author: null
 });
 
+/** `m` edited, as its push carries it. */
+const edited = (m: CordChatMessageJson): CordChatMessageJson => ({
+	...m,
+	body: `${m.body} again`,
+	edited_at: '2026-01-01T00:00:02Z',
+	revision: m.revision + 1
+});
+
+/** `m` deleted by its author, as its push carries it. */
+const deleted = (m: CordChatMessageJson): CordChatMessageJson => ({
+	...m,
+	body: '',
+	deleted_at: '2026-01-01T00:00:03Z',
+	deleted_by_author: true,
+	revision: m.revision + 1
+});
+
 /** The rail's cords, their subscriptions, and the page's visibility, as the test sets them. */
 const create_read_state = (cord_ids: Array<Uuid> = [PORCH]) => {
 	const held = create_held_api();
@@ -305,6 +322,41 @@ describe('CordChatReadState pushes', () => {
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 1, 0, 1)]);
 		await settle();
 		assert.strictEqual(read.unread(LOFT), 1);
+	});
+
+	test('an edit pushed as its message again counts nothing new and loads nothing', async () => {
+		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		push(read, message(6));
+		assert.strictEqual(read.unread(HEARTH), 4);
+		push(read, edited(message(6)));
+		push(read, edited(message(4)));
+		push(read, edited(message(1)));
+		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [6, 4]);
+		assert.strictEqual(lists.length, 1);
+	});
+
+	test('a delete of a message counted unread loads the counts again', async () => {
+		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		push(read, deleted(message(4)));
+		assert.strictEqual(lists.length, 2, 'counted by the load');
+		lists[1]!.answer([unread_json(HEARTH, 5, 2, 2)]);
+		await settle();
+		assert.strictEqual(read.unread(HEARTH), 2);
+		push(read, message(6));
+		push(read, deleted(message(6)));
+		assert.strictEqual(lists.length, 3, 'counted by a push');
+	});
+
+	test('a delete of a message not counted unread loads nothing', async () => {
+		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		push(read, deleted(message(2)));
+		push(read, deleted(message(1)));
+		assert.strictEqual(lists.length, 1, 'at or below the marker');
+		push(read, deleted(message(5, HEARTH, ME)));
+		assert.strictEqual(lists.length, 1, "the reader's own");
+		push(read, deleted(message(7)));
+		assert.strictEqual(lists.length, 1, 'never counted: its delete is the first heard of it');
+		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [7, 3]);
 	});
 
 	test('a push for a cord not in the rail is ignored', async () => {

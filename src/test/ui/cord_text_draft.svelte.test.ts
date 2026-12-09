@@ -83,4 +83,41 @@ describe('CordTextDraft', () => {
 		await flush();
 		assert.strictEqual(draft.text, '');
 	});
+
+	test('a kept draft keeps its text while it settles, pending, and refuses another submit', async () => {
+		const draft = new CordTextDraft({ keep: true, text: 'first' });
+		const { sent, send } = create_send();
+		assert.strictEqual(draft.text, 'first', 'prefilled');
+		draft.text = 'second';
+		assert.isTrue(draft.submit(send));
+		assert.strictEqual(draft.text, 'second', 'kept, not cleared');
+		assert.isTrue(draft.pending);
+		assert.isFalse(draft.submit(send), 'one at a time');
+		assert.strictEqual(sent.length, 1);
+		sent[0]!.settle({ ok: true });
+		await flush();
+		assert.isFalse(draft.pending);
+		assert.isNull(draft.refusal);
+	});
+
+	test("a kept draft's failure, unknown included, shows as its refusal, the text still there", async () => {
+		for (const status of ['failed', 'unknown'] as const) {
+			const draft = new CordTextDraft({ keep: true, text: 'edit' });
+			const { sent, send } = create_send();
+			draft.submit(send);
+			sent[0]!.settle({ ok: false, status, message: `${status} words` });
+			await flush();
+			assert.isFalse(draft.pending, status);
+			assert.strictEqual(draft.refusal, `${status} words`);
+			assert.strictEqual(draft.text, 'edit');
+		}
+	});
+
+	test('a draft that clears is never pending', () => {
+		const draft = new CordTextDraft();
+		const { send } = create_send();
+		draft.text = 'one';
+		draft.submit(send);
+		assert.isFalse(draft.pending);
+	});
 });

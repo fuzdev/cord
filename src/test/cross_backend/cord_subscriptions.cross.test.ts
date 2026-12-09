@@ -48,18 +48,18 @@ import {
  * A cord's push room end to end against a spawned `testing_cordd`: a socket
  * subscribed to a cord (`cord_subscribe`) hears each chat message written
  * there as `cord_chat_event`, its author's own included, once; a cord the
- * caller isn't in is left out of the answer; an API token can't subscribe;
- * a member removed from the cord is told `room_watch_ended` and hears
- * nothing written after; a send repeating its nonce answers the same message
- * and pushes nothing more; an edit and a delete reach every subscriber as
- * the message they left, a higher revision each, and an edit to the body it
- * has pushes nothing; an unsubscribe stops the stream; and the
- * client's own states over a socket (`CordSubscriptionsState` subscribing,
- * `CordChatState` catching up and taking pushes) show another member's
- * message as it's written, and `CordChatReadState` counts what's unread
- * over the pushes and clears it once marked read. Each test
- * starts from a fresh keeper and no cords (`_testing_reset`, which drops
- * every subscription too).
+ * caller isn't in is left out of the answer; an API token can't subscribe; a
+ * member removed from the cord is told `room_watch_ended` and hears nothing
+ * written after; a send repeating its nonce answers the same message and
+ * pushes nothing more; an edit and a delete reach every subscriber as the
+ * message they left, a higher revision each, and an edit to the body it has
+ * pushes nothing; an unsubscribe stops the stream; and the client's own
+ * states over a socket (`CordSubscriptionsState` subscribing, `CordChatState`
+ * catching up and taking pushes) show another member's message as it's
+ * written, and the latest of an edit and a delete whatever order their pushes
+ * are taken in, and `CordChatReadState` counts what's unread over the pushes
+ * and clears it once marked read. Each test starts from a fresh keeper and no
+ * cords (`_testing_reset`, which drops every subscription too).
  */
 
 const handle = inject_backend_handle();
@@ -169,6 +169,10 @@ const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActions
 			socket.request(`list_${++next_id}`, 'cord_chat_message_list', input, WAIT_MS),
 		cord_chat_message_create: (input: unknown) =>
 			socket.request(`create_${++next_id}`, 'cord_chat_message_create', input, WAIT_MS),
+		cord_chat_message_update: (input: unknown) =>
+			socket.request(`update_${++next_id}`, 'cord_chat_message_update', input, WAIT_MS),
+		cord_chat_message_delete: (input: unknown) =>
+			socket.request(`delete_${++next_id}`, 'cord_chat_message_delete', input, WAIT_MS),
 		cord_chat_unread_list: (input: unknown) =>
 			socket.request(`unread_${++next_id}`, 'cord_chat_unread_list', input, WAIT_MS),
 		cord_chat_read_set: (input: unknown) =>
@@ -428,6 +432,84 @@ describe("a cord's push room over the WebSocket", () => {
 			assert.deepEqual(
 				chat.messages.map((e) => e.message.seq),
 				[1, 2, 3]
+			);
+		} finally {
+			await socket.close();
+		}
+	});
+
+	test('an open chat space shows the latest of an edit and a delete, whatever order their pushes come in', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_chat(fixture, cord.id, 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const socket = await open(bea);
+		try {
+			assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+			const first = await send(fixture, ada, cord.id, table, 'a first try');
+			const own = await send(fixture, bea, cord.id, table, 'mine');
+			const bea_actor = own.author_id;
+			const chat = new CordChatState({
+				api: socket_chat_api(socket),
+				get_self_actor_id: () => bea_actor
+			});
+			await chat.fetch(cord.id, table as Uuid);
+			const entry = (id: string) => chat.messages.find((e) => e.message.id === id);
+
+			// another's edit, then the keeper's delete of it, over HTTP
+			const target = { cord_id: cord.id, space_id: table, message_id: first.id };
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
+				CordChatMessageUpdateOutput
+			);
+			const { message: removed } = expect_output(
+				await call(fixture, fixture, 'cord_chat_message_delete', target),
+				CordChatMessageDeleteOutput
+			);
+			await socket.wait_for(
+				is_notification_with<CordChatEventParams>(
+					'cord_chat_event',
+					(p) => p.message.id === first.id && p.message.revision === removed.revision
+				),
+				WAIT_MS
+			);
+			await settle(socket);
+			// the newest first, as a race could bring them: the older never undoes it
+			const heard = chat_events(socket)
+				.filter((p) => p.message.id === first.id)
+				.sort((a, b) => b.message.revision - a.message.revision);
+			assert.deepEqual(
+				heard.map((p) => p.message.revision),
+				[2, 1, 0]
+			);
+			for (const params of heard) chat.receive(params);
+			assert.deepEqual(
+				[entry(first.id)?.body, entry(first.id)?.message.deleted_by_author],
+				['', false]
+			);
+
+			// your own, edited through the state over the socket, then deleted
+			assert.isTrue(chat.start_edit(entry(own.id)!.key));
+			const saved = chat.save_edit('mine, better');
+			assert.ok(saved.ok);
+			assert.deepEqual(await saved.settled, { ok: true });
+			assert.strictEqual(entry(own.id)?.body, 'mine, better');
+			assert.isNotNull(entry(own.id)?.message.edited_at);
+			assert.isNull(chat.editing);
+			assert.isTrue(await chat.delete_message(entry(own.id)!.key));
+			assert.deepEqual([entry(own.id)?.body, entry(own.id)?.message.deleted_by_author], ['', true]);
+			// the pushes of your own changes, taken late, leave the newest
+			await settle(socket);
+			for (const params of chat_events(socket).filter((p) => p.message.id === own.id)) {
+				chat.receive(params);
+			}
+			assert.isNotNull(entry(own.id)?.message.deleted_at);
+			assert.deepEqual(
+				chat.messages.map((e) => e.message.seq),
+				[1, 2]
 			);
 		} finally {
 			await socket.close();

@@ -32,6 +32,11 @@
  * so the pushes that come meanwhile are kept and applied again over the
  * answer. A push for a chat space the cord's counts don't hold (one made
  * since they loaded) loads them again, once more after a load on its way.
+ * An edit or a delete is pushed as its message again, the same `seq`, so it
+ * counts nothing new; a delete of a message counted unread (someone else's,
+ * past the marker, and counted by the last load or a push) loads the cord's
+ * counts again rather than guessing whether it was counted, since a delete
+ * is rare and loads coalesce.
  *
  * **Marking read.** An open chat space says how far its reader has seen
  * (`mark_read`); the state sends `cord_chat_read_set` only past the marker
@@ -240,12 +245,14 @@ export class CordChatReadState {
 			const cord = this.#cords.get(params.cord_id);
 			if (!cord) return;
 			if (cord.loading) cord.heard.push(params);
+			const recount = this.#deletes_unread(params);
 			const spaces = new Map(this.spaces);
 			const before = spaces.get(params.space_id);
 			const known = this.#count(spaces, params);
 			if (known) {
 				// a message already counted changes nothing, so nothing rerenders
 				if (spaces.get(params.space_id) !== before) this.spaces = spaces;
+				if (recount) this.#load(params.cord_id);
 			} else {
 				// a load on its way may predate the space, so this queues another
 				this.#load(params.cord_id);
@@ -396,6 +403,22 @@ export class CordChatReadState {
 		}
 		for (const params of heard) this.#count(spaces, params);
 		this.spaces = spaces;
+	}
+
+	/**
+	 * Whether a pushed message is the delete of one counted unread: someone
+	 * else's, past the marker, and counted by the last load or by a push.
+	 */
+	#deletes_unread(params: CordChatEventParams): boolean {
+		const { message } = params;
+		if (message.deleted_at === null) return false;
+		const space = this.spaces.get(params.space_id);
+		if (!space || space.cord_id !== params.cord_id || space.unread === 0) return false;
+		if (message.seq <= space.read_seq) return false;
+		const self = this.#get_self_actor_id();
+		if (self !== null && message.author_id === self) return false;
+		const counted = this.#counted.get(params.space_id);
+		return !!counted && (message.seq <= counted.loaded_seq || counted.seqs.has(message.seq));
 	}
 
 	/**

@@ -155,6 +155,20 @@ export const CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE =
 export const CORD_CHAT_MESSAGE_DEADLINE_MESSAGE =
 	"This waited too long behind the one before it, so it wasn't sent.";
 
+/** What a chat message's edit form says for an edit with nothing in it. */
+export const CORD_CHAT_EDIT_EMPTY_MESSAGE =
+	"There's nothing to save. To take the message down, delete it instead.";
+
+/** What a chat message's edit form says for an edit over `CORD_CHAT_MESSAGE_MAX`. */
+export const CORD_CHAT_EDIT_TOO_LONG_MESSAGE = `That's too long to save. A message is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
+
+/** What a chat message's edit form says for a message that's gone while it was open. */
+export const CORD_CHAT_EDIT_GONE_MESSAGE = "That message isn't here anymore.";
+
+/** What a chat message's edit form says for an edit on the wire when the connection dropped. */
+export const CORD_CHAT_EDIT_UNKNOWN_MESSAGE =
+	'The connection dropped while this was on its way, so it may or may not have been saved. Saving it again is safe.';
+
 /** The words for a request with no session behind it, whichever action it was. */
 export const CORD_SIGNED_OUT_MESSAGE = "You're signed out now, so this didn't go through.";
 
@@ -272,6 +286,16 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 export const CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	...CORD_REQUEST_ERROR_REASONS,
 	[ERROR_CORD_INVITE_NOT_FOUND]: () => "That link's already gone."
+};
+
+/**
+ * cord's words for a delete of someone else's chat message, an owner's or
+ * steward's: a refusal says it isn't theirs to remove, where an author's
+ * edit says it isn't theirs to change.
+ */
+export const CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
+	...CORD_REQUEST_ERROR_REASONS,
+	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to remove."
 };
 
 /**
@@ -393,6 +417,16 @@ export const to_cord_line_text_failure = (error: unknown): CordTextFailure => {
 export const to_cord_chat_send_failure = (error: unknown): CordTextFailure =>
 	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
 		? { status: 'unknown', message: CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE }
+		: { status: 'failed', message: to_cord_send_failure_message(error) };
+
+/**
+ * How an edit of a chat message the server refused, or that the connection
+ * lost, shows in its form: `unknown` for one on the wire when the
+ * connection dropped, else `failed`, with the shared words for its reason.
+ */
+export const to_cord_chat_edit_failure = (error: unknown): CordTextFailure =>
+	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
+		? { status: 'unknown', message: CORD_CHAT_EDIT_UNKNOWN_MESSAGE }
 		: { status: 'failed', message: to_cord_send_failure_message(error) };
 
 /**

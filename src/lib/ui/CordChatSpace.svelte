@@ -33,26 +33,48 @@
 	 * earlier page on its own until the reader scrolls it, so the divider
 	 * stays in view; the "earlier messages" button works throughout.
 	 *
+	 * Your own messages, once sent, offer `edit` and `delete`; an owner's or
+	 * steward's view offers `remove` on someone else's the tiers allow
+	 * (`cord_role_can_delete_message`, against the author's role in the member
+	 * list; a former member's role isn't known here, so it's offered and the
+	 * server judges). Each is named for its message ("edit your message from
+	 * …"), so the log doesn't read a row of bare verbs. Deletes confirm first.
+	 * An edit opens a form in the body's place, prefilled, which saves on
+	 * Enter and closes on Escape or cancel, focus going back to its message's
+	 * `edit` button; it isn't optimistic, so the message shows its new text
+	 * once the server has it. A deleted message keeps its place with quiet
+	 * words for whether its author took it down, and an edited one says so.
+	 *
 	 * @module
 	 */
 
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
+	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
 	import { intersect } from '@fuzdev/fuz_ui/intersect.svelte.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 	import { CORD_CHAT_MESSAGE_MAX, type CordSpaceJson } from '../cord_action_specs.ts';
+	import { cord_role_can_delete_message } from '../cord_roles.ts';
 	import { cord_rpc_context } from './rpc.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_chat_read_state_context } from './cord_chat_read_state.svelte.ts';
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
-	import { CordChatState, type CordChatLogEntry } from './cord_chat_state.svelte.ts';
+	import {
+		CordChatState,
+		type CordChatLogEntry,
+		type CordChatMessageEntry
+	} from './cord_chat_state.svelte.ts';
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
-	import CordMessageLog, { type CordMessageLogEntry } from './CordMessageLog.svelte';
+	import CordMessageLog, {
+		type CordMessageLogEntry,
+		type CordMessageLogMessage
+	} from './CordMessageLog.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
-	import { use_format_cord_error } from './cord_errors.ts';
+	import { CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS, use_format_cord_error } from './cord_errors.ts';
 
 	const format_error = use_format_cord_error();
+	const format_remove_error = use_format_cord_error(CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS);
 
 	const {
 		space
@@ -126,6 +148,10 @@
 		return member ? (member.display_name ?? member.username) : 'a former member';
 	};
 
+	/** A deleted message's words, by whether its author took it down. */
+	const tombstone = (deleted_by_author: boolean | null): string =>
+		deleted_by_author === false ? 'removed by an owner or steward' : 'deleted';
+
 	const to_entry = (entry: CordChatLogEntry): CordMessageLogEntry =>
 		entry.kind === 'gap'
 			? {
@@ -142,7 +168,20 @@
 						body: entry.body,
 						status: entry.status,
 						error: entry.error,
-						created_at: entry.message?.created_at ?? null
+						created_at: entry.message?.created_at ?? null,
+						edited_at: entry.message?.edited_at ?? null,
+						tombstone:
+							entry.message && entry.message.deleted_at !== null
+								? tombstone(entry.message.deleted_by_author)
+								: null,
+						editing: chat.editing === entry.key,
+						// a refused delete's words, gone once the message is deleted
+						change_error:
+							entry.message && entry.message.deleted_at === null
+								? (entry.own ? format_error : format_remove_error)(
+										chat.message_delete.error(entry.message.id)
+									) || null
+								: null
 					};
 	const entries = $derived(chat.entries.map(to_entry));
 	// the log shows once it knows where to open
@@ -150,6 +189,63 @@
 	const earliest_key = $derived(chat.messages[0]?.key);
 
 	const draft = new CordTextDraft();
+
+	/** The sent messages by their key, for a log entry's controls. */
+	const sent_by_key = $derived(new Map(chat.messages.map((e) => [e.key, e])));
+
+	/** When a message was written, short, for its controls' names. */
+	const to_short_time = (created_at: string): string =>
+		new Date(created_at).toLocaleString(undefined, {
+			month: 'short',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: '2-digit'
+		});
+
+	/** Whether the viewer may delete someone else's message: the tiers, against its author's role here. */
+	const can_remove = (entry: CordChatMessageEntry): boolean => {
+		const role = cord_page.role;
+		// before the member list loads, every author would read as a former member
+		if (!role || entry.own || !cord_page.members_loaded) return false;
+		const author_id = entry.message.author_id;
+		const author = author_id === null ? undefined : cord_page.members_state.get_member(author_id);
+		// a former member's role isn't known here: offered, and the server judges
+		return cord_role_can_delete_message(role, author?.role ?? null);
+	};
+
+	// the edit's draft, made as it opens, prefilled with the message
+	let edit_draft: CordTextDraft | null = $state.raw(null);
+	const start_edit = (entry: CordChatMessageEntry): void => {
+		if (!chat.start_edit(entry.key)) return;
+		edit_draft = new CordTextDraft({ keep: true, text: entry.message.body });
+	};
+
+	// as an edit closes, saved or cancelled, focus goes back to its message's
+	// edit button, when it was in the form
+	let editor_el: HTMLElement | undefined = $state.raw();
+	let last_editing: string | null = null;
+	let refocus_edit: string | null = null;
+	$effect.pre(() => {
+		const editing = chat.editing;
+		if (last_editing !== null && editing !== last_editing) {
+			// the form unmounting leaves focus on the page's body
+			const active = document.activeElement;
+			if (!active || active === document.body || editor_el?.contains(active)) {
+				refocus_edit = last_editing;
+			}
+		}
+		last_editing = editing;
+	});
+	$effect(() => {
+		// rerun as the edit changes, once its form is gone
+		const editing = chat.editing;
+		if (refocus_edit === null || editing === refocus_edit) return;
+		const key = refocus_edit;
+		refocus_edit = null;
+		const button = document.querySelector<HTMLElement>(`[data-edit-key="${CSS.escape(key)}"]`);
+		if (button) button.focus();
+		else log?.focus();
+	});
 
 	let log: ReturnType<typeof CordMessageLog> | undefined = $state.raw();
 
@@ -170,7 +266,8 @@
 
 <p class="text_50 font_size_sm">
 	Messages here are kept: everyone in the cord can read back through them, and so can the instance's
-	operator.
+	operator, who can also see what an edited message said before. Deleting a message takes its text
+	off the instance.
 </p>
 {#if !loaded}
 	{#if chat.list.error}
@@ -193,6 +290,8 @@
 		bottom={read_state ? seen : undefined}
 		open_at={chat.opened_at === 'divider' ? 'divider' : undefined}
 		retry={(key) => void chat.retry(String(key))}
+		{actions}
+		{editor}
 		bind:this={log}
 	/>
 	<CordMessageForm
@@ -245,6 +344,83 @@
 			</p>
 		{/if}
 	</div>
+{/snippet}
+
+<!-- a message's controls: yours to edit and delete once sent, and someone
+     else's to remove where the tiers allow; each named for its message -->
+{#snippet actions(log_entry: CordMessageLogMessage)}
+	{@const entry = sent_by_key.get(String(log_entry.key))}
+	{#if entry && entry.message.deleted_at === null}
+		{@const time = to_short_time(entry.message.created_at)}
+		{#if entry.own}
+			<button
+				type="button"
+				class="sized_sm plain"
+				aria-label="edit your message from {time}"
+				data-edit-key={entry.key}
+				onclick={() => start_edit(entry)}
+			>
+				edit
+			</button>
+			<ConfirmButton
+				onconfirm={() => void chat.delete_message(entry.key)}
+				title="delete your message from {time}"
+				aria-label="delete your message from {time}"
+				class="sized_sm plain"
+				label="delete"
+				pending={chat.message_delete.loading(entry.message.id)}
+			>
+				{#snippet popover_content(_popover, do_confirm)}
+					<button
+						type="button"
+						class="palette_c background-color:var(--paper_100)"
+						onclick={() => do_confirm()}
+					>
+						<span class="py_sm">yes, delete it</span>
+					</button>
+				{/snippet}
+			</ConfirmButton>
+		{:else if can_remove(entry)}
+			{@const name = author_name(entry.message.author_id)}
+			<ConfirmButton
+				onconfirm={() => void chat.delete_message(entry.key)}
+				title="remove {name}'s message from {time}"
+				aria-label="remove {name}'s message from {time}"
+				class="sized_sm plain"
+				label="remove"
+				pending={chat.message_delete.loading(entry.message.id)}
+			>
+				{#snippet popover_content(_popover, do_confirm)}
+					<button
+						type="button"
+						class="palette_c background-color:var(--paper_100)"
+						onclick={() => do_confirm()}
+					>
+						<span class="py_sm">yes, remove it</span>
+					</button>
+				{/snippet}
+			</ConfirmButton>
+		{/if}
+	{/if}
+{/snippet}
+
+<!-- an edit, in the body's place: Enter saves, Escape or cancel closes it -->
+{#snippet editor(_log_entry: CordMessageLogMessage)}
+	{#if edit_draft}
+		<div class="mb_sm" bind:this={editor_el}>
+			<CordMessageForm
+				draft={edit_draft}
+				send={(text) => chat.save_edit(text)}
+				max={CORD_CHAT_MESSAGE_MAX}
+				placeholder="your message"
+				label="edit your message"
+				submit_label="save"
+				name="edit"
+				oncancel={() => chat.cancel_edit()}
+				autofocus
+			/>
+		</div>
+	{/if}
 {/snippet}
 
 <!-- where the log's bottom is seen: in view on a visible page, what's above it is read;

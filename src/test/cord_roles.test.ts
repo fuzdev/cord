@@ -8,6 +8,7 @@ import {
 	CordRole,
 	cord_leaves_no_owner,
 	cord_role_can_manage,
+	cord_role_can_delete_message,
 	cord_role_can_remove,
 	cord_role_can_set_member_roles
 } from '#lib/cord_roles.ts';
@@ -46,6 +47,23 @@ describe('the member rules', () => {
 			assert.deepEqual(
 				ROLES.map((target) => cord_role_can_remove(role, target)),
 				table[role],
+				role
+			);
+		}
+	});
+
+	test("deleting another's message follows removal, and an unknown author's is any manager's", () => {
+		for (const role of ROLES) {
+			for (const author of ROLES) {
+				assert.strictEqual(
+					cord_role_can_delete_message(role, author),
+					cord_role_can_remove(role, author),
+					`${role} over ${author}`
+				);
+			}
+			assert.strictEqual(
+				cord_role_can_delete_message(role, null),
+				cord_role_can_manage(role),
 				role
 			);
 		}

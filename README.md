@@ -104,15 +104,19 @@ database.
 - chat: a cord's members write to a chat space and read back through
   everything said there, loading earlier messages as they scroll up; the
   messages are kept on the instance, where its operator can read them
-  too, and new ones arrive as they're written
+  too, and new ones arrive as they're written; each member can edit and
+  delete their own (the operator can still see what an edited message
+  said before; a delete takes the text away), and owners and stewards can
+  remove others' by the same rules as removing a member, the message
+  keeping its place with a note that it was removed
 - an a/v check page, for anyone: your camera, mic, screen share, and
   output, a recording, and a WebRTC call to itself, all local to the
   browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
-  sessions, invite-gated signup, first-account bootstrap, the cord,
-  invite, member, and space actions, the actions that write to a chat
-  space and page through its messages, the room actions a line's call runs
-  on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
+  sessions, invite-gated signup, first-account bootstrap, the cord, invite,
+  member, and space actions, the actions that write to a chat space, edit and
+  delete its messages, and page through them, the room actions a line's call
+  runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 
 The live room came first, since hanging out is the point; chat has begun to
