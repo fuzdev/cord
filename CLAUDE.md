@@ -837,8 +837,8 @@ reasons and words live there too; a line text's and a chat message's sends
 settle in their state classes, so their words are set there, over fuz_app's
 English texts. Per-cord states drop responses for a cord they've moved off,
 and their `fetch` is safe to call from an `$effect`; so is a `reset`, which
-reads nothing trackably (a keyed slot's reset reads its entries, and the root
-layout's reset effect would otherwise rerun on every write). `CordSpacesState`
+reads nothing trackably (fuz_app's slots reset untracked), so the root
+layout's reset effect doesn't rerun on every write. `CordSpacesState`
 (`ui/cord_spaces_state.svelte.ts`) answers by cord (`loaded_spaces`,
 `get_space`), so a list left from another cord answers for none; a delete of a
 space the server no longer has counts as done.

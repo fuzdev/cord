@@ -112,21 +112,15 @@ export class CordSpacesState {
 		await this.fetch(cord_id);
 	}
 
-	/**
-	 * Forget every cord's spaces, as when the account changes. Untracked: a
-	 * keyed slot's reset reads its entries, and an effect calling this must
-	 * not rerun on every write.
-	 */
+	/** Forget every cord's spaces, as when the account changes. */
 	reset(): void {
-		untrack(() => {
-			this.list.reset();
-			this.create.reset();
-			this.rename.reset();
-			this.delete.reset();
-			this.cord_id = null;
-			this.loaded_cord_id = null;
-			this.spaces = [];
-		});
+		this.list.reset();
+		this.create.reset();
+		this.rename.reset();
+		this.delete.reset();
+		this.cord_id = null;
+		this.loaded_cord_id = null;
+		this.spaces = [];
 	}
 
 	/** The spaces of `cord_id` once loaded, else `null`. */

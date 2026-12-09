@@ -53,8 +53,7 @@ export const gen: Gen = ({ origin_path }) => {
 				emit: HANDLER_NARROW_KINDS
 			}),
 			generate_frontend_actions_api(all_cord_action_specs, imports, {
-				include_protocol_actions: true,
-				method_filter: (spec) => spec.initiator !== 'backend'
+				include_protocol_actions: true
 			})
 		]
 	});

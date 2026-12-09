@@ -56,9 +56,11 @@ import type {
 	RequestResponseActionSpec
 } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import {
+	type RoomActionSpecsOptions,
 	all_room_action_specs,
 	room_join_action_spec as spine_room_join_action_spec,
-	room_watch_action_spec as spine_room_watch_action_spec
+	room_watch_action_spec as spine_room_watch_action_spec,
+	to_room_admit_action_spec
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import { CordRole } from './cord_roles.ts';
@@ -1375,26 +1377,28 @@ export const cord_unsubscribe_action_spec = {
 } satisfies RequestResponseActionSpec;
 
 /**
- * `room_join` over a cord's lines: the spine's spec, taking a cookie session
- * only, as `cord_lines.rs` builds it. A seat hears the line live, which a
- * leaked API token mustn't reach.
+ * The credentials the room verbs that admit take over a cord's lines: a
+ * cookie session only, as `cord_lines.rs` sets the spine's gate.
  */
-export const room_join_action_spec = {
-	...spine_room_join_action_spec,
-	auth: { ...spine_room_join_action_spec.auth, credential_types: ['session'] },
-	description: `${spine_room_join_action_spec.description} A cookie session only.`
-} satisfies RequestResponseActionSpec;
+const CORD_ROOM_ADMIT_OPTIONS: RoomActionSpecsOptions = { admit_credential_types: ['session'] };
+
+/**
+ * `room_join` over a cord's lines: the spine's spec, taking a cookie session
+ * only. A seat hears the line live, which a leaked API token mustn't reach.
+ */
+export const room_join_action_spec = to_room_admit_action_spec(
+	spine_room_join_action_spec,
+	CORD_ROOM_ADMIT_OPTIONS
+);
 
 /**
  * `room_watch` over a cord's lines: the spine's spec, taking a cookie session
- * only, as `cord_lines.rs` builds it, since a watch sees who is on the
- * line live.
+ * only, since a watch sees who is on the line live.
  */
-export const room_watch_action_spec = {
-	...spine_room_watch_action_spec,
-	auth: { ...spine_room_watch_action_spec.auth, credential_types: ['session'] },
-	description: `${spine_room_watch_action_spec.description} A cookie session only.`
-} satisfies RequestResponseActionSpec;
+export const room_watch_action_spec = to_room_admit_action_spec(
+	spine_room_watch_action_spec,
+	CORD_ROOM_ADMIT_OPTIONS
+);
 
 /**
  * The room verbs over a cord's lines, in the spine's order: its specs, with
