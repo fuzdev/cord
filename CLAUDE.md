@@ -1031,7 +1031,9 @@ controls sit on the message's first line, shown while it's hovered or holds
 focus (always where nothing hovers) and always in the tab order, each named for
 its message ("edit your message from …", "remove bea's message from …"). A
 delete confirms through fuz_app's `ConfirmButton` ("yes, delete it", "yes,
-remove it") and merges the tombstone it's answered with, a refusal in words
+remove it") and merges the tombstone it's answered with (focus left in the
+message, or fallen to the page as the confirm closed, moves to the log as
+its controls go), a refusal in words
 under the message (`CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS` for an owner's or
 steward's), gone once the message changes. Controls for others' messages wait
 for the member list, which names the authors' roles. Whether the controls inside

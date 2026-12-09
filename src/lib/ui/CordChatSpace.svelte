@@ -42,7 +42,9 @@
 	 * An edit opens a form in the body's place, prefilled, which saves on
 	 * Enter and closes on Escape or cancel, focus going back to its message's
 	 * `edit` button; it isn't optimistic, so the message shows its new text
-	 * once the server has it. A deleted message keeps its place with quiet
+	 * once the server has it. A delete or remove confirmed here moves focus
+	 * left in its message, or fallen to the page's body as the confirm closed,
+	 * to the log as the tombstone takes the controls away. A deleted message keeps its place with quiet
 	 * words for whether its author took it down, and an edited one says so.
 	 *
 	 * A message's mentions are the server's (`mentions`, actor ids): an
@@ -344,6 +346,38 @@
 		else log?.focus();
 	});
 
+	// a delete or remove you confirm takes its message's controls with it, the
+	// confirm's popover included, as the tombstone lands; focus still in the
+	// message, or fallen to the page's body as the popover closed, moves to the
+	// log then, read before the update lands. A delete you didn't confirm here
+	// (a push, another tab's) moves nothing.
+	let deleting: string | null = $state.raw(null);
+	let refocus_from_delete = false;
+	const confirm_delete = (key: string): void => {
+		deleting = key;
+		void chat.delete_message(key).then((done) => {
+			if (!done && deleting === key) deleting = null;
+		});
+	};
+	$effect.pre(() => {
+		if (deleting === null) return;
+		const entry = sent_by_key.get(deleting);
+		if (entry && entry.message.deleted_at === null) return;
+		if (entry) {
+			const active = document.activeElement;
+			const item = document.querySelector(`li[data-key="${CSS.escape(deleting)}"]`);
+			if (!active || active === document.body || item?.contains(active)) {
+				refocus_from_delete = true;
+			}
+		}
+		deleting = null;
+	});
+	$effect(() => {
+		if (deleting !== null || !refocus_from_delete) return;
+		refocus_from_delete = false;
+		log?.focus();
+	});
+
 	/** The key of the message whose palette is open, one at a time; `null` with none. */
 	let reacting: string | null = $state.raw(null);
 	const palette_id = $props.id();
@@ -519,7 +553,7 @@
 				edit
 			</button>
 			<ConfirmButton
-				onconfirm={() => void chat.delete_message(entry.key)}
+				onconfirm={() => confirm_delete(entry.key)}
 				title="delete your message from {time}"
 				aria-label="delete your message from {time}"
 				class="sized_sm plain"
@@ -539,7 +573,7 @@
 		{:else if can_remove(entry)}
 			{@const name = author_name(entry.message.author_id)}
 			<ConfirmButton
-				onconfirm={() => void chat.delete_message(entry.key)}
+				onconfirm={() => confirm_delete(entry.key)}
 				title="remove {name}'s message from {time}"
 				aria-label="remove {name}'s message from {time}"
 				class="sized_sm plain"
