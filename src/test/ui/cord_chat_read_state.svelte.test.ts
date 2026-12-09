@@ -76,7 +76,9 @@ const message = (
 	created_at: '2026-01-01T00:00:00Z',
 	edited_at: null,
 	deleted_at: null,
-	nonce: `n${seq}`
+	nonce: `n${seq}`,
+	revision: 0,
+	deleted_by_author: null
 });
 
 /** The rail's cords, their subscriptions, and the page's visibility, as the test sets them. */

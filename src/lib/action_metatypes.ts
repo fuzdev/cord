@@ -74,6 +74,8 @@ export const ActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_message_update',
+	'cord_chat_message_delete',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_chat_event',
@@ -155,6 +157,8 @@ export const RequestResponseActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_message_update',
+	'cord_chat_message_delete',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_subscribe',
@@ -257,6 +261,8 @@ export const FrontendActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_message_update',
+	'cord_chat_message_delete',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_chat_event',
@@ -345,6 +351,8 @@ export const BackendActionMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_message_update',
+	'cord_chat_message_delete',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_chat_event',
@@ -424,6 +432,8 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_space_delete',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
+	'cord_chat_message_update',
+	'cord_chat_message_delete',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_subscribe',
@@ -765,6 +775,18 @@ export interface FrontendActionsApi {
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_chat_message_list'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_message_update: (
+		input: ActionCallInputs['cord_chat_message_update'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_message_update'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_message_delete: (
+		input: ActionCallInputs['cord_chat_message_delete'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_message_delete'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_chat_read_set: (
 		input: ActionCallInputs['cord_chat_read_set'],

@@ -916,8 +916,9 @@ async fn query_cord_account_grants<C: GenericClient + ?Sized>(
 /// The ban verb's reach: the cord's current and former members, so leaving
 /// first can't dodge a ban, and nobody the cord has never seen, so the verb
 /// tells a manager nothing about the instance's other accounts. The role is
-/// what remove's tiers judge a former member by.
-async fn query_cord_member_ever<C: GenericClient + ?Sized>(
+/// what remove's tiers judge a former member by, and a moderated chat
+/// delete judges a former author by (`crate::cord_chat_queries`).
+pub(crate) async fn query_cord_member_ever<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     actor_id: Uuid,

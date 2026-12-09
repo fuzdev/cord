@@ -44,6 +44,29 @@
 //! can tell its own message by it. A purge nulls the author, after which no
 //! one can repeat their nonce; rows with a null author never collide.
 //!
+//! **Edits and deletes.** A message's author may replace its body
+//! ([`query_cord_chat_message_update`]); nobody else may, and a purged
+//! author's message stays as written. The body an edit replaces is kept in
+//! `cord_chat_revision` (no verb reads it back yet), and each edit bumps the
+//! message's `revision` and stamps `edited_at`. The author may delete their
+//! own message, and an owner or steward another's
+//! ([`query_cord_chat_message_delete`]) by [`CordRole::can_remove`]'s tiers
+//! against the author's role in the cord now, or, for an author no longer a
+//! live member, against their newest cord grant's role, as a ban judges a
+//! former member: an owner deletes anyone's, a steward a plain member's, a
+//! current or former one, and either a purged author's. Authorship is the
+//! actor's, not the account's: a delete through another actor of the
+//! author's account is a moderated one, weighed by the tiers and audited. A
+//! delete empties the body, drops the message's revisions (its text is
+//! gone, not hidden), bumps `revision`, and records whether the author took
+//! it down (`deleted_by_author`). The row stays, a tombstone in its place,
+//! still counted by `seq`. An edit of a deleted message is
+//! [`CordChatError::MessageNotFound`], ahead of whose it is, as is a message
+//! the space doesn't hold; an edit to the body it has changes nothing, and
+//! so does a repeated delete by anyone who may delete the message, while
+//! anyone else is refused as for a live one. `revision` orders the copies of
+//! one message a reader may hold, whatever order they arrive in.
+//!
 //! **Locks.** A message create takes no cord lock and adds nothing to the
 //! membership changes' order (`cord_member_queries`): it takes the author's
 //! account row `FOR KEY SHARE`, then reads the gate, then locks the space's
@@ -79,6 +102,28 @@
 //! holds): the two serialize as the message first, since neither reads what
 //! the other writes.
 //!
+//! An edit or delete takes the actor's account row `FOR KEY SHARE` first, as
+//! a create does, then reads the gate (which answers the actor's role, read
+//! afresh), then the space's counter `FOR KEY SHARE`, then the message's row
+//! `FOR NO KEY UPDATE`, by its id and space, and applies the rules to the
+//! locked row. The counter's key share doesn't conflict with a create's
+//! `FOR NO KEY UPDATE`, so edits never wait on writes, but it does conflict
+//! with a space delete's dropping the row: an edit that holds it makes the
+//! delete wait, and one that comes after finds no counter and is
+//! [`CordChatError::SpaceNotFound`], so nothing changes in a space after its
+//! delete. Two changes to one message run one at a time from its row, the
+//! second reading what the first wrote. A purge's cascade nulls `author_id`
+//! and `deleted_by` with an update of the row: the author's own edit or
+//! delete holds the author's account first, so a purge is waited out (the
+//! gate then finds no member) or waits for it; a moderator's delete either
+//! waits on the row until the purge commits, then reads the author nulled
+//! (a purged author's message), or holds the row first and makes the
+//! purge's cascade wait for it. The author's role, which a moderated delete
+//! weighs (live, else their newest grant's), is a plain read with no lock, as
+//! the actor's own is: the other managing writes read roles afresh without the
+//! cord's lock too, and a role change that commits after the read serializes as
+//! the delete first. No change adds an edge to the membership changes' order.
+//!
 //! The list reads with no lock, under the same gate.
 //!
 //! A read set takes the reader's account row `FOR KEY SHARE` first, as a
@@ -110,7 +155,8 @@ use fuz_db::tokio_postgres::Row;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
-use crate::cord_member_queries::query_cord_member_role;
+use crate::cord_authz::CordRole;
+use crate::cord_member_queries::{query_cord_member_ever, query_cord_member_role};
 use crate::cord_read_marker_queries::query_cord_read_marker_advance;
 use crate::cord_space_queries::{
     CORD_SPACE_CELL_KIND, CordKindMounts, CordSpaceKind, CordSpaceRow, LIVE_SPACES_OF_CORD,
@@ -141,7 +187,7 @@ pub const CORD_CHAT_SPACE_COLUMNS: [&str; 2] = ["space_id", "last_seq"];
 
 /// `cord_chat_message`'s columns, every read's projection
 /// (`message_columns`), decoded by name ([`col!`]).
-pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 10] = [
+pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 12] = [
     "id",
     "space_id",
     "seq",
@@ -152,7 +198,13 @@ pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 10] = [
     "deleted_at",
     "deleted_by",
     "nonce",
+    "revision",
+    "deleted_by_author",
 ];
+
+/// `cord_chat_revision`'s columns: the bodies an edit replaced (module doc
+/// §Edits and deletes). No verb reads them yet.
+pub const CORD_CHAT_REVISION_COLUMNS: [&str; 4] = ["message_id", "revision", "body", "created_at"];
 
 /// The longest message nonce, in characters. The TS twin is
 /// `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` in `cord_action_specs.ts`.
@@ -179,6 +231,13 @@ pub struct CordChatMessageRow {
     /// The author's client's key for it, unique per author and space (module
     /// doc); a message written before nonces existed has a random one.
     pub nonce: String,
+    /// How many times it has changed: `0` as written, one more for each edit
+    /// and for the delete.
+    pub revision: i32,
+    /// Once deleted, whether its author deleted it (`false`: an owner or
+    /// steward did); `None` while it isn't deleted. Outlives a purge of
+    /// either.
+    pub deleted_by_author: Option<bool>,
 }
 
 /// A message create's outcome: the message, and whether this create wrote
@@ -245,6 +304,14 @@ pub enum CordChatError {
     /// No live chat space under the cord has that id.
     #[error("no such chat space in the cord")]
     SpaceNotFound,
+    /// No message of the chat space has that id, or it's deleted and the
+    /// verb would change its text.
+    #[error("no such message in the chat space")]
+    MessageNotFound,
+    /// The caller may not change that message: it isn't theirs to edit, or
+    /// its author's role is beyond theirs to delete.
+    #[error("that message isn't the caller's to change")]
+    MessageForbidden,
     /// A driver or decode failure.
     #[error(transparent)]
     Db(#[from] CellError),
@@ -304,6 +371,8 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
         deleted_at: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "deleted_at")),
         deleted_by: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "deleted_by")),
         nonce: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "nonce")),
+        revision: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "revision")),
+        deleted_by_author: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "deleted_by_author")),
     }
 }
 
@@ -351,6 +420,8 @@ pub async fn query_cord_chat_space_delete<C: GenericClient + ?Sized>(
 /// Require that the actor `actor_id` is a live member of the cord `cord_id`
 /// now: the membership read both gates share (module doc).
 ///
+/// Answers their role, as read.
+///
 /// # Errors
 ///
 /// [`CordChatError::CordNotFound`] when the actor isn't in the cord, or a
@@ -359,14 +430,10 @@ async fn query_cord_chat_member<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     actor_id: Uuid,
-) -> Result<(), CordChatError> {
-    if query_cord_member_role(client, cord_id, actor_id)
+) -> Result<CordRole, CordChatError> {
+    query_cord_member_role(client, cord_id, actor_id)
         .await?
-        .is_none()
-    {
-        return Err(CordChatError::CordNotFound);
-    }
-    Ok(())
+        .ok_or(CordChatError::CordNotFound)
 }
 
 /// The chat space `space_id` of the cord `cord_id`, when the actor
@@ -376,6 +443,7 @@ async fn query_cord_chat_member<C: GenericClient + ?Sized>(
 /// The actor's role is read afresh (`query_cord_chat_member`: a live
 /// grant on a live actor of a live account), then the space: a live space of
 /// the cord of kind [`CordSpaceKind::Chat`]. A plain read with no lock.
+/// Answers the space and the actor's role as read, which moderation weighs.
 ///
 /// # Errors
 ///
@@ -387,12 +455,13 @@ pub async fn query_cord_chat_space_for_member<C: GenericClient + ?Sized>(
     cord_id: Uuid,
     space_id: Uuid,
     actor_id: Uuid,
-) -> Result<CordSpaceRow, CordChatError> {
-    query_cord_chat_member(client, cord_id, actor_id).await?;
-    query_cord_space_get(client, cord_id, space_id, CordKindMounts::ALL)
+) -> Result<(CordSpaceRow, CordRole), CordChatError> {
+    let role = query_cord_chat_member(client, cord_id, actor_id).await?;
+    let space = query_cord_space_get(client, cord_id, space_id, CordKindMounts::ALL)
         .await?
         .filter(|space| space.kind == CordSpaceKind::Chat)
-        .ok_or(CordChatError::SpaceNotFound)
+        .ok_or(CordChatError::SpaceNotFound)?;
+    Ok((space, role))
 }
 
 /// The live chat spaces of the cord `cord_id` the actor `actor_id` may see
@@ -517,6 +586,223 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         message: decode_message_row(&row),
         created: true,
     })
+}
+
+/// Who asks to change a message, and where: the actor and their account,
+/// the message, and the space and cord it's named under.
+#[derive(Debug, Clone, Copy)]
+pub struct CordChatMessageTarget {
+    pub cord_id: Uuid,
+    pub space_id: Uuid,
+    pub message_id: Uuid,
+    /// The acting actor.
+    pub actor_id: Uuid,
+    /// The acting actor's account.
+    pub account_id: Uuid,
+}
+
+/// A message edit's or delete's outcome: the message as it now stands, and
+/// whether this call changed it (`false` for an edit to the body it already
+/// has, or a delete of a message already deleted).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordChatMessageChanged {
+    pub message: CordChatMessageRow,
+    pub changed: bool,
+}
+
+/// A message delete's outcome: [`CordChatMessageChanged`], and whether the
+/// deleter wasn't its author (a moderated delete, which is audited).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordChatMessageDeleted {
+    pub deleted: CordChatMessageChanged,
+    pub moderated: bool,
+}
+
+/// Lock and read the message `target` names, after the locks every edit and
+/// delete takes first (module doc §Edits and deletes): the actor's account,
+/// the gate, the space's counter, then the message's row. Answers it with
+/// the actor's role as the gate read it.
+async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordChatMessageTarget,
+) -> Result<(CordChatMessageRow, CordRole), CordChatError> {
+    let CordChatMessageTarget {
+        cord_id,
+        space_id,
+        message_id,
+        actor_id,
+        account_id,
+    } = *target;
+    // a purge that holds the account is waited out, and its account is gone
+    if client
+        .query_opt(
+            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
+            &[&account_id],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(CordChatError::CordNotFound);
+    }
+    let (_, role) = query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
+    // a space delete that committed since the gate's read took the counter
+    // away; one that comes after waits on this lock
+    if client
+        .query_opt(
+            "SELECT 1 FROM cord_chat_space WHERE space_id = $1 FOR KEY SHARE",
+            &[&space_id],
+        )
+        .await?
+        .is_none()
+    {
+        return Err(CordChatError::SpaceNotFound);
+    }
+    let sql = format!(
+        "SELECT {} FROM cord_chat_message m
+         WHERE m.id = $1 AND m.space_id = $2
+         FOR NO KEY UPDATE",
+        message_columns("m"),
+    );
+    let row = client
+        .query_opt(&sql, &[&message_id, &space_id])
+        .await?
+        .ok_or(CordChatError::MessageNotFound)?;
+    Ok((decode_message_row(&row), role))
+}
+
+/// Replace the body of the message `target` names with `body`, as its
+/// author, and answer it (module doc §Edits and deletes).
+///
+/// The prior body is kept as a revision, the message's `revision` bumped and
+/// `edited_at` stamped. A body the same as the one it has changes nothing.
+///
+/// # Errors
+///
+/// [`CordChatError::MessageNotFound`] for a deleted message,
+/// [`CordChatError::MessageForbidden`] for one the actor didn't write (a
+/// purged author's included), the gate's refusals, or a driver failure.
+pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordChatMessageTarget,
+    body: &str,
+) -> Result<CordChatMessageChanged, CordChatError> {
+    let (message, _) = lock_cord_chat_message(client, target).await?;
+    if message.deleted_at.is_some() {
+        return Err(CordChatError::MessageNotFound);
+    }
+    if message.author_id != Some(target.actor_id) {
+        return Err(CordChatError::MessageForbidden);
+    }
+    if message.body == body {
+        return Ok(CordChatMessageChanged {
+            message,
+            changed: false,
+        });
+    }
+    client
+        .execute(
+            "INSERT INTO cord_chat_revision (message_id, revision, body) VALUES ($1, $2, $3)",
+            &[&message.id, &message.revision, &message.body],
+        )
+        .await?;
+    let sql = format!(
+        "UPDATE cord_chat_message
+         SET body = $2, revision = revision + 1, edited_at = NOW()
+         WHERE id = $1
+         RETURNING {}",
+        message_columns("cord_chat_message"),
+    );
+    let row = client.query_one(&sql, &[&message.id, &body]).await?;
+    Ok(CordChatMessageChanged {
+        message: decode_message_row(&row),
+        changed: true,
+    })
+}
+
+/// Delete the message `target` names, and answer its tombstone (module doc
+/// §Edits and deletes).
+///
+/// Its author may delete it; so may an owner or steward whose role may
+/// remove its author's ([`CordRole::can_remove`]): the author's role in the
+/// cord now, or, once they're no longer a live member, the role of their
+/// newest cord grant, as a ban judges a former member; and any owner or
+/// steward once its author is purged. The body is emptied, its revisions
+/// dropped, `revision` bumped, and `deleted_at`, `deleted_by`, and
+/// `deleted_by_author` stamped. A message already deleted changes nothing,
+/// for anyone who may delete it; anyone else is refused as for a live one.
+///
+/// # Errors
+///
+/// [`CordChatError::MessageForbidden`] when the actor may not delete it,
+/// the gate's refusals, or a driver failure.
+pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordChatMessageTarget,
+) -> Result<CordChatMessageDeleted, CordChatError> {
+    let (message, role) = lock_cord_chat_message(client, target).await?;
+    let by_author = message.author_id == Some(target.actor_id);
+    if !by_author && !query_cord_chat_may_moderate(client, target.cord_id, &message, role).await? {
+        return Err(CordChatError::MessageForbidden);
+    }
+    if message.deleted_at.is_some() {
+        return Ok(CordChatMessageDeleted {
+            deleted: CordChatMessageChanged {
+                message,
+                changed: false,
+            },
+            moderated: false,
+        });
+    }
+    client
+        .execute(
+            "DELETE FROM cord_chat_revision WHERE message_id = $1",
+            &[&message.id],
+        )
+        .await?;
+    let sql = format!(
+        "UPDATE cord_chat_message
+         SET body = '', revision = revision + 1, deleted_at = NOW(), deleted_by = $2,
+             deleted_by_author = $3
+         WHERE id = $1
+         RETURNING {}",
+        message_columns("cord_chat_message"),
+    );
+    let row = client
+        .query_one(&sql, &[&message.id, &target.actor_id, &by_author])
+        .await?;
+    Ok(CordChatMessageDeleted {
+        deleted: CordChatMessageChanged {
+            message: decode_message_row(&row),
+            changed: true,
+        },
+        moderated: !by_author,
+    })
+}
+
+/// Whether an actor holding `role` in the cord `cord_id` may delete
+/// `message`, written by someone else: by remove's tiers against its
+/// author's live role, else against the role of the author's newest cord
+/// grant (a former member, or a soft-deleted actor or account, judged as a
+/// ban judges them), and by any owner or steward once the author is purged.
+/// Plain reads with no lock (module doc §Locks).
+async fn query_cord_chat_may_moderate<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    message: &CordChatMessageRow,
+    role: CordRole,
+) -> Result<bool, CordChatError> {
+    let Some(author_id) = message.author_id else {
+        return Ok(role.can_manage());
+    };
+    let author_role = match query_cord_member_role(client, cord_id, author_id).await? {
+        Some(live) => Some(live),
+        None => query_cord_member_ever(client, cord_id, author_id)
+            .await?
+            .map(|(_, last)| last),
+    };
+    // an author who never held a role here can't have written in the cord;
+    // read as purged if one ever turns up
+    Ok(author_role.map_or_else(|| role.can_manage(), |author| role.can_remove(author)))
 }
 
 /// A page of the messages in the chat space `space_id` of the cord

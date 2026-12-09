@@ -1,5 +1,6 @@
 //! A cord's push room: the room each cord has for what the server pushes to
-//! its members (a chat message written), whatever kinds are mounted.
+//! its members (a chat message written, edited, or deleted), whatever kinds
+//! are mounted.
 //!
 //! [`CordRooms`] sits on [`crate::app::CordApp`] beside the kinds
 //! ([`crate::cord_kinds`]): one non-exclusive room registry over the

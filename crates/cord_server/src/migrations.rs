@@ -35,7 +35,9 @@
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
 use crate::cord_ban_queries::CORD_BAN_COLUMNS;
-use crate::cord_chat_queries::{CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_SPACE_COLUMNS};
+use crate::cord_chat_queries::{
+    CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
+};
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::invite::queries::CORD_INVITE_COLUMNS;
 use crate::invite::redemption_queries::CORD_INVITE_REDEMPTION_COLUMNS;
@@ -278,10 +280,11 @@ CREATE TABLE IF NOT EXISTS cord_chat_space (
 /// - `author_id` is the actor who wrote it, null once their actor is purged:
 ///   a purge keeps the message.
 /// - `body` is the text as written, trimmed (`crate::cord_text`).
-/// - `edited_at`, `deleted_at`, and `deleted_by` are for editing and
-///   deleting messages, which nothing does yet; a deleted message keeps its
+/// - `edited_at` is the latest edit's time; `deleted_at` and `deleted_by`
+///   say when and by whom a message was deleted. A deleted message keeps its
 ///   row with its body emptied, and `deleted_by` goes null once that actor
-///   is purged.
+///   is purged ([`CORD_CHAT_MESSAGE_REVISION`] adds the rest of the edit
+///   and delete state).
 /// - `author_id` and `deleted_by` are indexed for the purge's cascade that
 ///   nulls them.
 const CORD_CHAT_MESSAGE_SCHEMA: &str = r"
@@ -321,6 +324,44 @@ CREATE UNIQUE INDEX IF NOT EXISTS cord_chat_message_space_author_nonce_unique
     ON cord_chat_message (space_id, author_id, nonce);
 ";
 
+/// Editing and deleting messages: each message's `revision`, whether a
+/// deleted one was taken down by its author, and `cord_chat_revision`, the
+/// bodies an edit replaced ([`crate::cord_chat_queries`]).
+///
+/// - `cord_chat_message.revision` counts the message's changes, `0` as
+///   written, bumped by every edit and by the delete, so a reader holding
+///   two copies of a message keeps the higher.
+/// - `cord_chat_message.deleted_by_author` is set with `deleted_at`, `true`
+///   when the author deleted their own message and `false` when an owner or
+///   steward did; it stays when a purge nulls `author_id` or `deleted_by`,
+///   so a tombstone keeps saying which it was. A message deleted before it
+///   (none, while no verb deleted) is backfilled from the two ids.
+/// - `cord_chat_revision` keeps each body an edit replaced, as revision `N`
+///   when the edit makes the message `N + 1`; `created_at` is the edit's
+///   time, when that body stopped showing. A delete drops the message's
+///   rows, so a deleted message's text is gone, and the rows go with the
+///   message (its space's cell).
+const CORD_CHAT_MESSAGE_REVISION: &str = r"
+ALTER TABLE cord_chat_message ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cord_chat_message ADD COLUMN IF NOT EXISTS deleted_by_author BOOLEAN;
+UPDATE cord_chat_message SET deleted_by_author = (deleted_by IS NOT DISTINCT FROM author_id)
+    WHERE deleted_at IS NOT NULL AND deleted_by_author IS NULL;
+ALTER TABLE cord_chat_message DROP CONSTRAINT IF EXISTS cord_chat_message_revision_nonnegative;
+ALTER TABLE cord_chat_message ADD CONSTRAINT cord_chat_message_revision_nonnegative
+    CHECK (revision >= 0);
+ALTER TABLE cord_chat_message DROP CONSTRAINT IF EXISTS cord_chat_message_deleted_by_author_paired;
+ALTER TABLE cord_chat_message ADD CONSTRAINT cord_chat_message_deleted_by_author_paired
+    CHECK ((deleted_at IS NULL) = (deleted_by_author IS NULL));
+CREATE TABLE IF NOT EXISTS cord_chat_revision (
+    message_id UUID NOT NULL REFERENCES cord_chat_message(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (message_id, revision),
+    CONSTRAINT cord_chat_revision_nonnegative CHECK (revision >= 0)
+);
+";
+
 const CHAT_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_chat_space_schema",
@@ -333,6 +374,10 @@ const CHAT_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_chat_message_nonce",
         sql: CORD_CHAT_MESSAGE_NONCE,
+    },
+    Migration {
+        name: "cord_chat_message_revision",
+        sql: CORD_CHAT_MESSAGE_REVISION,
     },
 ];
 
@@ -349,6 +394,7 @@ pub const CORD_CHAT_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
     projections: &[
         ("cord_chat_space", &CORD_CHAT_SPACE_COLUMNS),
         ("cord_chat_message", &CORD_CHAT_MESSAGE_COLUMNS),
+        ("cord_chat_revision", &CORD_CHAT_REVISION_COLUMNS),
     ],
     exempt: &[],
 };

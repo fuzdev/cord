@@ -19,6 +19,25 @@
 //!   that direction. At most `limit` messages
 //!   ([`CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT`] when absent, at most
 //!   [`CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`]).
+//! - `cord_chat_message_update`: the message's author, over a cookie session
+//!   only. Replaces its body (the create's rules), keeping the one it
+//!   replaced, bumping its `revision`, and stamping `edited_at`; answers the
+//!   message and publishes it as [`CORD_CHAT_EVENT_METHOD`], so readers
+//!   holding the older copy keep the higher revision. Nobody edits another's
+//!   message, a purged author's included (`cord_chat_message_forbidden`),
+//!   and a deleted one is `cord_chat_message_not_found`. An edit to the body
+//!   it has writes, publishes, and answers nothing new. Not audited.
+//! - `cord_chat_message_delete`: the message's author, or an owner or
+//!   steward whose role may remove its author's (`CordRole::can_remove`,
+//!   against the author's role now, or a former author's newest grant's;
+//!   any owner or steward once the author is purged), over a cookie session
+//!   only. Empties the body, drops its revisions, bumps `revision`, and records
+//!   whether the author deleted it (`deleted_by_author`, the only word on the
+//!   wire of who did); answers the tombstone and publishes it as the edit
+//!   does. A message already deleted changes nothing for anyone who may
+//!   delete it, and anyone else is refused as for a live one. Audited as
+//!   [`CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT`] only when the deleter isn't the
+//!   author, with ids and never the body.
 //! - `cord_chat_read_set`: any member, any credential. Moves the caller's
 //!   read marker in a chat space forward to `seq`, never past the space's
 //!   newest message, and answers it as stored (`read_seq`); a marker already
@@ -29,49 +48,52 @@
 //!   wrote and nobody deleted (`unread`, at most
 //!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]).
 //!
-//! The message verbs and the read set name the cord and the space; the
-//! unread list names the cord. Anyone outside the cord gets
-//! `cord_not_found`, as for a cord that doesn't exist, before any space is
-//! looked up; a member naming a space that isn't a live chat space of that
-//! cord (a missing, deleted, or other cord's space, or a line) gets
-//! `cord_space_not_found`. The request's role-grant snapshot answers
-//! `cord_not_found` early; each verb then passes the gate pair every chat
-//! read and write goes through, which reads membership afresh
+//! The message verbs and the read set name the cord and the space, the edit and
+//! the delete a message too; the unread list names the cord. Anyone outside the
+//! cord gets `cord_not_found`, as for a cord that doesn't exist, before any
+//! space is looked up; a member naming a space that isn't a live chat space of
+//! that cord (a missing, deleted, or other cord's space, or a line) gets
+//! `cord_space_not_found`, and one naming a message the space doesn't hold gets
+//! `cord_chat_message_not_found`. The request's role-grant snapshot answers
+//! `cord_not_found` early; each verb then passes the gate pair every chat read
+//! and write goes through, which reads membership afresh
 //! ([`crate::cord_chat_queries::query_cord_chat_space_for_member`], and
 //! [`crate::cord_chat_queries::query_cord_chat_spaces_for_member`] for the
 //! unread list).
 //!
-//! **Credentials.** A message goes out in its author's name to everyone in
-//! the space, so create takes a cookie session only
-//! ([`CredentialGate::SESSION_ONLY`]), as the verbs that confer a role do:
-//! a leaked API token can't speak for anyone. A token gets the spine's
-//! `credential_type_required`. The list takes any credential: reading is
-//! what a member's token may do anywhere else in the cord. So do the read
-//! set, which confers nothing and touches only the caller's own marker, and
-//! the unread list.
+//! **Credentials.** A message goes out in its author's name to everyone in the
+//! space, so create and edit take a cookie session only
+//! ([`CredentialGate::SESSION_ONLY`]), as the verbs that confer a role do: a
+//! leaked API token can't speak for anyone. Delete does too, since a
+//! moderator's delete takes down another member's words. A token gets the
+//! spine's `credential_type_required`. The list takes any credential: reading
+//! is what a member's token may do anywhere else in the cord. So do the read
+//! set, which confers nothing and touches only the caller's own marker, and the
+//! unread list.
 //!
-//! **Budgets.** Create and the read set charge the per-account mutation
-//! budget, as the space writes do; the list and the unread list charge the
-//! per-account budget, since each reads the database and a client pages as
-//! it scrolls.
+//! **Budgets.** Create, edit, delete, and the read set charge the
+//! per-account mutation budget, as the space writes do; the list and the
+//! unread list charge the per-account budget, since each reads the database
+//! and a client pages as it scrolls.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_http::{
-    InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, not_found,
-    parse_strict_params, parse_uuid_param, reject_unknown_keys,
+    InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
+    not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cord_actions::cord_not_found;
+use crate::cord_actions::{audit_cord_event, cord_not_found};
 use crate::cord_chat_queries::{
     CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
     CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX, CordChatError, CordChatMessageDraft, CordChatMessagePage,
-    CordChatMessageRow, CordChatUnread, is_cord_chat_message_nonce, query_cord_chat_message_create,
-    query_cord_chat_message_list, query_cord_chat_read_set, query_cord_chat_unread_list,
+    CordChatMessageRow, CordChatMessageTarget, CordChatUnread, is_cord_chat_message_nonce,
+    query_cord_chat_message_create, query_cord_chat_message_delete, query_cord_chat_message_list,
+    query_cord_chat_message_update, query_cord_chat_read_set, query_cord_chat_unread_list,
     validate_cord_chat_message_body,
 };
 use crate::cord_member_actions::require_member;
@@ -79,8 +101,24 @@ use crate::cord_rooms::CordRooms;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 
 /// Error reason: the message body is missing, not a string, blank, or too
-/// long — every refusal of `body` on `cord_chat_message_create`.
+/// long — every refusal of `body` on `cord_chat_message_create` and
+/// `cord_chat_message_update`.
 pub const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID: &str = "cord_chat_message_body_invalid";
+
+/// Error reason: no message of the chat space has that id, or, for an edit,
+/// it's deleted.
+pub const ERROR_CORD_CHAT_MESSAGE_NOT_FOUND: &str = "cord_chat_message_not_found";
+
+/// Error reason: the message isn't the caller's to edit, or its author's
+/// role in the cord is beyond the caller's to delete.
+pub const ERROR_CORD_CHAT_MESSAGE_FORBIDDEN: &str = "cord_chat_message_forbidden";
+
+/// The audit event of a message deleted by someone other than its author.
+///
+/// Its metadata is `{cord_id, space_id, message_id, seq, author_id}`, never
+/// the body. An author's own delete and every edit aren't audited, as a
+/// create isn't.
+pub const CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT: &str = "cord_chat_message_delete";
 
 /// The notification a chat message's create publishes to its cord's push
 /// room: `{cord_id, space_id, message}`. The TS twin is
@@ -126,6 +164,34 @@ struct CordChatMessageCreateInput {
     body: String,
     /// Validated ([`is_cord_chat_message_nonce`]).
     nonce: String,
+}
+
+/// The input of `cord_chat_message_update`. Decoded by hand
+/// ([`parse_cord_chat_message_update_params`]), as a create's is.
+#[derive(Debug)]
+struct CordChatMessageUpdateInput {
+    cord_id: Uuid,
+    space_id: Uuid,
+    message_id: Uuid,
+    /// Validated and trimmed ([`validate_cord_chat_message_body`]).
+    body: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordChatMessageDeleteInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    message_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -184,9 +250,10 @@ struct CordChatUnreadListInput {
 // -- Wire outputs -------------------------------------------------------------
 
 /// A message as the space's readers see it: `CordChatMessageJson` in
-/// `cord_action_specs.ts`. Who deleted it isn't shown. Its nonce is, to
-/// everyone: an opaque key, which tells its author's client the message is
-/// the one it sent.
+/// `cord_action_specs.ts`. Who deleted it isn't shown, only whether its
+/// author did (`deleted_by_author`, `null` while it stands). Its nonce is,
+/// to everyone: an opaque key, which tells its author's client the message
+/// is the one it sent.
 fn to_cord_chat_message_json(message: &CordChatMessageRow) -> Value {
     json!({
         "id": message.id,
@@ -198,6 +265,8 @@ fn to_cord_chat_message_json(message: &CordChatMessageRow) -> Value {
         "edited_at": message.edited_at,
         "deleted_at": message.deleted_at,
         "nonce": message.nonce,
+        "revision": message.revision,
+        "deleted_by_author": message.deleted_by_author,
     })
 }
 
@@ -228,6 +297,13 @@ fn chat_error(method: &str, e: CordChatError) -> JsonrpcError {
     match e {
         CordChatError::CordNotFound => cord_not_found(),
         CordChatError::SpaceNotFound => not_found("cord space", Some(ERROR_CORD_SPACE_NOT_FOUND)),
+        CordChatError::MessageNotFound => {
+            not_found("chat message", Some(ERROR_CORD_CHAT_MESSAGE_NOT_FOUND))
+        }
+        CordChatError::MessageForbidden => forbidden(
+            "that message isn't yours to change",
+            Some(ERROR_CORD_CHAT_MESSAGE_FORBIDDEN),
+        ),
         CordChatError::Db(e) => internal_error_with_source(method, &e),
     }
 }
@@ -252,13 +328,7 @@ fn parse_cord_chat_message_create_params(
     reject_unknown_keys(params, CORD_CHAT_MESSAGE_CREATE_KEYS)?;
     let cord_id = parse_uuid_param(params, "cord_id")?;
     let space_id = parse_uuid_param(params, "space_id")?;
-    let invalid =
-        |detail: &str| invalid_input_params(detail, Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID));
-    let body = params
-        .get("body")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("body must be a string"))?;
-    let body = validate_cord_chat_message_body(body).map_err(|e| invalid(&e.to_string()))?;
+    let body = parse_body_param(params)?;
     let nonce = params
         .get("nonce")
         .and_then(Value::as_str)
@@ -277,6 +347,38 @@ fn parse_cord_chat_message_create_params(
         space_id,
         body,
         nonce: nonce.to_owned(),
+    })
+}
+
+/// Read and validate `params.body`, every refusal carrying
+/// [`ERROR_CORD_CHAT_MESSAGE_BODY_INVALID`].
+fn parse_body_param(params: &Value) -> Result<String, JsonrpcError> {
+    let invalid =
+        |detail: &str| invalid_input_params(detail, Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID));
+    let body = params
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("body must be a string"))?;
+    validate_cord_chat_message_body(body).map_err(|e| invalid(&e.to_string()))
+}
+
+/// The keys of `CordChatMessageUpdateInput`'s TS twin.
+const CORD_CHAT_MESSAGE_UPDATE_KEYS: &[&str] =
+    &["cord_id", "space_id", "message_id", "body", "acting"];
+
+fn parse_cord_chat_message_update_params(
+    params: &Value,
+) -> Result<CordChatMessageUpdateInput, JsonrpcError> {
+    reject_unknown_keys(params, CORD_CHAT_MESSAGE_UPDATE_KEYS)?;
+    let cord_id = parse_uuid_param(params, "cord_id")?;
+    let space_id = parse_uuid_param(params, "space_id")?;
+    let message_id = parse_uuid_param(params, "message_id")?;
+    let body = parse_body_param(params)?;
+    Ok(CordChatMessageUpdateInput {
+        cord_id,
+        space_id,
+        message_id,
+        body,
     })
 }
 
@@ -357,6 +459,86 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
     Ok(json!({ "message": to_cord_chat_message_json(&created.message) }))
 }
 
+async fn handle_cord_chat_message_update<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordChatMessageUpdateInput,
+    rooms: &CordRooms,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let updated = query_cord_chat_message_update(
+        client,
+        &CordChatMessageTarget {
+            cord_id: input.cord_id,
+            space_id: input.space_id,
+            message_id: input.message_id,
+            actor_id: auth.actor.id,
+            account_id: auth.account.id,
+        },
+        &input.body,
+    )
+    .await
+    .map_err(|e| chat_error("cord_chat_message_update", e))?;
+    if updated.changed {
+        rooms.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            CORD_CHAT_EVENT_METHOD,
+            to_cord_chat_event_params(input.cord_id, &updated.message),
+        );
+    }
+    Ok(json!({ "message": to_cord_chat_message_json(&updated.message) }))
+}
+
+async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordChatMessageDeleteInput,
+    rooms: &CordRooms,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let deleted = query_cord_chat_message_delete(
+        client,
+        &CordChatMessageTarget {
+            cord_id: input.cord_id,
+            space_id: input.space_id,
+            message_id: input.message_id,
+            actor_id: auth.actor.id,
+            account_id: auth.account.id,
+        },
+    )
+    .await
+    .map_err(|e| chat_error("cord_chat_message_delete", e))?;
+    let message = &deleted.deleted.message;
+    if deleted.deleted.changed {
+        if deleted.moderated {
+            audit_cord_event(
+                client,
+                ctx,
+                Some(auth),
+                CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT,
+                json!({
+                    "cord_id": input.cord_id,
+                    "space_id": message.space_id,
+                    "message_id": message.id,
+                    "seq": message.seq,
+                    "author_id": message.author_id,
+                }),
+            )
+            .await?;
+        }
+        rooms.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            CORD_CHAT_EVENT_METHOD,
+            to_cord_chat_event_params(input.cord_id, message),
+        );
+    }
+    Ok(json!({ "message": to_cord_chat_message_json(message) }))
+}
+
 async fn handle_cord_chat_message_list<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
@@ -413,10 +595,17 @@ async fn handle_cord_chat_unread_list<C: GenericClient + ?Sized>(
 
 /// The chat action specs, the create publishing to `rooms`.
 fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
+    let update_rooms = rooms.clone();
+    let delete_rooms = rooms.clone();
     let rooms = rooms.clone();
     let space_access: &[(&str, IdAccess)] = &[
         ("cord_id", IdAccess::Member),
         ("space_id", IdAccess::Bound { to: "cord_id" }),
+    ];
+    let message_access: &[(&str, IdAccess)] = &[
+        ("cord_id", IdAccess::Member),
+        ("space_id", IdAccess::Bound { to: "cord_id" }),
+        ("message_id", IdAccess::Bound { to: "cord_id" }),
     ];
     vec![
         ActionSpec::with_side_effects(
@@ -451,6 +640,42 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
         )
         .with_id_access(space_access)
         .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::with_side_effects(
+            "cord_chat_message_update",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                let rooms = update_rooms.clone();
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input = parse_cord_chat_message_update_params(&params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_chat_message_update(auth, &input, &rooms)
+                    )
+                })
+            }),
+        )
+        .with_id_access(message_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_chat_message_delete",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                let rooms = delete_rooms.clone();
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordChatMessageDeleteInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_chat_message_delete(auth, &input, &rooms)
+                    )
+                })
+            }),
+        )
+        .with_id_access(message_access)
+        .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cord_chat_read_set",
             AuthSpec::authenticated(CredentialGate::Any),
@@ -501,16 +726,30 @@ mod tests {
             [
                 "cord_chat_message_create",
                 "cord_chat_message_list",
+                "cord_chat_message_update",
+                "cord_chat_message_delete",
                 "cord_chat_read_set",
                 "cord_chat_unread_list",
             ]
         );
-        let [create, list, read_set, unread_list] = specs.as_slice() else {
-            panic!("four specs");
+        let [create, list, update, delete, read_set, unread_list] = specs.as_slice() else {
+            panic!("six specs");
         };
-        assert!(create.side_effects);
-        assert_eq!(create.auth.credentials, CredentialGate::SESSION_ONLY);
-        assert_eq!(create.rate_limit, Some(RateLimitClass::Mutation));
+        for write in [create, update, delete] {
+            assert!(write.side_effects, "{}", write.method);
+            assert_eq!(
+                write.auth.credentials,
+                CredentialGate::SESSION_ONLY,
+                "{}",
+                write.method
+            );
+            assert_eq!(
+                write.rate_limit,
+                Some(RateLimitClass::Mutation),
+                "{}",
+                write.method
+            );
+        }
         assert!(!list.side_effects);
         assert_eq!(list.auth.credentials, CredentialGate::Any);
         assert_eq!(list.rate_limit, Some(RateLimitClass::Account));
@@ -593,6 +832,47 @@ mod tests {
                 &params.to_string(),
             );
         }
+    }
+
+    #[test]
+    fn every_edit_body_refusal_carries_its_reason() {
+        const MESSAGE_ID: &str = "55555555-5555-4555-8555-555555555555";
+        for body in [Value::Null, json!(42), json!(" \n "), json!("\u{200B}")] {
+            assert_refused(
+                parse_cord_chat_message_update_params(&json!({
+                    "cord_id": CORD_ID,
+                    "space_id": SPACE_ID,
+                    "message_id": MESSAGE_ID,
+                    "body": body,
+                })),
+                Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+                &body.to_string(),
+            );
+        }
+        // the fields ahead of `body`, and an unknown key, carry none
+        for params in [
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "body": "" }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "message_id": "x", "body": "" }),
+            json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "message_id": MESSAGE_ID, "body": "", "nonce": "n" }),
+        ] {
+            assert_refused(
+                parse_cord_chat_message_update_params(&params),
+                None,
+                &params.to_string(),
+            );
+        }
+        let parsed = parse_cord_chat_message_update_params(&json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+            "message_id": MESSAGE_ID,
+            "body": "  edited \n",
+        }))
+        .expect("parses");
+        assert_eq!(parsed.body, "edited");
+        assert_eq!(
+            parsed.message_id,
+            Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555)
+        );
     }
 
     #[test]
@@ -741,6 +1021,14 @@ mod tests {
             reason(CordChatError::SpaceNotFound),
             Some(json!(ERROR_CORD_SPACE_NOT_FOUND))
         );
+        assert_eq!(
+            reason(CordChatError::MessageNotFound),
+            Some(json!(ERROR_CORD_CHAT_MESSAGE_NOT_FOUND))
+        );
+        assert_eq!(
+            reason(CordChatError::MessageForbidden),
+            Some(json!(ERROR_CORD_CHAT_MESSAGE_FORBIDDEN))
+        );
     }
 
     #[test]
@@ -756,6 +1044,8 @@ mod tests {
             deleted_at: None,
             deleted_by: Some(Uuid::from_u128(3)),
             nonce: "n".to_owned(),
+            revision: 2,
+            deleted_by_author: Some(false),
         };
         assert_eq!(
             to_cord_chat_message_json(&message),
@@ -769,6 +1059,8 @@ mod tests {
                 "edited_at": null,
                 "deleted_at": null,
                 "nonce": "n",
+                "revision": 2,
+                "deleted_by_author": false,
             })
         );
         assert_eq!(

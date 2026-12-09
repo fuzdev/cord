@@ -55,6 +55,8 @@ import {
 	CORD_SPACE_NAME_LENGTH_MAX,
 	ERROR_CORD_BANNED,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
 	ERROR_CORD_INVITE_FORBIDDEN,
@@ -243,6 +245,8 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_SPACE_LIMIT_REACHED]: () =>
 		`A cord holds up to ${CORD_SPACE_COUNT_MAX} spaces. Delete one to make room for another.`,
 	[ERROR_CORD_CHAT_MESSAGE_BODY_INVALID]: () => CORD_CHAT_MESSAGE_RULE,
+	[ERROR_CORD_CHAT_MESSAGE_NOT_FOUND]: () => "That message isn't here anymore.",
+	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to change.",
 	[ERROR_ROOM_NOT_FOUND]: () => "This line isn't here anymore, or you're not in its cord.",
 	[ERROR_ROOM_FULL]: () =>
 		`This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`,

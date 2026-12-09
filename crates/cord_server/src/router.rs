@@ -531,7 +531,8 @@ mod tests {
                     assert_eq!(names, ["fuz_auth", "fuz_cell", "cord", "cord_chat"]);
                     assert!(expected.contains_key("cord_chat_message"));
                     assert!(expected.contains_key("cord_chat_space"));
-                    assert_eq!(expected.len(), base.len() + 2);
+                    assert!(expected.contains_key("cord_chat_revision"));
+                    assert_eq!(expected.len(), base.len() + 3);
                 } else {
                     assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
                     assert_eq!(expected, base);

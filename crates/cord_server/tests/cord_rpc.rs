@@ -34,8 +34,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{DB, create_cord, mint};
 use cord_server::cord_actions::{ERROR_CORD_NAME_INVALID, ERROR_CORD_NOT_FOUND, cord_action_specs};
-use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
-use cord_server::cord_chat_queries::query_cord_chat_space_create;
+use cord_server::cord_chat_actions::{
+    ERROR_CORD_CHAT_MESSAGE_BODY_INVALID, ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+};
+use cord_server::cord_chat_queries::{
+    CordChatMessageDraft, query_cord_chat_message_create, query_cord_chat_space_create,
+};
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_NAME_INVALID, ERROR_CORD_SPACE_NOT_FOUND};
 use cord_server::cord_space_queries::{CordSpaceKind, query_cord_space_create};
 use cord_server::invite::actions::{
@@ -237,8 +241,24 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         query_cord_chat_space_create(&tx, space.id).await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(space.id)
     })
-    .expect("a chat space")
+    .expect("a chat space");
+    // a message of the admin's in it, which the edit and delete cases name
+    let message = in_tx!(db, |tx| query_cord_chat_message_create(
+        &tx,
+        &CordChatMessageDraft {
+            cord_id: cord,
+            space_id: chat,
+            author_id: admin,
+            author_account_id: admin_account,
+            body: "to be changed",
+            nonce: "to-be-changed",
+        }
+    ))
+    .expect("a message")
+    .message
+    .id
     .to_string();
+    let chat = chat.to_string();
     let keyring = testing_keyring();
     let cookie = |account| mint_session_cookie(&db, &keyring, account, CORD_SESSION_COOKIE_NAME);
     let credentials = Credentials {
@@ -393,6 +413,18 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_chat_message_list",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": chat, "limit": 0 }),
+            None,
+        ),
+        (
+            "cord_chat_message_update",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "body": "" }),
+            Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+        ),
+        (
+            "cord_chat_message_delete",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat }),
             None,
         ),
         (
@@ -681,6 +713,55 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": chat }),
             cord_not_found(),
+        ),
+        // editing and deleting: the author, over a cookie session only, and
+        // masked outside
+        (
+            "cord_chat_message_update",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "body": "changed" }),
+            Expect::Ok(&["message"]),
+        ),
+        (
+            "cord_chat_message_update",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_chat_message_delete",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_chat_message_update",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "body": "changed" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_chat_message_delete",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message }),
+            cord_not_found(),
+        ),
+        // a message the space doesn't hold
+        (
+            "cord_chat_message_delete",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "message_id": other }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_CHAT_MESSAGE_NOT_FOUND })),
+            ),
+        ),
+        (
+            "cord_chat_message_delete",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message }),
+            Expect::Ok(&["message"]),
         ),
         // a member naming a space that isn't a chat space of the cord
         (

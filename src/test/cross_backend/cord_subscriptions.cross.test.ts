@@ -21,6 +21,8 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import {
 	CordChatEventParams,
 	CordChatMessageCreateOutput,
+	CordChatMessageDeleteOutput,
+	CordChatMessageUpdateOutput,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	CordSubscribeOutput,
@@ -49,7 +51,9 @@ import {
  * caller isn't in is left out of the answer; an API token can't subscribe;
  * a member removed from the cord is told `room_watch_ended` and hears
  * nothing written after; a send repeating its nonce answers the same message
- * and pushes nothing more; an unsubscribe stops the stream; and the
+ * and pushes nothing more; an edit and a delete reach every subscriber as
+ * the message they left, a higher revision each, and an edit to the body it
+ * has pushes nothing; an unsubscribe stops the stream; and the
  * client's own states over a socket (`CordSubscriptionsState` subscribing,
  * `CordChatState` catching up and taking pushes) show another member's
  * message as it's written, and `CordChatReadState` counts what's unread
@@ -212,6 +216,55 @@ describe("a cord's push room over the WebSocket", () => {
 			for (const socket of sockets) {
 				await settle(socket);
 				assert.deepEqual(chat_events(socket), [expected]);
+			}
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test('an edit and a delete reach every subscriber, each a higher revision', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_chat(fixture, cord.id, 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+		const sockets = [await open(ada), await open(fixture)];
+		try {
+			for (const socket of sockets) {
+				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+			}
+			const message = await send(fixture, ada, cord.id, table, 'a first try');
+			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
+			const { message: edited } = expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
+				CordChatMessageUpdateOutput
+			);
+			// the body it has: no change, no push
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
+				CordChatMessageUpdateOutput
+			);
+			const { message: deleted } = expect_output(
+				await call(fixture, fixture, 'cord_chat_message_delete', target),
+				CordChatMessageDeleteOutput
+			);
+			const expected = [message, edited, deleted].map((m) => ({
+				cord_id: cord.id,
+				space_id: table,
+				message: m
+			}));
+			for (const socket of sockets) {
+				await socket.wait_for(
+					is_notification_with<CordChatEventParams>(
+						'cord_chat_event',
+						(p) => p.message.revision === deleted.revision
+					),
+					WAIT_MS
+				);
+				await settle(socket);
+				// pushes may arrive out of order; the revisions say which is newest
+				const heard = chat_events(socket).sort((a, b) => a.message.revision - b.message.revision);
+				assert.deepEqual(heard, expected);
 			}
 		} finally {
 			await close_all(sockets);

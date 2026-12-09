@@ -111,7 +111,9 @@ const message = (seq: number, space_id: Uuid = HEARTH): CordChatMessageJson => (
 	created_at: '2026-01-01T00:00:00Z',
 	edited_at: null,
 	deleted_at: null,
-	nonce: `n${seq}`
+	nonce: `n${seq}`,
+	revision: 0,
+	deleted_by_author: null
 });
 
 describe('CordSubscriptionsState', () => {

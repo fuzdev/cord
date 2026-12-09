@@ -15,16 +15,29 @@
 //! keeps their messages with the author nulled; and a nonce makes a create
 //! idempotent per author and space, a repeat answering the first message
 //! (waiting at the counter for it, which only PostgreSQL shows), while
-//! purged authors' nonces never collide. Read state: a marker set and read
-//! back, only moving forward and never past the space's newest message; the
-//! unread count leaving out the reader's own messages and deleted ones,
-//! capped, and listing live chat spaces only; the same masks, a removed
-//! member refused; and a purge taking the reader's markers with it. A
-//! joiner starts read through: an accept, through an ordinary link or a
-//! newcomer one, sets their marker in each live chat space to its newest
-//! message, moves a returning former member's forward, and leaves alone
-//! the place of one already in the cord; a space created after starts them
-//! at nothing read.
+//! purged authors' nonces never collide. Edits and deletes: an edit keeps
+//! the body it replaced as a revision and bumps the message's `revision`, an
+//! author's delete leaves a tombstone in the message's place with its
+//! revisions gone, an edit to the same body or a repeated delete changes
+//! nothing, a create repeating a deleted message's nonce answers the
+//! tombstone, owners and stewards delete others' messages by the removal
+//! tiers against the author's role now or a former author's newest grant's
+//! (a purged author's by either), each such delete audited with ids alone,
+//! a tombstone refusing a delete from anyone who couldn't delete the
+//! message and not found to anyone's edit, only the author edits, the same
+//! masks plus `cord_chat_message_not_found` for a message the space doesn't
+//! hold, and a removed author changes nothing; a purge of the author
+//! against an author's edit and against a moderator's delete, and a space
+//! delete against an edit, each wait the other out (PostgreSQL only). Read
+//! state: a marker set and read back, only moving forward and never past the
+//! space's newest message; the unread count leaving out the reader's own
+//! messages and deleted ones, capped, and listing live chat spaces only; the
+//! same masks, a removed member refused; and a purge taking the reader's
+//! markers with it. A joiner starts read through: an accept, through an
+//! ordinary link or a newcomer one, sets their marker in each live chat space
+//! to its newest message, moves a returning former member's forward, and leaves
+//! alone the place of one already in the cord; a space created after starts
+//! them at nothing read.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -48,10 +61,14 @@ use common::{
 };
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
+use cord_server::cord_chat_actions::{
+    ERROR_CORD_CHAT_MESSAGE_BODY_INVALID, ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+    ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+};
 use cord_server::cord_chat_queries::{
     CORD_CHAT_MESSAGE_MAX, CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft,
-    CordChatMessageRow, query_cord_chat_message_create, query_cord_chat_read_set,
+    CordChatMessageRow, CordChatMessageTarget, query_cord_chat_message_create,
+    query_cord_chat_message_delete, query_cord_chat_message_update, query_cord_chat_read_set,
     query_cord_chat_space_delete, query_cord_chat_spaces_for_member, query_cord_chat_unread_list,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
@@ -161,6 +178,39 @@ impl World {
             .clone()
     }
 
+    /// Edit `message` in `space` to `body` as `actor`.
+    async fn edit(
+        &self,
+        actor: Uuid,
+        cord: Uuid,
+        space: Uuid,
+        message: &Value,
+        body: &str,
+    ) -> Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError> {
+        self.call(
+            actor,
+            "cord_chat_message_update",
+            json!({ "cord_id": cord, "space_id": space, "message_id": message["id"], "body": body }),
+        )
+        .await
+    }
+
+    /// Delete `message` in `space` as `actor`.
+    async fn delete(
+        &self,
+        actor: Uuid,
+        cord: Uuid,
+        space: Uuid,
+        message: &Value,
+    ) -> Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError> {
+        self.call(
+            actor,
+            "cord_chat_message_delete",
+            json!({ "cord_id": cord, "space_id": space, "message_id": message["id"] }),
+        )
+        .await
+    }
+
     /// A page of `space` as `actor` reads it, with `page`'s fields.
     async fn list(&self, actor: Uuid, cord: Uuid, space: Uuid, page: Value) -> (Vec<i64>, bool) {
         let mut params = json!({ "cord_id": cord, "space_id": space });
@@ -246,6 +296,26 @@ async fn chat_spaces_keep_their_messages() {
     scenario_a_purge_keeps_the_messages(&world, cord, owner).await;
     scenario_a_nonce_makes_a_create_idempotent(&world, cord, owner, member).await;
     scenario_purged_authors_never_collide(&world, cord, owner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chat_messages_are_edited_and_deleted() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_actor(pool, "edit_owner").await;
+    let member = seed_actor(pool, "edit_member").await;
+    let cord = create_cord(pool, "the workshop", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+    let bench = world.space(owner, cord, "chat", "the bench").await;
+
+    scenario_an_edit_keeps_the_prior_body(&world, cord, bench, member).await;
+    scenario_a_delete_leaves_a_tombstone(&world, cord, bench, member).await;
+    scenario_who_deletes_whose(&world, cord, owner).await;
+    scenario_only_the_author_edits(&world, cord, bench, owner, member).await;
+    scenario_the_change_masks(&world, cord, bench, owner, member).await;
+    scenario_a_removed_author_changes_nothing(&world, cord, bench, owner).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -433,18 +503,7 @@ async fn scenario_unread_leaves_out_own_and_deleted(
     world.send(member, cord, space, "mine again").await;
     assert_eq!(world.unread_in(member, cord, space).await, (4, 0, 2));
     assert_eq!(world.unread_in(owner, cord, space).await, (4, 0, 2));
-    // nothing deletes a message yet: stand one in as the CHECK allows
-    world
-        .pool
-        .get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "UPDATE cord_chat_message SET deleted_at = NOW(), body = '' WHERE id = $1",
-            &[&Uuid::parse_str(gone["id"].as_str().expect("an id")).expect("a uuid")],
-        )
-        .await
-        .expect("mark the message deleted");
+    assert_rpc_ok(world.delete(owner, cord, space, &gone).await);
     assert_eq!(world.unread_in(member, cord, space).await, (4, 0, 1));
 }
 
@@ -653,7 +712,8 @@ async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, 
     assert_eq!(message["seq"], 1);
     assert_eq!(message["author_id"], json!(member));
     assert_eq!(message["body"], "hello, table");
-    for absent in ["edited_at", "deleted_at"] {
+    assert_eq!(message["revision"], 0);
+    for absent in ["edited_at", "deleted_at", "deleted_by_author"] {
         assert_eq!(message[absent], Value::Null, "{absent}");
     }
     let keys: Vec<&String> = message.as_object().expect("an object").keys().collect();
@@ -664,9 +724,11 @@ async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, 
             "body",
             "created_at",
             "deleted_at",
+            "deleted_by_author",
             "edited_at",
             "id",
             "nonce",
+            "revision",
             "seq",
             "space_id"
         ]
@@ -1032,6 +1094,484 @@ async fn scenario_purged_authors_never_collide(world: &World, cord: Uuid, owner:
     );
 }
 
+/// `message`'s kept revisions, oldest first: each `(revision, body)`.
+async fn revisions(pool: &Pool, message: &Value) -> Vec<(i32, String)> {
+    let id: Uuid = serde_json::from_value(message["id"].clone()).expect("a message id");
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query(
+            "SELECT revision, body FROM cord_chat_revision WHERE message_id = $1
+             ORDER BY revision",
+            &[&id],
+        )
+        .await
+        .expect("read the revisions")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// The metadata of every `cord_chat_message_delete` audit event naming
+/// `message`.
+async fn delete_audits(pool: &Pool, message: &Value) -> Vec<Value> {
+    let id = message["id"].as_str().expect("a message id").to_owned();
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query(
+            "SELECT metadata::text FROM audit_log
+             WHERE event_type = 'cord_chat_message_delete' AND metadata->>'message_id' = $1",
+            &[&id],
+        )
+        .await
+        .expect("read the audit log")
+        .iter()
+        .map(|row| serde_json::from_str(&row.get::<_, String>(0)).expect("metadata"))
+        .collect()
+}
+
+/// An edit replaces the body, keeps the one it replaced as a revision,
+/// bumps `revision`, and stamps `edited_at`; the list shows the edit. An
+/// edit to the body it has (once trimmed) changes nothing, and the body
+/// rules hold as for a create. Edits aren't audited.
+async fn scenario_an_edit_keeps_the_prior_body(
+    world: &World,
+    cord: Uuid,
+    bench: Uuid,
+    member: Uuid,
+) {
+    let message = world.send(member, cord, bench, "a first try").await;
+    assert_eq!(message["revision"], 0);
+    assert_eq!(message["deleted_by_author"], Value::Null);
+    let edited = assert_rpc_ok(
+        world
+            .edit(member, cord, bench, &message, " a second try \n")
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(edited["body"], "a second try");
+    assert_eq!(edited["revision"], 1);
+    assert!(edited["edited_at"].is_string(), "{edited}");
+    for same in [
+        "id",
+        "seq",
+        "author_id",
+        "created_at",
+        "nonce",
+        "deleted_at",
+    ] {
+        assert_eq!(edited[same], message[same], "{same}");
+    }
+    let again = assert_rpc_ok(
+        world
+            .edit(member, cord, bench, &message, "a third try")
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(again["revision"], 2);
+    assert_eq!(
+        revisions(&world.pool, &message).await,
+        [
+            (0, "a first try".to_owned()),
+            (1, "a second try".to_owned())
+        ]
+    );
+    // the body it has, however it's padded, is no change
+    let unchanged = assert_rpc_ok(
+        world
+            .edit(member, cord, bench, &message, "\u{3000}a third try ")
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(unchanged, again);
+    assert_eq!(revisions(&world.pool, &message).await.len(), 2);
+    for body in ["", " \n ", "\u{200B}"] {
+        assert_rpc_err(
+            &world.edit(member, cord, bench, &message, body).await,
+            StatusCode::BAD_REQUEST,
+            ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+        );
+    }
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                member,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": bench, "limit": 1 }),
+            )
+            .await,
+    );
+    assert_eq!(listed["messages"], json!([again]));
+    assert!(delete_audits(&world.pool, &message).await.is_empty());
+}
+
+/// An author's delete empties the body, drops the revisions, bumps
+/// `revision`, and says the author took it down; the tombstone keeps its
+/// place in the list, a repeat changes nothing, an edit of it is not
+/// found, and a create repeating its nonce answers the tombstone. An
+/// author's own delete isn't audited.
+async fn scenario_a_delete_leaves_a_tombstone(
+    world: &World,
+    cord: Uuid,
+    bench: Uuid,
+    member: Uuid,
+) {
+    let message = assert_rpc_ok(
+        world
+            .call(
+                member,
+                "cord_chat_message_create",
+                json!({ "cord_id": cord, "space_id": bench, "body": "oops", "nonce": "oops-1" }),
+            )
+            .await,
+    )["message"]
+        .clone();
+    assert_rpc_ok(world.edit(member, cord, bench, &message, "oops!").await);
+    let tombstone =
+        assert_rpc_ok(world.delete(member, cord, bench, &message).await)["message"].clone();
+    assert_eq!(tombstone["body"], "");
+    assert_eq!(tombstone["revision"], 2);
+    assert_eq!(tombstone["deleted_by_author"], true);
+    assert!(tombstone["deleted_at"].is_string(), "{tombstone}");
+    for same in ["id", "seq", "author_id", "nonce", "created_at"] {
+        assert_eq!(tombstone[same], message[same], "{same}");
+    }
+    assert!(tombstone["edited_at"].is_string(), "the edit's time stays");
+    assert!(revisions(&world.pool, &message).await.is_empty());
+    let seq = tombstone["seq"].as_i64().expect("a seq");
+    let listed = assert_rpc_ok(
+        world
+            .call(
+                member,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": bench, "after_seq": seq - 1, "limit": 1 }),
+            )
+            .await,
+    );
+    assert_eq!(listed["messages"], json!([tombstone]));
+    // a repeat answers the tombstone, changing nothing
+    assert_eq!(
+        assert_rpc_ok(world.delete(member, cord, bench, &message).await)["message"],
+        tombstone
+    );
+    assert_rpc_err(
+        &world
+            .edit(member, cord, bench, &message, "back again")
+            .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+    );
+    // the nonce still names it
+    let repeat = assert_rpc_ok(
+        world
+            .call(
+                member,
+                "cord_chat_message_create",
+                json!({ "cord_id": cord, "space_id": bench, "body": "oops", "nonce": "oops-1" }),
+            )
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(repeat, tombstone);
+    assert!(delete_audits(&world.pool, &message).await.is_empty());
+}
+
+/// Owners and stewards delete others' messages by the removal tiers,
+/// against the author's role now, or a former author's newest grant's, as a
+/// ban judges them: an owner deletes anyone's, another owner's and a former
+/// owner's included, a steward only a plain member's, current or former, and
+/// either a purged author's; a plain member deletes none. Each moderated
+/// delete is audited with ids alone and says the author didn't take it
+/// down. A tombstone is no one's to delete again but those who could delete
+/// the message: a repeat by them changes nothing, anyone else is refused,
+/// and anyone's edit of it is not found, ahead of whose it is.
+async fn scenario_who_deletes_whose(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let floor = world.space(owner, cord, "chat", "the floor").await;
+    let steward = seed_actor(pool, "tier_steward").await;
+    let member = seed_actor(pool, "tier_member").await;
+    add_member(pool, cord, steward, CordRole::Steward).await;
+    add_member(pool, cord, member, CordRole::Member).await;
+    // each author writes one message for the steward to try and one for the
+    // owner, then the former ones leave and the purged one is purged
+    let mut authored = Vec::new();
+    for (name, role) in [
+        ("tier_co_owner", CordRole::Owner),
+        ("tier_other_steward", CordRole::Steward),
+        ("tier_other_member", CordRole::Member),
+        ("tier_former_owner", CordRole::Owner),
+        ("tier_former_steward", CordRole::Steward),
+        ("tier_former_member", CordRole::Member),
+        ("tier_purged", CordRole::Member),
+    ] {
+        let author = seed_actor(pool, name).await;
+        add_member(pool, cord, author, role).await;
+        let for_steward = world.send(author, cord, floor, name).await;
+        let for_owner = world.send(author, cord, floor, name).await;
+        authored.push((name, author, for_steward, for_owner));
+    }
+    for (name, author, ..) in &authored {
+        if name.starts_with("tier_former") {
+            assert_rpc_ok(
+                world
+                    .call(*author, "cord_leave", json!({ "cord_id": cord }))
+                    .await,
+            );
+        } else if *name == "tier_purged" {
+            Remover::seed(pool)
+                .await
+                .purge(pool, account_of(pool, *author).await)
+                .await
+                .expect("the purge commits");
+        }
+    }
+    let refused = |result: Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError>| {
+        assert_rpc_err(
+            &result,
+            StatusCode::FORBIDDEN,
+            ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+        );
+    };
+    let deleted = |message: &Value, tombstone: &Value| {
+        assert_eq!(tombstone["deleted_by_author"], false);
+        assert_eq!(tombstone["body"], "");
+        json!({
+            "cord_id": cord,
+            "space_id": floor,
+            "message_id": message["id"],
+            "seq": message["seq"],
+            "author_id": tombstone["author_id"],
+        })
+    };
+    for (name, _, for_steward, for_owner) in &authored {
+        // a plain member deletes no one's
+        refused(world.delete(member, cord, floor, for_steward).await);
+        // a steward deletes a plain member's, current, former, or purged
+        let steward_may = matches!(
+            *name,
+            "tier_other_member" | "tier_former_member" | "tier_purged"
+        );
+        if steward_may {
+            let tombstone =
+                assert_rpc_ok(world.delete(steward, cord, floor, for_steward).await)["message"]
+                    .clone();
+            assert_eq!(
+                delete_audits(pool, for_steward).await,
+                [deleted(for_steward, &tombstone)],
+                "{name}"
+            );
+            // the tombstone: the steward's repeat changes nothing, a
+            // member's is refused, and an edit is not found
+            assert_eq!(
+                assert_rpc_ok(world.delete(steward, cord, floor, for_steward).await)["message"],
+                tombstone,
+                "{name}"
+            );
+            refused(world.delete(member, cord, floor, for_steward).await);
+            assert_eq!(delete_audits(pool, for_steward).await.len(), 1, "{name}");
+            assert_rpc_err(
+                &world.edit(member, cord, floor, for_steward, "back").await,
+                StatusCode::NOT_FOUND,
+                ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+            );
+        } else {
+            refused(world.delete(steward, cord, floor, for_steward).await);
+        }
+        // an owner deletes anyone's
+        let tombstone =
+            assert_rpc_ok(world.delete(owner, cord, floor, for_owner).await)["message"].clone();
+        assert_eq!(
+            delete_audits(pool, for_owner).await,
+            [deleted(for_owner, &tombstone)],
+            "{name}"
+        );
+        // a steward may not delete an owner's tombstone either
+        if !steward_may {
+            refused(world.delete(steward, cord, floor, for_owner).await);
+        }
+    }
+    assert_eq!(
+        world.list(owner, cord, floor, json!({})).await.0.len(),
+        authored.len() * 2,
+        "every message keeps its place"
+    );
+}
+
+/// Nobody edits another's message, whatever their role, and a purged
+/// author's message is no one's to edit.
+async fn scenario_only_the_author_edits(
+    world: &World,
+    cord: Uuid,
+    bench: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let members = world.send(member, cord, bench, "mine to change").await;
+    assert_rpc_err(
+        &world.edit(owner, cord, bench, &members, "not yours").await,
+        StatusCode::FORBIDDEN,
+        ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+    );
+    let guest = seed_actor(pool, "edit_guest").await;
+    add_member(pool, cord, guest, CordRole::Member).await;
+    let guests = world.send(guest, cord, bench, "passing through").await;
+    Remover::seed(pool)
+        .await
+        .purge(pool, account_of(pool, guest).await)
+        .await
+        .expect("the purge commits");
+    for editor in [owner, member] {
+        assert_rpc_err(
+            &world.edit(editor, cord, bench, &guests, "rewritten").await,
+            StatusCode::FORBIDDEN,
+            ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+        );
+    }
+}
+
+/// Outside the cord, the cord's mask for both verbs; in it, a space that
+/// isn't a live chat space of the cord is `cord_space_not_found`, and a
+/// message the named space doesn't hold (another space's, another cord's,
+/// a nil id) is `cord_chat_message_not_found`.
+async fn scenario_the_change_masks(
+    world: &World,
+    cord: Uuid,
+    bench: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let outsider = seed_actor(pool, "edit_outsider").await;
+    let elsewhere_owner = seed_actor(pool, "edit_elsewhere").await;
+    let elsewhere = create_cord(pool, "the other workshop", elsewhere_owner)
+        .await
+        .id;
+    add_member(pool, elsewhere, member, CordRole::Member).await;
+    let foreign = world
+        .space(elsewhere_owner, elsewhere, "chat", "their bench")
+        .await;
+    let foreigns = world.send(member, elsewhere, foreign, "over there").await;
+    let shelf = world.space(owner, cord, "chat", "the shelf").await;
+    let shelfs = world.send(member, cord, shelf, "on the shelf").await;
+    let line = world.space(owner, cord, "line", "the radio").await;
+    let gone = world.space(owner, cord, "chat", "the old bench").await;
+    let gones = world.send(member, cord, gone, "left behind").await;
+    assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_space_delete",
+                json!({ "cord_id": cord, "space_id": gone }),
+            )
+            .await,
+    );
+    let mine = world.send(member, cord, bench, "right here").await;
+
+    let both = |space: Uuid, message: &Value| {
+        [
+            (
+                "cord_chat_message_update",
+                json!({ "cord_id": cord, "space_id": space, "message_id": message["id"], "body": "x" }),
+            ),
+            (
+                "cord_chat_message_delete",
+                json!({ "cord_id": cord, "space_id": space, "message_id": message["id"] }),
+            ),
+        ]
+    };
+    let nil = json!({ "id": Uuid::nil() });
+    for (space, message) in [(bench, &mine), (foreign, &foreigns), (line, &nil)] {
+        for (method, params) in both(space, message) {
+            assert_rpc_err(
+                &world.call(outsider, method, params).await,
+                StatusCode::NOT_FOUND,
+                ERROR_CORD_NOT_FOUND,
+            );
+        }
+    }
+    for (space, message) in [
+        (foreign, &foreigns),
+        (line, &mine),
+        (gone, &gones),
+        (Uuid::nil(), &mine),
+    ] {
+        for (method, params) in both(space, message) {
+            assert_rpc_err(
+                &world.call(member, method, params).await,
+                StatusCode::NOT_FOUND,
+                ERROR_CORD_SPACE_NOT_FOUND,
+            );
+        }
+    }
+    for message in [&shelfs, &foreigns, &nil] {
+        for (method, params) in both(bench, message) {
+            assert_rpc_err(
+                &world.call(member, method, params).await,
+                StatusCode::NOT_FOUND,
+                ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+            );
+        }
+    }
+    // nothing refused changed anything
+    let listed = world.list(member, cord, shelf, json!({})).await;
+    assert_eq!(listed, (vec![1], false));
+    assert!(revisions(pool, &shelfs).await.is_empty());
+}
+
+/// A member removed from the cord changes none of their messages: the
+/// queries' own reads refuse, past any snapshot of the grant.
+async fn scenario_a_removed_author_changes_nothing(
+    world: &World,
+    cord: Uuid,
+    bench: Uuid,
+    owner: Uuid,
+) {
+    let pool = &world.pool;
+    let leaving = seed_actor(pool, "edit_leaving").await;
+    add_member(pool, cord, leaving, CordRole::Member).await;
+    let message = world.send(leaving, cord, bench, "one last thing").await;
+    let account = account_of(pool, leaving).await;
+    assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_member_remove",
+                json!({ "cord_id": cord, "actor_id": leaving }),
+            )
+            .await,
+    );
+    assert_rpc_err(
+        &world
+            .edit(leaving, cord, bench, &message, "never mind")
+            .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_NOT_FOUND,
+    );
+    let target = CordChatMessageTarget {
+        cord_id: cord,
+        space_id: bench,
+        message_id: serde_json::from_value(message["id"].clone()).expect("an id"),
+        actor_id: leaving,
+        account_id: account,
+    };
+    let edited = in_tx!(pool, |tx| query_cord_chat_message_update(
+        &tx,
+        &target,
+        "never mind"
+    ));
+    assert!(
+        matches!(edited, Err(CordChatError::CordNotFound)),
+        "{edited:?}"
+    );
+    let deleted = in_tx!(pool, |tx| query_cord_chat_message_delete(&tx, &target));
+    assert!(
+        matches!(deleted, Err(CordChatError::CordNotFound)),
+        "{deleted:?}"
+    );
+}
+
 /// How many messages `space` holds, deleted space or not.
 async fn message_count(pool: &Pool, space: Uuid) -> i64 {
     pool.get()
@@ -1317,4 +1857,360 @@ async fn scenario_a_purge_waits_out_a_write_of_its_author(world: &World) {
     assert_eq!(listed["messages"][0]["id"], json!(message.id));
     assert_eq!(listed["messages"][0]["author_id"], Value::Null);
     assert_eq!(listed["messages"][0]["body"], "just in time");
+}
+
+/// The races between an author's edit and a purge of the author, on real
+/// row locks, which only PostgreSQL shows waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn an_edit_and_a_purge_of_its_author_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_an_edit_waits_out_a_purge_of_its_author(&world).await;
+    scenario_a_purge_waits_out_an_edit_of_its_author(&world).await;
+}
+
+/// A cord with a chat space and `author` of `account`, in the cord as
+/// `role`, who has written one message there: `(cord, space, author,
+/// account, message)`.
+async fn authored(
+    world: &World,
+    prefix: &str,
+    role: CordRole,
+) -> (Uuid, Uuid, Uuid, Uuid, CordChatMessageRow) {
+    let pool = &world.pool;
+    let owner = seed_actor(pool, &format!("{prefix}_owner")).await;
+    let (account, author) =
+        fuz_testing::seed_account_actor(pool, &format!("{prefix}_author")).await;
+    let cord = create_cord(pool, prefix, owner).await.id;
+    add_member(pool, cord, author, role).await;
+    let space = world.space(owner, cord, "chat", "the porch").await;
+    let message = in_tx!(pool, |tx| write_message(
+        &tx,
+        cord,
+        space,
+        author,
+        account,
+        "as first written"
+    ))
+    .expect("the write commits");
+    (cord, space, author, account, message)
+}
+
+/// The purge holds the author's account first: the edit waits on it
+/// holding nothing, then finds no member and changes nothing.
+async fn scenario_an_edit_waits_out_a_purge_of_its_author(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, author, account, message) =
+        authored(world, "purge_then_edit", CordRole::Member).await;
+    let remover = Remover::seed(pool).await;
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    let purge_pid = backend_pid(&purge).await;
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    let target = CordChatMessageTarget {
+        cord_id: cord,
+        space_id: space,
+        message_id: message.id,
+        actor_id: author,
+        account_id: account,
+    };
+    let editing = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            in_tx!(pool, |tx| query_cord_chat_message_update(
+                &tx, &target, "too late"
+            ))
+        }
+    });
+    until_blocked_by(pool, purge_pid, "the edit waits on the author's account").await;
+    let purged = match remover.cascade(&purge, account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    assert!(purged.is_ok(), "the purge commits: {purged:?}");
+    let edited = editing.await.expect("the edit task");
+    assert!(
+        matches!(edited, Err(CordChatError::CordNotFound)),
+        "{edited:?}"
+    );
+    let kept = message_row(pool, message.id).await;
+    assert_eq!(
+        (kept.0, kept.1.as_str(), kept.2),
+        (None, "as first written", 0)
+    );
+}
+
+/// The edit holds the author's account and the message first: the purge
+/// waits on it, then commits after it, nulling the edited message's author.
+async fn scenario_a_purge_waits_out_an_edit_of_its_author(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, author, account, message) =
+        authored(world, "edit_then_purge", CordRole::Member).await;
+    let mut edit_client = pool.get().await.expect("pool.get");
+    let edit = edit_client.transaction().await.expect("begin");
+    let edit_pid = backend_pid(&edit).await;
+    let edited = query_cord_chat_message_update(
+        &edit,
+        &CordChatMessageTarget {
+            cord_id: cord,
+            space_id: space,
+            message_id: message.id,
+            actor_id: author,
+            account_id: account,
+        },
+        "just in time",
+    )
+    .await
+    .expect("the edit");
+    assert!(edited.changed);
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    until_blocked_by(pool, edit_pid, "the purge waits on the edit").await;
+    edit.commit().await.expect("the edit commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    let kept = message_row(pool, message.id).await;
+    assert_eq!((kept.0, kept.1.as_str(), kept.2), (None, "just in time", 1));
+}
+
+/// The races between a moderator's delete and a purge of the message's
+/// author, on real row locks, which only PostgreSQL shows waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn a_moderated_delete_and_a_purge_of_the_author_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_a_moderated_delete_waits_out_a_purge_of_the_author(&world).await;
+    scenario_a_purge_waits_out_a_moderated_delete(&world).await;
+}
+
+/// A steward of the cord `cord`, who may delete a plain member's message,
+/// returning the steward's actor and account.
+async fn steward_of(world: &World, cord: Uuid, name: &str) -> (Uuid, Uuid) {
+    let (account, steward) = fuz_testing::seed_account_actor(&world.pool, name).await;
+    add_member(&world.pool, cord, steward, CordRole::Steward).await;
+    (steward, account)
+}
+
+/// The purge holds the author's account and has nulled the message's
+/// author, uncommitted: a steward's delete of a steward's message waits on
+/// the message's row, then reads its author gone, a purged author's
+/// message, which any steward may delete.
+async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &World) {
+    let pool = &world.pool;
+    // the author a steward, whose message another steward may not delete
+    // while they're in the cord or after they leave
+    let (cord, space, _, account, message) =
+        authored(world, "purge_then_delete", CordRole::Steward).await;
+    let (steward, steward_account) = steward_of(world, cord, "purge_then_delete_steward").await;
+    let target = CordChatMessageTarget {
+        cord_id: cord,
+        space_id: space,
+        message_id: message.id,
+        actor_id: steward,
+        account_id: steward_account,
+    };
+    let refused = in_tx!(pool, |tx| query_cord_chat_message_delete(&tx, &target));
+    assert!(
+        matches!(refused, Err(CordChatError::MessageForbidden)),
+        "{refused:?}"
+    );
+
+    let remover = Remover::seed(pool).await;
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    let purge_pid = backend_pid(&purge).await;
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    remover
+        .cascade(&purge, account)
+        .await
+        .expect("the purge's cascade");
+    let deleting = tokio::spawn({
+        let pool = pool.clone();
+        async move { in_tx!(pool, |tx| query_cord_chat_message_delete(&tx, &target)) }
+    });
+    until_blocked_by(pool, purge_pid, "the delete waits on the message's row").await;
+    purge.commit().await.expect("the purge commits");
+    let deleted = deleting
+        .await
+        .expect("the delete task")
+        .expect("the delete commits");
+    assert!(deleted.deleted.changed && deleted.moderated);
+    assert_eq!(deleted.deleted.message.author_id, None);
+    assert_eq!(deleted.deleted.message.deleted_by_author, Some(false));
+    assert_eq!(deleted.deleted.message.body, "");
+}
+
+/// The steward's delete holds the message's row first: the purge waits on
+/// it, then commits after, nulling the tombstone's author, which still
+/// says its author didn't take it down.
+async fn scenario_a_purge_waits_out_a_moderated_delete(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, _, account, message) =
+        authored(world, "delete_then_purge", CordRole::Member).await;
+    let (steward, steward_account) = steward_of(world, cord, "delete_then_purge_steward").await;
+    let mut delete_client = pool.get().await.expect("pool.get");
+    let delete = delete_client.transaction().await.expect("begin");
+    let delete_pid = backend_pid(&delete).await;
+    let deleted = query_cord_chat_message_delete(
+        &delete,
+        &CordChatMessageTarget {
+            cord_id: cord,
+            space_id: space,
+            message_id: message.id,
+            actor_id: steward,
+            account_id: steward_account,
+        },
+    )
+    .await
+    .expect("the delete");
+    assert!(deleted.moderated);
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    until_blocked_by(pool, delete_pid, "the purge waits on the delete").await;
+    delete.commit().await.expect("the delete commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    let kept = message_row(pool, message.id).await;
+    assert_eq!((kept.0, kept.1.as_str(), kept.2), (None, "", 1));
+    assert_eq!(kept.3, Some(false));
+}
+
+/// The message `id`'s author, body, revision, and `deleted_by_author`, as
+/// stored.
+async fn message_row(pool: &Pool, id: Uuid) -> (Option<Uuid>, String, i32, Option<bool>) {
+    let row = pool
+        .get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT author_id, body, revision, deleted_by_author FROM cord_chat_message
+             WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .expect("the message");
+    (row.get(0), row.get(1), row.get(2), row.get(3))
+}
+
+/// An edit and a delete of its space, on real row locks, which only
+/// PostgreSQL shows waiting: nothing changes in a space after its delete.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn an_edit_and_a_delete_of_its_space_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_a_delete_waits_out_an_edit_at_the_counter(&world).await;
+    scenario_an_edit_after_the_delete_finds_no_space(&world).await;
+}
+
+/// Delete the chat space `space` of `cord` as `manager`, the verb's steps:
+/// the space's cell, then its kind's rows.
+async fn delete_chat_space<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    cord: Uuid,
+    space: Uuid,
+    manager: Uuid,
+) {
+    query_cord_space_delete(client, cord, space, manager, CordKindMounts::ALL)
+        .await
+        .expect("the space's delete");
+    query_cord_chat_space_delete(client, space)
+        .await
+        .expect("the counter's delete");
+}
+
+/// The edit holds the counter first: the space's delete waits on it at the
+/// counter, and the edit lands before the delete commits.
+async fn scenario_a_delete_waits_out_an_edit_at_the_counter(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, author, account, message) =
+        authored(world, "edit_then_space_delete", CordRole::Member).await;
+    let (steward, _) = steward_of(world, cord, "edit_then_space_delete_steward").await;
+    let mut edit_client = pool.get().await.expect("pool.get");
+    let edit = edit_client.transaction().await.expect("begin");
+    let edit_pid = backend_pid(&edit).await;
+    let edited = query_cord_chat_message_update(
+        &edit,
+        &CordChatMessageTarget {
+            cord_id: cord,
+            space_id: space,
+            message_id: message.id,
+            actor_id: author,
+            account_id: account,
+        },
+        "last word",
+    )
+    .await
+    .expect("the edit");
+    assert!(edited.changed);
+    let deleting = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            let mut client = pool.get().await.expect("pool.get");
+            let tx = client.transaction().await.expect("begin");
+            delete_chat_space(&tx, cord, space, steward).await;
+            tx.commit().await.expect("the delete commits");
+        }
+    });
+    until_blocked_by(pool, edit_pid, "the delete waits at the counter").await;
+    edit.commit().await.expect("the edit commits");
+    deleting.await.expect("the delete task");
+    let kept = message_row(pool, message.id).await;
+    assert_eq!((kept.1.as_str(), kept.2), ("last word", 1));
+}
+
+/// The delete holds the counter first: the edit passes the gate, which
+/// still sees the space, waits at the counter, and then finds none, so it
+/// changes nothing.
+async fn scenario_an_edit_after_the_delete_finds_no_space(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, author, account, message) =
+        authored(world, "space_delete_then_edit", CordRole::Member).await;
+    let (steward, _) = steward_of(world, cord, "space_delete_then_edit_steward").await;
+    let mut delete_client = pool.get().await.expect("pool.get");
+    let delete = delete_client.transaction().await.expect("begin");
+    let delete_pid = backend_pid(&delete).await;
+    delete_chat_space(&delete, cord, space, steward).await;
+    let target = CordChatMessageTarget {
+        cord_id: cord,
+        space_id: space,
+        message_id: message.id,
+        actor_id: author,
+        account_id: account,
+    };
+    let editing = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            in_tx!(pool, |tx| query_cord_chat_message_update(
+                &tx, &target, "too late"
+            ))
+        }
+    });
+    until_blocked_by(pool, delete_pid, "the edit waits at the counter").await;
+    delete.commit().await.expect("the delete commits");
+    let edited = editing.await.expect("the edit task");
+    assert!(
+        matches!(edited, Err(CordChatError::SpaceNotFound)),
+        "{edited:?}"
+    );
+    let kept = message_row(pool, message.id).await;
+    assert_eq!((kept.1.as_str(), kept.2), ("as first written", 0));
 }

@@ -19,12 +19,16 @@ import {
 } from './cord_cross_helpers.ts';
 import {
 	CordChatMessageCreateOutput,
+	CordChatMessageDeleteOutput,
 	CordChatMessageListOutput,
+	CordChatMessageUpdateOutput,
 	CordChatReadSetOutput,
 	CordChatUnreadListOutput,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordSpaceKind
@@ -35,7 +39,10 @@ import {
  * member writes a message and reads it back, over HTTP and over `/api/ws`,
  * pages by `seq`, can't write over an API token, and anyone outside the cord
  * gets `cord_not_found` from both verbs while a member naming a space that
- * isn't a chat space of the cord gets `cord_space_not_found`; and each
+ * isn't a chat space of the cord gets `cord_space_not_found`; an author
+ * edits and deletes their message and an owner deletes a member's, over
+ * HTTP and over `/api/ws`, a token doing neither, with the same masks and
+ * a message the space doesn't hold `cord_chat_message_not_found`; and each
  * member's read state: a mark set, only moving forward and never past the
  * newest message, and the unread counts it leaves, the reader's own
  * messages left out, a token reading and setting, and the masks; and a
@@ -44,7 +51,7 @@ import {
  */
 
 const handle = inject_backend_handle();
-const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
+const target_ws = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
 
 /** Bring `account` into the cord through a fresh link. */
 const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
@@ -149,7 +156,7 @@ describe('cord chat', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
-		const socket = await open_session_ws(target, fixture, { admitted: false });
+		const socket = await open_session_ws(target_ws, fixture, { admitted: false });
 		try {
 			const { message } = parse_or_throw(
 				CordChatMessageCreateOutput,
@@ -203,6 +210,122 @@ describe('cord chat', () => {
 			CordChatMessageListOutput
 		);
 		assert.deepEqual(listed.messages, [], 'nothing was written');
+	});
+
+	test("an author edits and deletes their message, and an owner deletes a member's", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const message = await send(fixture, ada, cord.id, table, 'a first try');
+		const target = { cord_id: cord.id, space_id: table, message_id: message.id };
+
+		const { message: edited } = expect_output(
+			await call(fixture, ada, 'cord_chat_message_update', { ...target, body: ' a second try ' }),
+			CordChatMessageUpdateOutput
+		);
+		assert.strictEqual(edited.body, 'a second try');
+		assert.strictEqual(edited.revision, 1);
+		assert.isString(edited.edited_at);
+		assert.strictEqual(edited.seq, message.seq);
+		// the body it has is no change
+		assert.deepEqual(
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
+				CordChatMessageUpdateOutput
+			).message,
+			edited
+		);
+		// nobody else edits it, and a member deletes no one else's
+		assert_refused(
+			await call(fixture, fixture, 'cord_chat_message_update', { ...target, body: 'not yours' }),
+			ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		assert_refused(
+			await call(fixture, bea, 'cord_chat_message_delete', target),
+			ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		assert_refused(
+			await call(fixture, ada, 'cord_chat_message_update', { ...target, body: ' ' }),
+			ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+			JSONRPC_ERROR_CODES.invalid_params
+		);
+
+		// the owner takes down ada's message: a tombstone in its place
+		const { message: tombstone } = expect_output(
+			await call(fixture, fixture, 'cord_chat_message_delete', target),
+			CordChatMessageDeleteOutput
+		);
+		assert.strictEqual(tombstone.body, '');
+		assert.strictEqual(tombstone.revision, 2);
+		assert.strictEqual(tombstone.deleted_by_author, false);
+		assert.isString(tombstone.deleted_at);
+		assert.deepEqual(
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
+				CordChatMessageListOutput
+			).messages,
+			[tombstone]
+		);
+		assert_refused(
+			await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'back' }),
+			ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+			JSONRPC_ERROR_CODES.not_found
+		);
+
+		// bea deletes her own, over the socket
+		const socket = await open_session_ws(target_ws, bea, { admitted: false });
+		try {
+			const own = await send(fixture, bea, cord.id, table, 'never mind');
+			const { message: gone } = parse_or_throw(
+				CordChatMessageDeleteOutput,
+				await socket.request('delete', 'cord_chat_message_delete', {
+					cord_id: cord.id,
+					space_id: table,
+					message_id: own.id
+				})
+			);
+			assert.strictEqual(gone.deleted_by_author, true);
+			assert.strictEqual(gone.body, '');
+		} finally {
+			await socket.close();
+		}
+	});
+
+	test("a member's API token neither edits nor deletes", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+		const message = await send(fixture, ada, cord.id, table, 'mine');
+		const target = { cord_id: cord.id, space_id: table, message_id: message.id };
+		const bearer = (method: string, params: unknown) =>
+			cross_rpc_call(
+				fixture.fresh_transport({ origin: null }),
+				rpc_path,
+				method,
+				params,
+				ada.create_bearer_headers()
+			);
+		assert_refused(
+			await bearer('cord_chat_message_update', { ...target, body: 'in my name?' }),
+			ERROR_CREDENTIAL_TYPE_REQUIRED
+		);
+		assert_refused(
+			await bearer('cord_chat_message_delete', target),
+			ERROR_CREDENTIAL_TYPE_REQUIRED
+		);
+		const listed = expect_output(
+			await bearer('cord_chat_message_list', { cord_id: cord.id, space_id: table }),
+			CordChatMessageListOutput
+		);
+		assert.deepEqual(listed.messages, [message], 'nothing changed');
 	});
 
 	test("each member keeps their own place, and what's unread is what others wrote past it", async () => {
@@ -338,6 +461,41 @@ describe('cord chat', () => {
 				assert_refused(
 					await call(fixture, ada, method, params),
 					ERROR_CORD_SPACE_NOT_FOUND,
+					JSONRPC_ERROR_CODES.not_found
+				);
+			}
+		}
+
+		// a message's edit and delete: the same masks, then the message's own
+		const shelf = await create_space(fixture, cord.id, 'chat', 'the shelf');
+		const shelved = await send(fixture, ada, cord.id, shelf, 'on the shelf');
+		const theirs = await send(fixture, fixture, elsewhere.id, foreign, 'over there');
+		const changes = (
+			space_id: string,
+			message_id: string
+		): Array<[string, Record<string, string>]> => [
+			['cord_chat_message_update', { cord_id: cord.id, space_id, message_id, body: 'changed' }],
+			['cord_chat_message_delete', { cord_id: cord.id, space_id, message_id }]
+		];
+		for (const [method, params] of changes(table, shelved.id)) {
+			assert_refused(
+				await call(fixture, stranger, method, params),
+				ERROR_CORD_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+		}
+		for (const [method, params] of changes(foreign, theirs.id)) {
+			assert_refused(
+				await call(fixture, ada, method, params),
+				ERROR_CORD_SPACE_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+		}
+		for (const message_id of [shelved.id, theirs.id, '00000000-0000-0000-0000-000000000000']) {
+			for (const [method, params] of changes(table, message_id)) {
+				assert_refused(
+					await call(fixture, ada, method, params),
+					ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 					JSONRPC_ERROR_CODES.not_found
 				);
 			}

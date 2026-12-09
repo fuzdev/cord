@@ -7,7 +7,9 @@
 //! refuses an API token, and refuses a batch the connection's watches can't
 //! all take, admitting none of it; a chat message reaches every subscribed
 //! connection of the cord, its author's included, once, and a repeat of its
-//! nonce publishes nothing; remove, leave, and ban (every actor of the
+//! nonce publishes nothing; an edit and a delete reach every subscriber as
+//! the message they leave, and a change that changes nothing reaches no one;
+//! remove, leave, and ban (every actor of the
 //! account) end the removed member's subscriptions as they answer, so nothing
 //! written after reaches them, while the members who stay hear it; a message's
 //! publish waits while a removal holds the cord's guard; an unsubscribe ends
@@ -244,6 +246,7 @@ async fn the_cord_rooms_push_to_members_only() {
         scenario_a_subscribe_answers_the_callers_cords(&world, cord, owner, member).await;
         scenario_a_subscribe_past_the_cap_admits_none(&world, cord, owner).await;
         scenario_a_message_reaches_every_subscriber_once(&world, cord, table, owner, member).await;
+        scenario_edits_and_deletes_reach_every_subscriber(&world, cord, table, owner, member).await;
         scenario_a_publish_waits_out_a_removal_holding_the_guard(&world, cord, table, owner).await;
         scenario_a_removed_member_hears_nothing_after(&world, cord, table, owner).await;
         scenario_leave_and_ban_end_subscriptions_too(&world, cord, table, owner).await;
@@ -405,6 +408,70 @@ async fn scenario_a_message_reaches_every_subscriber_once(
     assert_eq!(
         world.send(member, cord, table, "hello yard", "n-1").await,
         message
+    );
+    assert!(frames(&mut owners).is_empty());
+    assert!(frames(&mut members).is_empty());
+}
+
+/// An edit and a delete each reach every subscriber once, as the message it
+/// left; an edit to the same body and a repeated delete reach no one.
+async fn scenario_edits_and_deletes_reach_every_subscriber(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let (_, mut owners) = world.subscribed(owner, cord).await;
+    let (_, mut members) = world.subscribed(member, cord).await;
+    let message = world
+        .send(member, cord, table, "first draft", "edit-1")
+        .await;
+    let target = json!({ "cord_id": cord, "space_id": table, "message_id": message["id"] });
+    let with_body = |body: &str| {
+        let mut params = target.clone();
+        params["body"] = json!(body);
+        params
+    };
+    let edited = world
+        .call(
+            member,
+            "cord_chat_message_update",
+            with_body("second draft"),
+        )
+        .await["message"]
+        .clone();
+    assert_eq!(edited["revision"], 1);
+    let deleted = world
+        .call(owner, "cord_chat_message_delete", target.clone())
+        .await["message"]
+        .clone();
+    assert_eq!(deleted["revision"], 2);
+    let event = |message: &Value| json!({ "cord_id": cord, "space_id": table, "message": message });
+    let expected = [event(&message), event(&edited), event(&deleted)];
+    for receiver in [&mut owners, &mut members] {
+        let frames = frames(receiver);
+        assert_eq!(chat_events(&frames), expected.iter().collect::<Vec<_>>());
+    }
+    // nothing changed, so nothing is heard
+    assert_eq!(
+        world
+            .call(owner, "cord_chat_message_delete", target.clone())
+            .await["message"],
+        deleted
+    );
+    let unchanged = world.send(member, cord, table, "steady", "edit-2").await;
+    frames(&mut owners);
+    frames(&mut members);
+    let same = json!({
+        "cord_id": cord,
+        "space_id": table,
+        "message_id": unchanged["id"],
+        "body": " steady ",
+    });
+    assert_eq!(
+        world.call(member, "cord_chat_message_update", same).await["message"],
+        unchanged
     );
     assert!(frames(&mut owners).is_empty());
     assert!(frames(&mut members).is_empty());

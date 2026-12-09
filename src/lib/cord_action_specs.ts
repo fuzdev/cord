@@ -131,9 +131,17 @@ export const ERROR_CORD_SPACE_NAME_INVALID = 'cord_space_name_invalid';
 export const ERROR_CORD_SPACE_LIMIT_REACHED = 'cord_space_limit_reached';
 /**
  * Error reason: the message body is missing, not a string, blank, or too
- * long — every refusal of `body` on `cord_chat_message_create`.
+ * long — every refusal of `body` on `cord_chat_message_create` and
+ * `cord_chat_message_update`.
  */
 export const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID = 'cord_chat_message_body_invalid';
+/** Error reason: no message of the chat space has that id, or, for an edit, it's deleted. */
+export const ERROR_CORD_CHAT_MESSAGE_NOT_FOUND = 'cord_chat_message_not_found';
+/**
+ * Error reason: the message isn't the caller's to edit, or its author's role
+ * in the cord is beyond the caller's to delete.
+ */
+export const ERROR_CORD_CHAT_MESSAGE_FORBIDDEN = 'cord_chat_message_forbidden';
 
 /** The shortest expiry an invite link may be given, in seconds; the twin of the server's constant. */
 export const CORD_INVITE_EXPIRES_IN_SECONDS_MIN = 60;
@@ -538,10 +546,14 @@ export type CordChatMessageNonce = Infer<typeof CordChatMessageNonce>;
 /**
  * A chat message as the space's readers see it. `seq` is its place in the
  * space, from 1, in the order messages committed; `author_id` is the actor
- * who wrote it, `null` once their account is purged. `edited_at` and
- * `deleted_at` are `null` until editing and deleting exist; a deleted
- * message's body is empty. `nonce` is its author's client's key for it,
- * shown to everyone, opaque.
+ * who wrote it, `null` once their account is purged. `edited_at` is its
+ * latest edit's time and `deleted_at` its delete's, each `null` until then;
+ * a deleted message's body is empty, and `deleted_by_author` says whether
+ * its author took it down (`false`: an owner or steward did), `null` while
+ * it stands. `revision` counts its changes, `0` as written, one more per
+ * edit and for the delete, so of two copies of a message the higher
+ * revision is the newer. `nonce` is its author's client's key for it, shown
+ * to everyone, opaque.
  */
 export const CordChatMessageJson = object({
 	id: Uuid,
@@ -552,7 +564,9 @@ export const CordChatMessageJson = object({
 	created_at: Timestamp,
 	edited_at: nullable(Timestamp),
 	deleted_at: nullable(Timestamp),
-	nonce: CordChatMessageNonce
+	nonce: CordChatMessageNonce,
+	revision: pipe(number, safe_integer, min_value(0)),
+	deleted_by_author: nullable(boolean)
 });
 export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
@@ -922,6 +936,44 @@ export type CordChatMessageCreateInput = Infer<typeof CordChatMessageCreateInput
 export const CordChatMessageCreateOutput = object({ message: CordChatMessageJson });
 export type CordChatMessageCreateOutput = Infer<typeof CordChatMessageCreateOutput>;
 
+export const CordChatMessageUpdateInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The message's chat space."
+	}),
+	message_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The message to edit, the caller's own."
+	}),
+	body: meta(CordChatMessageBody, {
+		description: "The message's new text.",
+		invalid_reason: ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+	}),
+	acting: ActingActor
+});
+export type CordChatMessageUpdateInput = Infer<typeof CordChatMessageUpdateInput>;
+
+export const CordChatMessageUpdateOutput = object({ message: CordChatMessageJson });
+export type CordChatMessageUpdateOutput = Infer<typeof CordChatMessageUpdateOutput>;
+
+export const CordChatMessageDeleteInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The message's chat space."
+	}),
+	message_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The message to delete.'
+	}),
+	acting: ActingActor
+});
+export type CordChatMessageDeleteInput = Infer<typeof CordChatMessageDeleteInput>;
+
+export const CordChatMessageDeleteOutput = object({ message: CordChatMessageJson });
+export type CordChatMessageDeleteOutput = Infer<typeof CordChatMessageDeleteOutput>;
+
 /** A message's place in its space, as a list's bound. */
 const CordChatSeqBound = optional(pipe(number, safe_integer, min_value(0)));
 
@@ -1000,8 +1052,8 @@ export const CordChatUnreadListOutput = object({
 export type CordChatUnreadListOutput = Infer<typeof CordChatUnreadListOutput>;
 
 /**
- * What `cord_chat_event` carries: a message written in the chat space
- * `space_id` of the cord `cord_id`, as the list answers it.
+ * What `cord_chat_event` carries: a message written, edited, or deleted in
+ * the chat space `space_id` of the cord `cord_id`, as the list answers it.
  */
 export const CordChatEventParams = object({
 	cord_id: Uuid,
@@ -1373,6 +1425,34 @@ export const cord_chat_message_list_action_spec = {
 	description: `A page of a chat space's messages by their \`seq\`: the newest first, before \`before_seq\` when given; or, given \`after_seq\`, the ones after it, the oldest first (and before \`before_seq\` too, when both are given). At most \`limit\` (${CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT} by default, up to ${CORD_CHAT_MESSAGE_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one in that direction. Members only.`
 } satisfies RequestResponseActionSpec;
 
+export const cord_chat_message_update_action_spec = {
+	method: 'cord_chat_message_update',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordChatMessageUpdateInput,
+	output: CordChatMessageUpdateOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Edit a message: its author only, never a deleted one. The body it replaces is kept on the server, and the message's `revision` goes up; the message is answered and pushed as `cord_chat_event`. The body it already has changes nothing. A cookie session only, since it speaks in its author's name."
+} satisfies RequestResponseActionSpec;
+
+export const cord_chat_message_delete_action_spec = {
+	method: 'cord_chat_message_delete',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordChatMessageDeleteInput,
+	output: CordChatMessageDeleteOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Delete a message: its author, or an owner or steward whose role may remove its author's (its role now, or a former member's last role; any owner or steward once its author's account is purged). Its text and every earlier version of it are gone; it keeps its place as an empty message saying whether its author deleted it, answered and pushed as `cord_chat_event`. One already deleted changes nothing for anyone who may delete it. An owner's or steward's delete of another's message is audited, without its text. A cookie session only."
+} satisfies RequestResponseActionSpec;
+
 export const cord_chat_read_set_action_spec = {
 	method: 'cord_chat_read_set',
 	kind: 'request_response',
@@ -1401,9 +1481,10 @@ export const cord_chat_unread_list_action_spec = {
 } satisfies RequestResponseActionSpec;
 
 /**
- * A chat message written: pushed to every socket subscribed to its cord
- * (`cord_subscribe`), its author's included, once it has committed. It
- * mounts with the chat kind.
+ * A chat message written, edited, or deleted: pushed to every socket
+ * subscribed to its cord (`cord_subscribe`), its author's included, once it
+ * has committed. A reader merges it by `seq`, keeping the higher `revision`,
+ * since pushes can arrive out of order. It mounts with the chat kind.
  */
 export const cord_chat_event_action_spec = {
 	method: 'cord_chat_event',
@@ -1415,7 +1496,7 @@ export const cord_chat_event_action_spec = {
 	output: fuz_void,
 	async: true,
 	description:
-		"A chat message written in a cord, to every socket subscribed to the cord, the author's included."
+		"A chat message written, edited, or deleted in a cord, to every socket subscribed to the cord, the author's included. Of two copies of one message, the higher `revision` is the newer."
 } satisfies RemoteNotificationActionSpec;
 
 /**
@@ -1495,6 +1576,8 @@ export const cord_room_action_specs: Array<ActionSpecUnion> = all_room_action_sp
 export const cord_chat_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_message_create_action_spec,
 	cord_chat_message_list_action_spec,
+	cord_chat_message_update_action_spec,
+	cord_chat_message_delete_action_spec,
 	cord_chat_read_set_action_spec,
 	cord_chat_unread_list_action_spec
 ];

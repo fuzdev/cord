@@ -68,7 +68,9 @@ const message = (seq: number, space_id: Uuid = HEARTH, body = `m${seq}`): CordCh
 	created_at: '2026-01-01T00:00:00Z',
 	edited_at: null,
 	deleted_at: null,
-	nonce: `n${seq}`
+	nonce: `n${seq}`,
+	revision: 0,
+	deleted_by_author: null
 });
 
 /** `count` messages ending at `newest`, newest first, as a page answers them. */

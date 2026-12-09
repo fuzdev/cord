@@ -16,6 +16,7 @@ import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 
 import {
+	CordChatMessageCreateOutput,
 	CordInviteAcceptOutput,
 	CordMemberBanOutput,
 	CordMemberRoleSetOutput,
@@ -36,7 +37,7 @@ const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Pr
 
 /**
  * A cord owned by a fresh non-admin, with a member, a banned former member, a
- * line, a chat space, and an unredeemed link.
+ * line, a chat space with a message of the owner's, and an unredeemed link.
  */
 const cord_world: IdWorldSeeder = async (fixture) => {
 	const cord = await create_cord(fixture, 'a seeded cord');
@@ -77,6 +78,15 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 		}),
 		CordSpaceCreateOutput
 	);
+	const { message } = expect_output(
+		await call(fixture, owner, 'cord_chat_message_create', {
+			cord_id: cord.id,
+			space_id: chat.id,
+			body: 'a seeded message',
+			nonce: 'a-seeded-message'
+		}),
+		CordChatMessageCreateOutput
+	);
 	const { invite } = await mint(fixture, fixture, cord.id);
 	return {
 		owner,
@@ -86,6 +96,7 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 			banned_actor_id: banned.actor.id,
 			space_id: space.id,
 			chat_space_id: chat.id,
+			chat_message_id: message.id,
 			invite_id: invite.id
 		}
 	};
@@ -129,6 +140,17 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		nonce: 'a-seeded-nonce'
 	})),
 	cord_chat_message_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
+	cord_chat_message_update: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		message_id: r.chat_message_id,
+		body: 'an edited message'
+	})),
+	cord_chat_message_delete: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		message_id: r.chat_message_id
+	})),
 	cord_chat_read_set: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, seq: 1 })),
 	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id }))
 };

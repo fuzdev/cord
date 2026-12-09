@@ -258,6 +258,8 @@ describe('cord action specs', () => {
 			'cord_space_update',
 			'cord_space_delete',
 			'cord_chat_message_create',
+			'cord_chat_message_update',
+			'cord_chat_message_delete',
 			'cord_chat_read_set'
 		]);
 	});
@@ -265,6 +267,8 @@ describe('cord action specs', () => {
 	test('take the verbs that confer or strip a role, mint a link, ban, or speak for someone over a cookie session only', () => {
 		const session_methods = new Set([
 			'cord_chat_message_create',
+			'cord_chat_message_update',
+			'cord_chat_message_delete',
 			'cord_invite_create',
 			'cord_invite_accept',
 			'cord_member_role_set',
@@ -741,9 +745,11 @@ describe('the output shapes', () => {
 				created_at: AT,
 				edited_at: AT,
 				deleted_at: AT,
-				nonce: 'n-1'
+				nonce: 'n-1',
+				revision: 2,
+				deleted_by_author: true
 			},
-			nullable: ['author_id', 'edited_at', 'deleted_at']
+			nullable: ['author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
 		}
 	];
 
@@ -785,11 +791,18 @@ describe('the output shapes', () => {
 			created_at: AT,
 			edited_at: null,
 			deleted_at: null,
-			nonce: crypto.randomUUID()
+			nonce: crypto.randomUUID(),
+			revision: 0,
+			deleted_by_author: null
 		};
 		for (const seq of [0, 1.5, -1]) {
 			assert.ok(!is(CordChatMessageJson, { ...message, seq }), String(seq));
 		}
+		for (const revision of [-1, 0.5, null]) {
+			assert.ok(!is(CordChatMessageJson, { ...message, revision }), String(revision));
+		}
+		assert.ok(is(CordChatMessageJson, { ...message, deleted_at: AT, deleted_by_author: false }));
+		assert.ok(!is(CordChatMessageJson, { ...message, deleted_by_author: 'yes' }));
 		assert.ok(is(CordChatEventParams, { cord_id: id, space_id: id, message }));
 		assert.ok(!is(CordAdminJson, { id, name: 'n', member_count: 0.5, created_at: AT }));
 		// a timestamp is the wire's, UTC seconds with a `Z`

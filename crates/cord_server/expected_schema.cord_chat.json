@@ -5,11 +5,19 @@
     "created_at",
     "deleted_at",
     "deleted_by",
+    "deleted_by_author",
     "edited_at",
     "id",
     "nonce",
+    "revision",
     "seq",
     "space_id"
+  ],
+  "cord_chat_revision": [
+    "body",
+    "created_at",
+    "message_id",
+    "revision"
   ],
   "cord_chat_space": [
     "last_seq",
