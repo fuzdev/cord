@@ -29,7 +29,9 @@ saying only whether its author took it down. An `@username` in a message
 mentions that member: the name is marked in the log, a message mentioning
 you is marked beside it, the rail counts what's unread with an `@`
 while some of it mentions you, and typing an `@` offers the cord's members
-to pick from. Don't describe planned features as working.
+to pick from. Members react to messages from a small fixed set of emoji,
+each reaction showing who it's from. Don't describe planned features as
+working.
 
 ## Vocabulary and voice
 
@@ -91,6 +93,9 @@ Skill(fuz-stack).
   chat space of the rail's cords, and what's left to read there),
   `cord_page_visibility.svelte.ts` (whether the page is visible),
   `cord_message_log.ts` (how a message log keeps the reader's place),
+  `cord_chat_reactions.ts` (the palette's names in words, a reaction's
+  accessible name, and the stand-in words the chat log names an unknown
+  author with),
   `cord_mention_picker.ts` (the mention picker's rules: where an `@`
   being typed opens it, the members offered, and the text once one is
   picked), `keyboard.ts` (`is_key_composing`, the keys an input method
@@ -944,8 +949,7 @@ cord ends its subscription and drops it from the rail, as leaving does. Its
 (`merge_frontend_action_handlers` in `ui/rpc.ts`) whatever kinds the build
 mounts; a reaction event goes only to its space's listeners
 (`listen_chat_reactions`), never to the read state, and a chat space's page
-hands it to `CordChatState.receive_reactions`, which doesn't merge it yet,
-so the log shows the reactions its pages and message pushes carried. A chat
+hands it to `CordChatState.receive_reactions` (below). A chat
 space's page listens there for its space's pushes and hands the state its
 cord's subscription token (`subscribed_since`): once the cord is subscribed on
 the current connection and the newest page has loaded, the state reads every
@@ -1008,6 +1012,50 @@ closes it. Each runs on a keyed slot by the message's id (`message_update`,
 `message_delete`). The page's note says an edit keeps the earlier wording on the
 instance, for its operator, and a delete takes the text away. A line's text has
 none of this.
+
+Members react to messages. A message's reactions change apart from its body,
+under their own `reaction_revision`, and the state keeps them per `seq` apart
+from the body's `revision`: of every copy (a page, a `cord_chat_event`, a
+`cord_chat_reaction_event` through `receive_reactions`, a reaction verb's
+answer) the higher `reaction_revision` wins, an equal one keeping those held,
+so a late edit's push never brings back a reaction since taken back. A deleted
+message holds none, whatever a copy says, and a reaction push for one held
+deleted is dropped. A reaction push goes through the same holds as a message
+push (waiting for a page on its way, dropped below the loaded window while
+earlier ones are still to load), and one for a message not yet held is kept
+until it arrives (a push can still be on its way, carrying the reactions as
+written), at most `CORD_CHAT_HELD_PUSHES_MAX`. A purged reactor's chip stays
+until the message's reactions next change or the space is reloaded, a
+residual: the purge takes their reactions without bumping `reaction_revision`,
+and an equal revision keeps the copy held. Every sent message that stands
+offers `react` among its controls, named for its message ("react to bea's
+message from …"), which opens the palette under the message, in the log's
+flow, so the log's scroll box never clips it: one message's at a time, framed
+as a surface of its own, each emoji a button named in words
+(`CORD_CHAT_REACTION_NAMES` in `ui/cord_chat_reactions.ts`), pressed where
+you've reacted with it, the first taking focus; a pick adds or takes back
+yours, and it or Escape closes the palette, focus back on the control. Opening
+an edit closes it, as does the message's delete, focus inside it then moving
+to the log. A message's reactions show under its body as a group of chips
+("reactions"), an emoji and a count each: a toggle that adds or takes back
+your own, pressed while you have it (fuz_css's pressed fill plus a ring inside
+its edge, a shape as well as a colour, which moves nothing), named and titled
+for who reacted ("thumbs up from ada and you", `to_cord_chat_reaction_label`),
+each named as the log names an author, so a reactor no longer in the member
+list reads as a former member, and repeats of one such stand-in collapse into
+a count ("ada and 2 former members"), by its kind (`CordActorName`'s
+`placeholder`, the words in `CORD_NAME_PLACEHOLDERS`, which the log's author
+names use too), never by the words, so a member whose name reads like a
+stand-in, or two who share a name, stay apart. `CordChatState.react` runs on a
+keyed slot per message and emoji (`reaction`, `to_cord_chat_reaction_key`),
+not optimistic: the chip is `aria-disabled` while its request is on the wire,
+then the reactions take the answer by the merge rule; a refusal shows in words
+under the message as a refused delete's does, gone once the reactions change.
+The chips and the palette render through the log's `reactions` snippet, out of
+its live region (`aria-live="off"`), so a reaction doesn't read the message
+aloud again; whether the controls themselves are read with a new message is
+the owed screen-reader check's. A tombstone shows no reactions and offers
+none; a message not yet sent takes none. Reactions are never unread.
 
 A message's mentions are the server's (`mentions`): the log marks an
 `@username` in its body (`to_cord_message_log_segments` in
@@ -1432,11 +1480,17 @@ its `seq` order, its sends, and its live merge among them: pushes, nonces,
 retries, catch-up, and the held gap, its read marks, its divider, and where
 it opens, and its revisions: the higher revision kept, a push below the loaded
 window dropped, pushes waiting for a page on its way, and the edit and delete
-state; the subscriptions, over a fake of their verbs and over the socket, a
-reaction push reaching only its space's reaction listeners; the
+state; its reactions (`cord_chat_state.reactions.svelte.test.ts`): the higher
+`reaction_revision` kept in every arrival order, body and reactions merged
+apart, a tombstone showing none, reaction pushes held, dropped, and kept for a
+message still to come, and `react`'s answers and refusals; the
+subscriptions, over a fake of their verbs and over the socket, a reaction
+push reaching only its space's reaction listeners; the
 read state's loads, push counts (out of order, edits, and deletes included),
 mention counts, and marks; and the spaces list leaving out an unmounted kind),
-a log's place-keeping and its mention runs (`cord_message_log.test.ts`), the
+a log's place-keeping and its mention runs (`cord_message_log.test.ts`), a
+reaction's names in words, repeated stand-ins collapsed by kind
+(`cord_chat_reactions.test.ts`), the
 mention picker's query, insert, and candidates (`cord_mention_picker.test.ts`,
 which reads each pick back through `cord_text_mentions`), the text draft (an
 edit's kept one included), the call's wire (`cord_line_wire.test.ts`), the
@@ -1613,8 +1667,9 @@ pushed to two members' sockets once and a repeat not at all, an
 unsubscribe, and the client's `CordSubscriptionsState` and `CordChatState`
 over a socket catching up on a message written before the subscription and
 taking one pushed after, showing the latest of an edit and a delete whatever
-order their pushes are taken in, and editing and deleting its own, and the
-client's `CordChatReadState` counting pushed messages and mentions and
+order their pushes are taken in, and editing and deleting its own, showing
+the newer of two reactions' pushes taken in reverse and reacting through it,
+and the client's `CordChatReadState` counting pushed messages and mentions and
 clearing once marked read), and `cord_socket` cord verbs over
 `/api/ws`, end to end (the socket itself, its upgrade and every 4001 close,
 revocation and expiry alike, is the spine suites'); `action_manifest` holds

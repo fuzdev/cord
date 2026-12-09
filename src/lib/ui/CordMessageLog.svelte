@@ -114,6 +114,8 @@
 	 * while the message is hovered or holds focus (always, where nothing
 	 * hovers), and always in the tab order, so a keyboard reaches it;
 	 * `editor` takes the body's place while the message is `editing`.
+	 * `reactions` renders under the body, out of the live region, so a
+	 * reaction added or taken back doesn't read the message aloud again.
 	 *
 	 * @module
 	 */
@@ -135,7 +137,8 @@
 		open_at,
 		retry,
 		actions,
-		editor
+		editor,
+		reactions
 	}: {
 		entries: ReadonlyArray<CordMessageLogEntry>;
 		/** The log's accessible name. */
@@ -171,6 +174,11 @@
 		actions?: Snippet<[entry: CordMessageLogMessage]>;
 		/** What takes an `editing` message's body's place. */
 		editor?: Snippet<[entry: CordMessageLogMessage]>;
+		/**
+		 * Under a message's body, out of the live region, as its reactions;
+		 * absent, nothing. It renders nothing itself for a message with none.
+		 */
+		reactions?: Snippet<[entry: CordMessageLogMessage]>;
 	} = $props();
 
 	/** How near the bottom, in pixels, still counts as at the bottom, for the pin. */
@@ -350,6 +358,9 @@
 				</span>
 			{:else}
 				<span class="message" dir="auto">{entry.body}</span>
+			{/if}
+			{#if reactions && !entry.editing && !entry.tombstone}
+				<div aria-live="off">{@render reactions(entry)}</div>
 			{/if}
 			{#if entry.status === 'pending'}
 				<span class="text_50 font_size_sm" aria-hidden="true">sending…</span>

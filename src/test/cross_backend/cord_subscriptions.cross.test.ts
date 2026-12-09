@@ -62,9 +62,11 @@ import {
  * states over a socket (`CordSubscriptionsState` subscribing, `CordChatState`
  * catching up and taking pushes) show another member's message as it's
  * written, and the latest of an edit and a delete whatever order their pushes
- * are taken in, and `CordChatReadState` counts what's unread over the pushes
- * and clears it once marked read. Each test starts from a fresh keeper and no
- * cords (`_testing_reset`, which drops every subscription too).
+ * are taken in, and the newer of two reactions' pushes taken in reverse,
+ * reacting through it too, and `CordChatReadState` counts what's unread
+ * over the pushes and clears it once marked read. Each test starts from a
+ * fresh keeper and no cords (`_testing_reset`, which drops every
+ * subscription too).
  */
 
 const handle = inject_backend_handle();
@@ -189,7 +191,11 @@ const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActions
 		cord_chat_unread_list: (input: unknown) =>
 			socket.request(`unread_${++next_id}`, 'cord_chat_unread_list', input, WAIT_MS),
 		cord_chat_read_set: (input: unknown) =>
-			socket.request(`read_${++next_id}`, 'cord_chat_read_set', input, WAIT_MS)
+			socket.request(`read_${++next_id}`, 'cord_chat_read_set', input, WAIT_MS),
+		cord_chat_reaction_add: (input: unknown) =>
+			socket.request(`react_${++next_id}`, 'cord_chat_reaction_add', input, WAIT_MS),
+		cord_chat_reaction_remove: (input: unknown) =>
+			socket.request(`unreact_${++next_id}`, 'cord_chat_reaction_remove', input, WAIT_MS)
 	}) as unknown as ThrowingApi<FrontendActionsApi>;
 
 /** Close every socket, ignoring the ones already closed. */
@@ -579,6 +585,72 @@ describe("a cord's push room over the WebSocket", () => {
 				chat.messages.map((e) => e.message.seq),
 				[1, 2]
 			);
+		} finally {
+			await socket.close();
+		}
+	});
+
+	test("an open chat space shows the newer of two reactions' pushes taken in reverse, and reacts", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_chat(fixture, cord.id, 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const socket = await open(bea);
+		try {
+			assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+			const message = await send(fixture, ada, cord.id, table, 'any takers?');
+			const own = await send(fixture, bea, cord.id, table, 'me');
+			const bea_actor = own.author_id!;
+			const chat = new CordChatState({
+				api: socket_chat_api(socket),
+				get_self_actor_id: () => bea_actor
+			});
+			await chat.fetch(cord.id, table as Uuid);
+			const entry = () => chat.messages.find((e) => e.message.id === message.id);
+
+			// ada reacts twice over HTTP; the pushes are taken newest first
+			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
+			const [thumbs, heart] = CORD_CHAT_REACTION_EMOJIS;
+			expect_output(
+				await call(fixture, ada, 'cord_chat_reaction_add', { ...target, emoji: thumbs }),
+				CordChatReactionOutput
+			);
+			const second = expect_output(
+				await call(fixture, ada, 'cord_chat_reaction_add', { ...target, emoji: heart }),
+				CordChatReactionOutput
+			);
+			await socket.wait_for(
+				is_notification_with<CordChatReactionEventParams>(
+					'cord_chat_reaction_event',
+					(p) => p.reaction_revision === second.reaction_revision
+				),
+				WAIT_MS
+			);
+			await settle(socket);
+			const heard = reaction_events(socket)
+				.filter((p) => p.message_id === message.id)
+				.sort((a, b) => b.reaction_revision - a.reaction_revision);
+			assert.strictEqual(heard.length, 2);
+			for (const params of heard) chat.receive_reactions(params);
+			assert.deepEqual(entry()?.message.reactions, second.reactions);
+			assert.deepEqual(
+				entry()?.message.reactions.map((r) => r.emoji),
+				[thumbs, heart]
+			);
+
+			// bea reacts through the state over the socket, then takes it back
+			assert.isTrue(await chat.react(entry()!.key, thumbs));
+			assert.deepEqual(entry()?.message.reactions[0]?.actor_ids.length, 2);
+			assert.isTrue(await chat.react(entry()!.key, thumbs));
+			assert.deepEqual(entry()?.message.reactions, second.reactions);
+			// the pushes of bea's own, taken late, leave the newest
+			await settle(socket);
+			for (const params of reaction_events(socket)) chat.receive_reactions(params);
+			assert.deepEqual(entry()?.message.reactions, second.reactions);
+			assert.strictEqual(entry()?.message.reaction_revision, second.reaction_revision + 2);
 		} finally {
 			await socket.close();
 		}

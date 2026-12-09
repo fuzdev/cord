@@ -68,6 +68,28 @@
  * the message's id (`message_update`, `message_delete`), whose failure a
  * component words. An edit open on a message that's deleted closes.
  *
+ * **Reactions.** A message's reactions (`reactions`, from the palette) change
+ * apart from its body, under their own `reaction_revision`, and arrive in
+ * every copy of the message (a page, a push) and on their own
+ * (`receive_reactions`, a `cord_chat_reaction_event`; a reaction verb's
+ * answer). Of every copy, the message keeps the reactions with the higher
+ * `reaction_revision`, an equal one keeping those held, whichever copy its
+ * body came from, so a late edit's push never brings back reactions since
+ * taken back. A deleted message holds none. A reaction push goes through the
+ * same holds as a message's: it waits for a page on its way, and one older
+ * than the earliest loaded is dropped while earlier ones are still to load.
+ * One for a message not yet held (a push can still be on its way, or it
+ * sits in a gap) is kept until the message arrives, at most
+ * `CORD_CHAT_HELD_PUSHES_MAX` of them, since the message's copy may predate
+ * it. A residual: a purged reactor's chip stays until the message's
+ * reactions next change or the space is reloaded, since a purge takes their
+ * reactions without bumping `reaction_revision`, and an equal revision keeps
+ * the copy held. `react` adds the signed-in actor's reaction with an emoji, or takes it
+ * back when they have it, on a keyed slot per message and emoji
+ * (`reaction`, keyed by `to_cord_chat_reaction_key`); it isn't optimistic,
+ * so the reactions change once the server answers. A message not yet sent
+ * takes none.
+ *
  * **Catching up.** A push reaches the space only while its cord is
  * subscribed on the socket's current connection, so whatever was written
  * before that is read: once the cord's subscription is answered
@@ -139,11 +161,14 @@ import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
+	CORD_CHAT_REACTION_EMOJIS,
 	type CordChatEventParams,
-	type CordChatReactionEventParams,
 	type CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
-	type CordChatMessageUpdateOutput
+	type CordChatMessageUpdateOutput,
+	type CordChatReactionEmoji,
+	type CordChatReactionEventParams,
+	type CordChatReactionOutput
 } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import {
@@ -233,6 +258,21 @@ export const CORD_CHAT_CATCH_UP_RETRY_DELAY = 2_000;
 
 /** The longest wait between tries of a catch-up that keeps failing, in milliseconds. */
 export const CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX = 60_000;
+
+/**
+ * A message's reactions as they stood at a `reaction_revision`: a reaction
+ * verb's answer, or a reaction push's.
+ */
+export type CordChatReactionSnapshot = CordChatReactionOutput;
+
+/** A push waiting for a page on its way: a message's, or its reactions'. */
+type CordChatHeldPush =
+	| { kind: 'message'; message: CordChatMessageJson }
+	| { kind: 'reactions'; snapshot: CordChatReactionSnapshot };
+
+/** The key of a reaction's write on `CordChatState.reaction`: the message and the emoji. */
+export const to_cord_chat_reaction_key = (message_id: Uuid, emoji: CordChatReactionEmoji): string =>
+	`${message_id}:${emoji}`;
 
 /** A send waiting its turn, or on the wire. */
 interface CordChatQueuedSend {
@@ -335,6 +375,8 @@ export class CordChatState {
 	readonly message_update: KeyedAsyncSlot<Uuid, CordChatMessageUpdateOutput> = new KeyedAsyncSlot();
 	/** Deletes, by the message's id. */
 	readonly message_delete: KeyedAsyncSlot<Uuid, CordChatMessageDeleteOutput> = new KeyedAsyncSlot();
+	/** Reactions added or taken back, by `to_cord_chat_reaction_key`. */
+	readonly reaction: KeyedAsyncSlot<string, CordChatReactionOutput> = new KeyedAsyncSlot();
 
 	/** The cord of the space the state is for, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);
@@ -426,7 +468,9 @@ export class CordChatState {
 	#open_wait_timer: unknown = null;
 	#open_wait_expired = false;
 	/** Pushes waiting for a page on its way, in the order they came (the module doc). */
-	#held_pushes: Array<CordChatMessageJson> = [];
+	#held_pushes: Array<CordChatHeldPush> = [];
+	/** Reaction pushes for messages not yet held, by `seq` (the module doc). */
+	#early_reactions: Map<number, CordChatReactionSnapshot> = new Map();
 	/** The sends waiting their turn, oldest first. */
 	#queue: Array<CordChatQueuedSend> = [];
 	/** The send on the wire the queue waits on, `null` with none. */
@@ -470,7 +514,7 @@ export class CordChatState {
 			if (since !== null && since === this.#subscribed_since) this.#caught_up_since = since;
 			// before its first page the log showed nothing, so every gap is held
 			this.#merge(page.messages, undefined, first ? 0 : undefined);
-			this.#merge(this.#take_held_pushes());
+			this.#merge_held_pushes();
 			this.#maybe_open();
 			this.#maybe_mark();
 			this.#maybe_catch_up();
@@ -489,47 +533,77 @@ export class CordChatState {
 			if (!this.#is_on(params.cord_id, params.space_id)) return;
 			if (params.message.space_id !== params.space_id) return;
 			const { message } = params;
-			if (this.#waits_for_page(message)) {
-				this.#held_pushes.push(message);
-				if (this.#held_pushes.length > CORD_CHAT_HELD_PUSHES_MAX) this.#held_pushes.shift();
+			if (this.#waits_for_page(message.seq)) {
+				this.#hold_push({ kind: 'message', message });
 				return;
 			}
-			if (this.#below_window(message)) return;
+			if (this.#below_window(message.seq)) return;
 			this.#merge([message]);
 		});
 	}
 
 	/**
 	 * Take a message's reactions pushed as they changed
-	 * (`cord_chat_reaction_event`). Not merged yet: the messages keep the
-	 * reactions their pages and pushes carried.
+	 * (`cord_chat_reaction_event`): kept when their `reaction_revision` is
+	 * higher than the message's, under the same holds as `receive`, and kept
+	 * for a message not yet held until it arrives (the module doc). Untracked.
 	 */
-	receive_reactions(_params: CordChatReactionEventParams): void {
-		// TODO keep the snapshot with the higher `reaction_revision` per
-		// message, apart from `revision`, under the same holds as `receive`
+	receive_reactions(params: CordChatReactionEventParams): void {
+		untrack(() => {
+			if (!this.#is_on(params.cord_id, params.space_id)) return;
+			const { message_id, seq, reaction_revision, reactions } = params;
+			const snapshot: CordChatReactionSnapshot = { message_id, seq, reaction_revision, reactions };
+			if (this.#waits_for_page(seq)) {
+				this.#hold_push({ kind: 'reactions', snapshot });
+				return;
+			}
+			if (this.#below_window(seq)) return;
+			this.#merge_reactions([snapshot]);
+		});
+	}
+
+	#hold_push(push: CordChatHeldPush): void {
+		this.#held_pushes.push(push);
+		if (this.#held_pushes.length > CORD_CHAT_HELD_PUSHES_MAX) this.#held_pushes.shift();
 	}
 
 	/**
-	 * Whether a push waits for a page on its way: the newest page, before it
-	 * has loaded, or an earlier one, for a push below the earliest held.
+	 * Whether a push for `seq` waits for a page on its way: the newest page,
+	 * before it has loaded, or an earlier one, for a push below the earliest
+	 * held.
 	 */
-	#waits_for_page(message: CordChatMessageJson): boolean {
+	#waits_for_page(seq: number): boolean {
 		if (!this.space_id || !this.is_loaded(this.space_id)) return true;
 		const earliest = this.messages[0]?.message.seq;
-		return this.earlier.loading && earliest !== undefined && message.seq < earliest;
+		return this.earlier.loading && earliest !== undefined && seq < earliest;
 	}
 
-	/** Whether a push is for a message older than the earliest loaded, while earlier ones are still to load. */
-	#below_window(message: CordChatMessageJson): boolean {
+	/** Whether a push for `seq` is older than the earliest loaded, while earlier ones are still to load. */
+	#below_window(seq: number): boolean {
 		const earliest = this.messages[0]?.message.seq;
-		return this.has_earlier && earliest !== undefined && message.seq < earliest;
+		return this.has_earlier && earliest !== undefined && seq < earliest;
 	}
 
-	/** The pushes that waited for a page, less the ones below the window it left. */
-	#take_held_pushes(): Array<CordChatMessageJson> {
+	/**
+	 * Merge the pushes that waited for a page, less the ones below the window
+	 * it left: the messages first, then the reactions, so a reaction push
+	 * for a message pushed meanwhile finds it.
+	 */
+	#merge_held_pushes(): void {
 		const held = this.#held_pushes;
+		if (!held.length) return;
 		this.#held_pushes = [];
-		return held.filter((m) => !this.#below_window(m));
+		const messages: Array<CordChatMessageJson> = [];
+		const snapshots: Array<CordChatReactionSnapshot> = [];
+		for (const push of held) {
+			if (push.kind === 'message') {
+				if (!this.#below_window(push.message.seq)) messages.push(push.message);
+			} else if (!this.#below_window(push.snapshot.seq)) {
+				snapshots.push(push.snapshot);
+			}
+		}
+		this.#merge(messages);
+		this.#merge_reactions(snapshots);
 	}
 
 	/**
@@ -539,7 +613,7 @@ export class CordChatState {
 	#replay_held_pushes(): void {
 		if (!this.#held_pushes.length || !this.space_id || !this.is_loaded(this.space_id)) return;
 		if (this.earlier.loading) return;
-		this.#merge(this.#take_held_pushes());
+		this.#merge_held_pushes();
 	}
 
 	/**
@@ -651,7 +725,7 @@ export class CordChatState {
 					if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
 					this.#merge(page.messages);
 					this.has_earlier = page.has_more;
-					this.#merge(this.#take_held_pushes());
+					this.#merge_held_pushes();
 				})
 				.then(() => {
 					if (epoch !== this.#epoch) return;
@@ -688,7 +762,7 @@ export class CordChatState {
 			if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
 			this.#merge(page.messages);
 			this.has_earlier = page.has_more;
-			this.#merge(this.#take_held_pushes());
+			this.#merge_held_pushes();
 		});
 		if (this.#is_on(cord_id, space_id)) this.#replay_held_pushes();
 	}
@@ -989,6 +1063,43 @@ export class CordChatState {
 		return true;
 	}
 
+	/**
+	 * Add the signed-in actor's reaction `emoji` to the message `key`, or take
+	 * it back when they have it, merging the reactions the server answers. A
+	 * message not yet sent, a deleted one, and one with no signed-in actor
+	 * known ask nothing, as does one whose write for that emoji is on its way.
+	 * A refusal is on `reaction`. Reads nothing trackably.
+	 *
+	 * @returns whether the server answered
+	 */
+	async react(key: string, emoji: CordChatReactionEmoji): Promise<boolean> {
+		const target = untrack(() => {
+			const entry = this.messages.find((e) => e.key === key);
+			const { cord_id, space_id } = this;
+			const self = this.#get_self_actor_id();
+			if (!entry || entry.message.deleted_at !== null || !cord_id || !space_id || !self) {
+				return null;
+			}
+			const { id: message_id } = entry.message;
+			const slot_key = to_cord_chat_reaction_key(message_id, emoji);
+			if (this.reaction.loading(slot_key)) return null;
+			const add = !entry.message.reactions.some(
+				(r) => r.emoji === emoji && r.actor_ids.includes(self)
+			);
+			return { input: { cord_id, space_id, message_id, emoji }, add, slot_key };
+		});
+		if (!target) return false;
+		const { input, add, slot_key } = target;
+		const output = await this.reaction.run(slot_key, (signal) =>
+			add
+				? this.#api.cord_chat_reaction_add(input, { signal })
+				: this.#api.cord_chat_reaction_remove(input, { signal })
+		);
+		if (!output) return false;
+		if (this.#is_on(input.cord_id, input.space_id)) this.#merge_reactions([output]);
+		return true;
+	}
+
 	/** Forget the space, as when the page closes or the account changes. Untracked. */
 	reset(): void {
 		untrack(() => {
@@ -1015,8 +1126,10 @@ export class CordChatState {
 		this.opened_at = null;
 		this.editing = null;
 		this.#held_pushes = [];
+		this.#early_reactions = new Map();
 		this.message_update.reset();
 		this.message_delete.reset();
+		this.reaction.reset();
 		this.#opening = false;
 		if (this.#open_wait_timer !== null) this.#timers.clear_timeout(this.#open_wait_timer);
 		this.#open_wait_timer = null;
@@ -1066,26 +1179,56 @@ export class CordChatState {
 		const by_seq = new Map(this.messages.map((e) => [e.message.seq, e]));
 		const self = this.#get_self_actor_id();
 		let unsent = this.unsent;
-		for (const message of incoming) {
+		for (const incoming_message of incoming) {
+			let message = incoming_message;
 			const existing = by_seq.get(message.seq);
 			if (existing) {
-				// a late page or an out-of-order push never undoes an edit or a delete
-				if (message.revision < existing.message.revision) continue;
-				// nor, at the same revision, a purge's null author (a page read before it)
-				if (
-					message.revision === existing.message.revision &&
-					existing.message.author_id === null &&
-					message.author_id !== null
-				) {
-					continue;
-				}
+				const held = existing.message;
+				// a late page or an out-of-order push never undoes an edit or a
+				// delete, nor, at the same revision, a purge's null author (a page
+				// read before it)
+				const body_newer =
+					message.revision > held.revision ||
+					(message.revision === held.revision &&
+						!(held.author_id === null && message.author_id !== null));
+				// the reactions go by their own revision, apart from the body's
+				const reactions_newer = message.reaction_revision > held.reaction_revision;
+				if (!body_newer && !reactions_newer) continue;
+				const body_from = body_newer ? message : held;
+				const reactions_from = reactions_newer ? message : held;
+				message =
+					body_from === reactions_from
+						? body_from
+						: {
+								...body_from,
+								reaction_revision: reactions_from.reaction_revision,
+								reactions: reactions_from.reactions
+							};
 				// a change to it since a delete was refused leaves those words behind
-				if (
-					message.revision > existing.message.revision &&
-					this.message_delete.failed(message.id)
-				) {
+				if (message.revision > held.revision && this.message_delete.failed(message.id)) {
 					this.message_delete.delete(message.id);
 				}
+				if (reactions_newer) this.#forget_reaction_failures(message.id);
+			} else {
+				// a reaction push that came before the message did
+				const early = this.#early_reactions.get(message.seq);
+				if (early) {
+					this.#early_reactions.delete(message.seq);
+					if (
+						early.message_id === message.id &&
+						early.reaction_revision > message.reaction_revision
+					) {
+						message = {
+							...message,
+							reaction_revision: early.reaction_revision,
+							reactions: early.reactions
+						};
+					}
+				}
+			}
+			// a deleted message holds no reactions, whatever a copy says
+			if (message.deleted_at !== null && message.reactions.length) {
+				message = { ...message, reactions: [] };
 			}
 			// only the signed-in actor's own message settles a send by its nonce:
 			// every reader sees the nonces, so anyone could repeat one
@@ -1110,6 +1253,55 @@ export class CordChatState {
 		}
 		this.#check_gaps(shown_to);
 		this.#maybe_mark();
+	}
+
+	/**
+	 * Merge reaction snapshots by `seq`: a message held takes one whose
+	 * `reaction_revision` is higher than its own, unless it's deleted; one not
+	 * held yet keeps the highest for when it arrives (the module doc).
+	 */
+	#merge_reactions(snapshots: ReadonlyArray<CordChatReactionSnapshot>): void {
+		if (!snapshots.length) return;
+		let messages: Array<CordChatMessageEntry> | null = null;
+		for (const snapshot of snapshots) {
+			const list = messages ?? this.messages;
+			const index = list.findIndex((e) => e.message.seq === snapshot.seq);
+			if (index === -1) {
+				const early = this.#early_reactions.get(snapshot.seq);
+				if (early && early.reaction_revision >= snapshot.reaction_revision) continue;
+				// re-set, so the newest kept goes last and the oldest is dropped first
+				this.#early_reactions.delete(snapshot.seq);
+				this.#early_reactions.set(snapshot.seq, snapshot);
+				if (this.#early_reactions.size > CORD_CHAT_HELD_PUSHES_MAX) {
+					const [oldest] = this.#early_reactions.keys();
+					if (oldest !== undefined) this.#early_reactions.delete(oldest);
+				}
+				continue;
+			}
+			const entry = list[index]!;
+			const held = entry.message;
+			if (held.id !== snapshot.message_id || held.deleted_at !== null) continue;
+			if (snapshot.reaction_revision <= held.reaction_revision) continue;
+			messages ??= [...this.messages];
+			messages[index] = {
+				...entry,
+				message: {
+					...held,
+					reaction_revision: snapshot.reaction_revision,
+					reactions: snapshot.reactions
+				}
+			};
+			this.#forget_reaction_failures(held.id);
+		}
+		if (messages) this.messages = messages;
+	}
+
+	/** A change to a message's reactions leaves a refused reaction's words behind. */
+	#forget_reaction_failures(message_id: Uuid): void {
+		for (const emoji of CORD_CHAT_REACTION_EMOJIS) {
+			const key = to_cord_chat_reaction_key(message_id, emoji);
+			if (this.reaction.failed(key)) this.reaction.delete(key);
+		}
 	}
 
 	/**

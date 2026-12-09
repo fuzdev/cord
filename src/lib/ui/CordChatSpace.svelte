@@ -53,6 +53,25 @@
 	 * an edit, offer the cord's members as an `@username` is typed
 	 * (`CordMessageForm`'s `mention_candidates`), once the member list loads.
 	 *
+	 * Every sent message that stands offers a `react` control among its
+	 * controls, named for its message ("react to bea's message from …"),
+	 * opening the palette under the message, in the log's flow so its scroll
+	 * box never clips it, one message's at a time: each emoji named in words,
+	 * pressed where you've reacted with it, the first taking focus. A pick
+	 * adds or takes back yours; it, or Escape, closes the palette, focus going
+	 * back to the control. Opening an edit closes it, as does its message's
+	 * delete, focus inside it then moving to the log. A message's reactions
+	 * show under its body as a row of chips, an emoji and a count each, a
+	 * toggle that adds or takes back your own (pressed while you have it, a
+	 * ring inside its edge as well as the fill, so not colour alone), named
+	 * for who reacted (`to_cord_chat_reaction_label`'s words, each named as
+	 * the log names an author, repeated stand-ins collapsed into a count by
+	 * kind, never by the words). A reaction isn't optimistic: a chip waits
+	 * for the server, and a refusal shows in words
+	 * under the message as a refused delete does. The chips sit out of the
+	 * log's live region, so a reaction doesn't read the message aloud again; a
+	 * deleted message shows none and offers none.
+	 *
 	 * @module
 	 */
 
@@ -60,8 +79,14 @@
 	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
 	import { intersect } from '@fuzdev/fuz_ui/intersect.svelte.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+	import type { Attachment } from 'svelte/attachments';
 
-	import { CORD_CHAT_MESSAGE_MAX, type CordSpaceJson } from '../cord_action_specs.ts';
+	import {
+		CORD_CHAT_MESSAGE_MAX,
+		CORD_CHAT_REACTION_EMOJIS,
+		type CordChatReactionEmoji,
+		type CordSpaceJson
+	} from '../cord_action_specs.ts';
 	import { cord_role_can_delete_message } from '../cord_roles.ts';
 	import { cord_rpc_context } from './rpc.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
@@ -70,9 +95,16 @@
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
 	import {
 		CordChatState,
+		to_cord_chat_reaction_key,
 		type CordChatLogEntry,
 		type CordChatMessageEntry
 	} from './cord_chat_state.svelte.ts';
+	import {
+		CORD_CHAT_REACTION_NAMES,
+		to_cord_chat_reaction_label,
+		to_cord_placeholder_name,
+		type CordActorName
+	} from './cord_chat_reactions.ts';
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
 	import CordMessageLog, {
 		type CordMessageLogEntry,
@@ -82,6 +114,7 @@
 	import { to_cord_message_log_segments } from './cord_message_log.ts';
 	import { to_cord_mention_candidates, type CordMentionCandidate } from './cord_mention_picker.ts';
 	import { CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS, use_format_cord_error } from './cord_errors.ts';
+	import { is_key_composing } from './keyboard.ts';
 
 	const format_error = use_format_cord_error();
 	const format_remove_error = use_format_cord_error(CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS);
@@ -153,13 +186,18 @@
 		return () => clearInterval(interval);
 	});
 
-	const author_name = (author_id: Uuid | null): string => {
-		if (author_id === null) return 'a deleted account';
-		if (author_id === cord_page.self_actor_id) return 'you';
-		if (!cord_page.members_loaded) return 'someone';
-		const member = cord_page.members_state.get_member(author_id);
-		return member ? (member.display_name ?? member.username) : 'a former member';
+	/** An actor as the log names them, and which stand-in that is, if any. */
+	const actor_name = (actor_id: Uuid | null): CordActorName => {
+		if (actor_id === null) return to_cord_placeholder_name('deleted');
+		if (actor_id === cord_page.self_actor_id) return { text: 'you', placeholder: null };
+		if (!cord_page.members_loaded) return to_cord_placeholder_name('someone');
+		const member = cord_page.members_state.get_member(actor_id);
+		return member
+			? { text: member.display_name ?? member.username, placeholder: null }
+			: to_cord_placeholder_name('former');
 	};
+
+	const author_name = (author_id: Uuid | null): string => actor_name(author_id).text;
 
 	/** The lowercased usernames of the members `mentions` names. */
 	const mentioned_usernames = (mentions: ReadonlyArray<Uuid>): ReadonlySet<string> =>
@@ -182,6 +220,15 @@
 			query,
 			self?.username ?? null
 		);
+	};
+
+	/** The words for a message's refused reactions, the first refused in the palette's order. */
+	const reaction_error = (message_id: Uuid): string | null => {
+		for (const emoji of CORD_CHAT_REACTION_EMOJIS) {
+			const words = format_error(chat.reaction.error(to_cord_chat_reaction_key(message_id, emoji)));
+			if (words) return words;
+		}
+		return null;
 	};
 
 	/** A deleted message's words, by whether its author took it down. */
@@ -223,12 +270,15 @@
 								? tombstone(entry.message.deleted_by_author)
 								: null,
 						editing: chat.editing === entry.key,
-						// a refused delete's words, gone once the message is deleted
+						// a refused delete's or reaction's words, gone once the message
+						// is deleted
 						change_error:
 							entry.message && entry.message.deleted_at === null
 								? (entry.own ? format_error : format_remove_error)(
 										chat.message_delete.error(entry.message.id)
-									) || null
+									) ||
+									reaction_error(entry.message.id) ||
+									null
 								: null
 					};
 	const entries = $derived(chat.entries.map(to_entry));
@@ -265,6 +315,8 @@
 	let edit_draft: CordTextDraft | null = $state.raw(null);
 	const start_edit = (entry: CordChatMessageEntry): void => {
 		if (!chat.start_edit(entry.key)) return;
+		// an edit closes a palette open anywhere, its own message's included
+		reacting = null;
 		edit_draft = new CordTextDraft({ keep: true, text: entry.message.body });
 	};
 
@@ -294,6 +346,61 @@
 		if (button) button.focus();
 		else log?.focus();
 	});
+
+	/** The key of the message whose palette is open, one at a time; `null` with none. */
+	let reacting: string | null = $state.raw(null);
+	const palette_id = $props.id();
+	let palette_el: HTMLElement | null = null;
+	let refocus_from_palette = false;
+	// a message deleted, gone, or opened for editing closes its palette; read
+	// before the update lands, so focus inside it, which would fall to the
+	// page's body as it goes, moves to the log instead
+	$effect.pre(() => {
+		if (reacting === null) return;
+		const entry = sent_by_key.get(reacting);
+		if (entry && entry.message.deleted_at === null && chat.editing !== reacting) return;
+		if (palette_el?.contains(document.activeElement)) refocus_from_palette = true;
+		reacting = null;
+	});
+	$effect(() => {
+		if (reacting !== null || !refocus_from_palette) return;
+		refocus_from_palette = false;
+		log?.focus();
+	});
+
+	/** The react control's name, and its palette's: for its message. */
+	const react_label = (entry: CordChatMessageEntry): string =>
+		`react to ${entry.own ? 'your' : `${author_name(entry.message.author_id)}'s`} message from ${to_short_time(entry.message.created_at)}`;
+
+	/** Close the palette open on the message `key`, focus going back to its react control. */
+	const close_palette = (key: string): void => {
+		reacting = null;
+		document.querySelector<HTMLElement>(`[data-react-key="${CSS.escape(key)}"]`)?.focus();
+	};
+
+	/** React with `emoji` from the palette, closing it. */
+	const pick_reaction = (entry: CordChatMessageEntry, emoji: CordChatReactionEmoji): void => {
+		close_palette(entry.key);
+		void chat.react(entry.key, emoji);
+	};
+
+	/** The palette, kept while it's mounted; its first option takes focus as it opens. */
+	const attach_palette: Attachment<HTMLElement> = (el) => {
+		palette_el = el;
+		el.querySelector('button')?.focus();
+		return () => {
+			if (palette_el === el) palette_el = null;
+		};
+	};
+
+	/** Whether the signed-in actor has reacted to `entry` with `emoji`. */
+	const reacted = (entry: CordChatMessageEntry, emoji: CordChatReactionEmoji): boolean => {
+		const self = cord_page.self_actor_id;
+		return (
+			self !== null &&
+			entry.message.reactions.some((r) => r.emoji === emoji && r.actor_ids.includes(self))
+		);
+	};
 
 	let log: ReturnType<typeof CordMessageLog> | undefined = $state.raw();
 
@@ -340,6 +447,7 @@
 		retry={(key) => void chat.retry(String(key))}
 		{actions}
 		{editor}
+		{reactions}
 		bind:this={log}
 	/>
 	<CordMessageForm
@@ -401,6 +509,17 @@
 	{@const entry = sent_by_key.get(String(log_entry.key))}
 	{#if entry && entry.message.deleted_at === null}
 		{@const time = to_short_time(entry.message.created_at)}
+		<button
+			type="button"
+			class="sized_sm plain"
+			aria-label={react_label(entry)}
+			aria-expanded={reacting === entry.key}
+			aria-controls={reacting === entry.key ? palette_id : undefined}
+			data-react-key={entry.key}
+			onclick={() => (reacting = reacting === entry.key ? null : entry.key)}
+		>
+			react
+		</button>
 		{#if entry.own}
 			<button
 				type="button"
@@ -453,6 +572,71 @@
 	{/if}
 {/snippet}
 
+<!-- a message's reactions under its body: a chip per emoji, a toggle for your own,
+     named for who reacted, none for a message with none; then its palette while open -->
+{#snippet reactions(log_entry: CordMessageLogMessage)}
+	{@const entry = sent_by_key.get(String(log_entry.key))}
+	{#if entry && entry.message.deleted_at === null && entry.message.reactions.length}
+		<div class="row_wrap gap_xs mt_xs" role="group" aria-label="reactions">
+			{#each entry.message.reactions as reaction (reaction.emoji)}
+				{@const pressed = reacted(entry, reaction.emoji)}
+				{@const label = to_cord_chat_reaction_label(
+					reaction.emoji,
+					reaction.actor_ids.map((actor_id) => actor_name(actor_id))
+				)}
+				{@const loading = chat.reaction.loading(
+					to_cord_chat_reaction_key(entry.message.id, reaction.emoji)
+				)}
+				<!-- aria-disabled, not disabled, so focus stays on it while it waits -->
+				<button
+					type="button"
+					class="reaction sized_sm"
+					aria-pressed={pressed}
+					aria-label={label}
+					aria-disabled={loading}
+					title={label}
+					onclick={() => {
+						if (!loading) void chat.react(entry.key, reaction.emoji);
+					}}
+				>
+					<span aria-hidden="true">{reaction.emoji} {reaction.actor_ids.length}</span>
+				</button>
+			{/each}
+		</div>
+	{/if}
+	{#if entry && entry.message.deleted_at === null && reacting === entry.key}
+		<!-- the palette, in the flow under the message, so no scroll box clips it;
+		     Escape (heard as it bubbles from its buttons) or a pick closes it,
+		     focus going back to its control -->
+		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+		<div
+			id={palette_id}
+			class="reaction-palette panel p_xs row_wrap gap_xs mt_xs"
+			role="group"
+			aria-label={react_label(entry)}
+			onkeydown={(e) => {
+				if (e.key !== 'Escape' || is_key_composing(e)) return;
+				e.preventDefault();
+				close_palette(entry.key);
+			}}
+			{@attach attach_palette}
+		>
+			{#each CORD_CHAT_REACTION_EMOJIS as emoji (emoji)}
+				<button
+					type="button"
+					class="sized_sm"
+					aria-label={CORD_CHAT_REACTION_NAMES[emoji]}
+					title={CORD_CHAT_REACTION_NAMES[emoji]}
+					aria-pressed={reacted(entry, emoji)}
+					onclick={() => pick_reaction(entry, emoji)}
+				>
+					{emoji}
+				</button>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
+
 <!-- an edit, in the body's place: Enter saves, Escape or cancel closes it -->
 {#snippet editor(_log_entry: CordMessageLogMessage)}
 	{#if edit_draft}
@@ -488,6 +672,22 @@
 <style>
 	.earlier {
 		padding-bottom: var(--space_sm);
+	}
+	/* your reaction: past the pressed fill, a ring inside its edge, a shape
+	   that takes no room, so pressing it moves nothing; the button's own
+	   shadow (fuz_css's, which its hover and press set) stays under it */
+	.reaction[aria-pressed='true'] {
+		box-shadow:
+			inset 0 0 0 var(--border_width_2) var(--shade_00),
+			var(--shadow, var(--button_shadow));
+	}
+	/* waiting on the server: fuz_css drops a disabled button's shadow, so the ring stands alone */
+	.reaction[aria-pressed='true'][aria-disabled='true'] {
+		box-shadow: inset 0 0 0 var(--border_width_2) var(--shade_00);
+	}
+	/* the palette, framed as its own surface, so it doesn't read as the chips */
+	.reaction-palette {
+		width: fit-content;
 	}
 	/* a sliver, so the observer has an area to see */
 	.sentinel {
