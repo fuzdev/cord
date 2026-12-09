@@ -101,7 +101,8 @@ export const cord_text_is_blank = (text: string): boolean => {
 
 const USERNAME_CHAR_PATTERN = /^[A-Za-z0-9_-]$/;
 
-const is_username_char = (c: string | undefined): boolean =>
+/** Whether a character can sit in a username: an ASCII letter, digit, `_`, or `-`. */
+export const is_cord_text_username_char = (c: string | undefined): boolean =>
 	c !== undefined && USERNAME_CHAR_PATTERN.test(c);
 
 /**
@@ -126,7 +127,23 @@ export const is_cord_text_word_char = (c: string): boolean => {
 
 /** Whether a character keeps an `@` after it from starting a mention. */
 const blocks_mention_start = (c: string): boolean =>
-	is_username_char(c) || is_cord_text_word_char(c) || c === '/';
+	is_cord_text_username_char(c) || is_cord_text_word_char(c) || c === '/';
+
+/**
+ * Whether the `@` at `index` (in UTF-16 units) can start a mention: it starts
+ * the text or follows a character that can't sit beside a username (the
+ * module doc's rule). Reads the code point before it, so a character outside
+ * the Basic Multilingual Plane counts as one, as `cord_text_mentions` scans.
+ */
+export const cord_text_mention_can_start = (text: string, index: number): boolean => {
+	if (text[index] !== '@') return false;
+	if (index === 0) return true;
+	// a low surrogate after a high one is the second half of the character before
+	const low = text.charCodeAt(index - 1);
+	const high = index >= 2 ? text.charCodeAt(index - 2) : 0;
+	const paired = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
+	return !blocks_mention_start(text.slice(paired ? index - 2 : index - 1, index));
+};
 
 /** One `@username` in a text: where it is, `@` included, and its name. */
 export interface CordTextMention {
@@ -162,7 +179,7 @@ export const cord_text_mentions = (text: string): Array<CordTextMention> => {
 			continue;
 		}
 		let end = i + 1;
-		while (end < chars.length && is_username_char(chars[end])) end++;
+		while (end < chars.length && is_cord_text_username_char(chars[end])) end++;
 		const next = chars[end];
 		const joined = next !== undefined && (next === '@' || is_cord_text_word_char(next));
 		let name_end = end;

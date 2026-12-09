@@ -27,8 +27,9 @@ edit and delete their own messages, and owners and stewards remove others'
 by the same tiers as removing a member; a deleted message keeps its place,
 saying only whether its author took it down. An `@username` in a message
 mentions that member: the name is marked in the log, a message mentioning
-you is marked beside it, and the rail counts what's unread with an `@`
-while some of it mentions you. Don't describe planned features as working.
+you is marked beside it, the rail counts what's unread with an `@`
+while some of it mentions you, and typing an `@` offers the cord's members
+to pick from. Don't describe planned features as working.
 
 ## Vocabulary and voice
 
@@ -90,7 +91,10 @@ Skill(fuz-stack).
   chat space of the rail's cords, and what's left to read there),
   `cord_page_visibility.svelte.ts` (whether the page is visible),
   `cord_message_log.ts` (how a message log keeps the reader's place),
-  `cord_errors.ts` (refusal reasons to words, the socket's and the room
+  `cord_mention_picker.ts` (the mention picker's rules: where an `@`
+  being typed opens it, the members offered, and the text once one is
+  picked), `keyboard.ts` (`is_key_composing`, the keys an input method
+  holds), `cord_errors.ts` (refusal reasons to words, the socket's and the room
   verbs' included, a call's or a watch's end, and a line text's and a chat
   message's refusals),
   `route_params.ts`, `double_click.ts`, the `*_state.svelte.ts` classes,
@@ -100,7 +104,8 @@ Skill(fuz-stack).
   `CordFormerMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
   `CordNewcomerForm`; `CordLineSpace` and `CordChatSpace`, each kind's
   part of a space's page; `CordMessageLog` and `CordMessageForm`, the
-  log and the form a line's text and a chat space share;
+  log and the form a line's text and a chat space share, and
+  `CordMentionPicker`, the members a chat form offers for an `@`;
   `CordCallControls`, the mic, camera, share, and leave buttons the call
   bar and the line's page share, `CordLineMember`, a row of the line's
   page, `CordLineTile`, a camera on it, `CordLineStage`, the peers'
@@ -966,6 +971,36 @@ part of the owed screen-reader check. With `dir="auto"`, a body that
 starts with a mention takes its direction from the text after it (the
 name's own isolate doesn't count), to look at with the owed bidi check.
 
+Chat's two forms, the send and an edit, help write a mention: `CordChatSpace`
+passes `CordMessageForm` its `mention_candidates`, which a line's text doesn't.
+Where the caret ends a run of username characters after an `@` a mention can
+start at (`cord_text_mention_can_start`, the server's rule, so `ada@x` and a
+profile link open nothing; a bare `@` opens it too), the form offers the
+cord's members once the member list has loaded: one per username, never
+yourself, matching the typed prefix of a username or of any word of a
+display name, ignoring case, username matches first, at most
+`CORD_MENTION_CANDIDATE_MAX` (`ui/cord_mention_picker.ts`). With nothing to
+offer the list stays closed, so Enter sends. Up and Down choose (wrapping),
+Enter or Tab picks, writing `@username ` over the `@` and its whole run,
+Escape closes the list only, for that `@` until the caret leaves it (a second
+Escape closes an edit), and a modified key passes through; no key acts while
+an input method holds it (`is_key_composing`, which the form's own Enter and
+Escape heed too). The pick goes in by `setRangeText` and a bubbling `input`, so
+the draft and its refusal follow as for typing, and the browser's undo doesn't
+take it back. The field keeps the focus: it carries `aria-autocomplete="list"`
+and, while the list shows, `aria-controls` and `aria-activedescendant` (not
+`role="combobox"`, which a textarea can't take); a press on an option doesn't
+take focus, hovering makes it active, a click picks it. `CordMentionPicker` is
+the listbox, a manual popover in the top layer placed above the field (below it
+when there's no room above and more below) from the field's box, re-measured
+every frame while it's open, so it follows the field however it moves, hanging
+from the part of the field in view (inside the window and any box that clips
+it) and hidden while none is, and a log's scroll box can't clip an edit's list;
+while it's hidden the form takes no keys for it and the field names no option;
+the active option is outlined, beyond its shade; it sits under
+`aria-live="off"`, and a visually hidden status says how many there are. The
+list is anchored to the field, not the caret.
+
 Each reader's place is kept. The root layout holds one `CordChatReadState`
 (`ui/cord_chat_read_state.svelte.ts`, whose module doc has the detail) in a
 build that mounts chat: per chat space of the rail's cords, the newest
@@ -1351,8 +1386,10 @@ state; the subscriptions, over a fake of their verbs and over the socket; the
 read state's loads, push counts (out of order, edits, and deletes included),
 mention counts, and marks; and the spaces list leaving out an unmounted kind),
 a log's place-keeping and its mention runs (`cord_message_log.test.ts`), the
-text draft (an edit's kept one included), the
-call's wire (`cord_line_wire.test.ts`), the words for a failure and for a call's
+mention picker's query, insert, and candidates (`cord_mention_picker.test.ts`,
+which reads each pick back through `cord_text_mentions`), the text draft (an
+edit's kept one included), the call's wire (`cord_line_wire.test.ts`), the
+words for a failure and for a call's
 or a watch's end (`cord_errors.test.ts`; `src/test/ui/cord_error_text.ts` words
 a slot's failure for a state class's test), the socket (its re-checks, reopens,
 and waiting requests), and the RPC client's routing and push dispatch

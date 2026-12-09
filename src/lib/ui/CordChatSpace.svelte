@@ -49,7 +49,9 @@
 	 * `@username` in its body shows as a mention only when one of those is a
 	 * member here with that username, so a name it didn't reach (a stranger's,
 	 * or a member who has since gone) stays plain; one mentioning you is marked
-	 * beside it (`CordMessageLog`'s `mentions_you`).
+	 * beside it (`CordMessageLog`'s `mentions_you`). Both forms, the send and
+	 * an edit, offer the cord's members as an `@username` is typed
+	 * (`CordMessageForm`'s `mention_candidates`), once the member list loads.
 	 *
 	 * @module
 	 */
@@ -78,6 +80,7 @@
 	} from './CordMessageLog.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
 	import { to_cord_message_log_segments } from './cord_message_log.ts';
+	import { to_cord_mention_candidates, type CordMentionCandidate } from './cord_mention_picker.ts';
 	import { CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS, use_format_cord_error } from './cord_errors.ts';
 
 	const format_error = use_format_cord_error();
@@ -163,6 +166,20 @@
 				return member ? [member.username.toLowerCase()] : [];
 			})
 		);
+
+	/**
+	 * The members to offer for an `@` being typed: none until the member list
+	 * loads, and never yourself.
+	 */
+	const mention_candidates = (query: string): Array<CordMentionCandidate> => {
+		if (!cord_page.members_loaded) return [];
+		const self = cord_page.members_state.get_member(cord_page.self_actor_id);
+		return to_cord_mention_candidates(
+			cord_page.members_state.members,
+			query,
+			self?.username ?? null
+		);
+	};
 
 	/** A deleted message's words, by whether its author took it down. */
 	const tombstone = (deleted_by_author: boolean | null): string =>
@@ -328,6 +345,7 @@
 		max={CORD_CHAT_MESSAGE_MAX}
 		placeholder="say something here"
 		onsent={() => log?.pin()}
+		{mention_candidates}
 	/>
 {/if}
 
@@ -446,6 +464,7 @@
 				name="edit"
 				oncancel={() => chat.cancel_edit()}
 				autofocus
+				{mention_candidates}
 			/>
 		</div>
 	{/if}
