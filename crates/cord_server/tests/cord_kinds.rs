@@ -14,6 +14,10 @@
 //! deleted as any space is, and the hidden lines still count toward the
 //! cord's cap, so a chat create is refused at it.
 //!
+//! With chat unmounted, an invite accept commits and sets the joiner no
+//! read marker, so the history they joined over reads unread once chat is
+//! mounted again.
+//!
 //! The scenarios run in order from one test function each, over a database
 //! of their own (`common::DB`, or `common::full_chain_db` for chat's
 //! tables).
@@ -28,7 +32,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{DB, account_of, add_member, create_cord, full_chain_db};
+use common::{DB, account_of, add_member, create_cord, full_chain_db, mint};
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_LIMIT_REACHED, ERROR_CORD_SPACE_NOT_FOUND};
@@ -403,4 +407,85 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
         world.space_names(&world.all, owner, cord).await.len(),
         CORD_SPACE_COUNT_MAX - 1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_commits_with_chat_unmounted() {
+    let db = full_chain_db().await;
+    let pool = db.pool().clone();
+    let all = dispatch_options(&pool, specs(&pool, CordKindMounts::ALL));
+    let chat_unmounted = dispatch_options(
+        &pool,
+        specs(
+            &pool,
+            CordKindMounts {
+                line: true,
+                chat: false,
+            },
+        ),
+    );
+    let call = async |options: &PerformActionOptions, actor: Uuid, method: &str, params: Value| {
+        let account = account_of(&pool, actor).await;
+        perform_as(options, method, params, account, CredentialType::Session).await
+    };
+
+    let owner = seed_account_actor(&pool, "attic_owner").await.1;
+    let cord = create_cord(&pool, "attic", owner).await.id;
+    let created = assert_rpc_ok(
+        call(
+            &all,
+            owner,
+            "cord_space_create",
+            json!({ "cord_id": cord, "kind": "chat", "name": "the trunk" }),
+        )
+        .await,
+    );
+    let trunk = created["space"]["id"].clone();
+    assert_rpc_ok(
+        call(
+            &all,
+            owner,
+            "cord_chat_message_create",
+            json!({ "cord_id": cord, "space_id": trunk, "body": "old letters", "nonce": "letters" }),
+        )
+        .await,
+    );
+
+    // the accept commits, setting no marker where chat isn't mounted
+    let joiner = seed_account_actor(&pool, "attic_joiner").await.1;
+    let (token, _) = mint(&pool, cord, owner, None, None, false).await;
+    let accepted = assert_rpc_ok(
+        call(
+            &chat_unmounted,
+            joiner,
+            "cord_invite_accept",
+            json!({ "token": token }),
+        )
+        .await,
+    );
+    assert_eq!(accepted["joined"], json!(true));
+    let markers: i64 = pool
+        .get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM cord_read_marker WHERE actor_id = $1",
+            &[&joiner],
+        )
+        .await
+        .expect("count the markers")
+        .get(0);
+    assert_eq!(markers, 0);
+    // so with chat mounted again, the history they joined over reads unread
+    let unread = assert_rpc_ok(
+        call(
+            &all,
+            joiner,
+            "cord_chat_unread_list",
+            json!({ "cord_id": cord }),
+        )
+        .await,
+    );
+    assert_eq!(unread["spaces"][0]["read_seq"], json!(0));
+    assert_eq!(unread["spaces"][0]["unread"], json!(1));
 }

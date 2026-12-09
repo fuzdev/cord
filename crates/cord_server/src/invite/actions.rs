@@ -49,7 +49,10 @@
 //!   the redemption's spine invite (the caller's signup claimed none), the
 //!   event names it (`claimed_signup_invite_id`). An account banned from the
 //!   cord is refused first, `forbidden` with `cord_banned`, unmasked: the
-//!   token's holder already knows the cord.
+//!   token's holder already knows the cord. Joining starts the caller read
+//!   through each live chat space's newest message, a returning former
+//!   member moved forward, so the history they find isn't counted unread
+//!   (`CordKinds::member_joined_rows`).
 //!
 //! A link lives only while its minter can still mint it: they still manage
 //! the cord, and for a newcomer link still hold a global `admin`. When its
@@ -174,6 +177,7 @@ use crate::cord_actions::{
     require_cord_manager_fresh, to_cord_json,
 };
 use crate::cord_authz::{CordRole, cord_role_in};
+use crate::cord_kinds::{CordKinds, cord_kinds_handler};
 use crate::cord_queries::query_cord_get;
 use crate::invite::queries::{
     CORD_INVITE_EXPIRES_IN_SECONDS_MAX, CORD_INVITE_EXPIRES_IN_SECONDS_MIN,
@@ -785,12 +789,19 @@ async fn handle_cord_invite_accept<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordInviteTokenInput,
+    kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
     let token_hash = hash_cord_invite_token(&input.token);
     let accepted = query_cord_invite_accept(client, &token_hash, auth.actor.id)
         .await
         .map_err(|e| invite_error("cord_invite_accept", e))?;
     if let Some(role_grant_id) = accepted.role_grant_id {
+        // newly in the cord: the kinds set what they keep of a member, still
+        // under the accept's cord lock, so a space created meanwhile waits
+        kinds
+            .member_joined_rows(client, accepted.cord.id, auth.actor.id)
+            .await
+            .map_err(|e| internal_error_with_source("cord_invite_accept", &e))?;
         // the spine's grant event, as its offer accept emits: the caller is
         // both the actor and the target
         audit_cord_grant_event(
@@ -834,12 +845,13 @@ async fn handle_cord_invite_accept<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
-/// The invite-link action specs.
+/// The invite-link action specs, accept telling the mounted `kinds` whom it
+/// brought into a cord ([`CordKinds::member_joined_rows`]).
 ///
 /// Redeem's own per-IP budget ([`CORD_INVITE_REDEEM_RATE_LIMIT`]) is the
 /// router's to declare ([`crate::router::cord_action_rate_limits`]), not a
 /// spec's.
-pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
+pub(crate) fn cord_invite_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
     vec![
         ActionSpec::with_side_effects(
             "cord_invite_create",
@@ -915,11 +927,14 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
             "cord_invite_accept",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            action_handler(|params, ctx| {
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_invite_token_params(params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_invite_accept(auth, &input))
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_invite_accept(auth, &input, &kinds)
+                    )
                 })
             }),
         )
@@ -931,6 +946,15 @@ pub(crate) fn cord_invite_action_specs() -> Vec<ActionSpec> {
 mod tests {
     use super::*;
     use fuz_auth::AuthAxis;
+
+    fn test_kinds() -> CordKinds {
+        CordKinds::new(
+            crate::cord_space_queries::CordKindMounts::ALL,
+            std::sync::Arc::new(fuz_realtime::ConnectionRegistry::new()),
+            fuz_actions::room::IceEnv::default(),
+            &crate::cord_rooms::CordRooms::detached(),
+        )
+    }
 
     #[test]
     fn invite_token_input_debug_redacts_the_token() {
@@ -955,7 +979,7 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_and_effects() {
-        let specs = cord_invite_action_specs();
+        let specs = cord_invite_action_specs(&test_kinds());
         let find = |method: &str| {
             specs
                 .iter()
@@ -1010,7 +1034,7 @@ mod tests {
 
     #[test]
     fn role_changes_are_rate_limited_per_account_and_anonymous_reach_per_ip() {
-        for spec in cord_invite_action_specs() {
+        for spec in cord_invite_action_specs(&test_kinds()) {
             let expected = match spec.method {
                 "cord_invite_create" | "cord_invite_revoke" | "cord_invite_accept" => {
                     Some(RateLimitClass::Account)

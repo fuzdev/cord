@@ -223,12 +223,13 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cordd` mounts every kind, and `testing_cordd` every kind unless
   `CORD_TESTING_KINDS` names fewer), and `CordApp` holds each
   mounted kind's state in `CordKinds`, none for a kind left out. A kind's
-  own verbs mount with it. The member and space verbs name no kind: after
-  commit they call `CordKinds`' hooks (members left a cord, a space
-  deleted), which reach only the mounted kinds. On the wire an
-  unmounted kind is a kind that doesn't exist: create refuses it as
-  unknown, and a space of it is left out of the list and is
-  `cord_space_not_found` to the verbs that name it, after the IDOR mask.
+  own verbs mount with it. The member, invite, and space verbs name no kind:
+  they call `CordKinds`' hooks (in their transaction, a space created or
+  deleted and a member joined by accept; after commit, members left a cord and
+  a space deleted), which reach only the mounted kinds. On the wire an
+  unmounted kind is a kind that doesn't exist: create refuses it as unknown,
+  and a space of it is left out of the list and is `cord_space_not_found` to
+  the verbs that name it, after the IDOR mask.
   Its rows stay, and still count toward `CORD_SPACE_COUNT_MAX`, so
   mounting it again never finds a cord over the cap. A frontend names its
   mounts in code too, the same set as its server's (`CordKindMounts` in
@@ -293,12 +294,20 @@ The load-bearing rules. Each module named holds the full reasoning.
   receipts). `cord_chat_read_set` only moves it forward, and never past the
   counter's `last_seq`, so a client can't mark unwritten messages read;
   `cord_chat_unread_list` answers each live chat space's `last_seq`, the
-  marker (`0` with none, so a new member sees the history as unread), and
-  the messages past it that another actor than the reader wrote and nobody
-  deleted, counted up to `CORD_CHAT_UNREAD_COUNT_MAX`. A space delete,
-  leave, remove, and ban keep the markers, which only a live member of a
-  live space reads; a purge takes them with the actor. Markers aren't
-  audited. (`cord_chat_queries.rs`, `cord_chat_actions.rs`,
+  marker (`0` with none), and the messages past it that another actor than
+  the reader wrote and nobody deleted, counted up to
+  `CORD_CHAT_UNREAD_COUNT_MAX`. A joiner starts at the newest message: an
+  invite accept that grants a role sets the joiner's marker in each live
+  chat space to its `last_seq` in its transaction
+  (`CordKinds::member_joined_rows`, the forward-only upsert, so a returning
+  former member is moved forward), and a space created later starts them
+  at `0`; messages committing while the accept runs may land past the
+  marker, unread, which they are to the joiner. Accept is the only verb
+  that makes someone a member who held no role (cord create grants its
+  owner on a cord with no spaces; a role set changes a member's role). A
+  space delete, leave, remove, and ban keep the markers, which only a live
+  member of a live space reads; a purge takes them with the actor.
+  Markers aren't audited. (`cord_chat_queries.rs`, `cord_chat_actions.rs`,
   `cord_read_marker_queries.rs`, `cord_text.rs`)
 - **The cord rooms.** Every binary mounts `CordRooms` on `CordApp`, beside
   the kinds: one non-exclusive room registry, a room per cord, keyed by the
@@ -442,7 +451,13 @@ The load-bearing rules. Each module named holds the full reasoning.
   post-commit effect, after its request has released its database client.
   A chat read set takes the reader's account `FOR KEY SHARE` first, as a
   create does, then reads the gate and the counter unlocked, then upserts
-  the marker, whose row only its own actor's sets lock: no new edge.
+  the marker, whose row only its own actor's sets lock: no new edge. An
+  accept that grants a role then sets the joiner's markers, still holding
+  the cord's row lock (so a space create waits it out): it reads the
+  counters unlocked and its inserts key-share the joiner's actor row (the
+  grant's insert already holds that) and each space's cell (which a space
+  delete's `FOR NO KEY UPDATE` doesn't conflict with), and the rows it may
+  update are the joiner's own: no new edge.
   The read-only verbs trust the snapshot, except the message and unread
   lists, which read through the chat gates. What the account-row locks
   rest on (each spine writer's lock on the row, and a purge's order) is
@@ -643,9 +658,10 @@ schedule shape, where `cordd` names its production value.
 (`ALL` mounts it, every binary that names its mounts says whether it
 does, and `testing_cordd`'s `CORD_TESTING_KINDS` parse gains its arm); its
 state as an `Option` on `CordKinds`, built in `CordKinds::new`; its verbs
-in `CordKinds::action_specs`; and its arms in the hooks, for
-whatever it holds of a member or a space (`create_space_rows` for the rows
-a new space of it needs, in the create's transaction). The TS twin's
+in `CordKinds::action_specs`; and its arms in the hooks, for whatever it holds
+of a member or a space (`create_space_rows` for the rows a new space of it
+needs, in the create's transaction, and `member_joined_rows` for what it sets
+for a member an accept brings in, in the accept's). The TS twin's
 `CordSpaceKind` gains it too (its `CordKindMounts` follows, so
 `CORD_KIND_MOUNTS_ALL` names it), its own specs go in
 `cord_kind_action_specs`, and the add form offers it once a page can show
@@ -1225,17 +1241,19 @@ projections, over the full chain with every kind mounted), `cords.rs`,
 socket, and the evictions through the dispatcher), `cord_kinds.rs` (lines
 unmounted: no room verbs, a line reading as no space, the member verbs still
 committing, and a chat space created and deleted beside hidden lines that
-still count toward the cap), `cord_chat.rs` (chat spaces' messages: the
-round trip, `seq` gap-free under concurrent writes, paging both ways, the
-body rules, the masks, a removed member refused, a purge keeping its
-author's messages, a nonce making a create idempotent and purged authors'
-nonces never colliding, and, on PostgreSQL only, a write and a purge of its
-author each waiting the other out and a repeated nonce waiting at the
-counter for the first; and read state: a marker round trip, only forward
-and clamped to the newest message, unread counts leaving out the reader's
-own and deleted messages, capped, over live chat spaces only, the masks, a
-removed member refused, and a purge taking the markers), `cord_rooms.rs`
-(the cord rooms through the dispatcher, each subscription on a connection
+still count toward the cap; chat unmounted, an accept committing with no read
+marker set), `cord_chat.rs` (chat spaces' messages: the round trip, `seq`
+gap-free under concurrent writes, paging both ways, the body rules, the masks,
+a removed member refused, a purge keeping its author's messages, a nonce
+making a create idempotent and purged authors' nonces never colliding, and, on
+PostgreSQL only, a write and a purge of its author each waiting the other out
+and a repeated nonce waiting at the counter for the first; and read state: a
+marker round trip, only forward and clamped to the newest message, unread
+counts leaving out the reader's own and deleted messages, capped, over live
+chat spaces only, the masks, a removed member refused, a purge taking the
+markers, and a joiner, through an ordinary or a newcomer link, starting read
+through, a returning former member moved forward), `cord_rooms.rs` (the cord
+rooms through the dispatcher, each subscription on a connection
 the test reads: a subscribe answering the caller's cords only and refusing a
 token, a subscribe past the cap refused and admitting none, a message
 reaching every subscriber once, a nonce's repeat publishing nothing, a

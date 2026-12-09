@@ -88,6 +88,19 @@
 //! deleted space's messages, where markers stay anyway. The unread list
 //! reads with no lock.
 //!
+//! A join ([`query_cord_chat_read_all`], from an invite accept, which holds
+//! the cord's row lock and has just granted the joiner their role) reads
+//! the cord's live chat spaces and their counters with no lock and upserts
+//! the joiner's markers. Its inserts take foreign-key `KEY SHARE` locks on
+//! the joiner's actor row, which the grant's insert already holds, and on
+//! each space's cell, which a space delete's `FOR NO KEY UPDATE` doesn't
+//! conflict with; the marker rows it may update are the joiner's own. So it
+//! adds no edge: a space create waits on the cord's lock and starts the
+//! joiner at `0`, a delete that commits first leaves its space out (a later
+//! one finds the marker beside its messages, where markers stay), and
+//! messages that commit after the insert's snapshot land past the marker,
+//! unread, which is what they are to the joiner.
+//!
 //! Call the write functions inside a transaction; their locks are held until
 //! it ends.
 
@@ -100,7 +113,8 @@ use uuid::Uuid;
 use crate::cord_member_queries::query_cord_member_role;
 use crate::cord_read_marker_queries::query_cord_read_marker_advance;
 use crate::cord_space_queries::{
-    CordKindMounts, CordSpaceKind, CordSpaceRow, query_cord_space_get, query_cord_spaces,
+    CORD_SPACE_CELL_KIND, CordKindMounts, CordSpaceKind, CordSpaceRow, LIVE_SPACES_OF_CORD,
+    query_cord_space_get, query_cord_spaces,
 };
 use crate::cord_text::{cord_text_is_blank, cord_text_length, cord_text_trim};
 
@@ -613,6 +627,40 @@ pub async fn query_cord_chat_read_set<C: GenericClient + ?Sized>(
     };
     let last_seq: i64 = counter.get(0);
     Ok(query_cord_read_marker_advance(client, actor_id, space_id, seq.min(last_seq)).await?)
+}
+
+/// Move the actor `actor_id`'s read marker in every live chat space of the
+/// cord `cord_id` up to its newest message, in one statement.
+///
+/// The accept that brings them into the cord calls it once their grant lands
+/// (`crate::cord_kinds::CordKinds::member_joined_rows`), so a newcomer
+/// starts with nothing unread, and a former member coming back is moved
+/// forward past what was written while they were away. A space with no
+/// messages yet gets no row, which reads the same.
+///
+/// No gate: the caller has just made the actor a member, in its own
+/// transaction. The locks are the module doc's (§Locks, a join).
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_chat_read_all<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_id: Uuid,
+) -> Result<(), CellError> {
+    let sql = format!(
+        "INSERT INTO cord_read_marker (actor_id, space_id, seq)
+         SELECT $3, s.space_id, s.last_seq
+         FROM cord_chat_space s JOIN cell c ON c.id = s.space_id
+         WHERE {LIVE_SPACES_OF_CORD} AND s.last_seq > 0
+         ON CONFLICT (actor_id, space_id)
+         DO UPDATE SET seq = GREATEST(cord_read_marker.seq, EXCLUDED.seq)"
+    );
+    client
+        .execute(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND, &actor_id])
+        .await?;
+    Ok(())
 }
 
 /// What the actor `actor_id` has left to read in each live chat space of

@@ -236,10 +236,11 @@ fn decode_space_row(row: &Row) -> Result<Option<CordSpaceRow>, CellError> {
     }))
 }
 
-/// The `WHERE` that picks out a cord's live spaces: the cord is `$1`, the
-/// space kind `$2`. `root_id` reaches the spine's governing-root index;
-/// `parent_id` keeps it to the cord's direct children.
-const LIVE_SPACES_OF_CORD: &str = "c.root_id = $1 AND c.parent_id = $1 AND c.kind = $2
+/// The `WHERE` that picks out a cord's live spaces, over `cell` as `c`:
+/// the cord is `$1`, the space kind `$2`. `root_id` reaches the spine's
+/// governing-root index; `parent_id` keeps it to the cord's direct
+/// children.
+pub(crate) const LIVE_SPACES_OF_CORD: &str = "c.root_id = $1 AND c.parent_id = $1 AND c.kind = $2
            AND c.deleted_at IS NULL";
 
 /// The cord's live spaces of a kind in `mounts`, oldest first

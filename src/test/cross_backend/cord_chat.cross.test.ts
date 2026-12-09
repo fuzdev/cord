@@ -38,7 +38,8 @@ import {
  * isn't a chat space of the cord gets `cord_space_not_found`; and each
  * member's read state: a mark set, only moving forward and never past the
  * newest message, and the unread counts it leaves, the reader's own
- * messages left out, a token reading and setting, and the masks. Each test
+ * messages left out, a token reading and setting, and the masks; and a
+ * member who joins starting at the newest message. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`).
  */
 
@@ -271,6 +272,35 @@ describe('cord chat', () => {
 			).spaces,
 			[{ space_id: table, last_seq: 5, read_seq: 5, unread: 0 }]
 		);
+	});
+
+	test('a member who joins starts at the newest message', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const shelf = await create_space(fixture, cord.id, 'chat', 'the shelf');
+		for (let i = 1; i <= 3; i++) {
+			await send(fixture, fixture, cord.id, table, `before ${i}`);
+		}
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, bea);
+		const unread = async (): Promise<CordChatUnreadListOutput['spaces']> =>
+			expect_output(
+				await call(fixture, bea, 'cord_chat_unread_list', { cord_id: cord.id }),
+				CordChatUnreadListOutput
+			).spaces;
+
+		// the history is read, an empty space has nothing to read
+		assert.deepEqual(await unread(), [
+			{ space_id: table, last_seq: 3, read_seq: 3, unread: 0 },
+			{ space_id: shelf, last_seq: 0, read_seq: 0, unread: 0 }
+		]);
+		// what's written after is unread
+		await send(fixture, fixture, cord.id, table, 'after');
+		assert.deepEqual(await unread(), [
+			{ space_id: table, last_seq: 4, read_seq: 3, unread: 1 },
+			{ space_id: shelf, last_seq: 0, read_seq: 0, unread: 0 }
+		]);
 	});
 
 	test('outside the cord the cord is masked; inside, a space that is no chat space of it is', async () => {

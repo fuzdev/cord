@@ -12,8 +12,11 @@
 //! `CordKinds::create_space_rows` which space it made, and a space delete
 //! tells `CordKinds::delete_space_rows` which space went, each in its
 //! transaction, so the space's kind adds or drops its own rows (a chat
-//! space's message counter). Remove, leave, and ban tell the cord rooms
-//! whom they took out of a cord
+//! space's message counter). An invite accept that grants a role tells
+//! `CordKinds::member_joined_rows` whom it brought into the cord, in its
+//! transaction, so each kind sets what it keeps of a member (chat starts
+//! them read through every chat space's newest message). Remove, leave, and
+//! ban tell the cord rooms whom they took out of a cord
 //! (`crate::cord_rooms::CordRooms::queue_members_left`), which pass it on
 //! to `CordKinds::queue_members_left`, and a space delete
 //! tells `CordKinds::queue_space_deleted` which space went; each dispatches,
@@ -38,7 +41,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cord_chat_actions::CordChat;
-use crate::cord_chat_queries::{query_cord_chat_space_create, query_cord_chat_space_delete};
+use crate::cord_chat_queries::{
+    query_cord_chat_read_all, query_cord_chat_space_create, query_cord_chat_space_delete,
+};
 use crate::cord_lines::{CordLines, queue_cord_line_close, queue_cord_line_evictions};
 use crate::cord_rooms::CordRooms;
 use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
@@ -136,6 +141,27 @@ impl CordKinds {
             // delete finds no space of an unmounted kind, so chat is mounted here
             CordSpaceKind::Chat => query_cord_chat_space_delete(client, space.id).await,
         }
+    }
+
+    /// In the transaction whose invite accept brings the actor `actor_id`
+    /// into the cord `cord_id`, after their grant lands, set what the
+    /// mounted kinds keep of a member: chat moves their read marker in each
+    /// live chat space up to its newest message, so they start with nothing
+    /// unread ([`query_cord_chat_read_all`]). Lines keep nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CellError`] on a driver failure.
+    pub(crate) async fn member_joined_rows<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        cord_id: Uuid,
+        actor_id: Uuid,
+    ) -> Result<(), CellError> {
+        if self.chat.is_some() {
+            query_cord_chat_read_all(client, cord_id, actor_id).await?;
+        }
+        Ok(())
     }
 
     /// Once the request's transaction commits, or its commit step fails, tell

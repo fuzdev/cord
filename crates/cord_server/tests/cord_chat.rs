@@ -19,7 +19,12 @@
 //! back, only moving forward and never past the space's newest message; the
 //! unread count leaving out the reader's own messages and deleted ones,
 //! capped, and listing live chat spaces only; the same masks, a removed
-//! member refused; and a purge taking the reader's markers with it.
+//! member refused; and a purge taking the reader's markers with it. A
+//! joiner starts read through: an accept, through an ordinary link or a
+//! newcomer one, sets their marker in each live chat space to its newest
+//! message, moves a returning former member's forward, and leaves alone
+//! the place of one already in the cord; a space created after starts them
+//! at nothing read.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -38,7 +43,8 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{
-    Remover, account_of, add_member, create_cord, full_chain_db, postgres_full_chain_db, seed_actor,
+    Remover, account_of, add_member, create_cord, full_chain_db, mint, postgres_full_chain_db,
+    redeem, seed_actor,
 };
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
@@ -52,10 +58,10 @@ use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_queries::{CordKindMounts, query_cord_space_delete};
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::perform_action::PerformActionOptions;
-use fuz_auth::CredentialType;
+use fuz_auth::{CredentialType, ROLE_ADMIN};
 use fuz_db::Pool;
 use fuz_testing::{
-    assert_rpc_err, assert_rpc_ok, backend_pid, dispatch_options, in_tx, perform_as,
+    assert_rpc_err, assert_rpc_ok, backend_pid, dispatch_options, grant_role, in_tx, perform_as,
     until_blocked_by,
 };
 use serde_json::{Value, json};
@@ -259,6 +265,134 @@ async fn chat_spaces_keep_each_readers_place() {
     scenario_unread_lists_live_chat_spaces(&world, cord, owner).await;
     scenario_read_state_masks(&world, cord, owner, member).await;
     scenario_a_purge_takes_the_markers(&world, cord, owner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_joiner_starts_at_the_newest_message() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_actor(pool, "join_owner").await;
+    grant_role(pool, owner, ROLE_ADMIN).await;
+    let cord = create_cord(pool, "the front door", owner).await.id;
+
+    scenario_a_newcomer_starts_read_through(&world, cord, owner).await;
+    scenario_a_former_member_is_moved_forward(&world, cord, owner).await;
+    scenario_a_newcomer_link_starts_read_through(&world, cord, owner).await;
+}
+
+/// Accept `token` as `actor` through the verb, answering whether it joined.
+async fn accept_link(world: &World, actor: Uuid, token: &str) -> bool {
+    assert_rpc_ok(
+        world
+            .call(actor, "cord_invite_accept", json!({ "token": token }))
+            .await,
+    )["joined"]
+        .as_bool()
+        .expect("joined")
+}
+
+/// A member who joins through a link finds the history read: each chat
+/// space's marker at its newest message, none in an empty one, none in a
+/// deleted one, and nothing in another kind. What's written after counts,
+/// and a chat space created after starts from nothing read.
+async fn scenario_a_newcomer_starts_read_through(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let hall = world.space(owner, cord, "chat", "the hall").await;
+    let quiet = world.space(owner, cord, "chat", "the quiet room").await;
+    let gone = world.space(owner, cord, "chat", "the old room").await;
+    world.space(owner, cord, "line", "the stoop").await;
+    for body in ["one", "two", "three"] {
+        world.send(owner, cord, hall, body).await;
+    }
+    world.send(owner, cord, gone, "long ago").await;
+    let other = create_cord(pool, "the house next door", owner).await.id;
+    let elsewhere = world.space(owner, other, "chat", "their hall").await;
+    world.send(owner, other, elsewhere, "not yours").await;
+    assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_space_delete",
+                json!({ "cord_id": cord, "space_id": gone }),
+            )
+            .await,
+    );
+
+    let newcomer = seed_actor(pool, "join_newcomer").await;
+    let (token, _) = mint(pool, cord, owner, None, None, false).await;
+    assert!(accept_link(world, newcomer, &token).await);
+    assert_eq!(world.unread_in(newcomer, cord, hall).await, (3, 3, 0));
+    assert_eq!(world.unread_in(newcomer, cord, quiet).await, (0, 0, 0));
+    assert_eq!(
+        marker_count(pool, quiet).await,
+        0,
+        "an empty space has none"
+    );
+    assert_eq!(
+        marker_count(pool, gone).await,
+        0,
+        "a deleted space has none (its counter went with it)"
+    );
+    assert_eq!(
+        marker_count(pool, elsewhere).await,
+        0,
+        "another cord's space has none"
+    );
+
+    world.send(owner, cord, hall, "four").await;
+    assert_eq!(world.unread_in(newcomer, cord, hall).await, (4, 3, 1));
+    let later = world.space(owner, cord, "chat", "the new room").await;
+    world.send(owner, cord, later, "fresh").await;
+    assert_eq!(world.unread_in(newcomer, cord, later).await, (1, 0, 1));
+    // the owner, in the cord all along, keeps their own place
+    assert_eq!(world.unread_in(owner, cord, hall).await, (4, 0, 0));
+}
+
+/// A former member who comes back is moved forward past what was written
+/// while they were away; one already in the cord accepting again keeps
+/// their place.
+async fn scenario_a_former_member_is_moved_forward(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let porch = world.space(owner, cord, "chat", "the porch").await;
+    let returner = seed_actor(pool, "join_returner").await;
+    add_member(pool, cord, returner, CordRole::Member).await;
+    world.send(owner, cord, porch, "before").await;
+    world.send(owner, cord, porch, "still before").await;
+    assert_eq!(world.read_set(returner, cord, porch, 1).await, 1);
+    assert_rpc_ok(
+        world
+            .call(returner, "cord_leave", json!({ "cord_id": cord }))
+            .await,
+    );
+    for body in ["while away", "and more", "and more still"] {
+        world.send(owner, cord, porch, body).await;
+    }
+
+    let (token, _) = mint(pool, cord, owner, None, None, false).await;
+    assert!(accept_link(world, returner, &token).await);
+    assert_eq!(world.unread_in(returner, cord, porch).await, (5, 5, 0));
+
+    // already in: the accept changes nothing, the place included
+    world.send(owner, cord, porch, "after").await;
+    assert!(!accept_link(world, returner, &token).await);
+    assert_eq!(world.unread_in(returner, cord, porch).await, (6, 5, 1));
+}
+
+/// A newcomer who redeems a newcomer link, signs up, and accepts starts
+/// read through as well.
+async fn scenario_a_newcomer_link_starts_read_through(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let gate = world.space(owner, cord, "chat", "the gate").await;
+    world.send(owner, cord, gate, "hello").await;
+    world.send(owner, cord, gate, "hello again").await;
+    let (token, _) = mint(pool, cord, owner, Some(3600), Some(1), true).await;
+    redeem(pool, &token, "join_arrival").await.expect("redeem");
+    // the signup claims nothing; the accept claims the reservation
+    let arrival = seed_actor(pool, "join_arrival").await;
+    assert!(accept_link(world, arrival, &token).await);
+    assert_eq!(world.unread_in(arrival, cord, gate).await, (2, 2, 0));
 }
 
 /// A marker reads back as set, only moves forward, and never passes the

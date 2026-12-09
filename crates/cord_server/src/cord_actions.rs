@@ -425,15 +425,16 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 ///
 /// The cord verbs, then the invite verbs, then the member verbs, then the
 /// space verbs, over the mounted `kinds`: the space verbs follow their
-/// mounts, and the member and space verbs tell them what they changed after
-/// they commit ([`crate::cord_kinds`]), the member verbs through the cord
+/// mounts, invite accept tells them whom it brought in, and the member and
+/// space verbs tell them what they changed after they commit
+/// ([`crate::cord_kinds`]), the member verbs through the cord
 /// `rooms` ([`crate::cord_rooms`]). Then the subscription verbs over the
 /// cord rooms, which mount whatever the kinds. A kind's own verbs aren't
 /// here ([`crate::cord_kinds::CordKinds::action_specs`]).
 #[must_use]
 pub fn cord_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> Vec<ActionSpec> {
     let mut specs = cord_domain_action_specs();
-    specs.extend(crate::invite::actions::cord_invite_action_specs());
+    specs.extend(crate::invite::actions::cord_invite_action_specs(kinds));
     specs.extend(crate::cord_member_actions::cord_member_action_specs(
         kinds, rooms,
     ));
