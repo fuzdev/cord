@@ -93,6 +93,24 @@
 //! clamped to the unread count, so a message committing between the two
 //! reads never makes it more.
 //!
+//! **Reactions.** Any live member may react to a live message with one of
+//! [`CORD_CHAT_REACTION_EMOJIS`], and take their reaction back
+//! ([`query_cord_chat_reaction_set`]): one `cord_chat_reaction` row per
+//! message, actor, and emoji. Each change bumps the message's
+//! `reaction_revision`, apart from `revision`, so a reader holding two
+//! snapshots of a message's reactions keeps the higher; adding a reaction the
+//! actor has, or removing one they don't, changes nothing. A deleted message
+//! takes none and gives none up ([`CordChatError::MessageNotFound`]). Every
+//! read that answers a message answers its reactions too, each palette emoji
+//! someone reacted with, in the palette's order, its actors in the order
+//! they reacted (the row's `created_at`, then id). An edit leaves them alone.
+//! A delete drops them, bumping `reaction_revision` when it dropped any, so
+//! a late snapshot can't bring them back. A purge of a reactor takes their
+//! rows without bumping it: no message changes, and a reader keeps the purged
+//! actor's reaction until its next page or change of that message. A member
+//! who leaves or is removed keeps their reactions, as their messages stay.
+//! Reactions are never unread and never counted.
+//!
 //! **Locks.** A message create takes no cord lock and adds nothing to the
 //! membership changes' order (`cord_member_queries`): it takes the author's
 //! account row `FOR KEY SHARE`, then reads the gate, then locks the space's
@@ -151,39 +169,66 @@
 //! holds): the two serialize as the message first, since neither reads what
 //! the other writes.
 //!
-//! An edit or delete takes the actor's account row `FOR KEY SHARE` first, as
-//! a create does, then reads the gate (which answers the actor's role, read
-//! afresh), then the space's counter `FOR KEY SHARE`, then the message's row
-//! `FOR NO KEY UPDATE`, by its id and space, and applies the rules to the
-//! locked row. The counter's key share doesn't conflict with a create's
-//! `FOR NO KEY UPDATE`, so edits never wait on writes, but it does conflict
-//! with a space delete's dropping the row: an edit that holds it makes the
-//! delete wait, and one that comes after finds no counter and is
+//! An edit, a delete, or a reaction takes the actor's account row `FOR KEY
+//! SHARE` first, as a create does, then reads the gate (which answers the
+//! actor's role, read afresh), then the space's counter `FOR KEY SHARE`, then
+//! the message's row `FOR NO KEY UPDATE`, by its id and space, and applies the
+//! rules to the locked row. The counter's key share doesn't conflict with a
+//! create's `FOR NO KEY UPDATE`, so a change never waits on a create, but it
+//! does conflict with a space delete's dropping the row: a change that holds it
+//! makes the delete wait, and one that comes after finds no counter and is
 //! [`CordChatError::SpaceNotFound`], so nothing changes in a space after its
 //! delete. Two changes to one message run one at a time from its row, the
-//! second reading what the first wrote. A purge's cascade nulls `author_id`
-//! and `deleted_by` with an update of the row: the author's own edit or
-//! delete holds the author's account first, so a purge is waited out (the
-//! gate then finds no member) or waits for it; a moderator's delete either
-//! waits on the row until the purge commits, then reads the author nulled
-//! (a purged author's message), or holds the row first and makes the
-//! purge's cascade wait for it. The author's role, which a moderated delete
-//! weighs (live, else their newest grant's), is a plain read with no lock, as
-//! the actor's own is: the other managing writes read roles afresh without the
-//! cord's lock too, and a role change that commits after the read serializes as
-//! the delete first. No change adds an edge to the membership changes' order.
+//! second reading what the first wrote. A purge's cascade nulls `author_id` and
+//! `deleted_by` with an update of the row: the author's own edit or delete
+//! holds the author's account first, so a purge is waited out (the gate then
+//! finds no member) or waits for it; a moderator's delete locks the author's
+//! account too, before the counter (below), so it either waits there until the
+//! purge commits, then reads the author nulled (a purged author's message), or
+//! holds the account first and makes the purge wait for it. The author's role,
+//! which a moderated delete weighs (live, else their newest grant's), is a
+//! plain read with no lock, as the actor's own is: the other managing writes
+//! read roles afresh without the cord's lock too, and a role change that
+//! commits after the read serializes as the delete first. No change adds an
+//! edge to the membership changes' order.
 //!
 //! An edit locks the accounts its new body names right after the gate, as a
 //! create does, before the counter and the message's row, then replaces the
-//! message's mention rows; a delete drops them. Either may meet a purge of
-//! an actor the message mentioned before: the purge's cascade deletes that
-//! actor's rows while the edit or delete deletes the message's, and
-//! whichever reaches a row second waits for the first to commit. The edit or
-//! delete waits on no account by then, and the purge needs nothing else it
-//! holds (an edited message is its live author's, whose account the edit
-//! holds and the purge of another account doesn't write; a moderated
-//! delete's message is the race above when the one purged wrote it), so the
-//! wait never closes a cycle.
+//! message's mention rows. The edit may meet a purge of an actor the message
+//! mentioned before: the purge's cascade deletes that actor's rows while the
+//! edit deletes the message's, and whichever reaches a row second waits for
+//! the first to commit. The edit waits on no account by then, and the purge
+//! needs nothing else it holds (an edited message is its live author's, whose
+//! account the edit holds and the purge of another account doesn't write), so
+//! the wait never closes a cycle.
+//!
+//! A delete drops rows from two tables a purge's cascade deletes from too, a
+//! message's mentions and its reactions (an actor may be both, and the author
+//! may have reacted), so it never meets a purge there midway. After the gate
+//! it reads the author's account with no lock and locks it `FOR KEY SHARE`,
+//! before the counter: a purge of the author, which writes the message's row,
+//! is waited out holding nothing it needs, or waits at the account. Then,
+//! holding the message's row, it locks `FOR KEY SHARE`, in id order, the
+//! accounts of every actor with a mention or reaction row on the message,
+//! before it drops either. Under the row lock those rows only shrink (every
+//! verb that writes them holds the row; a purge only deletes), so the set
+//! read is the set dropped. A purge of one of those accounts that holds it
+//! first is waited out while the delete holds the row, which that purge
+//! doesn't write (the author's account is held already, so it's another's);
+//! one that comes after waits at the account until the delete commits, its
+//! cascade then finding the rows gone. No edge is added: `FOR KEY SHARE`
+//! meets only a purge.
+//!
+//! A reaction inserts or deletes only its own actor's row on the message,
+//! after the row lock; the insert's foreign-key `KEY SHARE` locks fall on the
+//! message's row, which it holds, and the reactor's actor, whose account it
+//! holds. So a purge of the reactor is waited out at the account, or waits
+//! there for the reaction to commit, its cascade then taking the new row; a
+//! purge of anyone else never touches the reactor's row, and one of the
+//! author meets the reaction at the message's row, one waiting for the other
+//! with nothing else between them, as for a moderator's delete. A reaction
+//! and an edit or a delete of the message run one at a time from its row. No
+//! edge is added.
 //!
 //! The list reads with no lock, under the same gate.
 //!
@@ -209,6 +254,8 @@
 //!
 //! Call the write functions inside a transaction; their locks are held until
 //! it ends.
+
+use std::collections::HashMap;
 
 use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;
@@ -253,7 +300,7 @@ pub const CORD_CHAT_SPACE_COLUMNS: [&str; 2] = ["space_id", "last_seq"];
 
 /// `cord_chat_message`'s columns, every read's projection
 /// (`message_columns`), decoded by name ([`col!`]).
-pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 12] = [
+pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 13] = [
     "id",
     "space_id",
     "seq",
@@ -266,6 +313,7 @@ pub const CORD_CHAT_MESSAGE_COLUMNS: [&str; 12] = [
     "nonce",
     "revision",
     "deleted_by_author",
+    "reaction_revision",
 ];
 
 /// `cord_chat_revision`'s columns: the bodies an edit replaced (module doc
@@ -275,6 +323,37 @@ pub const CORD_CHAT_REVISION_COLUMNS: [&str; 4] = ["message_id", "revision", "bo
 /// `cord_chat_mention`'s columns: who each message mentions (module doc
 /// §Mentions).
 pub const CORD_CHAT_MENTION_COLUMNS: [&str; 4] = ["message_id", "space_id", "seq", "actor_id"];
+
+/// `cord_chat_reaction`'s columns: who reacted to each message, and with
+/// what (module doc §Reactions).
+pub const CORD_CHAT_REACTION_COLUMNS: [&str; 4] = ["message_id", "actor_id", "emoji", "created_at"];
+
+/// The emoji a member may react to a message with.
+///
+/// In the order a message's reactions are answered. Each is compared as stored,
+/// its variation selector included (the heart is U+2764 U+FE0F). The TS twin is
+/// `CORD_CHAT_REACTION_EMOJIS` in `cord_action_specs.ts`, which its test
+/// reads out of this list, so keep each entry a string of `\u{…}` escapes
+/// in uppercase hex.
+pub const CORD_CHAT_REACTION_EMOJIS: [&str; 7] = [
+    "\u{1F44D}",        // thumbs up
+    "\u{2764}\u{FE0F}", // red heart
+    "\u{1F602}",        // tears of joy
+    "\u{1F62E}",        // open mouth
+    "\u{1F622}",        // crying
+    "\u{1F389}",        // party popper
+    "\u{1F440}",        // eyes
+];
+
+/// The palette's own copy of `emoji` ([`CORD_CHAT_REACTION_EMOJIS`]), or
+/// `None` when it isn't one of them.
+#[must_use]
+pub fn cord_chat_reaction_emoji(emoji: &str) -> Option<&'static str> {
+    CORD_CHAT_REACTION_EMOJIS
+        .iter()
+        .copied()
+        .find(|palette| *palette == emoji)
+}
 
 /// The most actors one message mentions: past it, the names written later
 /// in the body mention no one. The TS twin is
@@ -317,6 +396,24 @@ pub struct CordChatMessageRow {
     /// §Mentions); empty once deleted. Not a column: `decode_message_row`
     /// leaves it empty, and each read that answers a message fills it.
     pub mentions: Vec<Uuid>,
+    /// How many times its reactions have changed: `0` as written, one more
+    /// for each reaction added or removed and for a delete that dropped any
+    /// (module doc §Reactions). Apart from `revision`, which an edit bumps.
+    pub reaction_revision: i32,
+    /// Its reactions, from `cord_chat_reaction`: each palette emoji someone
+    /// reacted with, in the palette's order; empty once deleted. Not a
+    /// column, filled as `mentions` is.
+    pub reactions: Vec<CordChatReaction>,
+}
+
+/// One emoji's reactions to a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordChatReaction {
+    /// One of [`CORD_CHAT_REACTION_EMOJIS`].
+    pub emoji: &'static str,
+    /// Who reacted with it, at least one: in the order they reacted, then by
+    /// id.
+    pub actor_ids: Vec<Uuid>,
 }
 
 /// A message create's outcome: the message, and whether this create wrote
@@ -453,6 +550,8 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
         revision: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "revision")),
         deleted_by_author: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "deleted_by_author")),
         mentions: Vec::new(),
+        reaction_revision: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "reaction_revision")),
+        reactions: Vec::new(),
     }
 }
 
@@ -594,6 +693,67 @@ async fn query_cord_chat_mentions_fill<C: GenericClient + ?Sized>(
         message.mentions.sort_unstable();
     }
     Ok(())
+}
+
+/// Fill each of `messages`' `reactions` from `cord_chat_reaction`, in one
+/// read: per message, each palette emoji with a reactor, in the palette's
+/// order, its actors in the order they reacted, then by id. A stored emoji
+/// the palette no longer names is left out, and a deleted message has none,
+/// whatever rows it still has (a delete by a binary rolled back past reactions
+/// leaves them).
+async fn query_cord_chat_reactions_fill<C: GenericClient + ?Sized>(
+    client: &C,
+    messages: &mut [CordChatMessageRow],
+) -> Result<(), CellError> {
+    let ids: Vec<Uuid> = messages
+        .iter()
+        .filter(|m| m.deleted_at.is_none())
+        .map(|m| m.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows = client
+        .query(
+            "SELECT message_id, emoji, actor_id FROM cord_chat_reaction
+             WHERE message_id = ANY($1)
+             ORDER BY message_id, created_at, actor_id",
+            &[&ids],
+        )
+        .await?;
+    // one pass: each message's actors per palette index, in the rows' order
+    let mut by_message: HashMap<Uuid, [Vec<Uuid>; CORD_CHAT_REACTION_EMOJIS.len()]> =
+        HashMap::new();
+    for row in &rows {
+        let emoji: &str = row.get(1);
+        let Some(index) = CORD_CHAT_REACTION_EMOJIS.iter().position(|e| *e == emoji) else {
+            continue;
+        };
+        by_message.entry(row.get(0)).or_default()[index].push(row.get(2));
+    }
+    for message in messages.iter_mut() {
+        let Some(actors) = by_message.remove(&message.id) else {
+            continue;
+        };
+        message.reactions = CORD_CHAT_REACTION_EMOJIS
+            .iter()
+            .zip(actors)
+            .filter(|(_, actor_ids)| !actor_ids.is_empty())
+            .map(|(emoji, actor_ids)| CordChatReaction { emoji, actor_ids })
+            .collect();
+    }
+    Ok(())
+}
+
+/// Fill each of `messages`' `mentions` and `reactions`, the parts of a
+/// message that aren't its row's columns: what every read that answers a
+/// message calls.
+async fn query_cord_chat_message_parts_fill<C: GenericClient + ?Sized>(
+    client: &C,
+    messages: &mut [CordChatMessageRow],
+) -> Result<(), CellError> {
+    query_cord_chat_mentions_fill(client, messages).await?;
+    query_cord_chat_reactions_fill(client, messages).await
 }
 
 /// Make the counter row of the new chat space `space_id`, in the
@@ -782,7 +942,7 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         .await?
     {
         let mut message = [decode_message_row(&row)];
-        query_cord_chat_mentions_fill(client, &mut message).await?;
+        query_cord_chat_message_parts_fill(client, &mut message).await?;
         let [message] = message;
         return Ok(CordChatMessageCreated {
             message,
@@ -846,15 +1006,29 @@ pub struct CordChatMessageDeleted {
     pub moderated: bool,
 }
 
-/// Lock and read the message `target` names, after the locks every edit and
-/// delete takes first (module doc §Edits and deletes): the actor's account,
-/// the gate, for an edit the accounts its new body mentions (`mentions_of`,
-/// answered resolved), the space's counter, then the message's row, its
-/// mentions filled. Answers it with the actor's role as the gate read it.
+/// What a change to a message locks besides its row: the parts of
+/// `lock_cord_chat_message` that differ by verb.
+#[derive(Debug, Clone, Copy)]
+enum CordChatMessageChange<'a> {
+    /// An edit to `body`: the accounts it mentions, resolved and answered.
+    Edit { body: &'a str },
+    /// A delete: the author's account, ahead of the counter, since a purge
+    /// of it writes the message's row (module doc §Locks).
+    Delete,
+    /// A reaction added or removed: nothing more.
+    React,
+}
+
+/// Lock and read the message `target` names, after the locks every change
+/// to a message takes first (module doc §Locks): the actor's account, the
+/// gate, then what `change` adds (an edit's mentioned accounts, a delete's
+/// author's account), the space's counter, then the message's row, its
+/// mentions and reactions filled. Answers it with the actor's role as the
+/// gate read it, and an edit's mentions.
 async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
-    mentions_of: Option<&str>,
+    change: CordChatMessageChange<'_>,
 ) -> Result<(CordChatMessageRow, CordRole, Vec<Uuid>), CordChatError> {
     let CordChatMessageTarget {
         cord_id,
@@ -875,9 +1049,34 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         return Err(CordChatError::CordNotFound);
     }
     let (_, role) = query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
-    let mentions = match mentions_of {
-        Some(body) => query_cord_chat_mention_resolve(client, cord_id, account_id, body).await?,
-        None => Vec::new(),
+    let mentions = match change {
+        CordChatMessageChange::Edit { body } => {
+            query_cord_chat_mention_resolve(client, cord_id, account_id, body).await?
+        }
+        CordChatMessageChange::Delete => {
+            // read unlocked, then locked: a purge of the author that commits
+            // meanwhile is waited out here, holding nothing it writes, and
+            // nulls the author the row lock below then reads
+            if let Some(author) = client
+                .query_opt(
+                    "SELECT a.account_id FROM cord_chat_message m
+                     JOIN actor a ON a.id = m.author_id
+                     WHERE m.id = $1 AND m.space_id = $2",
+                    &[&message_id, &space_id],
+                )
+                .await?
+            {
+                let author_account_id: Uuid = author.get(0);
+                client
+                    .query_opt(
+                        "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
+                        &[&author_account_id],
+                    )
+                    .await?;
+            }
+            Vec::new()
+        }
+        CordChatMessageChange::React => Vec::new(),
     };
     // a space delete that committed since the gate's read took the counter
     // away; one that comes after waits on this lock
@@ -902,7 +1101,7 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         .await?
         .ok_or(CordChatError::MessageNotFound)?;
     let mut message = [decode_message_row(&row)];
-    query_cord_chat_mentions_fill(client, &mut message).await?;
+    query_cord_chat_message_parts_fill(client, &mut message).await?;
     let [message] = message;
     Ok((message, role, mentions))
 }
@@ -923,7 +1122,8 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     target: &CordChatMessageTarget,
     body: &str,
 ) -> Result<CordChatMessageChanged, CordChatError> {
-    let (message, _, mentions) = lock_cord_chat_message(client, target, Some(body)).await?;
+    let (message, _, mentions) =
+        lock_cord_chat_message(client, target, CordChatMessageChange::Edit { body }).await?;
     if message.deleted_at.is_some() {
         return Err(CordChatError::MessageNotFound);
     }
@@ -950,9 +1150,13 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
         message_columns("cord_chat_message"),
     );
     let row = client.query_one(&sql, &[&message.id, &body]).await?;
+    // an edit leaves the reactions as they are, and the message's row lock
+    // holds them still (module doc §Reactions)
+    let reactions = message.reactions;
     let mut message = decode_message_row(&row);
     query_cord_chat_mention_write(client, &message, &mentions).await?;
     message.mentions = mentions;
+    message.reactions = reactions;
     Ok(CordChatMessageChanged {
         message,
         changed: true,
@@ -966,10 +1170,14 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
 /// remove its author's ([`CordRole::can_remove`]): the author's role in the
 /// cord now, or, once they're no longer a live member, the role of their
 /// newest cord grant, as a ban judges a former member; and any owner or
-/// steward once its author is purged. The body is emptied, its revisions
-/// dropped, `revision` bumped, and `deleted_at`, `deleted_by`, and
-/// `deleted_by_author` stamped. A message already deleted changes nothing,
-/// for anyone who may delete it; anyone else is refused as for a live one.
+/// steward once its author is purged. The body is emptied, its revisions,
+/// mentions, and reactions dropped, `revision` bumped (and
+/// `reaction_revision` when it had reactions), and `deleted_at`,
+/// `deleted_by`, and `deleted_by_author` stamped. The locks are the module
+/// doc's (§Locks): the author's account before the counter, and the
+/// mentioned and reacting actors' accounts under the message's row. A message
+/// already deleted changes nothing, for anyone who may delete it; anyone else
+/// is refused as for a live one.
 ///
 /// # Errors
 ///
@@ -979,7 +1187,8 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
 ) -> Result<CordChatMessageDeleted, CordChatError> {
-    let (message, role, _) = lock_cord_chat_message(client, target, None).await?;
+    let (message, role, _) =
+        lock_cord_chat_message(client, target, CordChatMessageChange::Delete).await?;
     let by_author = message.author_id == Some(target.actor_id);
     if !by_author && !query_cord_chat_may_moderate(client, target.cord_id, &message, role).await? {
         return Err(CordChatError::MessageForbidden);
@@ -993,6 +1202,7 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
             moderated: false,
         });
     }
+    query_cord_chat_message_parts_lock(client, &message).await?;
     client
         .execute(
             "DELETE FROM cord_chat_revision WHERE message_id = $1",
@@ -1005,16 +1215,33 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
             &[&message.id],
         )
         .await?;
+    // a late reaction push can't bring back what the delete dropped
+    let dropped_reactions = client
+        .execute(
+            "DELETE FROM cord_chat_reaction WHERE message_id = $1",
+            &[&message.id],
+        )
+        .await?
+        > 0;
     let sql = format!(
         "UPDATE cord_chat_message
          SET body = '', revision = revision + 1, deleted_at = NOW(), deleted_by = $2,
-             deleted_by_author = $3
+             deleted_by_author = $3,
+             reaction_revision = reaction_revision + CASE WHEN $4 THEN 1 ELSE 0 END
          WHERE id = $1
          RETURNING {}",
         message_columns("cord_chat_message"),
     );
     let row = client
-        .query_one(&sql, &[&message.id, &target.actor_id, &by_author])
+        .query_one(
+            &sql,
+            &[
+                &message.id,
+                &target.actor_id,
+                &by_author,
+                &dropped_reactions,
+            ],
+        )
         .await?;
     Ok(CordChatMessageDeleted {
         deleted: CordChatMessageChanged {
@@ -1022,6 +1249,100 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
             changed: true,
         },
         moderated: !by_author,
+    })
+}
+
+/// Lock, `FOR KEY SHARE` in id order, the accounts of every actor with a
+/// mention or reaction row on `message`, whose row the caller holds: a
+/// delete's step before it drops those rows (module doc §Locks), so a purge
+/// of one of those accounts is waited out, or waits, rather than meeting the
+/// delete midway through the two tables.
+async fn query_cord_chat_message_parts_lock<C: GenericClient + ?Sized>(
+    client: &C,
+    message: &CordChatMessageRow,
+) -> Result<(), CellError> {
+    // read from the rows, not the message as answered, which leaves out an
+    // emoji the palette no longer names
+    let rows = client
+        .query(
+            "SELECT actor_id FROM cord_chat_mention WHERE message_id = $1
+             UNION SELECT actor_id FROM cord_chat_reaction WHERE message_id = $1",
+            &[&message.id],
+        )
+        .await?;
+    let actor_ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    if actor_ids.is_empty() {
+        return Ok(());
+    }
+    let rows = client
+        .query(
+            "SELECT DISTINCT account_id FROM actor WHERE id = ANY($1)",
+            &[&actor_ids],
+        )
+        .await?;
+    let account_ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    client
+        .query(
+            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+            &[&account_ids],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Add the actor's reaction `emoji` to the message `target` names (`add`),
+/// or remove it, and answer the message as it now stands (module doc
+/// §Reactions).
+///
+/// A change bumps the message's `reaction_revision`. Adding a reaction the
+/// actor has, or removing one they don't, changes nothing.
+///
+/// # Errors
+///
+/// [`CordChatError::MessageNotFound`] for a deleted message, the gate's
+/// refusals, or a driver failure.
+pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordChatMessageTarget,
+    emoji: &'static str,
+    add: bool,
+) -> Result<CordChatMessageChanged, CordChatError> {
+    let (message, _, _) =
+        lock_cord_chat_message(client, target, CordChatMessageChange::React).await?;
+    if message.deleted_at.is_some() {
+        return Err(CordChatError::MessageNotFound);
+    }
+    let sql = if add {
+        "INSERT INTO cord_chat_reaction (message_id, actor_id, emoji) VALUES ($1, $2, $3)
+         ON CONFLICT (message_id, actor_id, emoji) DO NOTHING"
+    } else {
+        "DELETE FROM cord_chat_reaction WHERE message_id = $1 AND actor_id = $2 AND emoji = $3"
+    };
+    let changed = client
+        .execute(sql, &[&message.id, &target.actor_id, &emoji])
+        .await?
+        > 0;
+    if !changed {
+        return Ok(CordChatMessageChanged {
+            message,
+            changed: false,
+        });
+    }
+    let sql = format!(
+        "UPDATE cord_chat_message SET reaction_revision = reaction_revision + 1
+         WHERE id = $1
+         RETURNING {}",
+        message_columns("cord_chat_message"),
+    );
+    let row = client.query_one(&sql, &[&message.id]).await?;
+    let mentions = message.mentions;
+    let mut message = [decode_message_row(&row)];
+    query_cord_chat_reactions_fill(client, &mut message).await?;
+    let [mut message] = message;
+    message.mentions = mentions;
+    Ok(CordChatMessageChanged {
+        message,
+        changed: true,
     })
 }
 
@@ -1100,7 +1421,7 @@ pub async fn query_cord_chat_message_list<C: GenericClient + ?Sized>(
         .take(page.limit)
         .map(decode_message_row)
         .collect();
-    query_cord_chat_mentions_fill(client, &mut messages).await?;
+    query_cord_chat_message_parts_fill(client, &mut messages).await?;
     Ok(CordChatMessages { messages, has_more })
 }
 

@@ -76,9 +76,12 @@ export const ActionMethod = one_of([
 	'cord_chat_message_list',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
+	'cord_chat_reaction_add',
+	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_chat_event',
+	'cord_chat_reaction_event',
 	'cord_subscribe',
 	'cord_unsubscribe',
 	'room_watch_ended',
@@ -159,6 +162,8 @@ export const RequestResponseActionMethod = one_of([
 	'cord_chat_message_list',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
+	'cord_chat_reaction_add',
+	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_subscribe',
@@ -184,6 +189,7 @@ export const RemoteNotificationActionMethod = one_of([
 	'role_grant_offer_supersede',
 	'role_grant_revoked',
 	'cord_chat_event',
+	'cord_chat_reaction_event',
 	'room_watch_ended',
 	'room_member_joined',
 	'room_member_left',
@@ -263,9 +269,12 @@ export const FrontendActionMethod = one_of([
 	'cord_chat_message_list',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
+	'cord_chat_reaction_add',
+	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_chat_event',
+	'cord_chat_reaction_event',
 	'cord_subscribe',
 	'cord_unsubscribe',
 	'room_watch_ended',
@@ -353,9 +362,12 @@ export const BackendActionMethod = one_of([
 	'cord_chat_message_list',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
+	'cord_chat_reaction_add',
+	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_chat_event',
+	'cord_chat_reaction_event',
 	'cord_subscribe',
 	'cord_unsubscribe',
 	'room_watch_ended',
@@ -434,6 +446,8 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_chat_message_list',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
+	'cord_chat_reaction_add',
+	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
 	'cord_subscribe',
@@ -458,6 +472,7 @@ export const BroadcastActionMethod = one_of([
 	'role_grant_offer_supersede',
 	'role_grant_revoked',
 	'cord_chat_event',
+	'cord_chat_reaction_event',
 	'room_watch_ended',
 	'room_member_joined',
 	'room_member_left',
@@ -787,6 +802,18 @@ export interface FrontendActionsApi {
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_chat_message_delete'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_reaction_add: (
+		input: ActionCallInputs['cord_chat_reaction_add'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_reaction_add'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_chat_reaction_remove: (
+		input: ActionCallInputs['cord_chat_reaction_remove'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_chat_reaction_remove'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_chat_read_set: (
 		input: ActionCallInputs['cord_chat_read_set'],

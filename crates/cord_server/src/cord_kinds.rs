@@ -272,6 +272,8 @@ mod tests {
                 "cord_chat_message_list",
                 "cord_chat_message_update",
                 "cord_chat_message_delete",
+                "cord_chat_reaction_add",
+                "cord_chat_reaction_remove",
                 "cord_chat_read_set",
                 "cord_chat_unread_list",
             ]

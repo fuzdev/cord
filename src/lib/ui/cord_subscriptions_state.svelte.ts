@@ -56,7 +56,9 @@
  * **Routing.** `receive_chat_event` hands every `cord_chat_event` to
  * `on_chat_event` first (the root's `CordChatReadState`, which counts what's
  * unread in every space), then to the views listening on its space
- * (`listen_chat`): an open chat space's page.
+ * (`listen_chat`): an open chat space's page. `receive_chat_reaction_event`
+ * hands every `cord_chat_reaction_event` only to the views listening on its
+ * space (`listen_chat_reactions`): a reaction is never unread.
  *
  * Every method reads nothing trackably but `sync`, which the state's own
  * effect calls, so a component may call them from an `$effect`.
@@ -88,7 +90,8 @@ import {
 	CordUnsubscribeOutput,
 	cord_subscribe_action_spec,
 	cord_unsubscribe_action_spec,
-	type CordChatEventParams
+	type CordChatEventParams,
+	type CordChatReactionEventParams
 } from '../cord_action_specs.ts';
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 
@@ -197,6 +200,9 @@ export interface CordSubscriptionsStateOptions {
 /** A listener for a chat space's pushed messages. */
 export type CordChatEventListener = (params: CordChatEventParams) => void;
 
+/** A listener for a chat space's pushed reactions. */
+export type CordChatReactionEventListener = (params: CordChatReactionEventParams) => void;
+
 /** The cords this tab hears live, and where their pushes go. See the module doc. */
 export class CordSubscriptionsState {
 	/**
@@ -226,6 +232,7 @@ export class CordSubscriptionsState {
 	#retry_timer: unknown = null;
 	#retry_delay = CORD_SUBSCRIBE_RETRY_DELAY;
 	readonly #chat_listeners: Map<Uuid, Set<CordChatEventListener>> = new Map();
+	readonly #reaction_listeners: Map<Uuid, Set<CordChatReactionEventListener>> = new Map();
 
 	constructor(options: CordSubscriptionsStateOptions) {
 		this.#rpc = options.rpc;
@@ -307,15 +314,15 @@ export class CordSubscriptionsState {
 		} catch (error) {
 			this.#log?.error('[cord_subscriptions] chat event handler failed:', error);
 		}
-		const listeners = this.#chat_listeners.get(params.space_id);
-		if (!listeners) return;
-		for (const listener of [...listeners]) {
-			try {
-				listener(params);
-			} catch (error) {
-				this.#log?.error('[cord_subscriptions] chat listener failed:', error);
-			}
-		}
+		this.#dispatch(this.#chat_listeners, params.space_id, params, 'chat listener');
+	}
+
+	/**
+	 * Hand a pushed reaction change to the views listening on its space; not
+	 * to `on_chat_event`, since a reaction is never unread.
+	 */
+	receive_chat_reaction_event(params: CordChatReactionEventParams): void {
+		this.#dispatch(this.#reaction_listeners, params.space_id, params, 'reaction listener');
 	}
 
 	/**
@@ -324,15 +331,33 @@ export class CordSubscriptionsState {
 	 * @returns a function that stops listening
 	 */
 	listen_chat(space_id: Uuid, listener: CordChatEventListener): () => void {
-		let listeners = this.#chat_listeners.get(space_id);
-		if (!listeners) this.#chat_listeners.set(space_id, (listeners = new Set()));
-		listeners.add(listener);
-		return () => {
-			listeners.delete(listener);
-			if (!listeners.size && this.#chat_listeners.get(space_id) === listeners) {
-				this.#chat_listeners.delete(space_id);
+		return listen(this.#chat_listeners, space_id, listener);
+	}
+
+	/**
+	 * Hear the reaction changes pushed to the chat space `space_id`.
+	 *
+	 * @returns a function that stops listening
+	 */
+	listen_chat_reactions(space_id: Uuid, listener: CordChatReactionEventListener): () => void {
+		return listen(this.#reaction_listeners, space_id, listener);
+	}
+
+	#dispatch<T>(
+		by_space: Map<Uuid, Set<(params: T) => void>>,
+		space_id: Uuid,
+		params: T,
+		what: string
+	): void {
+		const listeners = by_space.get(space_id);
+		if (!listeners) return;
+		for (const listener of [...listeners]) {
+			try {
+				listener(params);
+			} catch (error) {
+				this.#log?.error(`[cord_subscriptions] ${what} failed:`, error);
 			}
-		};
+		}
 	}
 
 	#sync_connection(connection: object | null): void {
@@ -434,16 +459,34 @@ export class CordSubscriptionsState {
 	}
 }
 
+/** Add `listener` to `by_space`'s set for `space_id`, answering a function that takes it out. */
+const listen = <T>(
+	by_space: Map<Uuid, Set<(params: T) => void>>,
+	space_id: Uuid,
+	listener: (params: T) => void
+): (() => void) => {
+	let listeners = by_space.get(space_id);
+	if (!listeners) by_space.set(space_id, (listeners = new Set()));
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+		if (!listeners.size && by_space.get(space_id) === listeners) by_space.delete(space_id);
+	};
+};
+
 /**
  * The `receive` handlers the subscriptions take, for `create_cord_rpc`:
- * `cord_chat_event` and `room_watch_ended`. The root layout merges them with
- * the call state's room handlers (`merge_frontend_action_handlers`), since
- * both hear `room_watch_ended`.
+ * `cord_chat_event`, `cord_chat_reaction_event`, and `room_watch_ended`. The
+ * root layout merges them with the call state's room handlers
+ * (`merge_frontend_action_handlers`), since both hear `room_watch_ended`.
  */
 export const create_cord_subscription_handlers = (
 	subscriptions: CordSubscriptionsState
 ): FrontendActionHandlers => ({
 	cord_chat_event: { receive: ({ data }) => subscriptions.receive_chat_event(data.input) },
+	cord_chat_reaction_event: {
+		receive: ({ data }) => subscriptions.receive_chat_reaction_event(data.input)
+	},
 	room_watch_ended: { receive: ({ data }) => subscriptions.receive_watch_ended(data.input) }
 });
 

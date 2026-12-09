@@ -428,6 +428,18 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
+            "cord_chat_reaction_add",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "emoji": "+1" }),
+            None,
+        ),
+        (
+            "cord_chat_reaction_remove",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "emoji": "\u{2764}" }),
+            None,
+        ),
+        (
             "cord_chat_read_set",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": chat, "seq": -1 }),
@@ -745,6 +757,54 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": chat, "message_id": message }),
             cord_not_found(),
+        ),
+        // reacting: any member, over a cookie session only, and masked
+        // outside
+        (
+            "cord_chat_reaction_add",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "emoji": "\u{1F44D}" }),
+            Expect::Ok(&["message_id", "reaction_revision", "reactions", "seq"]),
+        ),
+        (
+            "cord_chat_reaction_remove",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "emoji": "\u{1F44D}" }),
+            Expect::Ok(&["message_id", "reaction_revision", "reactions", "seq"]),
+        ),
+        (
+            "cord_chat_reaction_add",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_chat_reaction_remove",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_chat_reaction_add",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "emoji": "\u{1F44D}" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_chat_reaction_remove",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "message_id": message, "emoji": "\u{1F44D}" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_chat_reaction_add",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "message_id": other, "emoji": "\u{1F44D}" }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_CHAT_MESSAGE_NOT_FOUND })),
+            ),
         ),
         // a message the space doesn't hold
         (

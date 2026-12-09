@@ -45,7 +45,16 @@
 //! body and the mentions both match; a delete and a purge dropping the rows;
 //! the unread list's `mentions` past the marker, capped; and a write
 //! mentioning a member and a purge of that member each waiting the other out
-//! (PostgreSQL only).
+//! (PostgreSQL only). Reactions: added and removed, each answering the
+//! message's whole set and a higher `reaction_revision`, listed in the
+//! palette's order with each emoji's actors in the order they reacted; a
+//! repeat changing nothing; anything off the palette refused at params; the
+//! same masks; a tombstone taking none; a delete dropping them and bumping
+//! `reaction_revision`, an edit leaving them; a purge of a reactor taking
+//! theirs without a bump; a removed reactor refused, their reactions kept;
+//! and, on PostgreSQL only, a reaction and a purge of the reactor, and a
+//! moderator's delete and a purge of a member who reacted and is mentioned,
+//! each waiting the other out.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -65,7 +74,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use common::{
     Remover, account_of, add_member, create_cord, full_chain_db, mint, postgres_full_chain_db,
-    redeem, seed_actor,
+    redeem, seed_actor, tables_waited_on,
 };
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
@@ -74,11 +83,11 @@ use cord_server::cord_chat_actions::{
     ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 };
 use cord_server::cord_chat_queries::{
-    CORD_CHAT_MESSAGE_MAX, CORD_CHAT_MESSAGE_MENTION_MAX, CORD_CHAT_UNREAD_COUNT_MAX,
-    CordChatError, CordChatMessageDraft, CordChatMessageRow, CordChatMessageTarget,
-    query_cord_chat_message_create, query_cord_chat_message_delete, query_cord_chat_message_update,
-    query_cord_chat_read_set, query_cord_chat_space_delete, query_cord_chat_spaces_for_member,
-    query_cord_chat_unread_list,
+    CORD_CHAT_MESSAGE_MAX, CORD_CHAT_MESSAGE_MENTION_MAX, CORD_CHAT_REACTION_EMOJIS,
+    CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft, CordChatMessageRow,
+    CordChatMessageTarget, query_cord_chat_message_create, query_cord_chat_message_delete,
+    query_cord_chat_message_update, query_cord_chat_reaction_set, query_cord_chat_read_set,
+    query_cord_chat_space_delete, query_cord_chat_spaces_for_member, query_cord_chat_unread_list,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_queries::{CordKindMounts, query_cord_space_delete};
@@ -88,7 +97,7 @@ use fuz_auth::{CredentialType, ROLE_ADMIN};
 use fuz_db::Pool;
 use fuz_testing::{
     assert_rpc_err, assert_rpc_ok, backend_pid, dispatch_options, grant_role, in_tx, perform_as,
-    until_blocked_by,
+    rpc_refusal, until_blocked_by,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -738,6 +747,8 @@ async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, 
             "id",
             "mentions",
             "nonce",
+            "reaction_revision",
+            "reactions",
             "revision",
             "seq",
             "space_id"
@@ -1949,6 +1960,414 @@ async fn message_count(pool: &Pool, space: Uuid) -> i64 {
         .get(0)
 }
 
+/// Reactions through the dispatcher: the round trip, repeats, the palette,
+/// the masks, tombstones, delete, edit, purge, and a removed reactor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chat_messages_take_reactions() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_actor(pool, "react_owner").await;
+    let member = seed_actor(pool, "react_member").await;
+    let cord = create_cord(pool, "the reactions", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+    let stoop = world.space(owner, cord, "chat", "the stoop").await;
+
+    scenario_a_reaction_round_trips(&world, cord, stoop, owner, member).await;
+    scenario_a_repeat_changes_nothing(&world, cord, stoop, member).await;
+    scenario_only_the_palette_is_taken(&world, cord, stoop, member).await;
+    scenario_the_reaction_masks(&world, cord, stoop, owner, member).await;
+    scenario_a_tombstone_takes_no_reaction(&world, cord, stoop, member).await;
+    scenario_a_delete_drops_the_reactions(&world, cord, stoop, owner, member).await;
+    scenario_an_edit_keeps_the_reactions(&world, cord, stoop, owner, member).await;
+    scenario_a_purge_takes_its_reactions(&world, cord, stoop, owner).await;
+    scenario_a_removed_reactor_is_refused(&world, cord, stoop, owner).await;
+}
+
+const THUMBS_UP: &str = CORD_CHAT_REACTION_EMOJIS[0];
+const HEART: &str = CORD_CHAT_REACTION_EMOJIS[1];
+const EYES: &str = CORD_CHAT_REACTION_EMOJIS[6];
+
+impl World {
+    /// Add (`add`) or remove `actor`'s reaction `emoji` to `message` in
+    /// `space`.
+    async fn react(
+        &self,
+        actor: Uuid,
+        (cord, space): (Uuid, Uuid),
+        message: &Value,
+        emoji: &str,
+        add: bool,
+    ) -> Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError> {
+        let method = if add {
+            "cord_chat_reaction_add"
+        } else {
+            "cord_chat_reaction_remove"
+        };
+        self.call(
+            actor,
+            method,
+            json!({ "cord_id": cord, "space_id": space, "message_id": message["id"], "emoji": emoji }),
+        )
+        .await
+    }
+
+    /// The newest message of `space`, as `actor` lists it.
+    async fn newest(&self, actor: Uuid, cord: Uuid, space: Uuid) -> Value {
+        assert_rpc_ok(
+            self.call(
+                actor,
+                "cord_chat_message_list",
+                json!({ "cord_id": cord, "space_id": space, "limit": 1 }),
+            )
+            .await,
+        )["messages"][0]
+            .clone()
+    }
+}
+
+/// `message`'s reactions as `(emoji, actor_ids)`, in the wire's order.
+fn reactions(message: &Value) -> Vec<(String, Vec<Uuid>)> {
+    message["reactions"]
+        .as_array()
+        .expect("reactions")
+        .iter()
+        .map(|reaction| {
+            (
+                reaction["emoji"].as_str().expect("an emoji").to_owned(),
+                serde_json::from_value(reaction["actor_ids"].clone()).expect("actor ids"),
+            )
+        })
+        .collect()
+}
+
+/// The `cord_chat_reaction` rows of `message`.
+async fn reaction_rows(pool: &Pool, message: &Value) -> i64 {
+    let id: Uuid = serde_json::from_value(message["id"].clone()).expect("an id");
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM cord_chat_reaction WHERE message_id = $1",
+            &[&id],
+        )
+        .await
+        .expect("the count")
+        .get(0)
+}
+
+/// Reactions added and removed: each answers the message's whole set and a
+/// higher `reaction_revision`, and the list answers them in the palette's
+/// order, each emoji's actors in the order they reacted. A message is
+/// written with none.
+async fn scenario_a_reaction_round_trips(
+    world: &World,
+    cord: Uuid,
+    stoop: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let message = world.send(owner, cord, stoop, "who's around?").await;
+    assert_eq!(message["reactions"], json!([]));
+    assert_eq!(message["reaction_revision"], 0);
+    let at = (cord, stoop);
+    let added = assert_rpc_ok(world.react(member, at, &message, EYES, true).await);
+    assert_eq!(
+        added,
+        json!({
+            "message_id": message["id"],
+            "seq": message["seq"],
+            "reaction_revision": 1,
+            "reactions": [{ "emoji": EYES, "actor_ids": [member] }],
+        })
+    );
+    assert_rpc_ok(world.react(owner, at, &message, EYES, true).await);
+    let added = assert_rpc_ok(world.react(owner, at, &message, HEART, true).await);
+    assert_eq!(added["reaction_revision"], 3);
+    // the palette's order, not the order the emoji came in; actors by when
+    let expected = vec![
+        (HEART.to_owned(), vec![owner]),
+        (EYES.to_owned(), vec![member, owner]),
+    ];
+    assert_eq!(reactions(&added), expected);
+    let listed = world.newest(member, cord, stoop).await;
+    assert_eq!(reactions(&listed), expected);
+    assert_eq!(listed["reaction_revision"], 3);
+    // the message itself is as written
+    assert_eq!(listed["revision"], 0);
+    let removed = assert_rpc_ok(world.react(member, at, &message, EYES, false).await);
+    assert_eq!(removed["reaction_revision"], 4);
+    assert_eq!(
+        reactions(&removed),
+        vec![
+            (HEART.to_owned(), vec![owner]),
+            (EYES.to_owned(), vec![owner])
+        ]
+    );
+    let removed = assert_rpc_ok(world.react(owner, at, &message, EYES, false).await);
+    assert_eq!(reactions(&removed), vec![(HEART.to_owned(), vec![owner])]);
+    assert_eq!(reaction_rows(&world.pool, &message).await, 1);
+}
+
+/// Adding a reaction the actor has, or removing one they don't, writes
+/// nothing and answers the set as it stands.
+async fn scenario_a_repeat_changes_nothing(world: &World, cord: Uuid, stoop: Uuid, member: Uuid) {
+    let message = world.send(member, cord, stoop, "again").await;
+    let at = (cord, stoop);
+    let first = assert_rpc_ok(world.react(member, at, &message, THUMBS_UP, true).await);
+    let again = assert_rpc_ok(world.react(member, at, &message, THUMBS_UP, true).await);
+    assert_eq!(again, first);
+    let absent = assert_rpc_ok(world.react(member, at, &message, HEART, false).await);
+    assert_eq!(absent, first);
+    assert_rpc_ok(world.react(member, at, &message, THUMBS_UP, false).await);
+    let gone = assert_rpc_ok(world.react(member, at, &message, THUMBS_UP, false).await);
+    assert_eq!(gone["reaction_revision"], 2);
+    assert_eq!(gone["reactions"], json!([]));
+}
+
+/// Anything but the palette's exact strings is refused at the params, with
+/// no reason, writing nothing: the heart without its variation selector
+/// included.
+async fn scenario_only_the_palette_is_taken(world: &World, cord: Uuid, stoop: Uuid, member: Uuid) {
+    let message = world.send(member, cord, stoop, "pick one").await;
+    for emoji in ["\u{2764}", "\u{1F44E}", "+1", "", " \u{1F44D}"] {
+        for add in [true, false] {
+            let refused = world
+                .react(member, (cord, stoop), &message, emoji, add)
+                .await;
+            assert_eq!(
+                rpc_refusal(&refused),
+                (StatusCode::BAD_REQUEST, None),
+                "{emoji:?}"
+            );
+        }
+    }
+    assert_eq!(reaction_rows(&world.pool, &message).await, 0);
+}
+
+/// The masks, as for an edit: anyone outside the cord gets
+/// `cord_not_found`; a member naming another cord's space, a line, or a
+/// deleted space gets `cord_space_not_found`; one naming a message the
+/// space doesn't hold gets `cord_chat_message_not_found`.
+async fn scenario_the_reaction_masks(
+    world: &World,
+    cord: Uuid,
+    stoop: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let outsider = seed_actor(pool, "react_outsider").await;
+    let elsewhere_owner = seed_actor(pool, "react_elsewhere").await;
+    let elsewhere = create_cord(pool, "the other stoop", elsewhere_owner)
+        .await
+        .id;
+    add_member(pool, elsewhere, member, CordRole::Member).await;
+    let foreign = world
+        .space(elsewhere_owner, elsewhere, "chat", "their stoop")
+        .await;
+    let foreigns = world.send(member, elsewhere, foreign, "over there").await;
+    let porch = world.space(owner, cord, "chat", "the porch").await;
+    let porchs = world.send(member, cord, porch, "on the porch").await;
+    let line = world.space(owner, cord, "line", "the radio").await;
+    let mine = world.send(member, cord, stoop, "right here").await;
+    for add in [true, false] {
+        assert_rpc_err(
+            &world
+                .react(outsider, (cord, stoop), &mine, HEART, add)
+                .await,
+            StatusCode::NOT_FOUND,
+            ERROR_CORD_NOT_FOUND,
+        );
+        for (space, message) in [(foreign, &foreigns), (line, &mine), (Uuid::nil(), &mine)] {
+            assert_rpc_err(
+                &world
+                    .react(member, (cord, space), message, HEART, add)
+                    .await,
+                StatusCode::NOT_FOUND,
+                ERROR_CORD_SPACE_NOT_FOUND,
+            );
+        }
+        for message in [&porchs, &foreigns, &json!({ "id": Uuid::nil() })] {
+            assert_rpc_err(
+                &world
+                    .react(member, (cord, stoop), message, HEART, add)
+                    .await,
+                StatusCode::NOT_FOUND,
+                ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+            );
+        }
+    }
+    for message in [&porchs, &foreigns, &mine] {
+        assert_eq!(reaction_rows(pool, message).await, 0);
+    }
+}
+
+/// A deleted message takes no reaction and gives none up: both verbs answer
+/// `cord_chat_message_not_found`, and it lists with none, even beside a row
+/// left behind.
+async fn scenario_a_tombstone_takes_no_reaction(
+    world: &World,
+    cord: Uuid,
+    stoop: Uuid,
+    member: Uuid,
+) {
+    let message = world.send(member, cord, stoop, "never mind").await;
+    assert_rpc_ok(world.delete(member, cord, stoop, &message).await);
+    for add in [true, false] {
+        assert_rpc_err(
+            &world
+                .react(member, (cord, stoop), &message, HEART, add)
+                .await,
+            StatusCode::NOT_FOUND,
+            ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+        );
+    }
+    // a row a delete left behind (one by a binary older than reactions)
+    // reads as none on a tombstone
+    let id: Uuid = serde_json::from_value(message["id"].clone()).expect("an id");
+    world
+        .pool
+        .get()
+        .await
+        .expect("pool.get")
+        .execute(
+            "INSERT INTO cord_chat_reaction (message_id, actor_id, emoji) VALUES ($1, $2, $3)",
+            &[&id, &member, &HEART],
+        )
+        .await
+        .expect("the leftover row");
+    let listed = world.newest(member, cord, stoop).await;
+    assert_eq!(listed["id"], message["id"]);
+    assert_eq!(listed["reactions"], json!([]));
+}
+
+/// A delete drops a message's reactions and bumps its `reaction_revision`,
+/// so a late reaction push can't bring them back; a delete of a message
+/// with none, and a repeated delete, leave it alone.
+async fn scenario_a_delete_drops_the_reactions(
+    world: &World,
+    cord: Uuid,
+    stoop: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let message = world.send(member, cord, stoop, "a moment").await;
+    let at = (cord, stoop);
+    assert_rpc_ok(world.react(owner, at, &message, HEART, true).await);
+    assert_rpc_ok(world.react(member, at, &message, HEART, true).await);
+    // an owner's delete, with the author's own reaction among those dropped
+    let deleted =
+        assert_rpc_ok(world.delete(owner, cord, stoop, &message).await)["message"].clone();
+    assert_eq!(deleted["reactions"], json!([]));
+    assert_eq!(deleted["reaction_revision"], 3);
+    assert_eq!(reaction_rows(&world.pool, &message).await, 0);
+    let again = assert_rpc_ok(world.delete(owner, cord, stoop, &message).await)["message"].clone();
+    assert_eq!(again["reaction_revision"], 3);
+    let bare = world.send(member, cord, stoop, "nobody reacted").await;
+    let deleted = assert_rpc_ok(world.delete(member, cord, stoop, &bare).await)["message"].clone();
+    assert_eq!(deleted["reaction_revision"], 0);
+    assert_eq!(deleted["revision"], 1);
+}
+
+/// An edit leaves the reactions, answering them, and their revision alone.
+async fn scenario_an_edit_keeps_the_reactions(
+    world: &World,
+    cord: Uuid,
+    stoop: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let message = world.send(member, cord, stoop, "first draft").await;
+    assert_rpc_ok(
+        world
+            .react(owner, (cord, stoop), &message, THUMBS_UP, true)
+            .await,
+    );
+    let edited = assert_rpc_ok(
+        world
+            .edit(member, cord, stoop, &message, "second draft")
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(edited["revision"], 1);
+    assert_eq!(edited["reaction_revision"], 1);
+    assert_eq!(
+        reactions(&edited),
+        vec![(THUMBS_UP.to_owned(), vec![owner])]
+    );
+}
+
+/// A purge of a reactor takes their reactions with them, the message's
+/// `reaction_revision` unchanged (a purge writes no message).
+async fn scenario_a_purge_takes_its_reactions(world: &World, cord: Uuid, stoop: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let leaving = seed_actor(pool, "react_purged").await;
+    add_member(pool, cord, leaving, CordRole::Member).await;
+    let message = world.send(owner, cord, stoop, "farewell").await;
+    let at = (cord, stoop);
+    assert_rpc_ok(world.react(leaving, at, &message, HEART, true).await);
+    assert_rpc_ok(world.react(owner, at, &message, HEART, true).await);
+    Remover::seed(pool)
+        .await
+        .purge(pool, account_of(pool, leaving).await)
+        .await
+        .expect("the purge commits");
+    let listed = world.newest(owner, cord, stoop).await;
+    assert_eq!(reactions(&listed), vec![(HEART.to_owned(), vec![owner])]);
+    assert_eq!(listed["reaction_revision"], 2);
+}
+
+/// A member removed from the cord reacts no more, past any snapshot of the
+/// grant; the reactions they left stay, as their messages do.
+async fn scenario_a_removed_reactor_is_refused(
+    world: &World,
+    cord: Uuid,
+    stoop: Uuid,
+    owner: Uuid,
+) {
+    let pool = &world.pool;
+    let leaving = seed_actor(pool, "react_leaving").await;
+    add_member(pool, cord, leaving, CordRole::Member).await;
+    let message = world.send(owner, cord, stoop, "see you").await;
+    assert_rpc_ok(
+        world
+            .react(leaving, (cord, stoop), &message, EYES, true)
+            .await,
+    );
+    let account = account_of(pool, leaving).await;
+    assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_member_remove",
+                json!({ "cord_id": cord, "actor_id": leaving }),
+            )
+            .await,
+    );
+    assert_rpc_err(
+        &world
+            .react(leaving, (cord, stoop), &message, EYES, false)
+            .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_NOT_FOUND,
+    );
+    let target = CordChatMessageTarget {
+        cord_id: cord,
+        space_id: stoop,
+        message_id: serde_json::from_value(message["id"].clone()).expect("an id"),
+        actor_id: leaving,
+        account_id: account,
+    };
+    let set = in_tx!(pool, |tx| query_cord_chat_reaction_set(
+        &tx, &target, HEART, true
+    ));
+    assert!(matches!(set, Err(CordChatError::CordNotFound)), "{set:?}");
+    let listed = world.newest(owner, cord, stoop).await;
+    assert_eq!(reactions(&listed), vec![(EYES.to_owned(), vec![leaving])]);
+}
+
 /// Two writes to one space meet at its counter: the second waits for the
 /// first to commit and takes the next number; a write to another space
 /// doesn't wait.
@@ -2485,7 +2904,7 @@ async fn steward_of(world: &World, cord: Uuid, name: &str) -> (Uuid, Uuid) {
 
 /// The purge holds the author's account and has nulled the message's
 /// author, uncommitted: a steward's delete of a steward's message waits on
-/// the message's row, then reads its author gone, a purged author's
+/// the author's account, then reads its author gone, a purged author's
 /// message, which any steward may delete.
 async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &World) {
     let pool = &world.pool;
@@ -2523,7 +2942,12 @@ async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &Wor
         let pool = pool.clone();
         async move { in_tx!(pool, |tx| query_cord_chat_message_delete(&tx, &target)) }
     });
-    until_blocked_by(pool, purge_pid, "the delete waits on the message's row").await;
+    until_blocked_by(pool, purge_pid, "the delete waits on the author's account").await;
+    assert_eq!(
+        tables_waited_on(pool, purge_pid).await,
+        ["account"],
+        "the delete waits at the author's account, not the message's row"
+    );
     purge.commit().await.expect("the purge commits");
     let deleted = deleting
         .await
@@ -2535,9 +2959,9 @@ async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &Wor
     assert_eq!(deleted.deleted.message.body, "");
 }
 
-/// The steward's delete holds the message's row first: the purge waits on
-/// it, then commits after, nulling the tombstone's author, which still
-/// says its author didn't take it down.
+/// The steward's delete holds the author's account and the message's row
+/// first: the purge waits on it, then commits after, nulling the
+/// tombstone's author, which still says its author didn't take it down.
 async fn scenario_a_purge_waits_out_a_moderated_delete(world: &World) {
     let pool = &world.pool;
     let (cord, space, _, account, message) =
@@ -2565,6 +2989,11 @@ async fn scenario_a_purge_waits_out_a_moderated_delete(world: &World) {
         async move { remover.purge(&pool, account).await }
     });
     until_blocked_by(pool, delete_pid, "the purge waits on the delete").await;
+    assert_eq!(
+        tables_waited_on(pool, delete_pid).await,
+        ["account"],
+        "the purge waits at the account the delete holds"
+    );
     delete.commit().await.expect("the delete commits");
     purging
         .await
@@ -2695,4 +3124,265 @@ async fn scenario_an_edit_after_the_delete_finds_no_space(world: &World) {
     );
     let kept = message_row(pool, message.id).await;
     assert_eq!((kept.1.as_str(), kept.2), ("as first written", 0));
+}
+
+/// A reaction and a purge of its reactor, on real row locks, which only
+/// PostgreSQL shows waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn a_reaction_and_a_purge_of_the_reactor_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_a_reaction_waits_out_a_purge_of_the_reactor(&world).await;
+    scenario_a_purge_waits_out_a_reaction_of_the_purged(&world).await;
+}
+
+/// A cord with a chat space, an owner's message there, and `reactor` of
+/// `account`, a plain member: `(cord, space, reactor, account, message)`.
+async fn reacted_to(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, Uuid, CordChatMessageRow) {
+    let pool = &world.pool;
+    let owner = seed_actor(pool, &format!("{prefix}_owner")).await;
+    let owner_account = account_of(pool, owner).await;
+    let (account, reactor) =
+        fuz_testing::seed_account_actor(pool, &format!("{prefix}_reactor")).await;
+    let cord = create_cord(pool, prefix, owner).await.id;
+    add_member(pool, cord, reactor, CordRole::Member).await;
+    let space = world.space(owner, cord, "chat", "the porch").await;
+    let message = in_tx!(pool, |tx| write_message(
+        &tx,
+        cord,
+        space,
+        owner,
+        owner_account,
+        "react to this"
+    ))
+    .expect("the write commits");
+    (cord, space, reactor, account, message)
+}
+
+/// The purge holds the reactor's account first: the reaction waits on it
+/// holding nothing, then finds no member and writes nothing.
+async fn scenario_a_reaction_waits_out_a_purge_of_the_reactor(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, reactor, account, message) = reacted_to(world, "purge_then_react").await;
+    let remover = Remover::seed(pool).await;
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    let purge_pid = backend_pid(&purge).await;
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    let target = CordChatMessageTarget {
+        cord_id: cord,
+        space_id: space,
+        message_id: message.id,
+        actor_id: reactor,
+        account_id: account,
+    };
+    let reacting = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            in_tx!(pool, |tx| query_cord_chat_reaction_set(
+                &tx,
+                &target,
+                CORD_CHAT_REACTION_EMOJIS[0],
+                true
+            ))
+        }
+    });
+    until_blocked_by(
+        pool,
+        purge_pid,
+        "the reaction waits on the reactor's account",
+    )
+    .await;
+    let purged = match remover.cascade(&purge, account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    assert!(purged.is_ok(), "the purge commits: {purged:?}");
+    let reacted = reacting.await.expect("the reaction task");
+    assert!(
+        matches!(reacted, Err(CordChatError::CordNotFound)),
+        "{reacted:?}"
+    );
+    assert_eq!(reaction_state(pool, message.id).await, (0, 0));
+}
+
+/// The reaction holds the reactor's account first: the purge waits on it,
+/// then commits after it, its cascade taking the new reaction, the
+/// message's `reaction_revision` left as the reaction made it.
+async fn scenario_a_purge_waits_out_a_reaction_of_the_purged(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, reactor, account, message) = reacted_to(world, "react_then_purge").await;
+    let mut react_client = pool.get().await.expect("pool.get");
+    let react = react_client.transaction().await.expect("begin");
+    let react_pid = backend_pid(&react).await;
+    let reacted = query_cord_chat_reaction_set(
+        &react,
+        &CordChatMessageTarget {
+            cord_id: cord,
+            space_id: space,
+            message_id: message.id,
+            actor_id: reactor,
+            account_id: account,
+        },
+        CORD_CHAT_REACTION_EMOJIS[0],
+        true,
+    )
+    .await
+    .expect("the reaction");
+    assert!(reacted.changed);
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    until_blocked_by(pool, react_pid, "the purge waits on the reaction").await;
+    react.commit().await.expect("the reaction commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    assert_eq!(reaction_state(pool, message.id).await, (0, 1));
+}
+
+/// The message `id`'s reaction rows, and its `reaction_revision`, as stored.
+async fn reaction_state(pool: &Pool, id: Uuid) -> (i64, i32) {
+    let row = pool
+        .get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT (SELECT count(*) FROM cord_chat_reaction WHERE message_id = $1),
+                reaction_revision
+             FROM cord_chat_message WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .expect("the message");
+    (row.get(0), row.get(1))
+}
+
+/// A moderator's delete and a purge of a member who both reacted to the
+/// message and is mentioned in it, on real row locks, which only PostgreSQL
+/// shows waiting: the delete drops the message's rows in two tables the
+/// purge's cascade also deletes from, so it locks that member's account
+/// before either, and the two never meet midway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn a_delete_and_a_purge_of_a_reactor_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_a_delete_waits_out_a_purge_of_a_reactor(&world).await;
+    scenario_a_purge_of_a_reactor_waits_out_a_delete(&world).await;
+}
+
+/// A member's message mentioning a reactor, who reacted to it, and a
+/// steward who may delete it: `(target, reactor_account)`, the target the
+/// steward's delete of the message.
+async fn mentioned_and_reacted(world: &World, prefix: &str) -> (CordChatMessageTarget, Uuid) {
+    let pool = &world.pool;
+    let (cord, space, _, _, _) = authored(world, prefix, CordRole::Member).await;
+    let author = seed_actor(pool, &format!("{prefix}_writer")).await;
+    add_member(pool, cord, author, CordRole::Member).await;
+    let reactor_name = format!("{prefix}_reactor");
+    let (reactor_account, reactor) = fuz_testing::seed_account_actor(pool, &reactor_name).await;
+    add_member(pool, cord, reactor, CordRole::Member).await;
+    let sent = world
+        .send(author, cord, space, &format!("hey @{reactor_name}"))
+        .await;
+    assert_eq!(mentions(&sent), vec![reactor]);
+    assert_rpc_ok(
+        world
+            .react(
+                reactor,
+                (cord, space),
+                &sent,
+                CORD_CHAT_REACTION_EMOJIS[1],
+                true,
+            )
+            .await,
+    );
+    let (steward, steward_account) = steward_of(world, cord, &format!("{prefix}_steward")).await;
+    let target = CordChatMessageTarget {
+        cord_id: cord,
+        space_id: space,
+        message_id: serde_json::from_value(sent["id"].clone()).expect("an id"),
+        actor_id: steward,
+        account_id: steward_account,
+    };
+    (target, reactor_account)
+}
+
+/// The purge holds the reactor's account and has cascaded, uncommitted: the
+/// steward's delete holds the message's row and waits on the reactor's
+/// account, then drops nothing the purge took and commits.
+async fn scenario_a_delete_waits_out_a_purge_of_a_reactor(world: &World) {
+    let pool = &world.pool;
+    let (target, reactor_account) = mentioned_and_reacted(world, "purge_then_drop").await;
+    let remover = Remover::seed(pool).await;
+    let mut purge_client = pool.get().await.expect("pool.get");
+    let purge = purge_client.transaction().await.expect("begin");
+    let purge_pid = backend_pid(&purge).await;
+    remover
+        .lock(&purge, reactor_account)
+        .await
+        .expect("the purge's locks");
+    remover
+        .cascade(&purge, reactor_account)
+        .await
+        .expect("the purge's cascade");
+    let deleting = tokio::spawn({
+        let pool = pool.clone();
+        async move { in_tx!(pool, |tx| query_cord_chat_message_delete(&tx, &target)) }
+    });
+    until_blocked_by(pool, purge_pid, "the delete waits on the reactor's account").await;
+    assert_eq!(
+        tables_waited_on(pool, purge_pid).await,
+        ["account"],
+        "the delete waits at the reactor's account, not a mention or reaction row"
+    );
+    purge.commit().await.expect("the purge commits");
+    let deleted = deleting
+        .await
+        .expect("the delete task")
+        .expect("the delete commits");
+    assert!(deleted.deleted.changed && deleted.moderated);
+    assert!(deleted.deleted.message.reactions.is_empty());
+    // the purge took the one reaction, so the delete dropped none
+    assert_eq!(reaction_state(pool, target.message_id).await, (0, 1));
+}
+
+/// The steward's delete holds the message's row and the reactor's account
+/// first: the purge waits on it, then commits after, finding the rows the
+/// delete dropped gone.
+async fn scenario_a_purge_of_a_reactor_waits_out_a_delete(world: &World) {
+    let pool = &world.pool;
+    let (target, reactor_account) = mentioned_and_reacted(world, "drop_then_purge").await;
+    let mut delete_client = pool.get().await.expect("pool.get");
+    let delete = delete_client.transaction().await.expect("begin");
+    let delete_pid = backend_pid(&delete).await;
+    let deleted = query_cord_chat_message_delete(&delete, &target)
+        .await
+        .expect("the delete");
+    assert!(deleted.deleted.changed);
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, reactor_account).await }
+    });
+    until_blocked_by(pool, delete_pid, "the purge waits on the delete").await;
+    assert_eq!(
+        tables_waited_on(pool, delete_pid).await,
+        ["account"],
+        "the purge waits at the account the delete holds"
+    );
+    delete.commit().await.expect("the delete commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    assert_eq!(reaction_state(pool, target.message_id).await, (0, 2));
 }

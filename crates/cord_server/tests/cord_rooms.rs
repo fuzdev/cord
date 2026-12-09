@@ -8,7 +8,9 @@
 //! all take, admitting none of it; a chat message reaches every subscribed
 //! connection of the cord, its author's included, once, and a repeat of its
 //! nonce publishes nothing; an edit and a delete reach every subscriber as
-//! the message they leave, and a change that changes nothing reaches no one;
+//! the message they leave, a reaction added or removed reaches every
+//! subscriber as the message's reactions, and a change that changes nothing
+//! reaches no one;
 //! remove, leave, and ban (every actor of the
 //! account) end the removed member's subscriptions as they answer, so nothing
 //! written after reaches them, while the members who stay hear it; a message's
@@ -247,6 +249,7 @@ async fn the_cord_rooms_push_to_members_only() {
         scenario_a_subscribe_past_the_cap_admits_none(&world, cord, owner).await;
         scenario_a_message_reaches_every_subscriber_once(&world, cord, table, owner, member).await;
         scenario_edits_and_deletes_reach_every_subscriber(&world, cord, table, owner, member).await;
+        scenario_reactions_reach_every_subscriber(&world, cord, table, owner, member).await;
         scenario_a_publish_waits_out_a_removal_holding_the_guard(&world, cord, table, owner).await;
         scenario_a_removed_member_hears_nothing_after(&world, cord, table, owner).await;
         scenario_leave_and_ban_end_subscriptions_too(&world, cord, table, owner).await;
@@ -478,6 +481,74 @@ async fn scenario_edits_and_deletes_reach_every_subscriber(
     assert_eq!(
         world.call(member, "cord_chat_message_update", same).await["message"],
         unchanged
+    );
+    assert!(frames(&mut owners).is_empty());
+    assert!(frames(&mut members).is_empty());
+}
+
+/// The `cord_chat_reaction_event` params among `frames`.
+fn reaction_events(frames: &[Value]) -> Vec<&Value> {
+    frames
+        .iter()
+        .filter(|frame| frame["method"] == "cord_chat_reaction_event")
+        .map(|frame| &frame["params"])
+        .collect()
+}
+
+/// A reaction added or removed reaches every subscriber once, the message's
+/// whole set of reactions as the verb answered it, and no chat event; a
+/// repeat that changes nothing reaches no one.
+async fn scenario_reactions_reach_every_subscriber(
+    world: &World,
+    cord: Uuid,
+    table: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let (_, mut owners) = world.subscribed(owner, cord).await;
+    let (_, mut members) = world.subscribed(member, cord).await;
+    let message = world
+        .send(member, cord, table, "react here", "react-1")
+        .await;
+    frames(&mut owners);
+    frames(&mut members);
+    let reaction = |emoji: &str| {
+        json!({
+            "cord_id": cord,
+            "space_id": table,
+            "message_id": message["id"],
+            "emoji": emoji,
+        })
+    };
+    let added = world
+        .call(owner, "cord_chat_reaction_add", reaction("\u{1F440}"))
+        .await;
+    let removed = world
+        .call(owner, "cord_chat_reaction_remove", reaction("\u{1F440}"))
+        .await;
+    assert_eq!(added["reaction_revision"], 1);
+    assert_eq!(removed["reaction_revision"], 2);
+    let event = |answer: &Value| {
+        let mut params = answer.clone();
+        params["cord_id"] = json!(cord);
+        params["space_id"] = json!(table);
+        params
+    };
+    let expected = [event(&added), event(&removed)];
+    for receiver in [&mut owners, &mut members] {
+        let frames = frames(receiver);
+        assert_eq!(
+            reaction_events(&frames),
+            expected.iter().collect::<Vec<_>>()
+        );
+        assert!(chat_events(&frames).is_empty());
+    }
+    // nothing changed, so nothing is heard
+    assert_eq!(
+        world
+            .call(owner, "cord_chat_reaction_remove", reaction("\u{1F440}"))
+            .await,
+        removed
     );
     assert!(frames(&mut owners).is_empty());
     assert!(frames(&mut members).is_empty());

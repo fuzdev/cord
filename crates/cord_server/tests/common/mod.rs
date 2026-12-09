@@ -347,3 +347,31 @@ impl Remover {
         tx.commit().await.map_err(|e| e.to_string())
     }
 }
+
+/// The tables whose rows the sessions blocked by the backend `holder_pid`
+/// wait on, sorted, one entry per waiter's row: where a wait is, which
+/// `fuz_testing::until_blocked_by` (who blocks) doesn't say.
+///
+/// A session waiting for a row lock PostgreSQL's way holds
+/// the heavyweight `tuple` lock on the row's relation while it waits on the
+/// holder's transaction, so the waiters' `tuple` locks name the table.
+/// PostgreSQL only.
+///
+/// # Panics
+///
+/// When the read fails.
+pub async fn tables_waited_on(pool: &Pool, holder_pid: i32) -> Vec<String> {
+    let rows = pool
+        .get()
+        .await
+        .expect("tables_waited_on: pool.get")
+        .query(
+            "SELECT l.relation::regclass::text FROM pg_locks l
+             WHERE l.locktype = 'tuple' AND $1 = ANY(pg_blocking_pids(l.pid))
+             ORDER BY 1",
+            &[&holder_pid],
+        )
+        .await
+        .expect("tables_waited_on: read pg_locks");
+    rows.iter().map(|row| row.get(0)).collect()
+}

@@ -62,6 +62,11 @@ import {
 	CordSubscribeInput,
 	CordUnsubscribeInput,
 	cord_chat_event_action_spec,
+	cord_chat_reaction_event_action_spec,
+	CORD_CHAT_REACTION_EMOJIS,
+	CordChatReactionEventParams,
+	CordChatReactionInput,
+	CordChatReactionOutput,
 	cord_subscribe_action_spec,
 	cord_subscription_action_specs,
 	cord_unsubscribe_action_spec,
@@ -261,6 +266,8 @@ describe('cord action specs', () => {
 			'cord_chat_message_create',
 			'cord_chat_message_update',
 			'cord_chat_message_delete',
+			'cord_chat_reaction_add',
+			'cord_chat_reaction_remove',
 			'cord_chat_read_set'
 		]);
 	});
@@ -270,6 +277,8 @@ describe('cord action specs', () => {
 			'cord_chat_message_create',
 			'cord_chat_message_update',
 			'cord_chat_message_delete',
+			'cord_chat_reaction_add',
+			'cord_chat_reaction_remove',
 			'cord_invite_create',
 			'cord_invite_accept',
 			'cord_member_role_set',
@@ -582,6 +591,46 @@ describe('the server twins', () => {
 	});
 });
 
+describe('the reaction palette', () => {
+	test("is the server's, in its order, each emoji exactly", () => {
+		const source = readFileSync('crates/cord_server/src/cord_chat_queries.rs', 'utf8');
+		const start = source.indexOf('pub const CORD_CHAT_REACTION_EMOJIS');
+		assert.ok(start >= 0, 'the sweep finds the palette');
+		const list = source.slice(start, source.indexOf('];', start));
+		const rust = Array.from(list.matchAll(/"((?:\\u\{[0-9A-F]+\})+)"/g), (m) =>
+			String.fromCodePoint(
+				...Array.from(m[1]!.matchAll(/\\u\{([0-9A-F]+)\}/g), (c) => parseInt(c[1]!, 16))
+			)
+		);
+		assert.ok(rust.length > 0, 'the sweep reads the palette');
+		assert.deepEqual(rust, [...CORD_CHAT_REACTION_EMOJIS]);
+		// the heart carries its variation selector
+		assert.include(CORD_CHAT_REACTION_EMOJIS, '\u2764\uFE0F');
+		assert.strictEqual(new Set(CORD_CHAT_REACTION_EMOJIS).size, CORD_CHAT_REACTION_EMOJIS.length);
+	});
+
+	test('is the only thing a reaction takes, refused with no reason', () => {
+		const base = {
+			cord_id: '11111111-1111-4111-8111-111111111111',
+			space_id: '11111111-1111-4111-8111-111111111111',
+			message_id: '11111111-1111-4111-8111-111111111111'
+		};
+		for (const emoji of CORD_CHAT_REACTION_EMOJIS) {
+			assert.ok(is(CordChatReactionInput, { ...base, emoji }), emoji);
+		}
+		for (const emoji of ['\u2764', '\u{1F44E}', '+1', '', ' \u{1F44D}', 1, null, undefined]) {
+			const input = { ...base, emoji };
+			const parsed = parse(CordChatReactionInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(emoji));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordChatReactionInput, parsed.issues, input),
+				undefined,
+				JSON.stringify(emoji)
+			);
+		}
+	});
+});
+
 describe('the nonce', () => {
 	test("is a short URL-safe token, as the server's rule reads it", () => {
 		for (const nonce of [
@@ -643,13 +692,13 @@ describe('the subscriptions', () => {
 		}
 	});
 
-	test('a chat event is a push of the chat kind', () => {
-		assert.strictEqual(cord_chat_event_action_spec.initiator, 'backend');
-		assert.include(cord_kind_action_specs.chat, cord_chat_event_action_spec);
-		assert.notInclude(
-			to_cord_action_specs({ line: true, chat: false }),
-			cord_chat_event_action_spec
-		);
+	test('a chat event and a reaction event are pushes of the chat kind', () => {
+		for (const spec of [cord_chat_event_action_spec, cord_chat_reaction_event_action_spec]) {
+			assert.strictEqual(spec.initiator, 'backend', spec.method);
+			assert.include(cord_kind_action_specs.chat, spec, spec.method);
+			assert.include(all_cord_action_specs, spec, spec.method);
+			assert.notInclude(to_cord_action_specs({ line: true, chat: false }), spec, spec.method);
+		}
 	});
 });
 
@@ -749,9 +798,33 @@ describe('the output shapes', () => {
 				nonce: 'n-1',
 				revision: 2,
 				deleted_by_author: true,
-				mentions: [id]
+				mentions: [id],
+				reaction_revision: 3,
+				reactions: [{ emoji: CORD_CHAT_REACTION_EMOJIS[0], actor_ids: [id] }]
 			},
 			nullable: ['author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
+		},
+		{
+			schema: CordChatReactionOutput,
+			value: {
+				message_id: id,
+				seq: 1,
+				reaction_revision: 1,
+				reactions: [{ emoji: CORD_CHAT_REACTION_EMOJIS[1], actor_ids: [id, id] }]
+			},
+			nullable: none
+		},
+		{
+			schema: CordChatReactionEventParams,
+			value: {
+				cord_id: id,
+				space_id: id,
+				message_id: id,
+				seq: 1,
+				reaction_revision: 0,
+				reactions: []
+			},
+			nullable: none
 		}
 	];
 
@@ -796,7 +869,9 @@ describe('the output shapes', () => {
 			nonce: crypto.randomUUID(),
 			revision: 0,
 			deleted_by_author: null,
-			mentions: [] as Array<string>
+			mentions: [] as Array<string>,
+			reaction_revision: 0,
+			reactions: [] as Array<unknown>
 		};
 		for (const seq of [0, 1.5, -1]) {
 			assert.ok(!is(CordChatMessageJson, { ...message, seq }), String(seq));
@@ -811,6 +886,25 @@ describe('the output shapes', () => {
 		assert.ok(is(CordChatMessageJson, { ...message, mentions: crowd.slice(1) }));
 		assert.ok(!is(CordChatMessageJson, { ...message, mentions: crowd }));
 		assert.ok(!is(CordChatMessageJson, { ...message, mentions: ['ada'] }));
+		// reactions: palette emoji, each with someone, a revision that counts
+		for (const reaction_revision of [-1, 0.5, null]) {
+			assert.ok(
+				!is(CordChatMessageJson, { ...message, reaction_revision }),
+				String(reaction_revision)
+			);
+		}
+		const heart = { emoji: CORD_CHAT_REACTION_EMOJIS[1], actor_ids: [id] };
+		assert.ok(is(CordChatMessageJson, { ...message, reactions: [heart] }));
+		for (const reaction of [
+			{ ...heart, actor_ids: [] },
+			{ ...heart, emoji: '\u2764' },
+			{ ...heart, actor_ids: ['ada'] }
+		]) {
+			assert.ok(
+				!is(CordChatMessageJson, { ...message, reactions: [reaction] }),
+				JSON.stringify(reaction)
+			);
+		}
 		assert.ok(is(CordChatEventParams, { cord_id: id, space_id: id, message }));
 		assert.ok(!is(CordAdminJson, { id, name: 'n', member_count: 0.5, created_at: AT }));
 		// a timestamp is the wire's, UTC seconds with a `Z`

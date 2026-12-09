@@ -243,6 +243,24 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
+        "cord_chat_reaction_add",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "message_id": w.row("chat_message_id"),
+            "emoji": "\u{1F44D}",
+        })]),
+    ),
+    (
+        "cord_chat_reaction_remove",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "message_id": w.row("chat_message_id"),
+            "emoji": "\u{1F44D}",
+        })]),
+    ),
+    (
         "cord_chat_read_set",
         seed!(|w| vec![
             json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id"), "seq": 1})

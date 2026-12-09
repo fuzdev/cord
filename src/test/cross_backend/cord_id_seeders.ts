@@ -16,6 +16,7 @@ import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 
 import {
+	CORD_CHAT_REACTION_EMOJIS,
 	CordChatMessageCreateOutput,
 	CordInviteAcceptOutput,
 	CordMemberBanOutput,
@@ -150,6 +151,18 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
 		message_id: r.chat_message_id
+	})),
+	cord_chat_reaction_add: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		message_id: r.chat_message_id,
+		emoji: CORD_CHAT_REACTION_EMOJIS[0]
+	})),
+	cord_chat_reaction_remove: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		message_id: r.chat_message_id,
+		emoji: CORD_CHAT_REACTION_EMOJIS[0]
 	})),
 	cord_chat_read_set: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, seq: 1 })),
 	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id }))

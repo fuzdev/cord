@@ -8,6 +8,7 @@ import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/pro
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 
 import {
+	assert_invalid_params,
 	assert_refused,
 	call,
 	create_cord,
@@ -22,7 +23,9 @@ import {
 	CordChatMessageDeleteOutput,
 	CordChatMessageListOutput,
 	CordChatMessageUpdateOutput,
+	CordChatReactionOutput,
 	CordChatReadSetOutput,
+	CORD_CHAT_REACTION_EMOJIS,
 	CordChatUnreadListOutput,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
@@ -42,7 +45,10 @@ import {
  * isn't a chat space of the cord gets `cord_space_not_found`; an author
  * edits and deletes their message and an owner deletes a member's, over
  * HTTP and over `/api/ws`, a token doing neither, with the same masks and
- * a message the space doesn't hold `cord_chat_message_not_found`; and each
+ * a message the space doesn't hold `cord_chat_message_not_found`; members
+ * react to a message over HTTP and over `/api/ws`, in the palette's order,
+ * a repeat changing nothing, anything off the palette and a token refused,
+ * and a delete dropping the reactions; and each
  * member's read state: a mark set, only moving forward and never past the
  * newest message, and the unread counts it leaves, the reader's own
  * messages left out, a token reading and setting, and the masks; and a
@@ -326,6 +332,112 @@ describe('cord chat', () => {
 			CordChatMessageListOutput
 		);
 		assert.deepEqual(listed.messages, [message], 'nothing changed');
+	});
+
+	test('members react to a message, over HTTP and over /api/ws, and a token does neither', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const message = await send(fixture, ada, cord.id, table, 'who is coming?');
+		assert.deepEqual(message.reactions, []);
+		assert.strictEqual(message.reaction_revision, 0);
+		const target = { cord_id: cord.id, space_id: table, message_id: message.id };
+		const [thumbs_up, heart, , , , , eyes] = CORD_CHAT_REACTION_EMOJIS;
+
+		// bea reacts over the socket, ada over HTTP
+		const socket = await open_session_ws(target_ws, bea, { admitted: false });
+		try {
+			const answered = parse_or_throw(
+				CordChatReactionOutput,
+				await socket.request('react', 'cord_chat_reaction_add', { ...target, emoji: eyes })
+			);
+			assert.deepEqual(answered, {
+				message_id: message.id,
+				seq: message.seq,
+				reaction_revision: 1,
+				reactions: [{ emoji: eyes, actor_ids: [bea.actor.id] }]
+			});
+		} finally {
+			await socket.close();
+		}
+		expect_output(
+			await call(fixture, ada, 'cord_chat_reaction_add', { ...target, emoji: eyes }),
+			CordChatReactionOutput
+		);
+		const added = expect_output(
+			await call(fixture, ada, 'cord_chat_reaction_add', { ...target, emoji: heart }),
+			CordChatReactionOutput
+		);
+		// the palette's order, each emoji's actors in the order they reacted
+		const expected = [
+			{ emoji: heart, actor_ids: [ada.actor.id] },
+			{ emoji: eyes, actor_ids: [bea.actor.id, ada.actor.id] }
+		];
+		assert.deepEqual(added.reactions, expected);
+		assert.strictEqual(added.reaction_revision, 3);
+		const [listed] = expect_output(
+			await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
+			CordChatMessageListOutput
+		).messages;
+		assert.deepEqual(listed?.reactions, expected);
+		assert.strictEqual(listed?.reaction_revision, 3);
+		assert.strictEqual(listed?.revision, 0);
+
+		// a repeat changes nothing; a removal takes one back
+		assert.deepEqual(
+			expect_output(
+				await call(fixture, ada, 'cord_chat_reaction_add', { ...target, emoji: heart }),
+				CordChatReactionOutput
+			),
+			added
+		);
+		const removed = expect_output(
+			await call(fixture, ada, 'cord_chat_reaction_remove', { ...target, emoji: heart }),
+			CordChatReactionOutput
+		);
+		assert.strictEqual(removed.reaction_revision, 4);
+		assert.deepEqual(removed.reactions, expected.slice(1));
+
+		// only the palette, exactly, and only a cookie session
+		for (const emoji of ['\u2764', '+1', ` ${thumbs_up}`]) {
+			assert_invalid_params(
+				await call(fixture, ada, 'cord_chat_reaction_add', { ...target, emoji }),
+				JSON.stringify(emoji)
+			);
+		}
+		const bearer = (method: string, params: unknown) =>
+			cross_rpc_call(
+				fixture.fresh_transport({ origin: null }),
+				rpc_path,
+				method,
+				params,
+				ada.create_bearer_headers()
+			);
+		for (const method of ['cord_chat_reaction_add', 'cord_chat_reaction_remove']) {
+			assert_refused(
+				await bearer(method, { ...target, emoji: thumbs_up }),
+				ERROR_CREDENTIAL_TYPE_REQUIRED
+			);
+		}
+
+		// a delete drops them, its reaction revision up, and takes no more
+		const { message: tombstone } = expect_output(
+			await call(fixture, ada, 'cord_chat_message_delete', target),
+			CordChatMessageDeleteOutput
+		);
+		assert.deepEqual(tombstone.reactions, []);
+		assert.strictEqual(tombstone.reaction_revision, 5);
+		for (const method of ['cord_chat_reaction_add', 'cord_chat_reaction_remove']) {
+			assert_refused(
+				await call(fixture, bea, method, { ...target, emoji: eyes }),
+				ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+		}
 	});
 
 	test("each member keeps their own place, and what's unread is what others wrote past it", async () => {

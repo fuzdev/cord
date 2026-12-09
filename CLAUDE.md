@@ -161,9 +161,9 @@ Skill(fuz-stack).
 - `cord_ban_queries.rs` — the `cord_ban` table
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap, and the kinds' mount set (`CordKindMounts`)
-- `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages
-  and read state, the gate pair every chat read and write passes, and
-  `CordChat`, the chat kind's state on `CordKinds`
+- `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages,
+  their reactions, and read state, the gate pair every chat read and write
+  passes, and `CordChat`, the chat kind's state on `CordKinds`
 - `cord_read_marker_queries.rs` — the `cord_read_marker` table, each
   actor's place in each space
 - `cord_text.rs` — the rules for text a member writes (trim, length,
@@ -251,10 +251,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   names `CORD_KIND_MOUNTS_ALL`), and passes them to `create_cord_rpc`,
   which registers `to_cord_action_specs(mounts)`: every spec less each
   unmounted kind's own (`cord_kind_action_specs`: a line's room verbs and
-  the room notifications only lines send, chat's verbs and
-  `cord_chat_event`; `room_watch_ended` stays, since a cord room's watch
-  ends that way too), while the generated typed surface
-  stays the full list. The handle carries them as `CordRpc.mounts`.
+  the room notifications only lines send, chat's verbs,
+  `cord_chat_event`, and `cord_chat_reaction_event`; `room_watch_ended` stays,
+  since a cord room's watch ends that way too), while the generated typed
+  surface stays the full list. The handle carries them as `CordRpc.mounts`.
   `CordSpacesState` keeps only mounted kinds' spaces, so a space of
   another kind is no space to the rail, the tabs, and the space page (its
   not-found view), even from a server that mounts more; the overview
@@ -335,14 +335,39 @@ The load-bearing rules. Each module named holds the full reasoning.
   kind. A space delete drops a chat space's counter in its transaction
   (`CordKinds::delete_space_rows`), so a deleted chat space keeps its messages
   but loses its counter, and no message commits into it, or changes in it,
-  after the delete. **Read state**: each actor's place in a chat space is a
-  `cord_read_marker` row (the base `cord` namespace, a table the persisted
-  kinds share), the `seq` read through, private to the actor (no read
-  receipts). `cord_chat_read_set` only moves it forward, and never past the
-  counter's `last_seq`, so a client can't mark unwritten messages read;
-  `cord_chat_unread_list` answers each live chat space's `last_seq`, the
-  marker (`0` with none), and the messages past it that another actor than
-  the reader wrote and nobody deleted, counted up to
+  after the delete. **Reactions**: any live member reacts to a live message
+  with one of `CORD_CHAT_REACTION_EMOJIS`, a fixed palette twinned in
+  `cord_chat_queries.rs` and `cord_action_specs.ts` (each emoji's exact
+  string, the heart's variation selector included; anything else refused
+  at params, reasonless, by both sides' picklist), and takes it back
+  (`cord_chat_reaction_add`, `cord_chat_reaction_remove`): one
+  `cord_chat_reaction` row per message, actor, and emoji, in chat's own
+  namespace. Each change bumps the message's `reaction_revision`, apart
+  from `revision` (an edit never touches it), so a reader keeps the higher
+  of two snapshots; adding a reaction the actor has, or removing one they
+  don't, writes, bumps, and publishes nothing and answers the set as it
+  stands. A deleted message is `cord_chat_message_not_found` to both
+  verbs. Every message answered or pushed carries `reactions` (each
+  palette emoji with a reactor, in the palette's order, its `actor_ids`
+  in the order they reacted, then id; `[]` on a tombstone) and
+  `reaction_revision`. A delete drops the message's reactions in its
+  transaction and bumps `reaction_revision` when it dropped any, so a late
+  snapshot can't bring them back; a purge of a reactor cascades their rows
+  without a bump (no message changes; a reader keeps the purged actor's
+  chip until its next page or change of that message, which names them a
+  deleted account); a removed or banned member's reactions stay, as their
+  messages do. A change publishes, once it commits, `cord_chat_reaction_event`
+  (`{cord_id, space_id, message_id, seq, reaction_revision, reactions}`,
+  the message's whole set, so it's idempotent and order-free) through the
+  cord's push room under the cord guard, as `cord_chat_event` is. Reactions
+  aren't audited and never touch read state or counts. **Read state**: each
+  actor's place in a chat space is a `cord_read_marker` row (the base `cord`
+  namespace, a table the persisted kinds share), the `seq` read through,
+  private to the actor (no read receipts). `cord_chat_read_set` only moves it
+  forward, and never past the counter's `last_seq`, so a client can't mark
+  unwritten messages read; `cord_chat_unread_list` answers each live chat
+  space's `last_seq`, the marker (`0` with none), and the messages past it
+  that another actor than the reader wrote and nobody deleted, counted up to
   `CORD_CHAT_UNREAD_COUNT_MAX`, and of those the ones mentioning the reader
   (`mentions`, under the same cap and clamped to `unread`, since it's read
   in a statement of its own; a mention an edit adds counts only past the
@@ -493,14 +518,24 @@ The load-bearing rules. Each module named holds the full reasoning.
   conflict with a create's lock, but a space delete's drop of the row
   waits on it, and one that commits first leaves no counter:
   `cord_space_not_found`), then the message's row `FOR NO KEY UPDATE` by
-  its id and space, and applies the rules to the locked row. A moderated
+  its id and space, and applies the rules to the locked row; a reaction
+  takes the same locks, then inserts or deletes only its own actor's
+  reaction row and bumps the message, so a purge of the reactor meets it at
+  the account and one of the author at the message's row, and no edge is
+  added. A delete drops rows from two tables a purge's cascade deletes from
+  too (a message's mentions and reactions, and the author may have
+  reacted), so it locks more accounts `FOR KEY SHARE` to never meet a
+  purge there midway: the author's, read unlocked after the gate and locked
+  before the counter, and, holding the message's row, every account with a
+  mention or reaction row on the message, in id order, before dropping
+  either (under the row lock those rows only shrink). A moderated
   delete reads the author's role (live, else their newest grant's) unlocked,
   as the other managing writes read roles without the cord lock; a role
   change committing after the read serializes as the delete first. A
-  purge of the author meets an author's own change at the account (one
-  waits the other out) and a moderator's delete at the message's row, the
-  delete then reading the author nulled, a purged author's message, or
-  making the purge's cascade wait for it. No edge is added. A body naming
+  purge of the author meets an author's own change and a moderator's delete
+  alike at the author's account (one waits the other out), the delete then
+  reading the author nulled, a purged author's message, or making the purge
+  wait for it. No edge is added. A body naming
   anyone adds a step after the gate, before the counter, on a create and an
   edit: the cord's live members among the names (the author's own account
   left out) read unlocked, the accounts of the first
@@ -655,6 +690,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
   `CordChatMessageNonce` twins
   `is_cord_chat_message_nonce`, each side testing the same cases;
+  `CORD_CHAT_REACTION_EMOJIS` twins the server's palette, which
+  `cord_action_specs.test.ts` reads out of `cord_chat_queries.rs` and holds
+  equal, in order;
   `action_specs.test.ts` pins the generated modules.
 
 ## Verbs
@@ -676,11 +714,15 @@ The load-bearing rules. Each module named holds the full reasoning.
   `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`), `cord_chat_message_update`
   (`{cord_id, space_id, message_id, body}`) and `cord_chat_message_delete`
   (`{cord_id, space_id, message_id}`), each answering `{message}` (a
-  delete, the tombstone), `cord_chat_read_set` (`{cord_id,
+  delete, the tombstone), `cord_chat_reaction_add` and
+  `cord_chat_reaction_remove` (`{cord_id, space_id, message_id, emoji}`,
+  each answering `{message_id, seq, reaction_revision, reactions}`),
+  `cord_chat_read_set` (`{cord_id,
   space_id, seq}`, answering the marker as stored, `read_seq`),
   `cord_chat_unread_list` (`{cord_id}`, answering `spaces`, each
   `{space_id, last_seq, read_seq, unread, mentions}`); every message
-  answered or pushed carries `mentions`, the actors it mentions
+  answered or pushed carries `mentions`, the actors it mentions, and its
+  `reactions` and `reaction_revision`
 - the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
@@ -689,18 +731,20 @@ The load-bearing rules. Each module named holds the full reasoning.
   cords subscribed, or the subscriptions ended)
 
 The server pushes, over `/api/ws`: `cord_chat_event` (with chat; a message
-written, edited, or deleted) to a cord's subscribers, `room_watch_ended` to
+written, edited, or deleted) and `cord_chat_reaction_event` (with chat; a
+message's reactions changed) to a cord's subscribers, `room_watch_ended` to
 a subscription a removal ended (and to a line's watcher), and the room
 notifications to a line's seats and watchers.
 
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
 `cord_invite_accept`), the ban verbs (`cord_member_ban`, `cord_ban_list`,
-`cord_ban_delete`), `cord_former_member_list`, `cord_chat_message_create`
-and `cord_chat_message_update` (each speaks in its author's name to everyone
-in the space), `cord_chat_message_delete` (a moderator's takes down another
-member's words), `cord_subscribe` (it hears every message written in the
-cord), and the room verbs that seat or watch (`room_join`, `room_watch`: a
+`cord_ban_delete`), `cord_former_member_list`, `cord_chat_message_create`,
+`cord_chat_message_update`, `cord_chat_reaction_add`, and
+`cord_chat_reaction_remove` (each speaks in its author's or reactor's name to
+everyone in the space), `cord_chat_message_delete` (a moderator's takes down
+another member's words), `cord_subscribe` (it hears every message written in
+the cord), and the room verbs that seat or watch (`room_join`, `room_watch`: a
 seat hears a line live and a watch sees who is on it, and a token can open
 `/api/ws`; `cord_lines.rs` sets the spine's `admit_credentials` gate on
 them, and `cord_action_specs.ts` restates its twin) take a cookie session
@@ -715,7 +759,8 @@ grant. `room_join`, `room_watch`, and `cord_subscribe` draw on the spine's
 per-account budget (they read the database; a subscribe once, however many
 cords it names), and join, send, and state set on the spine's per-connection
 room limiter, at its default. `cord_chat_message_create`,
-`cord_chat_message_update`, `cord_chat_message_delete`, and
+`cord_chat_message_update`, `cord_chat_message_delete`,
+`cord_chat_reaction_add`, `cord_chat_reaction_remove`, and
 `cord_chat_read_set` draw on the mutation budget, as the space writes do,
 and `cord_chat_message_list` and `cord_chat_unread_list` on the per-account
 one, since a client pages and repeats them as it scrolls.
@@ -894,16 +939,20 @@ connection in one `cord_subscribe`, then the difference as the rail changes,
 one request at a time; a cord the answer leaves out isn't marked subscribed
 and stays in the rail for its page to drop, and a `room_watch_ended` for a
 cord ends its subscription and drops it from the rail, as leaving does. Its
-`receive` handlers (`cord_chat_event`, `room_watch_ended`) are merged with
-the room client's (`merge_frontend_action_handlers` in `ui/rpc.ts`) whatever
-kinds the build mounts. A chat space's page listens there for its space's
-pushes and hands the state its cord's subscription token
-(`subscribed_since`): once the cord is subscribed on the current connection
-and the newest page has loaded, the state reads every message after the last
-it holds without a break, page by page (a newest page read after the
-subscription already covers it), trying a failed read again on a backoff
-while the page is open; closing the page stops it, with its timers and
-queued sends. Pushes race by a commit's few
+`receive` handlers (`cord_chat_event`, `cord_chat_reaction_event`,
+`room_watch_ended`) are merged with the room client's
+(`merge_frontend_action_handlers` in `ui/rpc.ts`) whatever kinds the build
+mounts; a reaction event goes only to its space's listeners
+(`listen_chat_reactions`), never to the read state, and a chat space's page
+hands it to `CordChatState.receive_reactions`, which doesn't merge it yet,
+so the log shows the reactions its pages and message pushes carried. A chat
+space's page listens there for its space's pushes and hands the state its
+cord's subscription token (`subscribed_since`): once the cord is subscribed on
+the current connection and the newest page has loaded, the state reads every
+message after the last it holds without a break, page by page (a newest page
+read after the subscription already covers it), trying a failed read again on
+a backoff while the page is open; closing the page stops it, with its timers
+and queued sends. Pushes race by a commit's few
 milliseconds, so a gap past that edge is held back for
 `CORD_CHAT_GAP_GRACE`, then read to fill it; only a gap left after that
 shows in the log, which says some messages haven't loaded yet, and a hold
@@ -1375,14 +1424,16 @@ dev-dependency for its database suites, an edge the audit ignores).
 ## Testing
 
 `gro test` runs the in-process vitest `unit` project: the twins
-(`cord_action_specs.test.ts`, `cord_roles.test.ts`, `cord_text.test.ts`), the
+(`cord_action_specs.test.ts`, the reaction palette among them,
+`cord_roles.test.ts`, `cord_text.test.ts`), the
 generated surface (`action_specs.test.ts`; `to_cord_action_specs` in
 `cord_action_specs.test.ts`), and the state classes (a chat space's paging,
 its `seq` order, its sends, and its live merge among them: pushes, nonces,
 retries, catch-up, and the held gap, its read marks, its divider, and where
 it opens, and its revisions: the higher revision kept, a push below the loaded
 window dropped, pushes waiting for a page on its way, and the edit and delete
-state; the subscriptions, over a fake of their verbs and over the socket; the
+state; the subscriptions, over a fake of their verbs and over the socket, a
+reaction push reaching only its space's reaction listeners; the
 read state's loads, push counts (out of order, edits, and deletes included),
 mention counts, and marks; and the spaces list leaving out an unmounted kind),
 a log's place-keeping and its mention runs (`cord_message_log.test.ts`), the
@@ -1446,13 +1497,22 @@ name in the cord mentioned, the cap, an edit recomputing (the same body and
 mentions a no-op, the same body reaching a newcomer a change), a delete and a
 purge dropping the rows, and the unread `mentions` count past the marker and
 capped; and, on PostgreSQL only, a write mentioning a member and a purge of
-that member each waiting the other out), `cord_rooms.rs` (the cord
+that member each waiting the other out; and reactions: added and removed,
+answered and listed in the palette's order with their actors in order, the
+repeats a no-op, anything off the palette refused at params, the masks, a
+tombstone taking none, a delete dropping them and bumping
+`reaction_revision`, an edit leaving them, a purge taking the reactor's
+without a bump, and a removed reactor refused, their reactions kept; and, on
+PostgreSQL only, a reaction and a purge of the reactor each waiting the other
+out, and a moderator's delete and a purge of a member who reacted and is
+mentioned each waiting the other out), `cord_rooms.rs` (the cord
 rooms through the dispatcher, each subscription on a connection
 the test reads: a subscribe answering the caller's cords only and refusing a
 token, a subscribe past the cap refused and admitting none, a message
 reaching every subscriber once, its mentions included, a nonce's repeat
 publishing nothing, an edit and a delete each reaching every subscriber and a
-no-op change none, a
+no-op change none, a reaction added and removed each reaching every
+subscriber as the message's reactions and a repeat none, a
 publish waiting while a removal holds the cord's guard and then missing the
 evicted, remove, leave, and ban ending subscriptions so nothing written
 after reaches them, and an unsubscribe),
@@ -1534,7 +1594,9 @@ out (the one-shot bootstrap, the instance-admin RPC and audit stream gates
 for a member and a bearer token), `cords` the cord verbs, `cord_members`
 invite links and members, `cord_newcomers` newcomer links, `cord_spaces` the
 space verbs, `cord_chat` the chat verbs (a message written and read back over
-HTTP and over `/api/ws`, paging, a token refused on create, edit, and delete,
+HTTP and over `/api/ws`, paging, a token refused on create, edit, delete, and
+both reaction verbs, reactions added over both and removed, in the palette's
+order, anything off the palette refused, and a delete dropping them,
 an author's edit and delete and an owner's delete of a member's message, a
 member's own read mark and unread counts, which a token reads and sets, a
 message's mentions and each reader's mention count, an edit re-reading them,
@@ -1546,7 +1608,8 @@ the mask, the cap, and eviction), `cord_subscriptions` the cord rooms over
 included, its mentions with it, a cord not theirs left out, a token refused, a
 removed member told `room_watch_ended` and hearing nothing after, a nonce's
 repeat pushing
-nothing, an edit and a delete each pushed as a higher revision, an
+nothing, an edit and a delete each pushed as a higher revision, a reaction
+pushed to two members' sockets once and a repeat not at all, an
 unsubscribe, and the client's `CordSubscriptionsState` and `CordChatState`
 over a socket catching up on a message written before the subscription and
 taking one pushed after, showing the latest of an edit and a delete whatever

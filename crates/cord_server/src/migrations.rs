@@ -26,8 +26,9 @@
 //!   tables (`tests/schema_ready.rs` holds it); its foreign keys into the
 //!   base chain's tables cascade or set null on delete, as `cord`'s do, so
 //!   an unmounted kind's leftovers never block what the base code deletes;
-//! - a table several kinds share (reactions, read state) goes in the base
-//!   `cord` namespace;
+//! - a table several kinds share (read state) goes in the base `cord`
+//!   namespace, while one that references a kind's own tables (chat's
+//!   reactions, on its messages) stays in the kind's;
 //! - unmounting a kind leaves its tables and its `schema_version` rows in
 //!   place (`/ready` ignores tables it doesn't expect), and mounting it again
 //!   resumes its chain where it stopped.
@@ -36,8 +37,8 @@ use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
 use crate::cord_ban_queries::CORD_BAN_COLUMNS;
 use crate::cord_chat_queries::{
-    CORD_CHAT_MENTION_COLUMNS, CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REVISION_COLUMNS,
-    CORD_CHAT_SPACE_COLUMNS,
+    CORD_CHAT_MENTION_COLUMNS, CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REACTION_COLUMNS,
+    CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
 };
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::invite::queries::CORD_INVITE_COLUMNS;
@@ -387,6 +388,40 @@ CREATE INDEX IF NOT EXISTS cord_chat_mention_actor_space_seq_idx
     ON cord_chat_mention (actor_id, space_id, seq);
 ";
 
+/// Reactions: `cord_chat_reaction`, who reacted to each message with which
+/// emoji, and each message's `reaction_revision`
+/// ([`crate::cord_chat_queries`] §Reactions).
+///
+/// - `cord_chat_message.reaction_revision` counts the changes to a message's
+///   reactions, `0` as written, bumped by each reaction added or removed and
+///   by a delete that drops any, so a reader holding two snapshots of a
+///   message's reactions keeps the higher. Apart from `revision`: an edit
+///   leaves the reactions alone.
+/// - `cord_chat_reaction` is one row per message, actor, and emoji. `emoji`
+///   is bounded but not held to the palette here: the verbs check it, and a
+///   read answers only the palette's, so changing the palette needs no
+///   migration. `created_at` orders a message's reactors.
+/// - The rows go with the message (its space's cell) and with the actor (a
+///   purge); a delete drops the message's. `actor_id` is indexed for the
+///   purge's cascade; the primary key serves a message's reads.
+const CORD_CHAT_REACTION_SCHEMA: &str = r"
+ALTER TABLE cord_chat_message
+    ADD COLUMN IF NOT EXISTS reaction_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cord_chat_message
+    DROP CONSTRAINT IF EXISTS cord_chat_message_reaction_revision_nonnegative;
+ALTER TABLE cord_chat_message ADD CONSTRAINT cord_chat_message_reaction_revision_nonnegative
+    CHECK (reaction_revision >= 0);
+CREATE TABLE IF NOT EXISTS cord_chat_reaction (
+    message_id UUID NOT NULL REFERENCES cord_chat_message(id) ON DELETE CASCADE,
+    actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    emoji TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (message_id, actor_id, emoji),
+    CONSTRAINT cord_chat_reaction_emoji_bounded CHECK (length(emoji) BETWEEN 1 AND 16)
+);
+CREATE INDEX IF NOT EXISTS cord_chat_reaction_actor_idx ON cord_chat_reaction (actor_id);
+";
+
 const CHAT_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_chat_space_schema",
@@ -408,6 +443,10 @@ const CHAT_MIGRATIONS: &[Migration] = &[
         name: "cord_chat_mention_schema",
         sql: CORD_CHAT_MENTION_SCHEMA,
     },
+    Migration {
+        name: "cord_chat_reaction_schema",
+        sql: CORD_CHAT_REACTION_SCHEMA,
+    },
 ];
 
 /// The chat kind's tables ([`crate::cord_chat_queries`]), which migrate and
@@ -425,6 +464,7 @@ pub const CORD_CHAT_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_chat_message", &CORD_CHAT_MESSAGE_COLUMNS),
         ("cord_chat_revision", &CORD_CHAT_REVISION_COLUMNS),
         ("cord_chat_mention", &CORD_CHAT_MENTION_COLUMNS),
+        ("cord_chat_reaction", &CORD_CHAT_REACTION_COLUMNS),
     ],
     exempt: &[],
 };

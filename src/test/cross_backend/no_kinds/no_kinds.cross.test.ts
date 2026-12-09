@@ -142,6 +142,7 @@ describe('a build with no space kinds', () => {
 		}
 		const pushes = to_cord_action_specs(MOUNTS).map((spec) => spec.method);
 		assert.notInclude(pushes, 'cord_chat_event');
+		assert.notInclude(pushes, 'cord_chat_reaction_event');
 		assert.include(pushes, 'room_watch_ended', "a cord room's watch ends whatever the kinds");
 	});
 

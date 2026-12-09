@@ -15,9 +15,16 @@
     "edited_at",
     "id",
     "nonce",
+    "reaction_revision",
     "revision",
     "seq",
     "space_id"
+  ],
+  "cord_chat_reaction": [
+    "actor_id",
+    "created_at",
+    "emoji",
+    "message_id"
   ],
   "cord_chat_revision": [
     "body",

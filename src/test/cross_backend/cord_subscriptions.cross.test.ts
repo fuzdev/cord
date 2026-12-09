@@ -23,6 +23,9 @@ import {
 	CordChatMessageCreateOutput,
 	CordChatMessageDeleteOutput,
 	CordChatMessageUpdateOutput,
+	CordChatReactionEventParams,
+	CordChatReactionOutput,
+	CORD_CHAT_REACTION_EMOJIS,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	CordSubscribeOutput,
@@ -53,7 +56,9 @@ import {
  * written after; a send repeating its nonce answers the same message and
  * pushes nothing more; an edit and a delete reach every subscriber as the
  * message they left, a higher revision each, and an edit to the body it has
- * pushes nothing; an unsubscribe stops the stream; and the client's own
+ * pushes nothing; a reaction reaches every subscriber once as
+ * `cord_chat_reaction_event`, the message's whole set, and a repeat pushes
+ * nothing; an unsubscribe stops the stream; and the client's own
  * states over a socket (`CordSubscriptionsState` subscribing, `CordChatState`
  * catching up and taking pushes) show another member's message as it's
  * written, and the latest of an edit and a delete whatever order their pushes
@@ -133,6 +138,14 @@ const chat_events = (socket: WsTransportClient): Array<CordChatEventParams> =>
 	socket.messages
 		.filter(is_notification('cord_chat_event'))
 		.map((frame) => parse_or_throw(CordChatEventParams, (frame as { params: unknown }).params));
+
+/** The `cord_chat_reaction_event` params `socket` has heard so far. */
+const reaction_events = (socket: WsTransportClient): Array<CordChatReactionEventParams> =>
+	socket.messages
+		.filter(is_notification('cord_chat_reaction_event'))
+		.map((frame) =>
+			parse_or_throw(CordChatReactionEventParams, (frame as { params: unknown }).params)
+		);
 
 /** Wait until `done` holds, polling, failing after `WAIT_MS`. */
 const until = async (done: () => boolean, what: string): Promise<void> => {
@@ -222,6 +235,59 @@ describe("a cord's push room over the WebSocket", () => {
 			for (const socket of sockets) {
 				await settle(socket);
 				assert.deepEqual(chat_events(socket), [expected]);
+			}
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test("a reaction reaches every subscriber once, the message's whole set, and a repeat none", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = await create_chat(fixture, cord.id, 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const sockets = [await open(ada), await open(bea)];
+		try {
+			for (const socket of sockets) {
+				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+			}
+			const message = await send(fixture, ada, cord.id, table, 'any takers?');
+			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
+			const emoji = CORD_CHAT_REACTION_EMOJIS[0];
+			const added = expect_output(
+				await call(fixture, bea, 'cord_chat_reaction_add', { ...target, emoji }),
+				CordChatReactionOutput
+			);
+			const expected = { cord_id: cord.id, space_id: table, ...added };
+			for (const socket of sockets) {
+				const frame = await socket.wait_for(
+					is_notification_with<CordChatReactionEventParams>(
+						'cord_chat_reaction_event',
+						(p) => p.message_id === message.id
+					),
+					WAIT_MS
+				);
+				assert.deepEqual(parse_or_throw(CordChatReactionEventParams, frame.params), expected);
+			}
+			// a repeat changes nothing, so nothing more is pushed
+			assert.deepEqual(
+				expect_output(
+					await call(fixture, bea, 'cord_chat_reaction_add', { ...target, emoji }),
+					CordChatReactionOutput
+				),
+				added
+			);
+			for (const socket of sockets) {
+				await settle(socket);
+				assert.deepEqual(reaction_events(socket), [expected]);
+				// the message's own push came once, the reaction none
+				assert.deepEqual(
+					chat_events(socket).map((p) => p.message.id),
+					[message.id]
+				);
 			}
 		} finally {
 			await close_all(sockets);

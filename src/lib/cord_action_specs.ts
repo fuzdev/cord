@@ -23,6 +23,7 @@ import {
 	max_length,
 	max_value,
 	message,
+	min_length,
 	min_value,
 	nullable,
 	number,
@@ -550,6 +551,48 @@ export const CordChatMessageNonce = pipe(
 export type CordChatMessageNonce = Infer<typeof CordChatMessageNonce>;
 
 /**
+ * The emoji a member may react to a chat message with, in the order a
+ * message's reactions are answered; the twin of the server's
+ * `CORD_CHAT_REACTION_EMOJIS`. Each is compared as written, its variation
+ * selector included (the heart is U+2764 U+FE0F).
+ */
+export const CORD_CHAT_REACTION_EMOJIS = [
+	'\u{1F44D}',
+	'\u{2764}\u{FE0F}',
+	'\u{1F602}',
+	'\u{1F62E}',
+	'\u{1F622}',
+	'\u{1F389}',
+	'\u{1F440}'
+] as const;
+
+/** One of the reaction palette's emoji, exactly: anything else is refused at the params. */
+export const CordChatReactionEmoji = one_of(CORD_CHAT_REACTION_EMOJIS);
+export type CordChatReactionEmoji = Infer<typeof CordChatReactionEmoji>;
+
+/**
+ * One emoji's reactions to a message: who reacted with it, at least one, in
+ * the order they reacted, then by id.
+ */
+export const CordChatReactionJson = object({
+	emoji: CordChatReactionEmoji,
+	actor_ids: pipe(array(Uuid), min_length(1))
+});
+export type CordChatReactionJson = Infer<typeof CordChatReactionJson>;
+
+/**
+ * A message's reactions: each palette emoji someone reacted with, in the
+ * palette's order, empty once the message is deleted.
+ */
+export const CordChatReactions = pipe(
+	array(CordChatReactionJson),
+	max_length(CORD_CHAT_REACTION_EMOJIS.length)
+);
+
+/** How many times a message's reactions have changed, `0` as written. */
+const CordChatReactionRevision = pipe(number, safe_integer, min_value(0));
+
+/**
  * A chat message as the space's readers see it. `seq` is its place in the
  * space, from 1, in the order messages committed; `author_id` is the actor
  * who wrote it, `null` once their account is purged. `edited_at` is its
@@ -563,7 +606,11 @@ export type CordChatMessageNonce = Infer<typeof CordChatMessageNonce>;
  * reached when it was written or last edited (`cord_text_mentions` reads
  * them), sorted, at most `CORD_CHAT_MESSAGE_MENTION_MAX`: the server
  * resolves them against the cord's members, never its author's own account;
- * empty once it's deleted.
+ * empty once it's deleted. `reactions` is its reactions as they stand
+ * (`CordChatReactions`), and `reaction_revision` counts their changes, apart
+ * from `revision`: one more per reaction added or removed and for a delete
+ * that dropped any, never for an edit, so of two snapshots of a message's
+ * reactions the higher `reaction_revision` is the newer.
  */
 export const CordChatMessageJson = object({
 	id: Uuid,
@@ -577,7 +624,9 @@ export const CordChatMessageJson = object({
 	nonce: CordChatMessageNonce,
 	revision: pipe(number, safe_integer, min_value(0)),
 	deleted_by_author: nullable(boolean),
-	mentions: pipe(array(Uuid), max_length(CORD_CHAT_MESSAGE_MENTION_MAX))
+	mentions: pipe(array(Uuid), max_length(CORD_CHAT_MESSAGE_MENTION_MAX)),
+	reaction_revision: CordChatReactionRevision,
+	reactions: CordChatReactions
 });
 export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
@@ -985,6 +1034,30 @@ export type CordChatMessageDeleteInput = Infer<typeof CordChatMessageDeleteInput
 export const CordChatMessageDeleteOutput = object({ message: CordChatMessageJson });
 export type CordChatMessageDeleteOutput = Infer<typeof CordChatMessageDeleteOutput>;
 
+export const CordChatReactionInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The message's chat space."
+	}),
+	message_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The message reacted to.'
+	}),
+	emoji: meta(CordChatReactionEmoji, { description: 'The reaction, one of the palette.' }),
+	acting: ActingActor
+});
+export type CordChatReactionInput = Infer<typeof CordChatReactionInput>;
+
+/** A message's reactions as they now stand, after a reaction verb. */
+export const CordChatReactionOutput = object({
+	message_id: Uuid,
+	seq: pipe(number, safe_integer, min_value(1)),
+	reaction_revision: CordChatReactionRevision,
+	reactions: CordChatReactions
+});
+export type CordChatReactionOutput = Infer<typeof CordChatReactionOutput>;
+
 /** A message's place in its space, as a list's bound. */
 const CordChatSeqBound = optional(pipe(number, safe_integer, min_value(0)));
 
@@ -1074,6 +1147,21 @@ export const CordChatEventParams = object({
 	message: CordChatMessageJson
 });
 export type CordChatEventParams = Infer<typeof CordChatEventParams>;
+
+/**
+ * What `cord_chat_reaction_event` carries: the whole set of reactions to the
+ * message `message_id` (at `seq`) in the chat space `space_id` of the cord
+ * `cord_id`, as they stand after a reaction was added or removed.
+ */
+export const CordChatReactionEventParams = object({
+	cord_id: Uuid,
+	space_id: Uuid,
+	message_id: Uuid,
+	seq: pipe(number, safe_integer, min_value(1)),
+	reaction_revision: CordChatReactionRevision,
+	reactions: CordChatReactions
+});
+export type CordChatReactionEventParams = Infer<typeof CordChatReactionEventParams>;
 
 /** A list of cords to subscribe to or unsubscribe from, each named once or more. */
 const CordSubscriptionCordIds = pipe(array(Uuid), max_length(CORD_SUBSCRIBE_CORD_IDS_MAX));
@@ -1466,6 +1554,34 @@ export const cord_chat_message_delete_action_spec = {
 		"Delete a message: its author, or an owner or steward whose role may remove its author's (its role now, or a former member's last role; any owner or steward once its author's account is purged). Its text and every earlier version of it are gone; it keeps its place as an empty message saying whether its author deleted it, answered and pushed as `cord_chat_event`. One already deleted changes nothing for anyone who may delete it. An owner's or steward's delete of another's message is audited, without its text. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
+export const cord_chat_reaction_add_action_spec = {
+	method: 'cord_chat_reaction_add',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordChatReactionInput,
+	output: CordChatReactionOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"React to a message with one of the palette's emoji. Any member of the cord, never on a deleted message. Answers the message's reactions as they now stand, with a higher `reaction_revision`, and pushes them as `cord_chat_reaction_event`. A reaction the caller already has changes nothing. A cookie session only, since it speaks in the reactor's name."
+} satisfies RequestResponseActionSpec;
+
+export const cord_chat_reaction_remove_action_spec = {
+	method: 'cord_chat_reaction_remove',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordChatReactionInput,
+	output: CordChatReactionOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Take back the caller's reaction to a message. Any member of the cord, never on a deleted message. Answers the message's reactions as they now stand, with a higher `reaction_revision`, and pushes them as `cord_chat_reaction_event`. A reaction the caller doesn't have changes nothing. A cookie session only, since it speaks in the reactor's name."
+} satisfies RequestResponseActionSpec;
+
 export const cord_chat_read_set_action_spec = {
 	method: 'cord_chat_read_set',
 	kind: 'request_response',
@@ -1510,6 +1626,26 @@ export const cord_chat_event_action_spec = {
 	async: true,
 	description:
 		"A chat message written, edited, or deleted in a cord, to every socket subscribed to the cord, the author's included. Of two copies of one message, the higher `revision` is the newer."
+} satisfies RemoteNotificationActionSpec;
+
+/**
+ * A message's reactions changed: pushed to every socket subscribed to its
+ * cord, the reactor's included, once the change has committed. It carries
+ * the message's whole set, so a reader keeps the snapshot with the higher
+ * `reaction_revision`, whatever order pushes arrive in. Reactions never
+ * count as unread. It mounts with the chat kind.
+ */
+export const cord_chat_reaction_event_action_spec = {
+	method: 'cord_chat_reaction_event',
+	kind: 'remote_notification',
+	initiator: 'backend',
+	auth: null,
+	side_effects: true,
+	input: CordChatReactionEventParams,
+	output: fuz_void,
+	async: true,
+	description:
+		"A chat message's reactions, as they stand after one was added or removed, to every socket subscribed to the cord, the reactor's included. Of two snapshots of one message's reactions, the higher `reaction_revision` is the newer."
 } satisfies RemoteNotificationActionSpec;
 
 /**
@@ -1591,13 +1727,16 @@ export const cord_chat_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_message_list_action_spec,
 	cord_chat_message_update_action_spec,
 	cord_chat_message_delete_action_spec,
+	cord_chat_reaction_add_action_spec,
+	cord_chat_reaction_remove_action_spec,
 	cord_chat_read_set_action_spec,
 	cord_chat_unread_list_action_spec
 ];
 
 /** The notifications chat pushes, which mount with the chat kind. */
 export const cord_chat_notification_action_specs: Array<ActionSpecUnion> = [
-	cord_chat_event_action_spec
+	cord_chat_event_action_spec,
+	cord_chat_reaction_event_action_spec
 ];
 
 /**

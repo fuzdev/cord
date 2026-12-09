@@ -849,6 +849,34 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_chat_message_delete', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
+	cord_chat_reaction_add?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_add', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_add', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_add', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_add', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_chat_reaction_remove?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_remove', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_remove', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_remove', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_remove', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
 	cord_chat_read_set?: {
 		send_request?: (
 			action_event: TypedActionEvent<'cord_chat_read_set', 'send_request', 'handling'>
@@ -880,6 +908,11 @@ export interface FrontendActionHandlers {
 	cord_chat_event?: {
 		receive?: (
 			action_event: TypedActionEvent<'cord_chat_event', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_chat_reaction_event?: {
+		receive?: (
+			action_event: TypedActionEvent<'cord_chat_reaction_event', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
 	cord_subscribe?: {

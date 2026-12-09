@@ -13,7 +13,9 @@
 //!   against the cord's members as it's written and answered as the
 //!   message's `mentions`, actor ids, sorted
 //!   ([`crate::cord_chat_queries`] §Mentions); output only, no input names
-//!   them. Not audited: a message is the record of itself, with its author.
+//!   them. Every message answered or pushed carries its `reactions` and
+//!   `reaction_revision` too (§Reactions there). Not audited: a message is
+//!   the record of itself, with its author.
 //! - `cord_chat_message_list`: any member, any credential. A page of a chat
 //!   space's messages by their `seq`: the newest first, below `before_seq`
 //!   when given, or, given `after_seq`, the ones after it oldest first (a
@@ -44,6 +46,18 @@
 //!   delete it, and anyone else is refused as for a live one. Audited as
 //!   [`CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT`] only when the deleter isn't the
 //!   author, with ids and never the body.
+//! - `cord_chat_reaction_add` and `cord_chat_reaction_remove`: any member,
+//!   over a cookie session only. Add or take back the caller's reaction to a
+//!   live message, `emoji` one of the palette
+//!   ([`crate::cord_chat_queries::CORD_CHAT_REACTION_EMOJIS`], anything else
+//!   refused at params with no reason, as the twin's picklist does), bumping
+//!   the message's `reaction_revision`; each answers `{message_id, seq,
+//!   reaction_revision, reactions}`, the message's whole set as it now
+//!   stands, and publishes it with `cord_id` and `space_id` as
+//!   [`CORD_CHAT_REACTION_EVENT_METHOD`]. A reaction the caller has, added
+//!   again, or one they don't, removed, changes and publishes nothing and
+//!   answers the set as it stands. A deleted message is
+//!   `cord_chat_message_not_found` to both. Not audited, and never unread.
 //! - `cord_chat_read_set`: any member, any credential. Moves the caller's
 //!   read marker in a chat space forward to `seq`, never past the space's
 //!   newest message, and answers it as stored (`read_seq`); a marker already
@@ -55,33 +69,34 @@
 //!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]), and how many
 //!   of those mention the caller (`mentions`, under the same cap).
 //!
-//! The message verbs and the read set name the cord and the space, the edit and
-//! the delete a message too; the unread list names the cord. Anyone outside the
-//! cord gets `cord_not_found`, as for a cord that doesn't exist, before any
-//! space is looked up; a member naming a space that isn't a live chat space of
-//! that cord (a missing, deleted, or other cord's space, or a line) gets
-//! `cord_space_not_found`, and one naming a message the space doesn't hold gets
-//! `cord_chat_message_not_found`. The request's role-grant snapshot answers
-//! `cord_not_found` early; each verb then passes the gate pair every chat read
-//! and write goes through, which reads membership afresh
-//! ([`crate::cord_chat_queries::query_cord_chat_space_for_member`], and
+//! The message verbs and the read set name the cord and the space, the edit,
+//! the delete, and the reaction verbs a message too; the unread list names the
+//! cord. Anyone outside the cord gets `cord_not_found`, as for a cord that
+//! doesn't exist, before any space is looked up; a member naming a space that
+//! isn't a live chat space of that cord (a missing, deleted, or other cord's
+//! space, or a line) gets `cord_space_not_found`, and one naming a message the
+//! space doesn't hold gets `cord_chat_message_not_found`. The request's
+//! role-grant snapshot answers `cord_not_found` early; each verb then passes
+//! the gate pair every chat read and write goes through, which reads membership
+//! afresh ([`crate::cord_chat_queries::query_cord_chat_space_for_member`], and
 //! [`crate::cord_chat_queries::query_cord_chat_spaces_for_member`] for the
 //! unread list).
 //!
 //! **Credentials.** A message goes out in its author's name to everyone in the
 //! space, so create and edit take a cookie session only
 //! ([`CredentialGate::SESSION_ONLY`]), as the verbs that confer a role do: a
-//! leaked API token can't speak for anyone. Delete does too, since a
-//! moderator's delete takes down another member's words. A token gets the
+//! leaked API token can't speak for anyone. So do the reaction verbs, which
+//! speak in the reactor's name too, and delete, since a moderator's delete
+//! takes down another member's words. A token gets the
 //! spine's `credential_type_required`. The list takes any credential: reading
 //! is what a member's token may do anywhere else in the cord. So do the read
 //! set, which confers nothing and touches only the caller's own marker, and the
 //! unread list.
 //!
-//! **Budgets.** Create, edit, delete, and the read set charge the
-//! per-account mutation budget, as the space writes do; the list and the
-//! unread list charge the per-account budget, since each reads the database
-//! and a client pages as it scrolls.
+//! **Budgets.** Create, edit, delete, the reaction verbs, and the read set
+//! charge the per-account mutation budget, as the space writes do; the list
+//! and the unread list charge the per-account budget, since each reads the
+//! database and a client pages as it scrolls.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
@@ -98,9 +113,10 @@ use crate::cord_actions::{audit_cord_event, cord_not_found};
 use crate::cord_chat_queries::{
     CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
     CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX, CordChatError, CordChatMessageDraft, CordChatMessagePage,
-    CordChatMessageRow, CordChatMessageTarget, CordChatUnread, is_cord_chat_message_nonce,
-    query_cord_chat_message_create, query_cord_chat_message_delete, query_cord_chat_message_list,
-    query_cord_chat_message_update, query_cord_chat_read_set, query_cord_chat_unread_list,
+    CordChatMessageRow, CordChatMessageTarget, CordChatReaction, CordChatUnread,
+    cord_chat_reaction_emoji, is_cord_chat_message_nonce, query_cord_chat_message_create,
+    query_cord_chat_message_delete, query_cord_chat_message_list, query_cord_chat_message_update,
+    query_cord_chat_reaction_set, query_cord_chat_read_set, query_cord_chat_unread_list,
     validate_cord_chat_message_body,
 };
 use crate::cord_member_actions::require_member;
@@ -131,6 +147,15 @@ pub const CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT: &str = "cord_chat_message_delete
 /// room: `{cord_id, space_id, message}`. The TS twin is
 /// `cord_chat_event_action_spec` in `cord_action_specs.ts`.
 pub const CORD_CHAT_EVENT_METHOD: &str = "cord_chat_event";
+
+/// The notification a reaction added or removed publishes to its cord's
+/// push room.
+///
+/// Its params are `{cord_id, space_id, message_id, seq, reaction_revision,
+/// reactions}`, the message's whole set of reactions as it now stands. The
+/// TS twin is `cord_chat_reaction_event_action_spec` in
+/// `cord_action_specs.ts`.
+pub const CORD_CHAT_REACTION_EVENT_METHOD: &str = "cord_chat_reaction_event";
 
 /// The chat kind's state on [`crate::cord_kinds::CordKinds`], present when
 /// chat is mounted: the cord rooms its messages publish to.
@@ -193,6 +218,27 @@ struct CordChatMessageDeleteInput {
     space_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     message_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+/// The input of `cord_chat_reaction_add` and `cord_chat_reaction_remove`,
+/// its `emoji` checked against the palette after decoding
+/// ([`parse_cord_chat_reaction_params`]).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordChatReactionInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    message_id: Uuid,
+    emoji: String,
     #[serde(
         default,
         rename = "acting",
@@ -275,7 +321,38 @@ fn to_cord_chat_message_json(message: &CordChatMessageRow) -> Value {
         "revision": message.revision,
         "deleted_by_author": message.deleted_by_author,
         "mentions": message.mentions,
+        "reaction_revision": message.reaction_revision,
+        "reactions": to_cord_chat_reactions_json(&message.reactions),
     })
+}
+
+/// A message's reactions: `CordChatReactionJson` in `cord_action_specs.ts`,
+/// each `{emoji, actor_ids}`.
+fn to_cord_chat_reactions_json(reactions: &[CordChatReaction]) -> Value {
+    reactions
+        .iter()
+        .map(|reaction| json!({ "emoji": reaction.emoji, "actor_ids": reaction.actor_ids }))
+        .collect()
+}
+
+/// What a reaction verb answers: `CordChatReactionOutput` in
+/// `cord_action_specs.ts`, the message's reactions as they now stand.
+fn to_cord_chat_reaction_output(message: &CordChatMessageRow) -> Value {
+    json!({
+        "message_id": message.id,
+        "seq": message.seq,
+        "reaction_revision": message.reaction_revision,
+        "reactions": to_cord_chat_reactions_json(&message.reactions),
+    })
+}
+
+/// The params of [`CORD_CHAT_REACTION_EVENT_METHOD`]:
+/// `CordChatReactionEventParams` in `cord_action_specs.ts`.
+fn to_cord_chat_reaction_event_params(cord_id: Uuid, message: &CordChatMessageRow) -> Value {
+    let mut params = to_cord_chat_reaction_output(message);
+    params["cord_id"] = json!(cord_id);
+    params["space_id"] = json!(message.space_id);
+    params
 }
 
 /// The params of [`CORD_CHAT_EVENT_METHOD`]: `CordChatEventParams` in
@@ -422,6 +499,17 @@ fn parse_cord_chat_message_list_params(
     Ok((input, page))
 }
 
+/// Decode a reaction verb's params and read its `emoji` as the palette's,
+/// refusing any other with no reason, as the twin's picklist does.
+fn parse_cord_chat_reaction_params(
+    params: Value,
+) -> Result<(CordChatReactionInput, &'static str), JsonrpcError> {
+    let input: CordChatReactionInput = parse_strict_params(params)?;
+    let emoji = cord_chat_reaction_emoji(&input.emoji)
+        .ok_or_else(|| invalid_input_params("emoji must be one of the reaction palette's", None))?;
+    Ok((input, emoji))
+}
+
 /// Decode `cord_chat_read_set`'s params and read its `seq`.
 fn parse_cord_chat_read_set_params(
     params: Value,
@@ -548,6 +636,46 @@ async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
     Ok(json!({ "message": to_cord_chat_message_json(message) }))
 }
 
+async fn handle_cord_chat_reaction_set<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordChatReactionInput,
+    emoji: &'static str,
+    add: bool,
+    rooms: &CordRooms,
+) -> Result<Value, JsonrpcError> {
+    let method = if add {
+        "cord_chat_reaction_add"
+    } else {
+        "cord_chat_reaction_remove"
+    };
+    require_member(auth, input.cord_id)?;
+    let set = query_cord_chat_reaction_set(
+        client,
+        &CordChatMessageTarget {
+            cord_id: input.cord_id,
+            space_id: input.space_id,
+            message_id: input.message_id,
+            actor_id: auth.actor.id,
+            account_id: auth.account.id,
+        },
+        emoji,
+        add,
+    )
+    .await
+    .map_err(|e| chat_error(method, e))?;
+    if set.changed {
+        rooms.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            CORD_CHAT_REACTION_EVENT_METHOD,
+            to_cord_chat_reaction_event_params(input.cord_id, &set.message),
+        );
+    }
+    Ok(to_cord_chat_reaction_output(&set.message))
+}
+
 async fn handle_cord_chat_message_list<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
@@ -606,6 +734,8 @@ async fn handle_cord_chat_unread_list<C: GenericClient + ?Sized>(
 fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
     let update_rooms = rooms.clone();
     let delete_rooms = rooms.clone();
+    let reaction_add_rooms = rooms.clone();
+    let reaction_remove_rooms = rooms.clone();
     let rooms = rooms.clone();
     let space_access: &[(&str, IdAccess)] = &[
         ("cord_id", IdAccess::Member),
@@ -686,6 +816,42 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
         .with_id_access(message_access)
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
+            "cord_chat_reaction_add",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                let rooms = reaction_add_rooms.clone();
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let (input, emoji) = parse_cord_chat_reaction_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_chat_reaction_set(auth, &input, emoji, true, &rooms)
+                    )
+                })
+            }),
+        )
+        .with_id_access(message_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_chat_reaction_remove",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                let rooms = reaction_remove_rooms.clone();
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let (input, emoji) = parse_cord_chat_reaction_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_chat_reaction_set(auth, &input, emoji, false, &rooms)
+                    )
+                })
+            }),
+        )
+        .with_id_access(message_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
             "cord_chat_read_set",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
@@ -719,7 +885,7 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cord_chat_queries::CORD_CHAT_MESSAGE_MAX;
+    use crate::cord_chat_queries::{CORD_CHAT_MESSAGE_MAX, CORD_CHAT_REACTION_EMOJIS};
     use fuz_http::{INVALID_PARAMS_MESSAGE, JsonrpcErrorCode};
 
     const CORD_ID: &str = "11111111-1111-4111-8111-111111111111";
@@ -737,14 +903,26 @@ mod tests {
                 "cord_chat_message_list",
                 "cord_chat_message_update",
                 "cord_chat_message_delete",
+                "cord_chat_reaction_add",
+                "cord_chat_reaction_remove",
                 "cord_chat_read_set",
                 "cord_chat_unread_list",
             ]
         );
-        let [create, list, update, delete, read_set, unread_list] = specs.as_slice() else {
-            panic!("six specs");
+        let [
+            create,
+            list,
+            update,
+            delete,
+            reaction_add,
+            reaction_remove,
+            read_set,
+            unread_list,
+        ] = specs.as_slice()
+        else {
+            panic!("the chat specs");
         };
-        for write in [create, update, delete] {
+        for write in [create, update, delete, reaction_add, reaction_remove] {
             assert!(write.side_effects, "{}", write.method);
             assert_eq!(
                 write.auth.credentials,
@@ -1058,7 +1236,16 @@ mod tests {
             revision: 2,
             deleted_by_author: Some(false),
             mentions: vec![Uuid::from_u128(4), Uuid::from_u128(5)],
+            reaction_revision: 3,
+            reactions: vec![CordChatReaction {
+                emoji: CORD_CHAT_REACTION_EMOJIS[1],
+                actor_ids: vec![Uuid::from_u128(6), Uuid::from_u128(4)],
+            }],
         };
+        let reactions = json!([{
+            "emoji": "\u{2764}\u{FE0F}",
+            "actor_ids": [Uuid::from_u128(6), Uuid::from_u128(4)],
+        }]);
         assert_eq!(
             to_cord_chat_message_json(&message),
             json!({
@@ -1074,6 +1261,8 @@ mod tests {
                 "revision": 2,
                 "deleted_by_author": false,
                 "mentions": [Uuid::from_u128(4), Uuid::from_u128(5)],
+                "reaction_revision": 3,
+                "reactions": reactions,
             })
         );
         assert_eq!(
@@ -1083,6 +1272,63 @@ mod tests {
                 "space_id": Uuid::from_u128(2),
                 "message": to_cord_chat_message_json(&message),
             })
+        );
+        assert_eq!(
+            to_cord_chat_reaction_event_params(Uuid::from_u128(9), &message),
+            json!({
+                "cord_id": Uuid::from_u128(9),
+                "space_id": Uuid::from_u128(2),
+                "message_id": Uuid::from_u128(1),
+                "seq": 7,
+                "reaction_revision": 3,
+                "reactions": reactions,
+            })
+        );
+    }
+
+    #[test]
+    fn a_reaction_takes_only_the_palettes_emoji() {
+        const MESSAGE_ID: &str = "55555555-5555-4555-8555-555555555555";
+        let params = |emoji: Value| {
+            json!({
+                "cord_id": CORD_ID,
+                "space_id": SPACE_ID,
+                "message_id": MESSAGE_ID,
+                "emoji": emoji,
+            })
+        };
+        for emoji in CORD_CHAT_REACTION_EMOJIS {
+            let (input, parsed) =
+                parse_cord_chat_reaction_params(params(json!(emoji))).expect("parses");
+            assert_eq!(parsed, emoji);
+            assert_eq!(
+                input.message_id,
+                Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555)
+            );
+        }
+        // the heart without its variation selector, another emoji, text,
+        // padding, and a non-string, each with no reason
+        for emoji in [
+            json!("\u{2764}"),
+            json!("\u{1F44E}"),
+            json!("+1"),
+            json!(" \u{1F44D}"),
+            json!(""),
+            json!(1),
+            Value::Null,
+        ] {
+            assert_refused(
+                parse_cord_chat_reaction_params(params(emoji.clone())),
+                None,
+                &emoji.to_string(),
+            );
+        }
+        let mut extra = params(json!(CORD_CHAT_REACTION_EMOJIS[0]));
+        extra["body"] = json!("x");
+        assert_refused(
+            parse_cord_chat_reaction_params(extra),
+            None,
+            "an unknown key",
         );
     }
 }

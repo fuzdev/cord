@@ -533,7 +533,8 @@ mod tests {
                     assert!(expected.contains_key("cord_chat_space"));
                     assert!(expected.contains_key("cord_chat_revision"));
                     assert!(expected.contains_key("cord_chat_mention"));
-                    assert_eq!(expected.len(), base.len() + 4);
+                    assert!(expected.contains_key("cord_chat_reaction"));
+                    assert_eq!(expected.len(), base.len() + 5);
                 } else {
                     assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
                     assert_eq!(expected, base);

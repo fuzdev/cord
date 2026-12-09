@@ -22,6 +22,7 @@ import { create_cord_room_handlers } from '#lib/ui/cord_call_state.svelte.ts';
 import {
 	CORD_KIND_MOUNTS_ALL,
 	type CordChatEventParams,
+	type CordChatReactionEventParams,
 	type CordChatMessageJson
 } from '#lib/cord_action_specs.ts';
 
@@ -114,7 +115,9 @@ const message = (seq: number, space_id: Uuid = HEARTH): CordChatMessageJson => (
 	nonce: `n${seq}`,
 	revision: 0,
 	deleted_by_author: null,
-	mentions: []
+	mentions: [],
+	reaction_revision: 0,
+	reactions: []
 });
 
 describe('CordSubscriptionsState', () => {
@@ -397,6 +400,33 @@ describe('CordSubscriptionsState', () => {
 			message: message(2, YARD)
 		});
 		assert.deepEqual(heard, ['counted 1', 'shown 1', 'counted 2']);
+	});
+
+	test("a reaction event goes to its space's reaction listeners only, never `on_chat_event`", () => {
+		const heard: Array<string> = [];
+		const subscriptions = new CordSubscriptionsState({
+			rpc: new FakeSubscriptionsRpc(),
+			get_cord_ids: () => [PORCH],
+			on_chat_event: (p) => heard.push(`counted ${p.message.seq}`),
+			timers: new FakeTimers()
+		});
+		subscriptions.listen_chat(HEARTH, (p) => heard.push(`message ${p.message.seq}`));
+		const stop = subscriptions.listen_chat_reactions(HEARTH, (p) =>
+			heard.push(`reactions ${p.seq}@${p.reaction_revision}`)
+		);
+		subscriptions.listen_chat_reactions(YARD, (p) => heard.push(`yard ${p.seq}`));
+		const event = (seq: number, reaction_revision: number): CordChatReactionEventParams => ({
+			cord_id: PORCH,
+			space_id: HEARTH,
+			message_id: message(seq).id,
+			seq,
+			reaction_revision,
+			reactions: []
+		});
+		subscriptions.receive_chat_reaction_event(event(1, 1));
+		stop();
+		subscriptions.receive_chat_reaction_event(event(1, 2));
+		assert.deepEqual(heard, ['reactions 1@1']);
 	});
 });
 

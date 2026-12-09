@@ -81,6 +81,14 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             json!({"cord_id": id, "space_id": id, "message_id": id}),
         ),
         (
+            "cord_chat_reaction_add",
+            json!({"cord_id": id, "space_id": id, "message_id": id, "emoji": "\u{1F44D}"}),
+        ),
+        (
+            "cord_chat_reaction_remove",
+            json!({"cord_id": id, "space_id": id, "message_id": id, "emoji": "\u{1F44D}"}),
+        ),
+        (
             "cord_chat_read_set",
             json!({"cord_id": id, "space_id": id, "seq": 1}),
         ),

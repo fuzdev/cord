@@ -140,6 +140,7 @@ import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	type CordChatEventParams,
+	type CordChatReactionEventParams,
 	type CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
 	type CordChatMessageUpdateOutput
@@ -496,6 +497,16 @@ export class CordChatState {
 			if (this.#below_window(message)) return;
 			this.#merge([message]);
 		});
+	}
+
+	/**
+	 * Take a message's reactions pushed as they changed
+	 * (`cord_chat_reaction_event`). Not merged yet: the messages keep the
+	 * reactions their pages and pushes carried.
+	 */
+	receive_reactions(_params: CordChatReactionEventParams): void {
+		// TODO keep the snapshot with the higher `reaction_revision` per
+		// message, apart from `revision`, under the same holds as `receive`
 	}
 
 	/**

@@ -80,7 +80,9 @@ const message = (
 	nonce: `n${seq}`,
 	revision: 0,
 	deleted_by_author: null,
-	mentions: []
+	mentions: [],
+	reaction_revision: 0,
+	reactions: []
 });
 
 /** `m` edited, as its push carries it. */
