@@ -1,0 +1,1 @@
+import{p as e}from"./q1LMYMMz.js";import{q as t}from"./693fqWzC.js";var n=n=>{let r=t(e,n);return r.ok?r.value:void 0};export{n as t};
