@@ -1415,7 +1415,7 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
         )
         .await?
         > 0;
-    // the files go with the text; their bytes stay in the store
+    // the files go with the text; the attachment sweep erases their bytes
     query_cord_chat_attachments_delete(client, message.id).await?;
     let sql = format!(
         "UPDATE cord_chat_message

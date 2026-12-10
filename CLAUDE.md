@@ -150,8 +150,9 @@ Skill(fuz-stack).
   else exits `2`), `runtime.rs` (`run_app`, `RunAppOptions` with the space
   kinds mounted, the env — the spine's `BaseServerEnv` with
   `CORD_TRUSTED_PROXIES` — `CordFactsDir`, where a chat message's files go
-  (`~/.cord/facts` for `cordd`), and `extra_upkeep`: the invite sweep and the
-  fact store's orphan-temp sweeper, run with the spine's auth cleanup beside
+  (`~/.cord/facts` for `cordd`), and `extra_upkeep`: the invite sweep, the
+  attachment sweep, and the fact store's orphan-temp sweeper, run with the
+  spine's auth cleanup beside
   the server and joined on shutdown; the auth cleanup closes the sockets and
   audit streams of each expired session it deletes), over the spine's server toolkit (`fuz_actions::server`: signals,
   the READ COMMITTED boot check before migrations, the shutdown close — a
@@ -182,7 +183,9 @@ Skill(fuz-stack).
 - `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs` — a
   chat message's files: the `cord_chat_attachment` table, the name and type
   rules, possession at create, and the upload and read routes
-  (`/api/attachments`), outside the action registry
+  (`/api/attachments`), outside the action registry;
+  `cord_chat_attachment_sweep.rs`, the scheduled pass that erases the
+  files no message carries
 - `cord_read_marker_queries.rs` — the `cord_read_marker` table, each
   actor's place in each space
 - `cord_text.rs` — the rules for text a member writes (trim, length,
@@ -483,8 +486,23 @@ The load-bearing rules. Each module named holds the full reasoning.
   missing file included, is `cord_chat_attachment_not_held`. Every message
   answered or pushed carries `attachments` (`{ordinal, name, content_type,
   size}`, never the hash), `[]` on a tombstone: a delete drops the rows in
-  its transaction, while the bytes stay in the store, unreachable through
-  cord, until something sweeps what no message carries. A file is read by
+  its transaction, and the bytes stay in the store, unreachable through
+  cord, until the attachment sweep erases them. That pass
+  (`cord_chat_attachment_sweep.rs`, at startup and every
+  `CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL`, `Off` under `testing_cordd`) runs
+  in one transaction: whenever `cord_chat_attachment` exists (read by
+  `to_regclass`, never by what's mounted, since an unmounted chat keeps
+  its rows and the `RESTRICT` would fail the whole sweep), it drops the
+  rows left on deleted messages (a binary from before deletes dropped them
+  wrote none), then runs the fact store's orphan sweep with the table's
+  `hash` as a reference, past `CORD_CHAT_ATTACHMENT_SWEEP_GRACE` since the
+  fact's and every holder's last put; once it commits it unlinks each
+  deleted fact's disk file, skipping a hash put again since, and logs its
+  counts. So a deleted message's file, and an upload never sent, go a
+  grace after anyone last put those bytes, and a file a live message
+  carries stays, whoever else's it was; a create naming a file swept
+  meanwhile is `cord_chat_attachment_not_held`, and the client uploads it
+  again. A file is read by
   `GET /api/attachments/<cord_id>/<space_id>/<message_id>/<ordinal>`, any
   credential, behind the chat gate, from a live message of that space;
   every refusal past the credential is one `404`
@@ -694,8 +712,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   the author's account `FOR KEY SHARE` first (so a purge of the author is
   waited out, or waits, and never meets the insert midway), then reads the
   gate, then, naming files, locks their `fact` rows `FOR KEY SHARE` in hash
-  order and reads the author's holds on them (the fact store's orphan sweep,
-  the only writer in cord that locks a fact harder, skips a locked one, and a purge
+  order and reads the author's holds on them (the attachment sweep's orphan
+  pass, the only writer in cord that locks a fact harder, skips a locked one, and a purge
   of the author, which drops their holds, is already waited out at the
   account), then locks the space's counter row (`FOR NO KEY UPDATE`, before
   its nonce's lookup and its bump, and its audience's read), which only
@@ -753,6 +771,15 @@ The load-bearing rules. Each module named holds the full reasoning.
   the cord's row lock, which the holder keeps until it commits, before it
   ever reaches the guard, and a publish waits for the guard only in a
   post-commit effect, after its request has released its database client.
+  The attachment sweep takes no cord lock and waits on no writer of a
+  fact: its orphan pass locks candidate `fact` rows `FOR UPDATE SKIP
+  LOCKED` (a fact a create holds `FOR KEY SHARE` is skipped; a create
+  reaching one the pass holds waits, then is refused as not held), then
+  the holders' accounts `FOR KEY SHARE` in id order, so a purge, whose
+  cascade also deletes `fact_holder` rows, is waited out (the spine's
+  order). Its leftover-row delete reads only deleted messages, whose rows
+  no verb touches (a delete of a tombstone writes nothing), and no purge
+  cascade reaches `cord_chat_attachment`. No edge is added.
   A chat read set takes the reader's account `FOR KEY SHARE` first, as a
   create does, then reads the gate and the counter unlocked, then upserts
   the marker, whose row only its own actor's sets lock: no new edge. An
@@ -1401,9 +1428,9 @@ fields `cordd` passes as `None`, both typed by the spine:
 `extra_action_specs_factory` (given the app and the spine's runtime) mounts
 the `_testing_*` actions after cord's own, and `final_action_specs_factory`
 (given the assembled spec list) mounts `_testing_action_manifest` last, so
-the manifest reports every method mounted above it. Its `invite_sweep` is
-`Off`, so no sweep pass writes beside the suites (the database suites drive
-the passes directly), and its facts directory is `facts` under
+the manifest reports every method mounted above it. Its `invite_sweep` and
+`attachment_sweep` are `Off`, so no sweep pass writes beside the suites (the
+database suites drive the passes directly), and its facts directory is `facts` under
 `CORD_DAEMON_TOKEN_DIR`. It mounts every space kind unless `CORD_TESTING_KINDS`
 names the ones to mount (comma-separated kind names, or `none`; a blank
 value, an unknown name, or a repeat refuses to start, exit `2`), read before
@@ -1442,7 +1469,8 @@ dropped there per test. Rust unit tests live in `#[cfg(test)]` modules; the
 suites in `crates/cord_server/tests/` are one per module family (`cords.rs`,
 `cord_members.rs`, `cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`,
 `cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_rooms.rs`,
-`cord_attachments.rs`, the files' routes through `build_router`), plus
+`cord_attachments.rs`, the files' routes through `build_router` and the
+attachment sweep), plus
 `cord_rpc.rs` (every verb through `build_router`'s assembled router),
 `schema_ready.rs` and `kind_schemas.rs` (the `/ready` fixtures and the kinds'
 namespaces), `columns.rs`, `transaction_isolation.rs`, `cordd_args.rs` (no

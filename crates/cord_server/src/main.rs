@@ -20,6 +20,9 @@ use fuz_auth::{
     PasswordHasher,
 };
 
+use cord_server::cord_chat_attachment_sweep::{
+    CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL, CordChatAttachmentSweepSchedule,
+};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::sweep::{CORD_INVITE_SWEEP_INTERVAL, CordInviteSweepSchedule};
 use cord_server::router::cord_migration_namespaces;
@@ -60,6 +63,9 @@ async fn main() -> ExitCode {
         final_action_specs_factory: None,
         invite_sweep: CordInviteSweepSchedule::Every {
             interval: CORD_INVITE_SWEEP_INTERVAL,
+        },
+        attachment_sweep: CordChatAttachmentSweepSchedule::Every {
+            interval: CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL,
         },
         kinds: KINDS,
         facts_dir: CordFactsDir::UnderHome,

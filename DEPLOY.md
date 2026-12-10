@@ -147,16 +147,22 @@ signup invites.
   `cord_chat_attachment_schema`, an older release shows a message of files
   alone as an empty one and serves none of its files; nothing it writes
   leaks one, since a newer release serves a file only for a live message.
-  Rolled forward again, the files of messages deleted in the meantime stay
-  on disk until they're cleared.
+  Rolled forward again, the attachment sweep's next pass drops what those
+  deleted messages left, and erases their files once past its grace.
 - **Chat files** live under `~/.cord/facts` (the unit's one writable path
   already covers it): small ones in PostgreSQL, larger ones on disk there,
   each named by its hash, so a backup takes the database and that
   directory together. A file is at most 25 MiB, which nginx's
   `/api/attachments` location matches (`client_max_body_size 25m`, the
   body streamed to `cordd` unbuffered); the rest of the site keeps its
-  1 MiB cap. A deleted message's files stay on disk for now: nothing yet
-  sweeps files no message carries.
+  1 MiB cap. **The attachment sweep** runs in `cordd` when it starts and
+  then hourly: it erases a file no message carries (a deleted message's,
+  or an upload never sent) once a day has passed since anyone last
+  uploaded those bytes, its database row and its disk file both, and logs
+  what each pass erased, as counts, to `journalctl -u cordd`. A file whose
+  bytes another live message also carries stays with that message. A
+  crash between a pass's commit and its unlinks leaves those disk files
+  behind with no row; nothing serves them, and nothing reclaims them yet.
 - **Calls use STUN only.** coturn runs `stun-only` from
   `/etc/turnserver.cord.conf` (root's, 644, with no secret), which a unit
   drop-in, `/etc/systemd/system/coturn.service.d/cord.conf`, points it at

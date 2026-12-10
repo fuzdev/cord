@@ -12,7 +12,12 @@
 //! Then the fact store's orphan sweep against cord's references: told of
 //! them, it keeps an attached file; not told, it fails on the `RESTRICT`
 //! rather than delete one; and, on PostgreSQL, it skips a file a create in
-//! flight holds.
+//! flight holds. Last, cord's own sweep (`cord_server::cord_chat_attachment_sweep`):
+//! a deleted message's file, an upload never sent, and a leftover row's file
+//! erased past the grace, bytes and disk file both, and kept within it; an
+//! attached file kept, with chat mounted or not; a database with no chat
+//! table swept by the cells alone; and, on PostgreSQL, a file a create in
+//! flight holds skipped.
 
 #![expect(
     clippy::expect_used,
@@ -33,6 +38,10 @@ use cord_server::cord_chat_attachment_queries::{
     CORD_CHAT_ATTACHMENT_MAX, CORD_CHAT_ATTACHMENT_SIZE_MAX, CordChatAttachmentDraft,
 };
 use cord_server::cord_chat_attachment_routes::CORD_ATTACHMENT_UPLOAD_RATE_LIMIT;
+use cord_server::cord_chat_attachment_sweep::{
+    CORD_CHAT_ATTACHMENT_FACT_REFERENCE, CORD_CHAT_ATTACHMENT_SWEEP_GRACE, CordChatAttachmentSwept,
+    cord_chat_attachment_sweep_pass,
+};
 use cord_server::cord_chat_queries::{
     CordChatMessageDraft, query_cord_chat_message_create, query_cord_chat_space_create,
 };
@@ -86,6 +95,8 @@ struct World {
     other_cord: Uuid,
     other_table: Uuid,
     other_cookie: String,
+    /// Where the fact store keeps the files past its embedded threshold.
+    facts_dir: PathBuf,
 }
 
 /// A fresh directory for the facts, under the test run's temp dir.
@@ -141,11 +152,12 @@ impl World {
                 fuz_auth::AuthCleanupSchedule::Off,
             )
         };
+        let facts_dir = facts_dir();
         let built = build_router(
             &env,
             CordKindMounts::ALL,
             fuz_actions::room::IceEnv::default(),
-            &CordFactsDir::At(facts_dir()),
+            &CordFactsDir::At(facts_dir.clone()),
             options,
             None,
             None,
@@ -200,6 +212,7 @@ impl World {
             other_cord,
             other_table,
             other_cookie,
+            facts_dir,
         }
     }
 
@@ -924,10 +937,7 @@ async fn the_orphan_sweep_keeps_attached_files_or_fails_loudly() {
         json!([file(&attached, "a.png", "image/png")]),
     )
     .await;
-    let references = [fuz_fact::FactReferenceColumn {
-        table: "cord_chat_attachment",
-        column: "hash",
-    }];
+    let references = [CORD_CHAT_ATTACHMENT_FACT_REFERENCE];
     let far = "2999-01-01T00:00:00Z";
 
     // not told: the delete fails on the constraint, as one statement
@@ -1184,4 +1194,490 @@ async fn a_busy_refusal_spends_none_of_the_upload_budget() {
         );
     }
     held.abort();
+}
+
+/// A file past the fact store's embedded threshold, so its bytes land on
+/// disk; `seed` makes each one distinct.
+fn disk_file(seed: u8) -> Vec<u8> {
+    let mut bytes = vec![seed; fuz_fact::FACT_EMBEDDED_THRESHOLD_DEFAULT + 1];
+    bytes[0] = b'x';
+    bytes
+}
+
+/// Run cord's sweep over `pool` and `facts_dir` with the production grace.
+async fn sweep(pool: &fuz_db::Pool, facts_dir: &std::path::Path) -> CordChatAttachmentSwept {
+    cord_chat_attachment_sweep_pass(pool, facts_dir, CORD_CHAT_ATTACHMENT_SWEEP_GRACE)
+        .await
+        .expect("the sweep passes")
+}
+
+fn swept_hashes(swept: &CordChatAttachmentSwept) -> Vec<&str> {
+    swept.facts.iter().map(|f| f.hash.as_str()).collect()
+}
+
+/// Set a fact's put, and every holder's, `hours` back.
+async fn age_fact(pool: &fuz_db::Pool, hash: &str, hours: i32) {
+    let client = pool.get().await.expect("pool.get");
+    for table in ["fact", "fact_holder"] {
+        client
+            .execute(
+                &format!(
+                    "UPDATE {table} SET created_at = NOW() - make_interval(hours => $2) WHERE hash = $1"
+                ),
+                &[&hash, &hours],
+            )
+            .await
+            .expect("age the put");
+    }
+}
+
+/// Whether a `fact` row holds `hash`.
+async fn fact_exists(pool: &fuz_db::Pool, hash: &str) -> bool {
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM fact WHERE hash = $1)",
+            &[&hash],
+        )
+        .await
+        .expect("read the fact")
+        .get(0)
+}
+
+/// The disk file a fact's bytes are in under `facts_dir`, by the store's
+/// layout, whether or not it exists.
+fn disk_path(facts_dir: &std::path::Path, hash: &str) -> PathBuf {
+    let hash = fuz_crypto::ContentHash::parse_fact_hash(hash).expect("a fact hash");
+    let url = fuz_fact::mint_fact_file_url(&hash).expect("a blake3 hash");
+    fuz_fact::fact_disk_join(
+        facts_dir,
+        &fuz_fact::parse_fact_file_url(&url).expect("a canonical url"),
+    )
+}
+
+/// Past the grace, a deleted message's file goes, its fact row and its disk
+/// file both; within it, it stays.
+#[tokio::test]
+async fn the_sweep_erases_a_deleted_messages_file_past_the_grace() {
+    let w = World::new().await;
+    let member = As::Cookie(&w.member_cookie);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &disk_file(1))
+        .await;
+    let path = disk_path(&w.facts_dir, &hash);
+    assert!(path.is_file(), "the bytes land on disk");
+    let message = w
+        .create(
+            member,
+            "",
+            "gone",
+            json!([file(&hash, "a.bin", "application/octet-stream")]),
+        )
+        .await["result"]["message"]
+        .clone();
+    let (_, deleted) = w
+        .rpc(
+            member,
+            "cord_chat_message_delete",
+            json!({ "cord_id": w.cord, "space_id": w.table, "message_id": message["id"] }),
+        )
+        .await;
+    assert_eq!(deleted["result"]["message"]["attachments"], json!([]));
+
+    // fresh, and then a day less an hour old: within the grace
+    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    age_fact(&w.db, &hash, 23).await;
+    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    assert!(fact_exists(&w.db, &hash).await);
+    assert!(path.is_file());
+
+    // past it
+    age_fact(&w.db, &hash, 25).await;
+    let swept = sweep(&w.db, &w.facts_dir).await;
+    assert_eq!(swept_hashes(&swept), [hash.as_str()]);
+    assert_eq!(swept.leftover_rows, 0);
+    assert_eq!(swept.files_unlinked, 1);
+    assert_eq!(
+        swept.bytes(),
+        i64::try_from(disk_file(1).len()).expect("small")
+    );
+    assert!(!fact_exists(&w.db, &hash).await);
+    assert!(!path.exists(), "the disk file is unlinked");
+    // and nothing is left for the next pass
+    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+}
+
+/// A file a live message carries stays however old it is, served as ever,
+/// beside a loose one the same pass erases.
+#[tokio::test]
+async fn the_sweep_keeps_an_attached_file() {
+    let w = World::new().await;
+    let member = As::Cookie(&w.member_cookie);
+    let bytes = disk_file(2);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &bytes)
+        .await;
+    let loose = w.upload(member, "b.png", "image/png", PNG).await;
+    let message = w
+        .create(
+            member,
+            "",
+            "kept",
+            json!([file(&hash, "a.bin", "application/octet-stream")]),
+        )
+        .await["result"]["message"]
+        .clone();
+    age_fact(&w.db, &hash, 24 * 30).await;
+    age_fact(&w.db, &loose, 24 * 30).await;
+
+    let swept = sweep(&w.db, &w.facts_dir).await;
+    // the loose one is embedded: its row held its bytes, no file to unlink
+    assert_eq!(swept_hashes(&swept), [loose.as_str()]);
+    assert_eq!(swept.files_unlinked, 0);
+    assert!(fact_exists(&w.db, &hash).await);
+    assert!(disk_path(&w.facts_dir, &hash).is_file());
+    let (status, _, body) = w.read(member, &w.path(&message, 0), None).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, bytes.len()));
+}
+
+/// An upload never sent stays within the grace, so it can still be sent,
+/// and goes past it; a message naming it then is refused as for a file
+/// never put.
+#[tokio::test]
+async fn the_sweep_erases_an_upload_never_sent_past_the_grace() {
+    let w = World::new().await;
+    let member = As::Cookie(&w.member_cookie);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &disk_file(3))
+        .await;
+    let path = disk_path(&w.facts_dir, &hash);
+    age_fact(&w.db, &hash, 23).await;
+    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    assert!(path.is_file());
+
+    age_fact(&w.db, &hash, 25).await;
+    let swept = sweep(&w.db, &w.facts_dir).await;
+    assert_eq!(swept_hashes(&swept), [hash.as_str()]);
+    assert_eq!(swept.files_unlinked, 1);
+    assert!(!path.exists());
+    let created = w
+        .create(
+            member,
+            "",
+            "late",
+            json!([file(&hash, "a.bin", "application/octet-stream")]),
+        )
+        .await;
+    assert_eq!(
+        reason(&created),
+        "cord_chat_attachment_not_held",
+        "{created}"
+    );
+}
+
+/// A put again within the grace keeps an old orphan: the holder's put is
+/// what the grace reads.
+#[tokio::test]
+async fn a_file_put_again_stays_a_grace_longer() {
+    let w = World::new().await;
+    let member = As::Cookie(&w.member_cookie);
+    let bytes = disk_file(4);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &bytes)
+        .await;
+    age_fact(&w.db, &hash, 25).await;
+    // the same bytes, put again: the store's row keeps its age, the hold is new
+    assert_eq!(
+        w.upload(member, "a.bin", "application/octet-stream", &bytes)
+            .await,
+        hash
+    );
+    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    assert!(disk_path(&w.facts_dir, &hash).is_file());
+}
+
+/// Rows a binary from before a delete dropped them left on a deleted
+/// message are dropped, and their file erased once past the grace; a live
+/// message's rows are left alone.
+#[tokio::test]
+async fn the_sweep_drops_leftover_rows_and_erases_their_file() {
+    let w = World::new().await;
+    let member = As::Cookie(&w.member_cookie);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &disk_file(5))
+        .await;
+    let live = w.upload(member, "b.png", "image/png", PNG).await;
+    let message = w
+        .create(
+            member,
+            "",
+            "left",
+            json!([file(&hash, "a.bin", "application/octet-stream")]),
+        )
+        .await["result"]["message"]
+        .clone();
+    w.create(
+        member,
+        "",
+        "live",
+        json!([file(&live, "b.png", "image/png")]),
+    )
+    .await;
+    w.rpc(
+        member,
+        "cord_chat_message_delete",
+        json!({ "cord_id": w.cord, "space_id": w.table, "message_id": message["id"] }),
+    )
+    .await;
+    // as an older binary's delete leaves it
+    let message_id: Uuid = message["id"]
+        .as_str()
+        .expect("an id")
+        .parse()
+        .expect("a uuid");
+    w.db.get()
+        .await
+        .expect("pool.get")
+        .execute(
+            "INSERT INTO cord_chat_attachment (message_id, ordinal, hash, name, content_type, size) \
+             VALUES ($1, 0, $2, 'a.bin', 'application/octet-stream', 1)",
+            &[&message_id, &hash],
+        )
+        .await
+        .expect("a leftover row");
+    assert_eq!(w.attachment_rows().await, 2);
+
+    // within the grace the row goes and the file waits
+    let swept = sweep(&w.db, &w.facts_dir).await;
+    assert_eq!(swept.leftover_rows, 1);
+    assert!(swept.facts.is_empty());
+    assert_eq!(w.attachment_rows().await, 1);
+    assert!(fact_exists(&w.db, &hash).await);
+
+    age_fact(&w.db, &hash, 25).await;
+    age_fact(&w.db, &live, 25).await;
+    let swept = sweep(&w.db, &w.facts_dir).await;
+    assert_eq!(swept.leftover_rows, 0);
+    assert_eq!(swept_hashes(&swept), [hash.as_str()]);
+    assert!(!disk_path(&w.facts_dir, &hash).exists());
+    assert!(fact_exists(&w.db, &live).await);
+    assert_eq!(w.attachment_rows().await, 1);
+}
+
+/// A database chat never migrated has no attachment table: the sweep reads
+/// cells alone, erasing a loose file without a reference to a table that
+/// isn't there.
+#[tokio::test]
+async fn the_sweep_without_a_chat_table_sweeps_by_the_cells_alone() {
+    let db = DB.open().await;
+    let client = db.get().await.expect("pool.get");
+    let has_table: bool = client
+        .query_one(
+            "SELECT to_regclass('cord_chat_attachment') IS NOT NULL",
+            &[],
+        )
+        .await
+        .expect("probe")
+        .get(0);
+    assert!(!has_table, "the base chain has no chat tables");
+    drop(client);
+    let dir = facts_dir();
+    let store = fuz_fact::PgFactStore::new((*db).clone()).with_disk_root(dir.clone());
+    let (_, holder) = seed_account_actor(&db, "holder").await;
+    let hash = fuz_fact::FactStore::put(
+        &store,
+        &disk_file(6),
+        fuz_fact::PutOptions {
+            content_type: None,
+            refs: None,
+            holder: Some(holder),
+        },
+    )
+    .await
+    .expect("the put")
+    .to_prefixed();
+    age_fact(&db, &hash, 25).await;
+
+    let swept = sweep(&db, &dir).await;
+    assert_eq!(swept_hashes(&swept), [hash.as_str()]);
+    assert_eq!(swept.leftover_rows, 0);
+    assert_eq!(swept.files_unlinked, 1);
+    assert!(!disk_path(&dir, &hash).exists());
+}
+
+/// A binary that doesn't mount chat, over a database where chat migrated,
+/// still names the table: an attached file stays, and the sweep doesn't
+/// fail on the `RESTRICT`.
+#[tokio::test]
+async fn the_sweep_keeps_attached_files_with_chat_unmounted() {
+    let w = World::new().await;
+    let member = As::Cookie(&w.member_cookie);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &disk_file(7))
+        .await;
+    let loose = w.upload(member, "b.png", "image/png", PNG).await;
+    w.create(
+        member,
+        "",
+        "kept",
+        json!([file(&hash, "a.bin", "application/octet-stream")]),
+    )
+    .await;
+    age_fact(&w.db, &hash, 25).await;
+    age_fact(&w.db, &loose, 25).await;
+
+    // the same database and facts, booted with no kinds
+    let url = w.db.url().to_owned();
+    let env = fuz_http::BaseServerEnv::from_vars(
+        &|k| match k {
+            "DATABASE_URL" => Some(url.clone()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
+            "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
+            "CORD_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        },
+        cord_server::runtime::ENV_OPTIONS,
+    )
+    .expect("the env reads");
+    let built = build_router(
+        &env,
+        CordKindMounts {
+            line: false,
+            chat: false,
+        },
+        fuz_actions::room::IceEnv::default(),
+        &CordFactsDir::At(w.facts_dir.clone()),
+        SpineBackendOptions::production(
+            Arc::new(fuz_testing::TestingArgon2idHasher::new()),
+            fuz_auth::AuthCleanupSchedule::Off,
+        ),
+        None,
+        None,
+    )
+    .await
+    .expect("the router builds");
+    let BuiltRouter::Live { app, .. } = built else {
+        panic!("a database URL builds the live router");
+    };
+
+    let swept = sweep(&app.backend.pool, &app.facts.dir).await;
+    assert_eq!(swept_hashes(&swept), [loose.as_str()]);
+    assert!(fact_exists(&w.db, &hash).await);
+    assert!(disk_path(&w.facts_dir, &hash).is_file());
+    assert_eq!(w.attachment_rows().await, 1);
+}
+
+/// A create holding an old orphan's fact, stopped at the space's counter
+/// after its possession check, makes cord's sweep skip that fact; the
+/// create then commits with its file, the bytes still on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn the_sweep_skips_a_file_a_create_in_flight_holds() {
+    let w = World::over(TestEngine::Postgres).await;
+    let member = As::Cookie(&w.member_cookie);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &disk_file(8))
+        .await;
+    let pool: &fuz_db::Pool = &w.db;
+    let member_account: Uuid = pool
+        .get()
+        .await
+        .expect("pool.get")
+        .query_one("SELECT account_id FROM actor WHERE id = $1", &[&w.member])
+        .await
+        .expect("the account")
+        .get(0);
+
+    let mut counter_client = pool.get().await.expect("pool.get");
+    let counter = counter_client.transaction().await.expect("begin");
+    counter
+        .execute(
+            "SELECT 1 FROM cord_chat_space WHERE space_id = $1 FOR UPDATE",
+            &[&w.table],
+        )
+        .await
+        .expect("lock the counter");
+    let counter_pid = fuz_testing::backend_pid(&counter).await;
+    let (cord, space, author) = (w.cord, w.table, w.member);
+    let create = tokio::spawn({
+        let pool = pool.clone();
+        let hash = hash.clone();
+        async move {
+            let attachments = [CordChatAttachmentDraft {
+                hash,
+                name: "a.bin".to_owned(),
+                content_type: "application/octet-stream".to_owned(),
+            }];
+            in_tx!(pool, |tx| query_cord_chat_message_create(
+                &tx,
+                &CordChatMessageDraft {
+                    cord_id: cord,
+                    space_id: space,
+                    author_id: author,
+                    author_account_id: member_account,
+                    body: "",
+                    nonce: "in-flight",
+                    attachments: &attachments,
+                },
+            ))
+        }
+    });
+    fuz_testing::until_blocked_by(pool, counter_pid, "the create waits at the counter").await;
+    // past the grace, the create's possession already read
+    age_fact(pool, &hash, 25).await;
+
+    let swept = sweep(pool, &w.facts_dir).await;
+    assert!(swept.facts.is_empty(), "{:?}", swept.facts);
+    counter.rollback().await.expect("release the counter");
+    let created = create.await.expect("the task").expect("the create commits");
+    assert_eq!(created.message.attachments.len(), 1);
+    assert!(disk_path(&w.facts_dir, &hash).is_file());
+    assert!(sweep(pool, &w.facts_dir).await.facts.is_empty());
+}
+
+/// An orphan whose `external_url` names another fact's file (corruption, or
+/// an injected row) has its row swept but no file unlinked: the attached
+/// fact's file, which that URL names, stays.
+#[tokio::test]
+async fn the_sweep_never_unlinks_a_file_another_fact_owns() {
+    let w = World::new().await;
+    let member = As::Cookie(&w.member_cookie);
+    let attached = w
+        .upload(member, "a.bin", "application/octet-stream", &disk_file(10))
+        .await;
+    let orphan = w
+        .upload(member, "b.bin", "application/octet-stream", &disk_file(11))
+        .await;
+    w.create(
+        member,
+        "",
+        "kept",
+        json!([file(&attached, "a.bin", "application/octet-stream")]),
+    )
+    .await;
+    let client = w.db.get().await.expect("pool.get");
+    let attached_url: String = client
+        .query_one(
+            "SELECT external_url FROM fact WHERE hash = $1",
+            &[&attached],
+        )
+        .await
+        .expect("the attached url")
+        .get(0);
+    client
+        .execute(
+            "UPDATE fact SET external_url = $2 WHERE hash = $1",
+            &[&orphan, &attached_url],
+        )
+        .await
+        .expect("point the orphan at the attached file");
+    drop(client);
+    age_fact(&w.db, &orphan, 25).await;
+
+    let swept = sweep(&w.db, &w.facts_dir).await;
+    assert_eq!(swept_hashes(&swept), [orphan.as_str()]);
+    assert_eq!(swept.files_unlinked, 0);
+    assert!(disk_path(&w.facts_dir, &attached).is_file());
+    assert!(fact_exists(&w.db, &attached).await);
 }

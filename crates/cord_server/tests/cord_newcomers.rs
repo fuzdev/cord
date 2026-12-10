@@ -48,6 +48,9 @@ use common::{
     seed_actor, status_of,
 };
 use cord_server::cord_authz::CordRole;
+use cord_server::cord_chat_attachment_sweep::{
+    CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL, CordChatAttachmentSweepSchedule,
+};
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{query_cord_leave, query_cord_member_remove};
 use cord_server::cord_queries::CordRow;
@@ -1941,6 +1944,9 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
             CordInviteSweepSchedule::Every {
                 interval: CORD_INVITE_SWEEP_INTERVAL,
             },
+            CordChatAttachmentSweepSchedule::Every {
+                interval: CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL,
+            },
             facts_dir,
         )
         .into_iter()
@@ -1948,8 +1954,8 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
     );
     assert_eq!(
         tasks.len(),
-        3,
-        "the auth cleanup, the orphan-temp sweeper, and the invite sweep"
+        4,
+        "the auth cleanup, the orphan-temp sweeper, the attachment sweep, and the invite sweep"
     );
 
     // each task's startup pass audits what it swept, in either order

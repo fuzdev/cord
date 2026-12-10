@@ -64,6 +64,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use cord_server::cord_chat_attachment_sweep::CordChatAttachmentSweepSchedule;
 use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind};
 use cord_server::invite::sweep::CordInviteSweepSchedule;
 use cord_server::migrations::CORD_CHAT_COLUMN_PROJECTIONS;
@@ -285,6 +286,7 @@ async fn main() -> ExitCode {
         // no pass writes beside the suites; the database suites drive the
         // passes directly
         invite_sweep: CordInviteSweepSchedule::Off,
+        attachment_sweep: CordChatAttachmentSweepSchedule::Off,
         kinds,
         facts_dir,
     })

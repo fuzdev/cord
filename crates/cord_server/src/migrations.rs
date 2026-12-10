@@ -41,8 +41,10 @@
 //! reference only when its caller passes the column
 //! (`fuz_fact::FactReferenceColumn`). A sweep that isn't told about this
 //! column, an unmounted chat's leftovers included, must fail loudly on the
-//! constraint rather than delete a file a message still shows. The RESTRICT
-//! fires only for such a sweep: nothing else in cord deletes a `fact` row.
+//! constraint rather than delete a file a message still shows. Cord's own
+//! ([`crate::cord_chat_attachment_sweep`]) passes it whenever the table
+//! exists, mounted or not. The RESTRICT fires only for a sweep not told:
+//! nothing else in cord deletes a `fact` row.
 
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 

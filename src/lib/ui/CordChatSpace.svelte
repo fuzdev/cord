@@ -586,7 +586,7 @@
 	Messages here are kept:
 	{#each audience as part, i (i)}{#if part.name}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
 	can read back through them, and so can the instance's operator, who can also see what an edited
-	message said before. Deleting a message takes its text off the instance.
+	message said before. Deleting a message takes its text and files off the instance.
 </p>
 {#if !loaded}
 	{#if chat.list.error}

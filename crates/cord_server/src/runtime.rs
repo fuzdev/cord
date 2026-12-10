@@ -20,6 +20,9 @@ use fuz_auth::AuditEmitter;
 use fuz_db::Pool;
 use fuz_http::{BaseServerEnv, EnvLookup, ServerEnvError, ServerEnvOptions};
 
+use crate::cord_chat_attachment_sweep::{
+    CordChatAttachmentSweepSchedule, spawn_cord_chat_attachment_sweep,
+};
 use crate::cord_space_queries::CordKindMounts;
 use crate::invite::sweep::{CordInviteSweepSchedule, spawn_cord_invite_sweep};
 use crate::router::{BuiltRouter, build_router};
@@ -142,6 +145,10 @@ pub struct RunAppOptions {
     /// [`crate::invite::sweep::CORD_INVITE_SWEEP_INTERVAL`]; `testing_cordd`
     /// turns it off.
     pub invite_sweep: CordInviteSweepSchedule,
+    /// The attachment sweep's schedule. Production runs it every
+    /// [`crate::cord_chat_attachment_sweep::CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL`];
+    /// `testing_cordd` turns it off.
+    pub attachment_sweep: CordChatAttachmentSweepSchedule,
     /// The space kinds mounted ([`crate::cord_kinds`]). `cordd` and
     /// `testing_cordd` mount every kind ([`CordKindMounts::ALL`]); a binary
     /// that leaves one out mounts none of its verbs, nor migrates its tables,
@@ -157,9 +164,12 @@ pub struct RunAppOptions {
 /// [`run_app`] runs it from the bind until shutdown: the fact store's
 /// orphan-temp sweeper over `facts_dir` (`fuz_fact::spawn_orphan_temp_sweeper`,
 /// which reaps the temp files an upload killed mid-stream leaves), always;
-/// and the invite sweep ([`crate::invite::sweep`]) on its `schedule`, a pass
-/// now and then one every interval, over the given pool and audit emitter,
-/// unless the schedule is `Off`.
+/// the invite sweep ([`crate::invite::sweep`]) on its `invite_sweep`
+/// schedule, over the given pool and audit emitter; and the attachment sweep
+/// ([`crate::cord_chat_attachment_sweep`]) on its `attachment_sweep`
+/// schedule, over the pool and `facts_dir`, whatever kinds are mounted. Each
+/// scheduled sweep runs a pass now and then one every interval, unless its
+/// schedule is `Off`.
 ///
 /// The spine's auth cleanup is not here: it rides on the backend's serve
 /// duties, scheduled by the backend options' `auth_cleanup`.
@@ -167,13 +177,21 @@ pub struct RunAppOptions {
 pub fn extra_upkeep(
     pool: Pool,
     audit: Arc<AuditEmitter>,
-    schedule: CordInviteSweepSchedule,
+    invite_sweep: CordInviteSweepSchedule,
+    attachment_sweep: CordChatAttachmentSweepSchedule,
     facts_dir: PathBuf,
 ) -> Vec<UpkeepTask> {
+    let temp_dir = facts_dir.clone();
     let mut upkeep: Vec<UpkeepTask> = vec![Box::new(move |shutdown| {
-        fuz_fact::spawn_orphan_temp_sweeper(facts_dir, shutdown)
+        fuz_fact::spawn_orphan_temp_sweeper(temp_dir, shutdown)
     })];
-    if let CordInviteSweepSchedule::Every { interval } = schedule {
+    if let CordChatAttachmentSweepSchedule::Every { interval } = attachment_sweep {
+        let pool = pool.clone();
+        upkeep.push(Box::new(move |shutdown| {
+            spawn_cord_chat_attachment_sweep(pool, facts_dir, interval, shutdown)
+        }));
+    }
+    if let CordInviteSweepSchedule::Every { interval } = invite_sweep {
         upkeep.push(Box::new(move |shutdown| {
             spawn_cord_invite_sweep(pool, audit, interval, shutdown)
         }));
@@ -211,6 +229,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         extra_action_specs_factory,
         final_action_specs_factory,
         invite_sweep,
+        attachment_sweep,
         kinds,
         facts_dir,
     } = options;
@@ -239,6 +258,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
                 app.backend.pool.clone(),
                 Arc::clone(&app.backend.audit_emitter),
                 invite_sweep,
+                attachment_sweep,
                 app.facts.dir.clone(),
             ),
         ),

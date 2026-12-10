@@ -9,7 +9,8 @@
 //! declares ([`CordChatAttachmentDraft`]); at most
 //! [`CORD_CHAT_ATTACHMENT_MAX`] of them, each fixed once written: an edit
 //! never changes a message's files, and a delete drops its rows (the bytes
-//! stay in the store, unreachable through cord).
+//! stay in the store, unreachable through cord, until the attachment sweep
+//! erases them: [`crate::cord_chat_attachment_sweep`]).
 //!
 //! **Possession.** A message may name only files its author holds
 //! (`query_cord_chat_attachments_admit`): the author's actor put those
@@ -22,7 +23,8 @@
 //! **Locks.** A create naming files takes their `fact` rows `FOR KEY SHARE`
 //! in hash order (`fuz_fact::query_fact_lock_key_share`) after its gate and
 //! before anything else it locks past the author's account, then reads
-//! possession. The fact chain's orphan sweep is the only writer that takes a
+//! possession. The fact chain's orphan sweep, which the attachment sweep
+//! runs ([`crate::cord_chat_attachment_sweep`]), is the only writer that takes a
 //! `fact` row any stronger, `FOR UPDATE SKIP LOCKED`, so it skips a fact a
 //! create holds; a create reaching a fact the sweep holds waits, then finds
 //! the fact and its holders gone and is refused as for an unheld one. The
@@ -275,7 +277,8 @@ pub(crate) async fn query_cord_chat_attachments_fill<C: GenericClient + ?Sized>(
 }
 
 /// Drop the message `message_id`'s attachment rows, in the transaction that
-/// deletes it. The bytes stay in the store.
+/// deletes it. The bytes stay in the store until the attachment sweep
+/// ([`crate::cord_chat_attachment_sweep`]) erases them.
 ///
 /// # Errors
 ///
