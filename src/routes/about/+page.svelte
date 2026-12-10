@@ -6,7 +6,7 @@
 	import Breadcrumb from '@fuzdev/fuz_ui/Breadcrumb.svelte';
 	import Svg from '@fuzdev/fuz_ui/Svg.svelte';
 
-	import { logo_cord } from '#routes/logos.ts';
+	import { logo_cord } from '@fuzdev/fuz_ui/logos.ts';
 
 	const site = site_context.get();
 </script>

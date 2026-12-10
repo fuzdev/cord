@@ -47,7 +47,7 @@
 	import CordNav from '#lib/ui/CordNav.svelte';
 	import { CORD_KIND_MOUNTS_ALL } from '#lib/cord_action_specs.ts';
 	import type { FrontendActionHandlers } from '#lib/frontend_action_types.ts';
-	import { logo_cord } from '#routes/logos.ts';
+	import { logo_cord } from '@fuzdev/fuz_ui/logos.ts';
 
 	const {
 		children

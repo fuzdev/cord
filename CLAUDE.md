@@ -117,9 +117,9 @@ Skill(fuz-stack).
   gitignored `.env.development`
 - `zap.ts`, the `package.json` zap scripts, `.env.production.example`,
   `DEPLOY.md` — the zap deploy (see Deploying)
-- `src/routes/logos.ts` (`logo_cord`), `static/logo.svg`, `static/favicon.png`
-  — the logo: two socket faces, a plug reaching toward each, and one looped
-  cord, in teal; the three are one drawing, changed together
+- `static/logo.svg`, `static/favicon.png` — the logo: two socket faces, a
+  plug reaching toward each, and one looped cord, in teal; drawn from
+  `logo_cord` in `@fuzdev/fuz_ui/logos.ts`, its source, and changed with it
 - `src/env.ts` (`PUBLIC_CORD_SITE`), `src/hooks.ts` (its `reroute`),
   `src/lib/cord_site.ts` — the static site (see The static site)
 

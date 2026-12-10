@@ -11,7 +11,7 @@
 	import { cords_state_context } from '#lib/ui/cords_state.svelte.ts';
 	import CordNameForm from '#lib/ui/CordNameForm.svelte';
 	import { CORD_ROLE_LABELS } from '#lib/cord_roles.ts';
-	import { logo_cord } from '#routes/logos.ts';
+	import { logo_cord } from '@fuzdev/fuz_ui/logos.ts';
 	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
 
 	const format_error = use_format_cord_error();
