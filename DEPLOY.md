@@ -143,7 +143,20 @@ signup invites.
   rollback past a migration doesn't boot. Never force one past two of
   them: `cord_steward_role_rename`, whose rows an older release can't
   read, and `cord_space_member_schema`, before which a release shows a
-  restricted space to everyone in its cord.
+  restricted space to everyone in its cord. Forced past
+  `cord_chat_attachment_schema`, an older release shows a message of files
+  alone as an empty one and serves none of its files; nothing it writes
+  leaks one, since a newer release serves a file only for a live message.
+  Rolled forward again, the files of messages deleted in the meantime stay
+  on disk until they're cleared.
+- **Chat files** live under `~/.cord/facts` (the unit's one writable path
+  already covers it): small ones in PostgreSQL, larger ones on disk there,
+  each named by its hash, so a backup takes the database and that
+  directory together. A file is at most 25 MiB, which nginx's
+  `/api/attachments` location matches (`client_max_body_size 25m`, the
+  body streamed to `cordd` unbuffered); the rest of the site keeps its
+  1 MiB cap. A deleted message's files stay on disk for now: nothing yet
+  sweeps files no message carries.
 - **Calls use STUN only.** coturn runs `stun-only` from
   `/etc/turnserver.cord.conf` (root's, 644, with no secret), which a unit
   drop-in, `/etc/systemd/system/coturn.service.d/cord.conf`, points it at

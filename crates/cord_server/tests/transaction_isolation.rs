@@ -55,6 +55,9 @@ async fn the_boot_refuses_anything_but_read_committed_before_migrating() {
         &env,
         cord_server::cord_space_queries::CordKindMounts::ALL,
         fuz_actions::room::IceEnv::default(),
+        &cord_server::runtime::CordFactsDir::At(
+            std::env::temp_dir().join("cord_server_test_facts"),
+        ),
         SpineBackendOptions::production(
             Arc::new(fuz_auth::Argon2idHasher::new()),
             fuz_auth::AuthCleanupSchedule::Off,

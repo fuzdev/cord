@@ -213,6 +213,9 @@ async fn build(db: &TestDb, mounts: CordKindMounts) -> (fuz_http::GatedRouter, P
         &env_for(db),
         mounts,
         fuz_actions::room::IceEnv::default(),
+        &cord_server::runtime::CordFactsDir::At(
+            std::env::temp_dir().join("cord_server_test_facts"),
+        ),
         SpineBackendOptions::production(
             Arc::new(fuz_testing::TestingArgon2idHasher::new()),
             fuz_auth::AuthCleanupSchedule::Off,

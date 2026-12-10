@@ -43,7 +43,8 @@ const overrides: SuiteOverrides = {
 // (`check_declared_skips`)
 const NO_CELL_VERBS =
 	"cord mounts its own verbs over cells, not the spine's cell verbs (cell_crud, cell_relations, cell_gated_create)";
-const NO_FACT_STORE = 'cord runs no fact store (fact_serving, fact_serving_admin_hash)';
+const NO_FACT_ROUTES =
+	"cord serves a chat message's files through its own routes, never the spine's fact routes (fact_serving, fact_serving_admin_hash)";
 const ROOMS_OVER_CORDS_AUTHORIZER =
 	'cord mounts the room verbs over its own line authorizer, not the test room authorizer the rooms suite drives (rooms); cord_lines covers them';
 const NO_ROLE_GATED_WS =
@@ -80,8 +81,8 @@ describe_spine_cross_suites(handle, {
 		cell_crud: NO_CELL_VERBS,
 		cell_relations: NO_CELL_VERBS,
 		cell_gated_create: NO_CELL_VERBS,
-		fact_serving: NO_FACT_STORE,
-		fact_serving_admin_hash: NO_FACT_STORE,
+		fact_serving: NO_FACT_ROUTES,
+		fact_serving_admin_hash: NO_FACT_ROUTES,
 		rooms: ROOMS_OVER_CORDS_AUTHORIZER,
 		ws_role_gated: NO_ROLE_GATED_WS
 	},

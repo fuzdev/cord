@@ -258,10 +258,14 @@ version = "0.0.1"
 dependencies = [
  "axum",
  "deadpool-postgres",
+ "futures",
  "fuz_actions",
  "fuz_auth",
  "fuz_cell",
+ "fuz_crypto",
  "fuz_db",
+ "fuz_fact",
+ "fuz_fact_serving",
  "fuz_http",
  "fuz_realtime",
  "fuz_sys",
@@ -270,6 +274,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -736,6 +741,44 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tracing",
+]
+
+[[package]]
+name = "fuz_fact"
+version = "0.1.0"
+dependencies = [
+ "deadpool-postgres",
+ "futures",
+ "fuz_crypto",
+ "fuz_db",
+ "fuz_sys",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "fuz_fact_serving"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "deadpool-postgres",
+ "fuz_auth",
+ "fuz_cell",
+ "fuz_crypto",
+ "fuz_db",
+ "fuz_fact",
+ "fuz_http",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1825,6 +1868,7 @@ dependencies = [
  "fuz_auth",
  "fuz_cell",
  "fuz_db",
+ "fuz_fact",
  "fuz_http",
  "fuz_sys",
  "fuz_testing",

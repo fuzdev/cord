@@ -35,8 +35,9 @@
 //!
 //! ## Migrations
 //!
-//! cord runs the spine's `fuz_auth::AUTH_MIGRATIONS` and
-//! `fuz_cell::CELL_MIGRATIONS` (cords are cells), then its own `cord`
+//! cord runs the spine's `fuz_auth::AUTH_MIGRATIONS`,
+//! `fuz_cell::CELL_MIGRATIONS` (cords are cells), and
+//! `fuz_fact::FACT_MIGRATIONS` (chat's attachments are facts), then its own `cord`
 //! namespace ([`crate::migrations::CORD_MIGRATIONS`]: the `cord_invite`,
 //! `cord_invite_redemption`, and `cord_ban` tables, and the steward
 //! rename), via `fuz_db::run_migrations`; then the namespace of each mounted
@@ -62,11 +63,15 @@ use fuz_http::{
 };
 
 use crate::app::CordApp;
+use crate::cord_chat_attachment_routes::{
+    CordAttachmentUploadCapacity, CordAttachmentUploadLimiters, CordAttachmentsRouteState,
+    cord_chat_attachments_group,
+};
 use crate::cord_kinds::CordKinds;
 use crate::cord_rooms::CordRooms;
 use crate::cord_space_queries::CordKindMounts;
 use crate::migrations::CordKindSchema;
-use crate::runtime::{ExtraActionSpecsFactory, SERVER_NAME};
+use crate::runtime::{CordFactsDir, ExtraActionSpecsFactory, SERVER_NAME};
 
 /// Session cookie name for cord.
 ///
@@ -79,12 +84,13 @@ pub const CORD_SESSION_COOKIE_NAME: &str = "__Host-cord_session";
 /// The test suites' database runs it; [`cord_migration_namespaces`] appends
 /// the mounted kinds' namespaces to it.
 #[must_use]
-pub const fn cord_base_migration_namespaces() -> [fuz_db::MigrationNamespace; 3] {
-    // auth first: the cell tables reference `actor`; cord's tables reference
-    // both `actor` and `cell`
+pub const fn cord_base_migration_namespaces() -> [fuz_db::MigrationNamespace; 4] {
+    // auth first: the cell and fact tables reference `actor`; cord's tables
+    // reference both `actor` and `cell`, and chat's attachments `fact`
     [
         fuz_auth::AUTH_MIGRATIONS,
         fuz_cell::CELL_MIGRATIONS,
+        fuz_fact::FACT_MIGRATIONS,
         crate::migrations::CORD_MIGRATIONS,
     ]
 }
@@ -180,7 +186,8 @@ pub enum BuiltRouter {
 ///
 /// It mounts the space kinds in `kinds` ([`crate::cord_kinds`]), migrating
 /// and expecting their own tables ([`cord_backend_spec`]); the lines' joins
-/// answer `ice`'s servers ([`crate::cord_lines`]).
+/// answer `ice`'s servers ([`crate::cord_lines`]); and chat's files are kept
+/// under `facts_dir`, resolved and made once the database is up.
 ///
 /// Falls back to a boot-only router (`/health` and `/` only) when
 /// `DATABASE_URL` is absent, so the binary can be smoke-tested without a live
@@ -194,6 +201,7 @@ pub async fn build_router(
     env: &BaseServerEnv,
     kinds: CordKindMounts,
     ice: IceEnv,
+    facts_dir: &CordFactsDir,
     backend: SpineBackendOptions,
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
     final_action_specs_factory: Option<FinalActionSpecsFactory>,
@@ -204,6 +212,7 @@ pub async fn build_router(
     }
 
     let BootedAppBackend { backend, ready } = create_app_backend(env, &spec, backend).await?;
+    let facts_dir = facts_dir.resolve().await?;
     // the spec embeds a fixture, so the boot built `/ready`
     let ready = ready.unwrap_or_default();
     if backend
@@ -212,7 +221,7 @@ pub async fn build_router(
     {
         tracing::info!("bootstrap is open: POST /api/account/bootstrap creates the first account");
     }
-    let app = CordApp::new(backend, kinds, ice);
+    let app = CordApp::new(backend, kinds, ice, facts_dir);
 
     let router = compose_full_router(
         &app,
@@ -269,9 +278,10 @@ fn compose_full_router(
     // is a browser feed and close-on-revoke keys on the session.
     let audit_stream = backend.audit_stream_router(gate)?;
 
-    // Every route sits in the one `api` group, capped at 1 MiB and
-    // origin-checked; the body-less routes (the probes, `/ready`, the audit
-    // stream) are capped too, since the cap inspects only the request body.
+    // Every route but chat's files sits in the one `api` group, capped at 1
+    // MiB and origin-checked; the body-less routes (the probes, `/ready`, the
+    // audit stream) are capped too, since the cap inspects only the request
+    // body.
     let api_group = RouteGroup::new(
         "api",
         probe_router(SERVER_NAME)
@@ -281,8 +291,22 @@ fn compose_full_router(
             .merge(audit_stream),
         BodyCap::Bytes(DEFAULT_BODY_LIMIT_BYTES),
     );
+    // With chat, its files in a group of their own: the upload owns its cap
+    // (`crate::cord_chat_attachment_routes`), still origin-checked.
+    let attachments_group = app.kinds.chat.is_some().then(|| {
+        cord_chat_attachments_group(CordAttachmentsRouteState {
+            gate: backend.auth_gate(),
+            store: Arc::clone(&app.facts.store),
+            limiters: CordAttachmentUploadLimiters::new(backend.rate_limiters),
+            capacity: CordAttachmentUploadCapacity::default(),
+        })
+    });
 
-    Ok(compose_stack([api_group], fallback_group(), &stack_options))
+    Ok(compose_stack(
+        std::iter::once(api_group).chain(attachments_group),
+        fallback_group(),
+        &stack_options,
+    ))
 }
 
 /// The action limiters, every class at the spine defaults.
@@ -455,6 +479,15 @@ mod tests {
     /// The spine core built without booting (its pool is lazy), over
     /// `database_url` and `rate_limiters`, allowing `test_env`'s origins.
     fn lazy_app_over(database_url: &str, rate_limiters: RateLimiterMode) -> CordApp {
+        lazy_app_mounting(database_url, rate_limiters, CordKindMounts::ALL)
+    }
+
+    /// [`lazy_app_over`], mounting `mounts`.
+    fn lazy_app_mounting(
+        database_url: &str,
+        rate_limiters: RateLimiterMode,
+        mounts: CordKindMounts,
+    ) -> CordApp {
         CordApp::new(
             fuz_testing::test_app_backend(
                 &cord_spec(),
@@ -464,8 +497,9 @@ mod tests {
                     ..fuz_testing::TestAppBackendOptions::inert(test_env(None).allowed_origins)
                 },
             ),
-            CordKindMounts::ALL,
+            mounts,
             IceEnv::default(),
+            std::env::temp_dir().join("cord_server_router_facts"),
         )
     }
 
@@ -528,13 +562,17 @@ mod tests {
                 )
                 .expect("parses");
                 if chat {
-                    assert_eq!(names, ["fuz_auth", "fuz_cell", "cord", "cord_chat"]);
+                    assert_eq!(
+                        names,
+                        ["fuz_auth", "fuz_cell", "fuz_facts", "cord", "cord_chat"]
+                    );
                     assert!(expected.contains_key("cord_chat_message"));
                     assert!(expected.contains_key("cord_chat_space"));
                     assert!(expected.contains_key("cord_chat_revision"));
                     assert!(expected.contains_key("cord_chat_mention"));
                     assert!(expected.contains_key("cord_chat_reaction"));
-                    assert_eq!(expected.len(), base.len() + 5);
+                    assert!(expected.contains_key("cord_chat_attachment"));
+                    assert_eq!(expected.len(), base.len() + 6);
                 } else {
                     assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
                     assert_eq!(expected, base);
@@ -549,7 +587,16 @@ mod tests {
     fn a_kind_with_tables_appends_its_namespace_and_its_fragment() {
         let spec = cord_backend_spec(&[TESTING_KIND]).expect("the spec builds");
         let names: Vec<&str> = spec.migration_namespaces.iter().map(|ns| ns.name).collect();
-        assert_eq!(names, ["fuz_auth", "fuz_cell", "cord", "cord_testing_kind"]);
+        assert_eq!(
+            names,
+            [
+                "fuz_auth",
+                "fuz_cell",
+                "fuz_facts",
+                "cord",
+                "cord_testing_kind"
+            ]
+        );
         let expected = fuz_actions::server::parse_expected_schema(
             spec.expected_schema_json.expect("a fixture"),
         )
@@ -618,6 +665,7 @@ mod tests {
             &test_env(None),
             CordKindMounts::ALL,
             IceEnv::default(),
+            &CordFactsDir::UnderHome,
             options(),
             None,
             None,
@@ -640,6 +688,7 @@ mod tests {
             &opted_in,
             CordKindMounts::ALL,
             IceEnv::default(),
+            &CordFactsDir::UnderHome,
             options(),
             None,
             None,
@@ -683,6 +732,8 @@ mod tests {
             ("POST", "/api/account/signup"),
             ("GET", "/api/ws"),
             ("GET", "/api/admin/audit/stream"),
+            ("POST", "/api/attachments"),
+            ("GET", "/api/attachments/a/b/c/0"),
         ] {
             let (status, _) = send(full_router(), method, uri, Some(FOREIGN_ORIGIN)).await;
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
@@ -736,6 +787,68 @@ mod tests {
             let (status, body) =
                 send_with(full_router(), "POST", uri, Some(FOREIGN_ORIGIN), over_cap).await;
             assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}: {body}");
+        }
+    }
+
+    /// Chat's files mount with chat: anonymously, the upload and the read
+    /// ask for a credential (none resolves without a database), and the
+    /// upload refuses a body a browser sends cross-origin without a
+    /// preflight at the group, ahead of everything; without chat, neither
+    /// route is there.
+    #[tokio::test]
+    async fn the_attachment_routes_mount_with_chat() {
+        let attachment = |method: &str, uri: &str, content_type: Option<&str>| {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("origin", "http://localhost:5173");
+            if let Some(content_type) = content_type {
+                builder = builder.header("content-type", content_type);
+            }
+            builder.body(Body::empty()).expect("request builds")
+        };
+        let upload = "/api/attachments?cord_id=11111111-1111-4111-8111-111111111111\
+                      &space_id=11111111-1111-4111-8111-111111111111&name=a&content_type=a/b";
+        let read = "/api/attachments/a/b/c/0";
+        let with = full_router();
+        for (req, status) in [
+            (
+                attachment("POST", upload, Some("application/octet-stream")),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (attachment("GET", read, None), StatusCode::UNAUTHORIZED),
+            (
+                attachment("POST", upload, Some("text/plain")),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+            (
+                attachment("POST", upload, None),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            ),
+        ] {
+            let res = with
+                .clone()
+                .send_for_testing(req, fuz_http::TEST_PEER)
+                .await;
+            assert_eq!(res.status(), status);
+        }
+        let without = full_router_over(&lazy_app_mounting(
+            fuz_testing::UNREACHABLE_DATABASE_URL,
+            RateLimiterMode::Enforced,
+            CordKindMounts {
+                line: true,
+                chat: false,
+            },
+        ));
+        for req in [
+            attachment("POST", upload, Some("application/octet-stream")),
+            attachment("GET", read, None),
+        ] {
+            let res = without
+                .clone()
+                .send_for_testing(req, fuz_http::TEST_PEER)
+                .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND);
         }
     }
 
@@ -845,6 +958,8 @@ mod tests {
             "auth_session",
             "cell",
             "cell_grant",
+            "fact",
+            "fact_holder",
             "cord_invite",
         ] {
             assert!(

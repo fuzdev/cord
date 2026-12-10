@@ -17,6 +17,9 @@
 //! 3. `TestingArgon2idHasher::new` logs `WARN: test-mode argon2 hasher active`,
 //!    and the disabled rate limiters print their own banner.
 //!
+//! Its fact store, chat's files, is kept under the daemon-token directory
+//! (`{dir}/facts`), the run's own.
+//!
 //! It binds `127.0.0.1:4161` by default (`cordd` is `4061`) so both can run
 //! side by side; the cross-backend harness overrides with `HOST` and `PORT`.
 //! Its command line is `cordd`'s: no arguments (or `start`) serves,
@@ -65,7 +68,9 @@ use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind};
 use cord_server::invite::sweep::CordInviteSweepSchedule;
 use cord_server::migrations::CORD_CHAT_COLUMN_PROJECTIONS;
 use cord_server::router::cord_migration_namespaces;
-use cord_server::runtime::{ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint};
+use cord_server::runtime::{
+    CordFactsDir, ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint,
+};
 use fuz_actions::FinalActionSpecsFactory;
 use fuz_actions::server::{ServerInvocation, SpineRunOptions, StartCommand, server_invocation};
 use fuz_testing::{
@@ -84,7 +89,8 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
 /// cord's own tables — its invite links, their redemptions, its bans, the
 /// read markers, and the spaces' lists —
 /// which `_testing_reset`'s `reset_state` hook empties with the cell tables
-/// (cords live there) and the mounted kinds' own (`kind_tables`).
+/// (cords live there), the fact tables (chat's files, whose bytes on disk
+/// stay, content-addressed), and the mounted kinds' own (`kind_tables`).
 /// The auth tables are then wiped and a fresh keeper seeded, all in one
 /// transaction, so no cord or link outlives the accounts that were in it.
 ///
@@ -207,10 +213,23 @@ async fn main() -> ExitCode {
         Err(e) => return fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code()),
     };
 
+    // the fact store's files go under the daemon-token directory, the run's
+    // own, never the developer's home; read as the token's read it, which
+    // refused it above if it were unset or blank
+    let facts_dir = CordFactsDir::At(
+        fuz_sys::expand_tilde(&std::env::var(DAEMON_TOKEN_DIR_ENV).unwrap_or_default())
+            .join("facts"),
+    );
+
     let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, runtime| {
         // the reset drops every line's seats and watches and every cord
         // room's subscriptions too, telling no one, so none outlives its test
-        let mut tables = [fuz_cell::CELL_DROP_TABLES, CORD_TABLES].concat();
+        let mut tables = [
+            fuz_cell::CELL_DROP_TABLES,
+            fuz_fact::FACT_DROP_TABLES,
+            CORD_TABLES,
+        ]
+        .concat();
         tables.extend(kind_tables(kinds));
         let truncate = truncate_reset_state(&tables);
         let lines = app
@@ -267,6 +286,7 @@ async fn main() -> ExitCode {
         // passes directly
         invite_sweep: CordInviteSweepSchedule::Off,
         kinds,
+        facts_dir,
     })
     .await
     {

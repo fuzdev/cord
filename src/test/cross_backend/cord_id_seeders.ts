@@ -15,8 +15,12 @@ import type { IdSeeder, IdWorldSeeder } from '@fuzdev/fuz_app/testing/cross_back
 import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
+
 import {
+	CORD_CHAT_ATTACHMENTS_PATH,
 	CORD_CHAT_REACTION_EMOJIS,
+	CordChatAttachmentUploadOutput,
 	CordChatMessageCreateOutput,
 	CordInviteAcceptOutput,
 	CordMemberBanOutput,
@@ -38,7 +42,8 @@ const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Pr
 
 /**
  * A cord owned by a fresh non-admin, with a member, a banned former member, a
- * line, a chat space with a message of the owner's, and an unredeemed link.
+ * line, a chat space with a message of the owner's, an unredeemed link, and a
+ * file the owner uploaded to the chat space.
  */
 const cord_world: IdWorldSeeder = async (fixture) => {
 	const cord = await create_cord(fixture, 'a seeded cord');
@@ -89,6 +94,20 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 		CordChatMessageCreateOutput
 	);
 	const { invite } = await mint(fixture, fixture, cord.id);
+	const uploaded = await fixture.fresh_transport()(
+		`${CORD_CHAT_ATTACHMENTS_PATH}?${new URLSearchParams({
+			cord_id: cord.id,
+			space_id: chat.id,
+			name: 'a seeded file.txt',
+			content_type: 'text/plain'
+		})}`,
+		{
+			method: 'POST',
+			headers: { ...owner.create_session_headers(), 'content-type': 'application/octet-stream' },
+			body: new TextEncoder().encode(`a seeded file ${crypto.randomUUID()}`)
+		}
+	);
+	const file = parse_or_throw(CordChatAttachmentUploadOutput, await uploaded.json());
 	return {
 		owner,
 		rows: {
@@ -98,7 +117,8 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 			space_id: space.id,
 			chat_space_id: chat.id,
 			chat_message_id: message.id,
-			invite_id: invite.id
+			invite_id: invite.id,
+			chat_attachment_hash: file.hash
 		}
 	};
 };
@@ -155,7 +175,10 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
 		body: 'a seeded message',
-		nonce: 'a-seeded-nonce'
+		nonce: 'a-seeded-nonce',
+		attachments: [
+			{ hash: r.chat_attachment_hash, name: 'a seeded file.txt', content_type: 'text/plain' }
+		]
 	})),
 	cord_chat_message_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
 	cord_chat_message_update: seed((r) => ({

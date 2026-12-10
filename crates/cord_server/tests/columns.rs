@@ -3,7 +3,7 @@
 //! naming exactly its live columns or a reasoned exemption.
 //!
 //! Composes the spine chains' exported registries (the `fuz_db` tracker,
-//! `fuz_auth`, and `fuz_cell`) with cord's own
+//! `fuz_auth`, `fuz_cell`, and `fuz_fact`) with cord's own
 //! (`cord_server::migrations::CORD_COLUMN_PROJECTIONS`, and each kind's, as
 //! `CORD_CHAT_COLUMN_PROJECTIONS`), so a new cord table fails here until
 //! it's registered there. The assertion over them is the spine's shared
@@ -20,6 +20,7 @@ use cord_server::migrations::{CORD_CHAT_COLUMN_PROJECTIONS, CORD_COLUMN_PROJECTI
 use fuz_auth::AUTH_COLUMN_PROJECTIONS;
 use fuz_cell::CELL_COLUMN_PROJECTIONS;
 use fuz_db::DB_COLUMN_PROJECTIONS;
+use fuz_fact::FACT_COLUMN_PROJECTIONS;
 use fuz_testing::assert_column_projections;
 
 #[tokio::test]
@@ -31,6 +32,7 @@ async fn columns_match_live_schema() {
             DB_COLUMN_PROJECTIONS,
             AUTH_COLUMN_PROJECTIONS,
             CELL_COLUMN_PROJECTIONS,
+            FACT_COLUMN_PROJECTIONS,
             CORD_COLUMN_PROJECTIONS,
             CORD_CHAT_COLUMN_PROJECTIONS,
         ],

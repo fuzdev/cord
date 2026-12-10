@@ -75,7 +75,8 @@ const message = (seq: number, space_id: Uuid = HEARTH, body = `m${seq}`): CordCh
 	deleted_by_author: null,
 	mentions: [],
 	reaction_revision: 0,
-	reactions: []
+	reactions: [],
+	attachments: []
 });
 
 /** `count` messages ending at `newest`, newest first, as a page answers them. */

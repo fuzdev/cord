@@ -46,6 +46,7 @@ import type {} from '@fuzdev/fuz_app/schema_meta.ts';
 import type {} from '@fuzdev/fuz_app/id_access.ts';
 import {
 	ActingActor,
+	FactHashSchema,
 	Timestamp,
 	Username,
 	Uuid,
@@ -132,11 +133,42 @@ export const ERROR_CORD_SPACE_NAME_INVALID = 'cord_space_name_invalid';
 /** Error reason: the cord already holds `CORD_SPACE_COUNT_MAX` live spaces. */
 export const ERROR_CORD_SPACE_LIMIT_REACHED = 'cord_space_limit_reached';
 /**
- * Error reason: the message body is missing, not a string, blank, or too
- * long — every refusal of `body` on `cord_chat_message_create` and
- * `cord_chat_message_update`.
+ * Error reason: the message body is missing, not a string, too long, or
+ * blank on a message that carries no file — every refusal of `body` on
+ * `cord_chat_message_create` and `cord_chat_message_update`.
  */
 export const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID = 'cord_chat_message_body_invalid';
+/**
+ * Error reason: a create's `attachments` isn't a list of 1 to
+ * `CORD_CHAT_ATTACHMENT_MAX` files with a fact hash, a file name, and a
+ * content type each; also the upload route's refusal of its `name` or
+ * `content_type`.
+ */
+export const ERROR_CORD_CHAT_ATTACHMENT_INVALID = 'cord_chat_attachment_invalid';
+/**
+ * Error reason: a create names a file its author didn't upload, or one the
+ * server doesn't have; the two read the same.
+ */
+export const ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD = 'cord_chat_attachment_not_held';
+/**
+ * Error reason: the attachment read's one refusal (`404`), whatever it
+ * refused: no such cord, space, message, or file, one deleted, or one the
+ * reader may not see.
+ */
+export const ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND = 'cord_chat_attachment_not_found';
+/**
+ * Error reason: the uploader has an upload in flight already (`429`), or the
+ * server is at its bound on uploads in flight (`503`, with `Retry-After`).
+ */
+export const ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY = 'cord_chat_attachment_upload_busy';
+/** Error reason: the upload's body took too long to arrive (`408`); nothing is stored. */
+export const ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_TIMEOUT = 'cord_chat_attachment_upload_timeout';
+/**
+ * Error reason: the upload's body broke off before its end, the connection
+ * cut (`400`); nothing is stored.
+ */
+export const ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_INCOMPLETE =
+	'cord_chat_attachment_upload_incomplete';
 /** Error reason: no message of the chat space has that id, or, for an edit, it's deleted. */
 export const ERROR_CORD_CHAT_MESSAGE_NOT_FOUND = 'cord_chat_message_not_found';
 /**
@@ -197,6 +229,51 @@ export const CORD_SPACE_MEMBER_IDS_MAX = 100;
  * the twin of the server's constant.
  */
 export const CORD_CHAT_MESSAGE_MAX = 4000;
+
+/** The largest file a chat message carries, in bytes (25 MiB); the twin of the server's constant. */
+export const CORD_CHAT_ATTACHMENT_SIZE_MAX = 25 * 1024 * 1024;
+
+/** The most files one chat message carries; the twin of the server's constant. */
+export const CORD_CHAT_ATTACHMENT_MAX = 10;
+
+/** The longest file name, in characters, under the cord name rules; the twin of the server's constant. */
+export const CORD_CHAT_ATTACHMENT_NAME_MAX = 255;
+
+/** The longest declared content type of a file, in characters; the twin of the server's constant. */
+export const CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX = 255;
+
+/**
+ * The content types a file is served inline as, raster images a browser runs
+ * nothing in; every other type, SVG included, is served as a download. The
+ * twin of the server's constant.
+ */
+export const CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES = [
+	'image/png',
+	'image/jpeg',
+	'image/gif',
+	'image/webp',
+	'image/avif'
+] as const;
+
+/** Where the attachment routes are: the upload, and each file's read below it. */
+export const CORD_CHAT_ATTACHMENTS_PATH = '/api/attachments';
+
+/**
+ * The path a message's file is read at, by its message and its place in it:
+ * `GET`, behind the chat gate, `404` for anything it may not serve.
+ *
+ * @param cord_id - the message's cord
+ * @param space_id - the message's chat space
+ * @param message_id - the message
+ * @param ordinal - the file's place in the message, from 0
+ * @returns the path, under `CORD_CHAT_ATTACHMENTS_PATH`
+ */
+export const to_cord_chat_attachment_path = (
+	cord_id: string,
+	space_id: string,
+	message_id: string,
+	ordinal: number
+): string => `${CORD_CHAT_ATTACHMENTS_PATH}/${cord_id}/${space_id}/${message_id}/${ordinal}`;
 
 /** How many messages `cord_chat_message_list` answers by default; the twin of the server's constant. */
 export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
@@ -375,6 +452,33 @@ export type CordName = Infer<typeof CordName>;
 export const CordSpaceName = create_cord_name_schema(CORD_SPACE_NAME_LENGTH_MAX);
 export type CordSpaceName = Infer<typeof CordSpaceName>;
 
+/**
+ * A chat message's file's name: the cord name rules, at most
+ * `CORD_CHAT_ATTACHMENT_NAME_MAX` characters. The twin of the server's
+ * `validate_cord_chat_attachment_name`.
+ */
+export const CordChatAttachmentName = create_cord_name_schema(CORD_CHAT_ATTACHMENT_NAME_MAX);
+export type CordChatAttachmentName = Infer<typeof CordChatAttachmentName>;
+
+/**
+ * A file's declared content type: a lowercase `type/subtype`, each a token
+ * of ASCII letters, digits, and `!#$&^_.+-` starting with a letter or digit,
+ * no parameters, at most `CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX`
+ * characters. The twin of the server's `is_cord_chat_attachment_content_type`.
+ */
+export const CordChatAttachmentContentType = pipe(
+	string,
+	message(
+		check(
+			(s: string) =>
+				s.length <= CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX &&
+				/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(s)
+		),
+		'a content type is a lowercase type/subtype'
+	)
+);
+export type CordChatAttachmentContentType = Infer<typeof CordChatAttachmentContentType>;
+
 const Int = pipe(number, safe_integer);
 
 /** A cord as one of its members sees it, with the caller's role in it. */
@@ -509,10 +613,13 @@ export type CordSpaceJson = Infer<typeof CordSpaceJson>;
 /**
  * A chat message's body, validated as the server does and in the same
  * order: no lone surrogate (the server's JSON parser can't receive one),
- * then trimmed (`cord_text_trim`) and not blank (`cord_text_is_blank`),
- * then at most `CORD_CHAT_MESSAGE_MAX` code points. The twin of the
- * server's `validate_cord_chat_message_body`. U+0000 is refused before
- * either runs, as `params_nul`, by both spines' dispatchers.
+ * then trimmed (`cord_text_trim`), the empty string when blank
+ * (`cord_text_is_blank`), then at most `CORD_CHAT_MESSAGE_MAX` code points.
+ * The twin of the server's `validate_cord_chat_message_body` for a message
+ * that carries a file: a blank body is the empty string here, which
+ * `CordChatMessageCreateInput` refuses with no file, and the server refuses
+ * on an edit of a message with none. U+0000 is refused before either runs,
+ * as `params_nul`, by both spines' dispatchers.
  */
 export const CordChatMessageBody = pipe(
 	pipe(
@@ -526,11 +633,10 @@ export const CordChatMessageBody = pipe(
 			),
 			'a message must not contain a lone surrogate'
 		),
-		transform(cord_text_trim),
-		message(
-			check((s: string) => !cord_text_is_blank(s)),
-			'a message needs something to show'
-		)
+		transform((s: string) => {
+			const trimmed = cord_text_trim(s);
+			return cord_text_is_blank(trimmed) ? '' : trimmed;
+		})
 	),
 	message(
 		check((s: string) => cord_text_length(s) <= CORD_CHAT_MESSAGE_MAX),
@@ -601,6 +707,40 @@ export const CordChatReactions = pipe(
 	max_length(CORD_CHAT_REACTION_EMOJIS.length)
 );
 
+/**
+ * A file a chat message carries: its place in the message (`ordinal`, from
+ * 0), and what its author declared it as, `name` and `content_type`, with
+ * its stored `size` in bytes. Read at `to_cord_chat_attachment_path`.
+ */
+export const CordChatAttachmentJson = object({
+	ordinal: pipe(number, safe_integer, min_value(0), max_value(CORD_CHAT_ATTACHMENT_MAX - 1)),
+	name: string,
+	content_type: string,
+	size: pipe(number, safe_integer, min_value(0), max_value(CORD_CHAT_ATTACHMENT_SIZE_MAX))
+});
+export type CordChatAttachmentJson = Infer<typeof CordChatAttachmentJson>;
+
+/**
+ * A file a create names: the hash the upload answered, and its name and
+ * content type, as the upload took them.
+ */
+export const CordChatAttachmentInput = object({
+	hash: meta(FactHashSchema, {
+		id_access: { kind: 'own', grain: 'actor' },
+		description: 'A file the author uploaded, by its hash.'
+	}),
+	name: CordChatAttachmentName,
+	content_type: CordChatAttachmentContentType
+});
+export type CordChatAttachmentInput = Infer<typeof CordChatAttachmentInput>;
+
+/** What the attachment upload answers: the stored file's hash and size. */
+export const CordChatAttachmentUploadOutput = object({
+	hash: FactHashSchema,
+	size: pipe(number, safe_integer, min_value(0), max_value(CORD_CHAT_ATTACHMENT_SIZE_MAX))
+});
+export type CordChatAttachmentUploadOutput = Infer<typeof CordChatAttachmentUploadOutput>;
+
 /** How many times a message's reactions have changed, `0` as written. */
 const CordChatReactionRevision = pipe(number, safe_integer, min_value(0));
 
@@ -622,7 +762,9 @@ const CordChatReactionRevision = pipe(number, safe_integer, min_value(0));
  * (`CordChatReactions`), and `reaction_revision` counts their changes, apart
  * from `revision`: one more per reaction added or removed and for a delete
  * that dropped any, never for an edit, so of two snapshots of a message's
- * reactions the higher `reaction_revision` is the newer.
+ * reactions the higher `reaction_revision` is the newer. `attachments` is
+ * the files it carries, by ordinal, fixed when it was written, empty once
+ * it's deleted; with one, its body may be empty.
  */
 export const CordChatMessageJson = object({
 	id: Uuid,
@@ -638,7 +780,8 @@ export const CordChatMessageJson = object({
 	deleted_by_author: nullable(boolean),
 	mentions: pipe(array(Uuid), max_length(CORD_CHAT_MESSAGE_MENTION_MAX)),
 	reaction_revision: CordChatReactionRevision,
-	reactions: CordChatReactions
+	reactions: CordChatReactions,
+	attachments: pipe(array(CordChatAttachmentJson), max_length(CORD_CHAT_ATTACHMENT_MAX))
 });
 export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
@@ -1067,22 +1210,42 @@ export const CordSpaceMemberListOutput = object({
 });
 export type CordSpaceMemberListOutput = Infer<typeof CordSpaceMemberListOutput>;
 
-export const CordChatMessageCreateInput = object({
-	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
-	space_id: meta(Uuid, {
-		id_access: { kind: 'bound', to: 'cord_id' },
-		description: 'The chat space to write to.'
+/**
+ * `cord_chat_message_create`'s input: a body, files, or both, a blank body
+ * only with a file, checked once every field has passed, as the server's
+ * check is.
+ */
+export const CordChatMessageCreateInput = pipe(
+	object({
+		cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
+		space_id: meta(Uuid, {
+			id_access: { kind: 'bound', to: 'cord_id' },
+			description: 'The chat space to write to.'
+		}),
+		body: meta(CordChatMessageBody, {
+			description: "The message's text, which may be blank when it carries a file.",
+			invalid_reason: ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+		}),
+		nonce: meta(CordChatMessageNonce, {
+			description:
+				"The sending client's key for the message, fresh per message: repeated, it answers the message it first wrote."
+		}),
+		attachments: meta(
+			optional(
+				pipe(array(CordChatAttachmentInput), min_length(1), max_length(CORD_CHAT_ATTACHMENT_MAX))
+			),
+			{
+				description: `The files the message carries, 1 to ${CORD_CHAT_ATTACHMENT_MAX}, each one the caller uploaded.`,
+				invalid_reason: ERROR_CORD_CHAT_ATTACHMENT_INVALID
+			}
+		),
+		acting: ActingActor
 	}),
-	body: meta(CordChatMessageBody, {
-		description: "The message's text.",
-		invalid_reason: ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
-	}),
-	nonce: meta(CordChatMessageNonce, {
-		description:
-			"The sending client's key for the message, fresh per message: repeated, it answers the message it first wrote."
-	}),
-	acting: ActingActor
-});
+	message(
+		check_at('body', (input) => input.body !== '' || input.attachments !== undefined),
+		'a message needs something to show'
+	)
+);
 export type CordChatMessageCreateInput = Infer<typeof CordChatMessageCreateInput>;
 
 export const CordChatMessageCreateOutput = object({ message: CordChatMessageJson });
@@ -1099,7 +1262,7 @@ export const CordChatMessageUpdateInput = object({
 		description: "The message to edit, the caller's own."
 	}),
 	body: meta(CordChatMessageBody, {
-		description: "The message's new text.",
+		description: "The message's new text, which may be blank only on a message carrying a file.",
 		invalid_reason: ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
 	}),
 	acting: ActingActor

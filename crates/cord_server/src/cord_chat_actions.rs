@@ -14,8 +14,14 @@
 //!   message's `mentions`, actor ids, sorted
 //!   ([`crate::cord_chat_queries`] §Mentions); output only, no input names
 //!   them. Every message answered or pushed carries its `reactions` and
-//!   `reaction_revision` too (§Reactions there). Not audited: a message is
-//!   the record of itself, with its author.
+//!   `reaction_revision` too (§Reactions there), and its `attachments`, the
+//!   files it carries (`{ordinal, name, content_type, size}`, by ordinal;
+//!   [`crate::cord_chat_attachment_queries`]). A create may name up to
+//!   [`CORD_CHAT_ATTACHMENT_MAX`] files the upload route stored
+//!   (`attachments`, each `{hash, name, content_type}`), each one its author
+//!   holds, else `cord_chat_attachment_not_held`; with one, the body may be
+//!   blank, kept as `''`. Not audited: a message is the record of itself,
+//!   with its author.
 //! - `cord_chat_message_list`: any member, any credential. A page of a chat
 //!   space's messages by their `seq`: the newest first, below `before_seq`
 //!   when given, or, given `after_seq`, the ones after it oldest first (a
@@ -29,7 +35,8 @@
 //!   replaced, bumping its `revision`, and stamping `edited_at`; answers the
 //!   message and publishes it as [`CORD_CHAT_EVENT_METHOD`], so readers
 //!   holding the older copy keep the higher revision. Its mentions are
-//!   resolved afresh from the new body. Nobody edits another's
+//!   resolved afresh from the new body, and its files stay as written; a
+//!   blank body is refused unless the message carries one. Nobody edits another's
 //!   message, a purged author's included (`cord_chat_message_forbidden`),
 //!   and a deleted one is `cord_chat_message_not_found`. An edit to the body
 //!   it has, reaching the same mentions, writes, publishes, and answers
@@ -100,7 +107,9 @@
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
-use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
+use fuz_auth::{
+    AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass, RequestActorContext,
+};
 use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
     not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
@@ -110,23 +119,39 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found};
+use crate::cord_chat_attachment_queries::{
+    CORD_CHAT_ATTACHMENT_MAX, CordChatAttachment, CordChatAttachmentDraft,
+    is_cord_chat_attachment_content_type, validate_cord_chat_attachment_name,
+};
 use crate::cord_chat_queries::{
     CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
-    CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX, CordChatError, CordChatMessageDraft, CordChatMessagePage,
-    CordChatMessageRow, CordChatMessageTarget, CordChatReaction, CordChatUnread,
-    cord_chat_reaction_emoji, is_cord_chat_message_nonce, query_cord_chat_message_create,
-    query_cord_chat_message_delete, query_cord_chat_message_list, query_cord_chat_message_update,
-    query_cord_chat_reaction_set, query_cord_chat_read_set, query_cord_chat_unread_list,
-    validate_cord_chat_message_body,
+    CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX, CordChatBodyError, CordChatError, CordChatMessageDraft,
+    CordChatMessagePage, CordChatMessageRow, CordChatMessageTarget, CordChatReaction,
+    CordChatUnread, cord_chat_reaction_emoji, is_cord_chat_message_nonce,
+    query_cord_chat_message_create, query_cord_chat_message_delete, query_cord_chat_message_list,
+    query_cord_chat_message_update, query_cord_chat_reaction_set, query_cord_chat_read_set,
+    query_cord_chat_unread_list, validate_cord_chat_message_body,
 };
 use crate::cord_member_actions::require_member;
 use crate::cord_rooms::CordRooms;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 
-/// Error reason: the message body is missing, not a string, blank, or too
-/// long — every refusal of `body` on `cord_chat_message_create` and
-/// `cord_chat_message_update`.
+/// Error reason: the message body is missing, not a string, too long, or
+/// blank on a message that carries no file — every refusal of `body` on
+/// `cord_chat_message_create` and `cord_chat_message_update`.
 pub const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID: &str = "cord_chat_message_body_invalid";
+
+/// Error reason: a create's `attachments`, or the upload's file, is refused.
+///
+/// `attachments` must be a list of 1 to [`CORD_CHAT_ATTACHMENT_MAX`] files,
+/// each `{hash, name, content_type}` with a fact hash, a file name under the
+/// cord name rules, and a content type; the upload route refuses its `name`
+/// or `content_type` with it too.
+pub const ERROR_CORD_CHAT_ATTACHMENT_INVALID: &str = "cord_chat_attachment_invalid";
+
+/// Error reason: a create names a file its author doesn't hold, or one the
+/// store doesn't have; the two read the same.
+pub const ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD: &str = "cord_chat_attachment_not_held";
 
 /// Error reason: no message of the chat space has that id, or, for an edit,
 /// it's deleted.
@@ -192,10 +217,13 @@ impl CordChat {
 struct CordChatMessageCreateInput {
     cord_id: Uuid,
     space_id: Uuid,
-    /// Validated and trimmed ([`validate_cord_chat_message_body`]).
+    /// Validated and trimmed ([`validate_cord_chat_message_body`]), `''`
+    /// only with a file.
     body: String,
     /// Validated ([`is_cord_chat_message_nonce`]).
     nonce: String,
+    /// Validated; empty when the create names none.
+    attachments: Vec<CordChatAttachmentDraft>,
 }
 
 /// The input of `cord_chat_message_update`. Decoded by hand
@@ -205,7 +233,8 @@ struct CordChatMessageUpdateInput {
     cord_id: Uuid,
     space_id: Uuid,
     message_id: Uuid,
-    /// Validated and trimmed ([`validate_cord_chat_message_body`]).
+    /// Validated and trimmed ([`validate_cord_chat_message_body`]), `''`
+    /// when blank, which the query refuses for a message with no file.
     body: String,
 }
 
@@ -323,7 +352,26 @@ fn to_cord_chat_message_json(message: &CordChatMessageRow) -> Value {
         "mentions": message.mentions,
         "reaction_revision": message.reaction_revision,
         "reactions": to_cord_chat_reactions_json(&message.reactions),
+        "attachments": to_cord_chat_attachments_json(&message.attachments),
     })
+}
+
+/// A message's files: `CordChatAttachmentJson` in `cord_action_specs.ts`,
+/// each `{ordinal, name, content_type, size}`. A reader's URL for one is the
+/// serve route's, by the message and the ordinal
+/// ([`crate::cord_chat_attachment_routes`]).
+fn to_cord_chat_attachments_json(attachments: &[CordChatAttachment]) -> Value {
+    attachments
+        .iter()
+        .map(|attachment| {
+            json!({
+                "ordinal": attachment.ordinal,
+                "name": attachment.name,
+                "content_type": attachment.content_type,
+                "size": attachment.size,
+            })
+        })
+        .collect()
 }
 
 /// A message's reactions: `CordChatReactionJson` in `cord_action_specs.ts`,
@@ -390,7 +438,16 @@ fn chat_error(method: &str, e: CordChatError) -> JsonrpcError {
             "that message isn't yours to change",
             Some(ERROR_CORD_CHAT_MESSAGE_FORBIDDEN),
         ),
+        CordChatError::BodyBlank => invalid_input_params(
+            &CordChatBodyError::Blank.to_string(),
+            Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+        ),
+        CordChatError::AttachmentNotHeld => forbidden(
+            "a file the message names isn't yours to attach",
+            Some(ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD),
+        ),
         CordChatError::Db(e) => internal_error_with_source(method, &e),
+        CordChatError::Fact(e) => internal_error_with_source(method, &e),
     }
 }
 
@@ -398,15 +455,27 @@ fn chat_error(method: &str, e: CordChatError) -> JsonrpcError {
 //
 // `cord_chat_message_create` decodes by hand, checking what the declared TS
 // spec's schema refuses before the handler runs, in its issue order: an
-// unknown key, then each field as the twin lists it. Every field but `body`
-// is refused with no reason, as the twin declares none for them; `nonce`
-// comes after `body`, so a bad body's reason wins. The list
+// unknown key, then each field as the twin lists it, then the input's own
+// check that a message with no file has a body. Every field but `body` and
+// `attachments` is refused with no reason, as the twin declares none for
+// them; `nonce` comes after `body`, so a bad body's reason wins, and
+// `attachments` after `nonce`. The list
 // decodes through serde, then bounds its `limit`, every refusal reasonless.
 // `acting` is declared on both, but the dispatcher's authorization phase
 // reads and checks it, not these parsers.
 
 /// The keys of `CordChatMessageCreateInput`'s TS twin.
-const CORD_CHAT_MESSAGE_CREATE_KEYS: &[&str] = &["cord_id", "space_id", "body", "nonce", "acting"];
+const CORD_CHAT_MESSAGE_CREATE_KEYS: &[&str] = &[
+    "cord_id",
+    "space_id",
+    "body",
+    "nonce",
+    "attachments",
+    "acting",
+];
+
+/// The keys of `CordChatAttachmentInput`, one file a create names.
+const CORD_CHAT_ATTACHMENT_KEYS: &[&str] = &["hash", "name", "content_type"];
 
 fn parse_cord_chat_message_create_params(
     params: &Value,
@@ -428,16 +497,26 @@ fn parse_cord_chat_message_create_params(
                 None,
             )
         })?;
+    let attachments = parse_attachments_param(params)?;
+    if body.is_empty() && attachments.is_empty() {
+        return Err(invalid_input_params(
+            &CordChatBodyError::Blank.to_string(),
+            Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+        ));
+    }
     Ok(CordChatMessageCreateInput {
         cord_id,
         space_id,
         body,
         nonce: nonce.to_owned(),
+        attachments,
     })
 }
 
 /// Read and validate `params.body`, every refusal carrying
-/// [`ERROR_CORD_CHAT_MESSAGE_BODY_INVALID`].
+/// [`ERROR_CORD_CHAT_MESSAGE_BODY_INVALID`]: blank, it reads as `''`, which
+/// a create refuses without a file and an edit's query refuses on a message
+/// with none.
 fn parse_body_param(params: &Value) -> Result<String, JsonrpcError> {
     let invalid =
         |detail: &str| invalid_input_params(detail, Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID));
@@ -445,7 +524,56 @@ fn parse_body_param(params: &Value) -> Result<String, JsonrpcError> {
         .get("body")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("body must be a string"))?;
-    validate_cord_chat_message_body(body).map_err(|e| invalid(&e.to_string()))
+    validate_cord_chat_message_body(body, true).map_err(|e| invalid(&e.to_string()))
+}
+
+/// Read and validate `params.attachments`, absent reading as none, every
+/// refusal carrying [`ERROR_CORD_CHAT_ATTACHMENT_INVALID`].
+fn parse_attachments_param(params: &Value) -> Result<Vec<CordChatAttachmentDraft>, JsonrpcError> {
+    let invalid =
+        |detail: &str| invalid_input_params(detail, Some(ERROR_CORD_CHAT_ATTACHMENT_INVALID));
+    let Some(attachments) = params.get("attachments") else {
+        return Ok(Vec::new());
+    };
+    let attachments = attachments
+        .as_array()
+        .filter(|list| (1..=CORD_CHAT_ATTACHMENT_MAX).contains(&list.len()))
+        .ok_or_else(|| {
+            invalid(&format!(
+                "attachments must be a list of 1 to {CORD_CHAT_ATTACHMENT_MAX} files"
+            ))
+        })?;
+    attachments
+        .iter()
+        .map(|attachment| {
+            let fields = attachment
+                .as_object()
+                .filter(|fields| {
+                    fields
+                        .keys()
+                        .all(|key| CORD_CHAT_ATTACHMENT_KEYS.contains(&key.as_str()))
+                })
+                .ok_or_else(|| invalid("a file is {hash, name, content_type}"))?;
+            let field = |key: &str| fields.get(key).and_then(Value::as_str);
+            let hash = field("hash")
+                .filter(|hash| fuz_crypto::ContentHash::parse_fact_hash(hash).is_ok())
+                .ok_or_else(|| invalid("a file's hash must be a fact hash"))?;
+            let name = field("name")
+                .ok_or_else(|| invalid("a file's name must be a string"))
+                .and_then(|name| {
+                    validate_cord_chat_attachment_name(name)
+                        .map_err(|e| invalid(&format!("a file's {e}")))
+                })?;
+            let content_type = field("content_type")
+                .filter(|content_type| is_cord_chat_attachment_content_type(content_type))
+                .ok_or_else(|| invalid("a file's content_type must be a lowercase type/subtype"))?;
+            Ok(CordChatAttachmentDraft {
+                hash: hash.to_owned(),
+                name,
+                content_type: content_type.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// The keys of `CordChatMessageUpdateInput`'s TS twin.
@@ -540,6 +668,7 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
             author_account_id: auth.account.id,
             body: &input.body,
             nonce: &input.nonce,
+            attachments: &input.attachments,
         },
     )
     .await
@@ -767,7 +896,11 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
                 })
             }),
         )
-        .with_id_access(space_access)
+        .with_id_access(&[
+            ("cord_id", IdAccess::Member),
+            ("space_id", IdAccess::Bound { to: "cord_id" }),
+            ("attachments[].hash", IdAccess::Own(IdAccessGrain::Actor)),
+        ])
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
             "cord_chat_message_list",
@@ -889,6 +1022,7 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_NAME_MAX;
     use crate::cord_chat_queries::{CORD_CHAT_MESSAGE_MAX, CORD_CHAT_REACTION_EMOJIS};
     use fuz_http::{INVALID_PARAMS_MESSAGE, JsonrpcErrorCode};
 
@@ -971,8 +1105,9 @@ mod tests {
         );
     }
 
-    /// Every refusal of `body`: missing, `null`, a non-string, and each rule
-    /// of `validate_cord_chat_message_body`.
+    /// Every refusal of `body`: missing, `null`, a non-string, and too long,
+    /// whatever follows it; and blank, with no file, once every field has
+    /// passed.
     #[test]
     fn every_body_refusal_carries_its_reason() {
         let too_long = "x".repeat(CORD_CHAT_MESSAGE_MAX + 1);
@@ -980,9 +1115,6 @@ mod tests {
             ("missing", None),
             ("null", Some(Value::Null)),
             ("a number", Some(json!(42))),
-            ("empty", Some(json!(""))),
-            ("blank", Some(json!(" \n "))),
-            ("invisible", Some(json!("\u{200B}\u{200D}"))),
             ("too long", Some(json!(too_long))),
         ];
         for (case, body) in cases {
@@ -994,6 +1126,119 @@ mod tests {
                 parse_cord_chat_message_create_params(&params),
                 Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
                 case,
+            );
+        }
+        for body in ["", " \n ", "\u{200B}\u{200D}"] {
+            let params =
+                json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "body": body, "nonce": NONCE });
+            assert_refused(
+                parse_cord_chat_message_create_params(&params),
+                Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+                body,
+            );
+            // the blank check comes after the fields, as the twin's input check
+            // runs once they pass: a bad nonce or file list wins
+            for bad in [json!({ "nonce": "?" }), json!({ "attachments": [] })] {
+                let mut params = params.clone();
+                for (key, value) in bad.as_object().expect("an object") {
+                    params[key] = value.clone();
+                }
+                let reason = params
+                    .get("attachments")
+                    .map(|_| ERROR_CORD_CHAT_ATTACHMENT_INVALID);
+                assert_refused(
+                    parse_cord_chat_message_create_params(&params),
+                    reason,
+                    &params.to_string(),
+                );
+            }
+        }
+    }
+
+    const HASH: &str = "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262";
+
+    fn attachment() -> Value {
+        json!({ "hash": HASH, "name": "photo.jpg", "content_type": "image/jpeg" })
+    }
+
+    /// A file list: 1 to the cap, each file's three fields valid; with one, a
+    /// blank body is the empty string.
+    #[test]
+    fn a_create_takes_files_and_then_a_blank_body() {
+        let parsed = parse_cord_chat_message_create_params(&json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+            "body": " \u{200B} ",
+            "nonce": NONCE,
+            "attachments": vec![attachment(); CORD_CHAT_ATTACHMENT_MAX],
+        }))
+        .expect("parses");
+        assert_eq!(parsed.body, "");
+        assert_eq!(parsed.attachments.len(), CORD_CHAT_ATTACHMENT_MAX);
+        assert_eq!(
+            parsed.attachments[0],
+            CordChatAttachmentDraft {
+                hash: HASH.to_owned(),
+                name: "photo.jpg".to_owned(),
+                content_type: "image/jpeg".to_owned(),
+            }
+        );
+        let named = parse_cord_chat_message_create_params(&json!({
+            "cord_id": CORD_ID,
+            "space_id": SPACE_ID,
+            "body": "look",
+            "nonce": NONCE,
+            "attachments": [{ "hash": HASH, "name": "  notes.pdf ", "content_type": "application/pdf" }],
+        }))
+        .expect("parses");
+        assert_eq!(named.attachments[0].name, "notes.pdf");
+    }
+
+    /// Every refusal of `attachments` carries its reason.
+    #[test]
+    fn every_attachment_refusal_carries_its_reason() {
+        let with = |field: &str, value: Value| {
+            let mut file = attachment();
+            file[field] = value;
+            json!([file])
+        };
+        let mut extra = attachment();
+        extra["size"] = json!(1);
+        for attachments in [
+            Value::Null,
+            json!({}),
+            json!([]),
+            json!(vec![attachment(); CORD_CHAT_ATTACHMENT_MAX + 1]),
+            json!(["x"]),
+            json!([extra]),
+            json!([{ "name": "a", "content_type": "a/b" }]),
+            with(
+                "hash",
+                json!("blake3:AF1349B9F5F9A1A6A0404DEA36DCC9499BCB25C9ADC112B7CC9A93CAE41F3262"),
+            ),
+            with(
+                "hash",
+                json!("sha256:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
+            ),
+            with("hash", json!(7)),
+            with("name", json!("")),
+            with("name", json!("a\u{202E}b")),
+            with("name", json!("x".repeat(CORD_CHAT_ATTACHMENT_NAME_MAX + 1))),
+            with("content_type", json!("Image/JPEG")),
+            with("content_type", json!("image/jpeg; q=1")),
+            with("content_type", Value::Null),
+        ] {
+            let params = json!({
+                "cord_id": CORD_ID,
+                "space_id": SPACE_ID,
+                "body": "x",
+                "nonce": NONCE,
+                "attachments": attachments,
+            });
+            assert_refused(
+                parse_cord_chat_message_create_params(&params),
+                Some(ERROR_CORD_CHAT_ATTACHMENT_INVALID),
+                &params.to_string(),
             );
         }
     }
@@ -1028,7 +1273,8 @@ mod tests {
     #[test]
     fn every_edit_body_refusal_carries_its_reason() {
         const MESSAGE_ID: &str = "55555555-5555-4555-8555-555555555555";
-        for body in [Value::Null, json!(42), json!(" \n "), json!("\u{200B}")] {
+        let too_long = "x".repeat(CORD_CHAT_MESSAGE_MAX + 1);
+        for body in [Value::Null, json!(42), json!(too_long)] {
             assert_refused(
                 parse_cord_chat_message_update_params(&json!({
                     "cord_id": CORD_ID,
@@ -1060,6 +1306,18 @@ mod tests {
         }))
         .expect("parses");
         assert_eq!(parsed.body, "edited");
+        // a blank body reads as empty, which the query allows only on a
+        // message with a file
+        for blank in [" \n ", "\u{200B}"] {
+            let parsed = parse_cord_chat_message_update_params(&json!({
+                "cord_id": CORD_ID,
+                "space_id": SPACE_ID,
+                "message_id": MESSAGE_ID,
+                "body": blank,
+            }))
+            .expect("parses");
+            assert_eq!(parsed.body, "");
+        }
         assert_eq!(
             parsed.message_id,
             Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555)
@@ -1222,6 +1480,18 @@ mod tests {
             reason(CordChatError::MessageForbidden),
             Some(json!(ERROR_CORD_CHAT_MESSAGE_FORBIDDEN))
         );
+        assert_eq!(
+            reason(CordChatError::BodyBlank),
+            Some(json!(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID))
+        );
+        assert_eq!(
+            chat_error("m", CordChatError::BodyBlank).code,
+            JsonrpcErrorCode::InvalidParams
+        );
+        assert_eq!(
+            reason(CordChatError::AttachmentNotHeld),
+            Some(json!(ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD))
+        );
     }
 
     #[test]
@@ -1245,6 +1515,12 @@ mod tests {
                 emoji: CORD_CHAT_REACTION_EMOJIS[1],
                 actor_ids: vec![Uuid::from_u128(6), Uuid::from_u128(4)],
             }],
+            attachments: vec![CordChatAttachment {
+                ordinal: 0,
+                name: "photo.jpg".to_owned(),
+                content_type: "image/jpeg".to_owned(),
+                size: 1234,
+            }],
         };
         let reactions = json!([{
             "emoji": "\u{2764}\u{FE0F}",
@@ -1267,6 +1543,12 @@ mod tests {
                 "mentions": [Uuid::from_u128(4), Uuid::from_u128(5)],
                 "reaction_revision": 3,
                 "reactions": reactions,
+                "attachments": [{
+                    "ordinal": 0,
+                    "name": "photo.jpg",
+                    "content_type": "image/jpeg",
+                    "size": 1234,
+                }],
             })
         );
         assert_eq!(

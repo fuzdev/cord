@@ -23,7 +23,7 @@ use fuz_auth::{
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::sweep::{CORD_INVITE_SWEEP_INTERVAL, CordInviteSweepSchedule};
 use cord_server::router::cord_migration_namespaces;
-use cord_server::runtime::{DEFAULT_ADDR, RunAppOptions, run_app, startup_hint};
+use cord_server::runtime::{CordFactsDir, DEFAULT_ADDR, RunAppOptions, run_app, startup_hint};
 
 /// The space kinds this binary mounts, so its `db-status` reports the chain
 /// `run_app` migrates.
@@ -62,6 +62,7 @@ async fn main() -> ExitCode {
             interval: CORD_INVITE_SWEEP_INTERVAL,
         },
         kinds: KINDS,
+        facts_dir: CordFactsDir::UnderHome,
     })
     .await
     {

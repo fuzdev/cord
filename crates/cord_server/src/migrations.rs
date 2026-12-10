@@ -1,9 +1,10 @@
 //! Cord's own migration namespace (`cord`), the shape of a space kind's, and
 //! the kinds' own namespaces (`cord_chat`).
 //!
-//! The `cord` namespace is chained after the spine's auth and cell
+//! The `cord` namespace is chained after the spine's auth, cell, and fact
 //! namespaces in [`crate::router::cord_base_migration_namespaces`]: the cord
-//! tables reference `account`, `actor`, `invite`, and `cell`. A space kind
+//! tables reference `account`, `actor`, `invite`, and `cell`, and chat's
+//! attachments `fact`. A space kind
 //! with tables of its own brings a namespace of its own ([`CordKindSchema`]),
 //! which runs only while the binary mounts the kind.
 //!
@@ -14,7 +15,7 @@
 //!
 //! ## Kind namespaces
 //!
-//! The base chain (auth, cell, `cord`) always runs; a kind's namespace runs
+//! The base chain (auth, cell, facts, `cord`) always runs; a kind's namespace runs
 //! after it, and only while the kind is mounted
 //! ([`crate::cord_space_queries::CordKindMounts::schemas`]). So:
 //!
@@ -32,10 +33,21 @@
 //! - unmounting a kind leaves its tables and its `schema_version` rows in
 //!   place (`/ready` ignores tables it doesn't expect), and mounting it again
 //!   resumes its chain where it stopped.
+//!
+//! One foreign key neither cascades nor sets null:
+//! `cord_chat_attachment.hash` references the spine's `fact(hash)` `ON
+//! DELETE RESTRICT` (`CORD_CHAT_ATTACHMENT_SCHEMA`). The fact chain's orphan
+//! sweep deletes `fact` rows nothing references, and it learns of a typed
+//! reference only when its caller passes the column
+//! (`fuz_fact::FactReferenceColumn`). A sweep that isn't told about this
+//! column, an unmounted chat's leftovers included, must fail loudly on the
+//! constraint rather than delete a file a message still shows. The RESTRICT
+//! fires only for such a sweep: nothing else in cord deletes a `fact` row.
 
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
 use crate::cord_ban_queries::CORD_BAN_COLUMNS;
+use crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_COLUMNS;
 use crate::cord_chat_queries::{
     CORD_CHAT_MENTION_COLUMNS, CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REACTION_COLUMNS,
     CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
@@ -252,8 +264,8 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
-/// Cord's migration namespace, run after `fuz_auth::AUTH_MIGRATIONS` and
-/// `fuz_cell::CELL_MIGRATIONS`.
+/// Cord's migration namespace, run after `fuz_auth::AUTH_MIGRATIONS`,
+/// `fuz_cell::CELL_MIGRATIONS`, and `fuz_fact::FACT_MIGRATIONS`.
 pub const CORD_MIGRATIONS: MigrationNamespace =
     MigrationNamespace::new(CORD_MIGRATIONS_NAMESPACE, MIGRATIONS);
 
@@ -458,6 +470,41 @@ CREATE TABLE IF NOT EXISTS cord_chat_reaction (
 CREATE INDEX IF NOT EXISTS cord_chat_reaction_actor_idx ON cord_chat_reaction (actor_id);
 ";
 
+/// `cord_chat_attachment`: the files a chat message carries, one row per
+/// message and file ([`crate::cord_chat_attachment_queries`]).
+///
+/// - `message_id` is the message; the rows go with it (its space's cell). A
+///   delete drops the message's rows in its transaction, and an edit never
+///   changes them: a message's files are fixed when it's written.
+/// - `ordinal` is the file's place in the message, from `0`, below the
+///   most files a message carries.
+/// - `hash` is the file's bytes in the spine's fact store, the stored
+///   `blake3:<hex>` form, referencing `fact(hash)` `ON DELETE RESTRICT`
+///   (§Kind namespaces), and indexed for the fact side's checks.
+/// - `name` and `content_type` are what the author's client declared, as
+///   validated; the `fact` row's own type is whoever stored those bytes
+///   first, so the message's row carries what it's served as.
+/// - `size` is the stored bytes' length, read from the `fact` row as the
+///   message is written, never the client's word.
+///
+/// A one-way fence, as every migration is (an older `cordd` meets a newer
+/// `cord_chat` chain and refuses to boot); one forced past it would show a
+/// message carrying only files as an empty one, and serve none of them.
+const CORD_CHAT_ATTACHMENT_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_chat_attachment (
+    message_id UUID NOT NULL REFERENCES cord_chat_message(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    hash TEXT NOT NULL REFERENCES fact(hash) ON DELETE RESTRICT,
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size BIGINT NOT NULL,
+    PRIMARY KEY (message_id, ordinal),
+    CONSTRAINT cord_chat_attachment_ordinal_bounded CHECK (ordinal >= 0 AND ordinal < 10),
+    CONSTRAINT cord_chat_attachment_size_nonnegative CHECK (size >= 0)
+);
+CREATE INDEX IF NOT EXISTS cord_chat_attachment_hash_idx ON cord_chat_attachment (hash);
+";
+
 const CHAT_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_chat_space_schema",
@@ -483,6 +530,10 @@ const CHAT_MIGRATIONS: &[Migration] = &[
         name: "cord_chat_reaction_schema",
         sql: CORD_CHAT_REACTION_SCHEMA,
     },
+    Migration {
+        name: "cord_chat_attachment_schema",
+        sql: CORD_CHAT_ATTACHMENT_SCHEMA,
+    },
 ];
 
 /// The chat kind's tables ([`crate::cord_chat_queries`]), which migrate and
@@ -501,6 +552,7 @@ pub const CORD_CHAT_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_chat_revision", &CORD_CHAT_REVISION_COLUMNS),
         ("cord_chat_mention", &CORD_CHAT_MENTION_COLUMNS),
         ("cord_chat_reaction", &CORD_CHAT_REACTION_COLUMNS),
+        ("cord_chat_attachment", &CORD_CHAT_ATTACHMENT_COLUMNS),
     ],
     exempt: &[],
 };

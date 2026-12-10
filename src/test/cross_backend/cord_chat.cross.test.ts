@@ -123,11 +123,13 @@ describe('cord chat', () => {
 		);
 		assert.deepEqual(listed, { messages: [message], has_more: false });
 
-		// a blank body is refused with its reason, and takes no number
+		// a blank body without a file is refused with its reason once the other
+		// fields pass, and takes no number
 		const blank = await call(fixture, ada, 'cord_chat_message_create', {
 			cord_id: cord.id,
 			space_id: table,
-			body: ` ${String.fromCodePoint(0x200b)} `
+			body: ` ${String.fromCodePoint(0x200b)} `,
+			nonce: crypto.randomUUID()
 		});
 		assert_refused(blank, ERROR_CORD_CHAT_MESSAGE_BODY_INVALID, JSONRPC_ERROR_CODES.invalid_params);
 		assert.strictEqual((await send(fixture, fixture, cord.id, table, 'welcome')).seq, 2);

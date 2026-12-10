@@ -17,6 +17,9 @@
 //!   subscriptions to a cord's pushes
 //! - `/api/admin/audit/stream` — the audit log as server-sent events, for
 //!   instance admins over a cookie session
+//! - `/api/attachments` — with chat, a chat message's files: the upload that
+//!   stores one, over a cookie session, and the read that serves one back
+//!   behind the chat gate ([`cord_chat_attachment_routes`])
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
 //! `fuz_actions::server::AppBackend`, the cord rooms (every cord's push
@@ -41,14 +44,18 @@
 //! in [`cord_rooms`]; a cord's lines as the spine's rooms, in
 //! [`cord_lines`]; its chat spaces' messages, in [`cord_chat_queries`] and
 //! [`cord_chat_actions`], over the `cord_chat` tables, with the rules for
-//! text a member writes in [`cord_text`]; and each actor's place in a
-//! space, in [`cord_read_marker_queries`].
+//! text a member writes in [`cord_text`], and the files they carry in
+//! [`cord_chat_attachment_queries`], over the spine's fact store
+//! (`fuz_fact`); and each actor's place in a space, in
+//! [`cord_read_marker_queries`].
 
 pub mod app;
 pub mod cord_actions;
 pub mod cord_authz;
 pub mod cord_ban_queries;
 pub mod cord_chat_actions;
+pub mod cord_chat_attachment_queries;
+pub mod cord_chat_attachment_routes;
 pub mod cord_chat_queries;
 pub mod cord_kinds;
 pub mod cord_lines;

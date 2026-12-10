@@ -7,9 +7,9 @@
 //! One world per call, a cord owned by an invited non-admin: an instance admin
 //! creates it, brings the owner in through a link and makes them `cord_owner`,
 //! then adds a member, a banned former member, a line, a chat space with a
-//! message of the owner's, and an unredeemed link. The admin stays in the cord,
-//! which is no reach of the owner's: an instance admin has no implicit cord
-//! access, and the runner calls as the owner.
+//! message of the owner's, an unredeemed link, and a file the owner holds. The
+//! admin stays in the cord, which is no reach of the owner's: an instance admin
+//! has no implicit cord access, and the runner calls as the owner.
 
 #![expect(
     clippy::panic,
@@ -60,8 +60,8 @@ async fn join(
 }
 
 /// A cord owned by a fresh non-admin, with a member, a banned former member,
-/// a line, a chat space with a message of the owner's, and an unredeemed
-/// link.
+/// a line, a chat space with a message of the owner's, an unredeemed link,
+/// and a file the owner holds.
 fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
     Box::pin(async move {
         let admin = ctx.account("seeded_admin", &[fuz_auth::ROLE_ADMIN]).await;
@@ -116,6 +116,10 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
         let invite = ctx
             .call(&admin, "cord_invite_create", json!({"cord_id": cord_id}))
             .await;
+        let file = ctx
+            .put_held_fact(&owner)
+            .await
+            .unwrap_or_else(|| panic!("id seeding: cord migrates the fact tables"));
         IdSeededWorld {
             rows: [
                 ("cord_id", cord_id),
@@ -125,6 +129,7 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
                 ("chat_space_id", text(&chat, "/space/id")),
                 ("chat_message_id", text(&message, "/message/id")),
                 ("invite_id", text(&invite, "/invite/id")),
+                ("chat_attachment_hash", file),
             ]
             .into_iter()
             .collect(),
@@ -241,9 +246,17 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     ),
     (
         "cord_chat_message_create",
-        seed!(|w| vec![
-            json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id"), "body": "a seeded message", "nonce": "a-seeded-nonce"})
-        ]),
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "body": "a seeded message",
+            "nonce": "a-seeded-nonce",
+            "attachments": [{
+                "hash": w.row("chat_attachment_hash"),
+                "name": "a seeded file.txt",
+                "content_type": "text/plain",
+            }],
+        })]),
     ),
     (
         "cord_chat_message_list",

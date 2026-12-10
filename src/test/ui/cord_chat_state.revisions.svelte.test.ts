@@ -51,7 +51,8 @@ const message = (seq: number, author_id: Uuid | null = ADA): CordChatMessageJson
 	deleted_by_author: null,
 	mentions: [],
 	reaction_revision: 0,
-	reactions: []
+	reactions: [],
+	attachments: []
 });
 
 /** `m` edited to `body`. */

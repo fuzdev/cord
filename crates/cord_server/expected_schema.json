@@ -164,6 +164,23 @@
     "created_at",
     "space_id"
   ],
+  "fact": [
+    "bytes",
+    "content_type",
+    "created_at",
+    "external_url",
+    "hash",
+    "size"
+  ],
+  "fact_holder": [
+    "actor_id",
+    "created_at",
+    "hash"
+  ],
+  "fact_ref": [
+    "source_hash",
+    "target_hash"
+  ],
   "invite": [
     "claimed_at",
     "claimed_by",
@@ -172,6 +189,12 @@
     "email",
     "id",
     "username"
+  ],
+  "memo": [
+    "created_at",
+    "fn_id",
+    "input_hash",
+    "output_hash"
   ],
   "role_grant": [
     "actor_id",

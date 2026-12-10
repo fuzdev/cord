@@ -123,6 +123,7 @@ async fn write_message<C: deadpool_postgres::GenericClient + ?Sized>(
             author_account_id: account,
             body,
             nonce: &nonce,
+            attachments: &[],
         },
     )
     .await?;
@@ -739,6 +740,7 @@ async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, 
     assert_eq!(
         keys,
         [
+            "attachments",
             "author_id",
             "body",
             "created_at",
@@ -775,7 +777,9 @@ async fn scenario_the_body_rules_hold(world: &World, cord: Uuid, table: Uuid, me
                 .call(
                     member,
                     "cord_chat_message_create",
-                    json!({ "cord_id": cord, "space_id": table, "body": body }),
+                    // a blank body is refused once the fields pass, as the
+                    // twin's input check runs, so with a good nonce
+                    json!({ "cord_id": cord, "space_id": table, "body": body, "nonce": "rules" }),
                 )
                 .await,
             StatusCode::BAD_REQUEST,
@@ -2493,6 +2497,7 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
         author_account_id: account,
         body,
         nonce: "echo",
+        attachments: &[],
     };
 
     let mut first_client = pool.get().await.expect("pool.get");

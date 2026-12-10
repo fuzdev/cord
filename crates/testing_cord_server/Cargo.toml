@@ -24,6 +24,8 @@ fuz_auth.workspace = true
 # `CELL_DROP_TABLES`, the reset's truncate.
 fuz_cell.workspace = true
 fuz_db.workspace = true
+# `FACT_DROP_TABLES`, the reset's truncate.
+fuz_fact.workspace = true
 fuz_http.workspace = true
 fuz_sys = { workspace = true, features = ["logging"] }
 serde_json.workspace = true

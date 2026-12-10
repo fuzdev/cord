@@ -8,6 +8,7 @@
 //! one call.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use fuz_actions::FinalActionSpecsFactory;
@@ -76,6 +77,48 @@ pub fn startup_hint(error: &StartupError) -> Option<&'static str> {
     }
 }
 
+/// Where a server keeps the fact store's files, chat's attachments
+/// ([`crate::app::CordFacts`]).
+///
+/// Resolved only with a database, so a boot-only server needs none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CordFactsDir {
+    /// `~/.cord/facts`, under the home directory of the user the server runs
+    /// as: `cordd`'s, beside the bootstrap token in the one directory its
+    /// unit may write.
+    UnderHome,
+    /// A directory of the binary's choosing: `testing_cordd`'s, under its
+    /// daemon-token directory.
+    At(PathBuf),
+}
+
+/// [`CordFactsDir::UnderHome`]'s path, under the home directory.
+pub const CORD_FACTS_HOME_SUBDIR: &str = ".cord/facts";
+
+impl CordFactsDir {
+    /// The directory, made with its parents (owner-only, `0700`, where it's
+    /// made) when it doesn't exist.
+    ///
+    /// # Errors
+    ///
+    /// [`StartupError::Config`] when the home directory can't be found, and
+    /// [`StartupError::Internal`] when the directory can't be made.
+    pub async fn resolve(&self) -> Result<PathBuf, StartupError> {
+        let dir = match self {
+            Self::UnderHome => fuz_sys::home_dir()
+                .map_err(|e| StartupError::Config(format!("the facts directory: {e}")))?
+                .join(CORD_FACTS_HOME_SUBDIR),
+            Self::At(dir) => dir.clone(),
+        };
+        let mut builder = tokio::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(&dir).await.map_err(|e| {
+            StartupError::Internal(format!("the facts directory {}: {e}", dir.display()))
+        })?;
+        Ok(dir)
+    }
+}
+
 /// Options for [`run_app`].
 #[expect(
     missing_debug_implementations,
@@ -104,14 +147,19 @@ pub struct RunAppOptions {
     /// that leaves one out mounts none of its verbs, nor migrates its tables,
     /// and its spaces read as none.
     pub kinds: CordKindMounts,
+    /// Where the fact store keeps its files. `cordd` names
+    /// [`CordFactsDir::UnderHome`]; `testing_cordd` a directory of its run's.
+    pub facts_dir: CordFactsDir,
 }
 
 /// The upkeep cord adds beside the spine's own.
 ///
-/// [`run_app`] runs it from the bind until shutdown: the invite sweep
-/// ([`crate::invite::sweep`]) on its `schedule`, a pass now and then one
-/// every interval, over the given pool and audit emitter; nothing when the
-/// schedule is `Off`.
+/// [`run_app`] runs it from the bind until shutdown: the fact store's
+/// orphan-temp sweeper over `facts_dir` (`fuz_fact::spawn_orphan_temp_sweeper`,
+/// which reaps the temp files an upload killed mid-stream leaves), always;
+/// and the invite sweep ([`crate::invite::sweep`]) on its `schedule`, a pass
+/// now and then one every interval, over the given pool and audit emitter,
+/// unless the schedule is `Off`.
 ///
 /// The spine's auth cleanup is not here: it rides on the backend's serve
 /// duties, scheduled by the backend options' `auth_cleanup`.
@@ -120,13 +168,17 @@ pub fn extra_upkeep(
     pool: Pool,
     audit: Arc<AuditEmitter>,
     schedule: CordInviteSweepSchedule,
+    facts_dir: PathBuf,
 ) -> Vec<UpkeepTask> {
-    match schedule {
-        CordInviteSweepSchedule::Every { interval } => vec![Box::new(move |shutdown| {
+    let mut upkeep: Vec<UpkeepTask> = vec![Box::new(move |shutdown| {
+        fuz_fact::spawn_orphan_temp_sweeper(facts_dir, shutdown)
+    })];
+    if let CordInviteSweepSchedule::Every { interval } = schedule {
+        upkeep.push(Box::new(move |shutdown| {
             spawn_cord_invite_sweep(pool, audit, interval, shutdown)
-        })],
-        CordInviteSweepSchedule::Off => Vec::new(),
+        }));
     }
+    upkeep
 }
 
 /// Run the server to completion.
@@ -137,9 +189,10 @@ pub fn extra_upkeep(
 /// ([`fuz_actions::server::serve_until_shutdown`]): every live WebSocket is
 /// closed with 1001 and every audit stream ended, then in-flight requests
 /// drain, the upkeep is joined, and the audit writes in flight drain, all
-/// within one drain timeout. With a database, the upkeep ([`extra_upkeep`], and
-/// the auth cleanup) runs beside the server, from the bind until shutdown
-/// begins.
+/// within one drain timeout. With a database, the facts directory is
+/// resolved and made ([`CordFactsDir::resolve`]), and the upkeep
+/// ([`extra_upkeep`], and the auth cleanup) runs beside the server, from the
+/// bind until shutdown begins.
 ///
 /// # Errors
 ///
@@ -159,6 +212,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         final_action_specs_factory,
         invite_sweep,
         kinds,
+        facts_dir,
     } = options;
 
     let (env, ice) = EnvLookup::read_process(|get| read_env(&get))?;
@@ -169,6 +223,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         &env,
         kinds,
         ice,
+        &facts_dir,
         backend,
         extra_action_specs_factory,
         final_action_specs_factory,
@@ -184,6 +239,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
                 app.backend.pool.clone(),
                 Arc::clone(&app.backend.audit_emitter),
                 invite_sweep,
+                app.facts.dir.clone(),
             ),
         ),
     };

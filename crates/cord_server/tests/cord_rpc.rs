@@ -35,7 +35,8 @@ use axum::http::{Request, StatusCode};
 use common::{DB, create_cord, mint};
 use cord_server::cord_actions::{ERROR_CORD_NAME_INVALID, ERROR_CORD_NOT_FOUND, cord_action_specs};
 use cord_server::cord_chat_actions::{
-    ERROR_CORD_CHAT_MESSAGE_BODY_INVALID, ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+    ERROR_CORD_CHAT_ATTACHMENT_INVALID, ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+    ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 };
 use cord_server::cord_chat_queries::{
     CordChatMessageDraft, query_cord_chat_message_create, query_cord_chat_space_create,
@@ -219,6 +220,9 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         &env,
         cord_server::cord_space_queries::CordKindMounts::ALL,
         fuz_actions::room::IceEnv::default(),
+        &cord_server::runtime::CordFactsDir::At(
+            std::env::temp_dir().join("cord_server_test_facts"),
+        ),
         options,
         None,
         None,
@@ -259,6 +263,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             author_account_id: admin_account,
             body: "to be changed",
             nonce: "to-be-changed",
+            attachments: &[],
         }
     ))
     .expect("a message")
@@ -431,8 +436,20 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         (
             "cord_chat_message_create",
             Admits::Actors,
-            json!({ "cord_id": id, "space_id": chat, "body": " " }),
+            json!({ "cord_id": id, "space_id": chat, "body": 7 }),
             Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+        ),
+        (
+            "cord_chat_message_create",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "body": " ", "nonce": "n" }),
+            Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID),
+        ),
+        (
+            "cord_chat_message_create",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "body": "x", "nonce": "n", "attachments": [] }),
+            Some(ERROR_CORD_CHAT_ATTACHMENT_INVALID),
         ),
         (
             "cord_chat_message_list",

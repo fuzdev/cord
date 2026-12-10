@@ -83,8 +83,9 @@ interface CordBackendOptions {
  * action registry (protocol + `build_auth_spec_set` + cord's verbs) on both
  * `/api/rpc` and `/api/ws`, the room verbs on `/api/ws` alone (over cord's
  * line authorizer), the admin audit SSE stream, and `/ready`. Cords
- * are cells, but cord mounts its own verbs over them, not the cell verbs, and
- * no fact store.
+ * are cells, but cord mounts its own verbs over them, not the cell verbs; and
+ * a chat message's files sit in the spine's fact store, served by cord's own
+ * `/api/attachments` routes, never the spine's fact routes.
  *
  * @param database_url - the database the global setup provisioned
  * @param options - the backend's name, port, and extra env

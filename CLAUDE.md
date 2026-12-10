@@ -139,19 +139,22 @@ Skill(fuz-stack).
 - `main.rs` (`cordd`, `cordd db-status`; the strict command line — anything
   else exits `2`), `runtime.rs` (`run_app`, `RunAppOptions` with the space
   kinds mounted, the env — the spine's `BaseServerEnv` with
-  `CORD_TRUSTED_PROXIES` — and `extra_upkeep`: the invite sweep, run with the
-  spine's auth cleanup beside the server and joined on shutdown; the auth
-  cleanup closes the sockets and audit streams of each expired session it
-  deletes), over the spine's server toolkit (`fuz_actions::server`: signals,
+  `CORD_TRUSTED_PROXIES` — `CordFactsDir`, where a chat message's files go
+  (`~/.cord/facts` for `cordd`), and `extra_upkeep`: the invite sweep and the
+  fact store's orphan-temp sweeper, run with the spine's auth cleanup beside
+  the server and joined on shutdown; the auth cleanup closes the sockets and
+  audit streams of each expired session it deletes), over the spine's server toolkit (`fuz_actions::server`: signals,
   the READ COMMITTED boot check before migrations, the shutdown close — a
   1001 to every live WebSocket and the end of every audit stream — and
   drain), `app.rs` (`CordApp`, the composition root over the spine's
-  `AppBackend`)
+  `AppBackend`, and `CordFacts`, its fact store over the facts directory)
 - `router.rs` — the routes, the `fuz_http::compose_stack` groups (one
-  `api` group and the fallback, both capped at 1 MiB and origin-checked, so
-  every path refuses a foreign `Origin` and answers a declared over-cap body
-  with `413` first), the spec (`cord_backend_spec`: the migration chain,
-  the base one and each mounted kind's namespace, and what `/ready`
+  `api` group and the fallback, both capped at 1 MiB, and with chat the
+  `attachments` group, whose handler caps its own body; all origin-checked,
+  so every path refuses a foreign `Origin`, and the capped ones answer a
+  declared over-cap body with `413` first), the spec (`cord_backend_spec`:
+  the migration chain, the base one (the spine's auth, cell, and fact
+  namespaces, then `cord`) and each mounted kind's namespace, and what `/ready`
   expects, the base fixture merged with each mounted kind's fragment),
   action registry, and the `__Host-cord_session` cookie
 - `roles.rs`, `cord_authz.rs` — the cord roles; the exact-scope predicates
@@ -166,6 +169,10 @@ Skill(fuz-stack).
 - `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages,
   their reactions, and read state, the gate pair every chat read and write
   passes, and `CordChat`, the chat kind's state on `CordKinds`
+- `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs` — a
+  chat message's files: the `cord_chat_attachment` table, the name and type
+  rules, possession at create, and the upload and read routes
+  (`/api/attachments`), outside the action registry
 - `cord_read_marker_queries.rs` — the `cord_read_marker` table, each
   actor's place in each space
 - `cord_text.rs` — the rules for text a member writes (trim, length,
@@ -357,8 +364,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   ahead of whose it is, as is a message the named space doesn't hold. Messages
   and edits aren't audited; a delete by someone other than the author is
   (`cord_chat_message_delete`, ids only, never the body). A body follows
-  `cord_text`'s rules (trimmed, not blank, at most `CORD_CHAT_MESSAGE_MAX`
-  code points), and the dispatcher refuses U+0000 anywhere in params
+  `cord_text`'s rules (trimmed, at most `CORD_CHAT_MESSAGE_MAX` code points,
+  and not blank unless the message carries a file, when a blank body is
+  stored as `''`; an edit blanks one only beside a file), and the dispatcher refuses U+0000 anywhere in params
   first (`params_nul`). Each message carries its author's client's
   `nonce` (1 to `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` ASCII letters, digits,
   `-`, and `_`; on the wire to everyone), unique per (space, author): a
@@ -443,8 +451,42 @@ The load-bearing rules. Each module named holds the full reasoning.
   owner on a cord with no spaces; a role set changes a member's role). A
   space delete, leave, remove, and ban keep the markers, which only a live
   member of a live space reads; a purge takes them with the actor.
-  Markers aren't audited. (`cord_chat_queries.rs`, `cord_chat_actions.rs`,
-  `cord_read_marker_queries.rs`, `cord_text.rs`)
+  Markers aren't audited. **Attachments**: a message carries up to
+  `CORD_CHAT_ATTACHMENT_MAX` files, fixed at create, each a
+  `cord_chat_attachment` row (chat's namespace: the message, its
+  `ordinal`, the file's hash, a name and a declared content type, and its
+  size, read from the fact row) over the spine's fact store, which keeps
+  the bytes, content-addressed, in PostgreSQL or under the facts
+  directory. Its `hash` references `fact` `ON DELETE RESTRICT`, the one
+  foreign key in cord's tables that neither cascades nor sets null, so a
+  sweep that isn't told of it fails rather than deletes a file a message
+  carries. A
+  file comes in by `POST /api/attachments` (`?cord_id&space_id&name&
+  content_type`, a raw `application/octet-stream` body, else `415`;
+  session only; at most `CORD_CHAT_ATTACHMENT_SIZE_MAX` bytes, refused
+  `413` by its declared length and again as it streams), behind the chat
+  gate, read before a byte of the body, and its own per-account budget and
+  in-flight bounds; the uploader's actor becomes the fact's holder, and it
+  answers `{hash, size}`. A create naming files (`attachments`, each
+  `{hash, name, content_type}`, name and type checked at upload and again
+  here) admits only files its author's actor holds: anything else, a
+  missing file included, is `cord_chat_attachment_not_held`. Every message
+  answered or pushed carries `attachments` (`{ordinal, name, content_type,
+  size}`, never the hash), `[]` on a tombstone: a delete drops the rows in
+  its transaction, while the bytes stay in the store, unreachable through
+  cord, until something sweeps what no message carries. A file is read by
+  `GET /api/attachments/<cord_id>/<space_id>/<message_id>/<ordinal>`, any
+  credential, behind the chat gate, from a live message of that space;
+  every refusal past the credential is one `404`
+  (`cord_chat_attachment_not_found`), identical in body. Exactly the
+  raster images in `CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES` are served
+  inline as their own type; everything else, SVG included, as an
+  `application/octet-stream` download, every answer with the fact store's
+  `nosniff` and sandboxing CSP, `Cache-Control: private, no-cache`, and an
+  `ETag` from the hash (`304` on a match). The spine's fact routes are never
+  mounted. (`cord_chat_queries.rs`, `cord_chat_actions.rs`,
+  `cord_read_marker_queries.rs`, `cord_text.rs`,
+  `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs`)
 - **The cord rooms.** Every binary mounts `CordRooms` on `CordApp`, beside
   the kinds: one non-exclusive room registry, a room per cord, keyed by the
   cord's id in the wire's lowercase hyphenated form, each watch admitted
@@ -641,7 +683,11 @@ The load-bearing rules. Each module named holds the full reasoning.
   cord lock and adds no edge: it takes
   the author's account `FOR KEY SHARE` first (so a purge of the author is
   waited out, or waits, and never meets the insert midway), then reads the
-  gate, then locks the space's counter row (`FOR NO KEY UPDATE`, before
+  gate, then, naming files, locks their `fact` rows `FOR KEY SHARE` in hash
+  order and reads the author's holds on them (the fact store's orphan sweep,
+  the only writer in cord that locks a fact harder, skips a locked one, and a purge
+  of the author, which drops their holds, is already waited out at the
+  account), then locks the space's counter row (`FOR NO KEY UPDATE`, before
   its nonce's lookup and its bump, and its audience's read), which only
   creates, a visibility change, and a space delete lock (the delete after
   the space's row, which the insert's foreign-key key share doesn't wait
@@ -663,7 +709,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   purge there midway: the author's, read unlocked after the gate and locked
   before the counter, and, holding the message's row, every account with a
   mention or reaction row on the message, in id order, before dropping
-  either (under the row lock those rows only shrink). A moderated
+  either (under the row lock those rows only shrink), and its attachment
+  rows, which no purge cascade reaches, so they need no account lock. A moderated
   delete reads the author's role (live, else their newest grant's) unlocked,
   as the other managing writes read roles without the cord lock; a role
   change committing after the read serializes as the delete first. A
@@ -826,6 +873,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
   `CordChatMessageNonce` twins
   `is_cord_chat_message_nonce`, each side testing the same cases;
+  `CordChatAttachmentContentType` twins `is_cord_chat_attachment_content_type`,
+  `cord_action_specs.test.ts` replaying its `CONTENT_TYPE_CASES`, and the
+  inline types are held equal;
   `CORD_CHAT_REACTION_EMOJIS` twins the server's palette, which
   `cord_action_specs.test.ts` reads out of `cord_chat_queries.rs` and holds
   equal, in order;
@@ -849,7 +899,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   space_id, actor_ids}`, 1 to `CORD_SPACE_MEMBER_IDS_MAX`), and
   `cord_space_member_list` (`{cord_id, space_id}`), the three answering
   `{restricted, actor_ids}`; a space answered carries `restricted`
-- `cord_chat_actions.rs`, mounted with chat: `cord_chat_message_create`,
+- `cord_chat_actions.rs`, mounted with chat: `cord_chat_message_create`
+  (`{cord_id, space_id, body, nonce, attachments?}`, `attachments` 1 to
+  `CORD_CHAT_ATTACHMENT_MAX` uploaded files),
   `cord_chat_message_list` (newest first below `before_seq`, or oldest
   first after `after_seq`, both bounding a window; `has_more` says whether
   more lie past the page in its direction; `limit` up to
@@ -863,8 +915,13 @@ The load-bearing rules. Each module named holds the full reasoning.
   space_id, seq}`, answering the marker as stored, `read_seq`),
   `cord_chat_unread_list` (`{cord_id}`, answering `spaces`, each
   `{space_id, last_seq, read_seq, unread, mentions}`); every message
-  answered or pushed carries `mentions`, the actors it mentions, and its
-  `reactions` and `reaction_revision`
+  answered or pushed carries `mentions`, the actors it mentions, its
+  `reactions` and `reaction_revision`, and its `attachments`
+- `cord_chat_attachment_routes.rs`, mounted with chat, two routes outside
+  the action registry: `POST /api/attachments` (the upload, session only,
+  answering `{hash, size}`) and `GET
+  /api/attachments/<cord_id>/<space_id>/<message_id>/<ordinal>` (the read,
+  any credential whose scope reaches beyond RPC)
 - the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
@@ -911,7 +968,16 @@ room limiter, at its default. `cord_chat_message_create`,
 `cord_chat_read_set` draw on the mutation budget, as the space writes (the
 list writes among them) do, and `cord_chat_message_list`,
 `cord_chat_unread_list`, and `cord_space_member_list` on the per-account
-one, since a client pages and repeats them as it scrolls.
+one, since a client pages and repeats them as it scrolls. The attachment
+upload takes a cookie session only too (it stores bytes in the uploader's
+name), and has its own per-account budget (`CORD_ATTACHMENT_UPLOAD_RATE_LIMIT`
+and a daily one), one upload at a time per account, and a bound on uploads
+in flight across the instance (a busy refusal is
+`cord_chat_attachment_upload_busy`, and spends none of the budget); its
+body has a deadline sized for a file at the cap on a slow link (`408
+cord_chat_attachment_upload_timeout` past it), and one that breaks off is a
+quiet `400 cord_chat_attachment_upload_incomplete`. The read takes any
+credential the chat list does, with no budget of its own.
 
 ## Recipes
 
@@ -1161,7 +1227,9 @@ or any malformed entry refuses the boot, naming each; a wildcard entry boots
 only with `FUZ_ALLOW_ORIGIN_WILDCARDS=true`, boot-only included); with a
 database, `SECRET_FUZ_COOKIE_KEYS` is required too, migrations run before
 serving, and `cordd` refuses to serve unless Postgres's
-`default_transaction_isolation` is `read committed`. The ICE
+`default_transaction_isolation` is `read committed`. With a database,
+a chat message's files go under `~/.cord/facts` (made `0700` at
+boot; `$HOME` unset refuses the boot), never a setting. The ICE
 vars (`FUZ_ICE_URLS`, `SECRET_FUZ_TURN_SECRET`, `FUZ_TURN_TTL_SECONDS`)
 are optional, read by the spine's `IceEnv` in the same env read
 (`runtime::read_env`), boot-only included, so a malformed one refuses the
@@ -1215,7 +1283,7 @@ What's cord-specific, beyond the stock fuz_app recipes:
 - **The unit** runs the bare `cordd` (no subcommand) as the `cord` user,
   loopback port 4061, with its env from `shared/.env.production`; its one
   writable path is `~/.cord`, where `cordd` deletes the bootstrap token
-  once claimed.
+  once claimed and keeps a chat message's larger files (`~/.cord/facts`).
 - **The env file** is `fuz_app_env_base` plus hand-written
   `FUZ_ALLOWED_ORIGINS`, `CORD_TRUSTED_PROXIES=127.0.0.1` (zap's
   trusted-proxies recipe only writes `FUZ_<infix>_TRUSTED_PROXIES`),
@@ -1244,7 +1312,12 @@ What's cord-specific, beyond the stock fuz_app recipes:
   (checked every half interval), keeps a frame each way inside its 60s read
   and send timeouts, and inside `cordd`'s own receive timeout
   (`cord_socket.svelte.test.ts` pins both). The `/api` rate limit counts the
-  upgrade, not the requests sent over the socket after it.
+  upgrade, not the requests sent over the socket after it. The site's body
+  cap stays 1 MiB; `/api/attachments` has a location of its own
+  (`extra_locations`) taking up to the per-file cap, the body streamed to
+  `cordd` unbuffered (`proxy_request_buffering off`), so the server's gate
+  refuses before nginx spools anything, with the `/api` block's rate limit,
+  connection caps, and `Authorization` forwarding repeated.
 - **The deploy** builds locally (`cargo xtask check-release`, the release
   `cordd`, `gro build`, then the binary into `dist_artifacts/`, after
   `gro build` since it deletes `dist_*`) and gates on `/ready`. A rollback
@@ -1254,6 +1327,8 @@ What's cord-specific, beyond the stock fuz_app recipes:
   Two must never be forced past: `cord_steward_role_rename` (an older
   binary can't read its rows) and `cord_space_member_schema` (an older
   binary would show restricted spaces to everyone in their cord).
+  `cord_chat_attachment_schema` isn't among them: an older binary shows a
+  message of files alone as empty and serves none of its files.
 
 ## The static site
 
@@ -1282,8 +1357,8 @@ in `CORD_SITE_PATHS` and needs a link the crawler can follow.
 The same `run_app` with the test-only pieces: `fuz_testing`'s fast hasher,
 disabled rate limiters (the room limiter aside), a daemon token under
 `CORD_DAEMON_TOKEN_DIR` (required), `_testing_reset` (a fresh keeper, then a
-truncate of cord's tables, the mounted kinds' (chat's), and the cell tables,
-and every line's seats and watches and every cord room's subscriptions
+truncate of cord's tables, the mounted kinds' (chat's), the cell tables, and
+the fact tables, and every line's seats and watches and every cord room's subscriptions
 dropped unannounced),
 `_testing_drain_effects` (a real barrier, since every spine audit emitter
 tracks its in-flight writes), `_testing_db_invariants` (the auth schema's
@@ -1300,7 +1375,8 @@ the `_testing_*` actions after cord's own, and `final_action_specs_factory`
 (given the assembled spec list) mounts `_testing_action_manifest` last, so
 the manifest reports every method mounted above it. Its `invite_sweep` is
 `Off`, so no sweep pass writes beside the suites (the database suites drive
-the passes directly). It mounts every space kind unless `CORD_TESTING_KINDS`
+the passes directly), and its facts directory is `facts` under
+`CORD_DAEMON_TOKEN_DIR`. It mounts every space kind unless `CORD_TESTING_KINDS`
 names the ones to mount (comma-separated kind names, or `none`; a blank
 value, an unknown name, or a repeat refuses to start, exit `2`), read before
 `db-status` so the report follows it; the `_testing_reset` truncate takes the
@@ -1337,7 +1413,8 @@ naming a PostgreSQL server and a role with `CREATEDB`, a database created and
 dropped there per test. Rust unit tests live in `#[cfg(test)]` modules; the
 suites in `crates/cord_server/tests/` are one per module family (`cords.rs`,
 `cord_members.rs`, `cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`,
-`cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_rooms.rs`), plus
+`cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_rooms.rs`,
+`cord_attachments.rs`, the files' routes through `build_router`), plus
 `cord_rpc.rs` (every verb through `build_router`'s assembled router),
 `schema_ready.rs` and `kind_schemas.rs` (the `/ready` fixtures and the kinds'
 namespaces), `columns.rs`, `transaction_isolation.rs`, `cordd_args.rs` (no
@@ -1394,7 +1471,8 @@ runs it in `gro check` too), and the seeded-foreign runner
 (`cord_id_seeders.ts`, `id_seeding.rs`'s twin). The other files are one per
 verb family, as the Rust suites are (`auth` covers what the spine suites
 leave out); `action_manifest` holds `all_cord_action_specs` to the registry
-`testing_cordd` mounts. `cord_subscriptions` also drives the client's
+`testing_cordd` mounts, and `cord_attachments` drives a file's upload, its
+message, its read, and its delete over raw HTTP. `cord_subscriptions` also drives the client's
 `CordSubscriptionsState`, `CordChatState`, and `CordChatReadState` over a real
 socket. The config is `cord_backend_config.ts`, the declared surface
 `cord_surface_spec.ts`, the shared steps `cord_cross_helpers.ts`.

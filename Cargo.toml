@@ -18,7 +18,13 @@ publish = false
 fuz_actions = { path = "../fuz/crates/fuz_actions" }
 fuz_auth = { path = "../fuz/crates/fuz_auth" }
 fuz_cell = { path = "../fuz/crates/fuz_cell" }
+fuz_crypto = { path = "../fuz/crates/fuz_crypto" }
 fuz_db = { path = "../fuz/crates/fuz_db" }
+# The content-addressed byte store chat attachments live in, and the hardening
+# headers every served fact carries. Never the serving crate's routers: cord
+# serves attachments through its own chat-gated route.
+fuz_fact = { path = "../fuz/crates/fuz_fact" }
+fuz_fact_serving = { path = "../fuz/crates/fuz_fact_serving" }
 fuz_http = { path = "../fuz/crates/fuz_http" }
 fuz_realtime = { path = "../fuz/crates/fuz_realtime" }
 fuz_sys = { path = "../fuz/crates/fuz_sys" }
@@ -34,6 +40,9 @@ fuz_testing = { path = "../fuz/crates/fuz_testing" }
 # Async runtime + web framework.
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "sync", "fs", "signal", "time", "process", "io-util"] }
 axum = { version = "0.8", features = ["ws"] }
+# Streaming an upload's body into the fact store and a stored file back out.
+tokio-util = { version = "0.7", features = ["io"] }
+futures = "0.3"
 
 # Logging.
 tracing = "0.1"

@@ -73,7 +73,18 @@ import {
 	cord_subscribe_action_spec,
 	cord_subscription_action_specs,
 	cord_unsubscribe_action_spec,
-	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+	ERROR_CORD_CHAT_ATTACHMENT_INVALID,
+	CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX,
+	CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES,
+	CORD_CHAT_ATTACHMENT_MAX,
+	CORD_CHAT_ATTACHMENT_NAME_MAX,
+	CORD_CHAT_ATTACHMENT_SIZE_MAX,
+	CordChatAttachmentContentType,
+	CordChatAttachmentJson,
+	CordChatAttachmentName,
+	CordChatAttachmentUploadOutput,
+	to_cord_chat_attachment_path
 } from '#lib/cord_action_specs.ts';
 import * as cord_action_specs from '#lib/cord_action_specs.ts';
 import {
@@ -493,10 +504,10 @@ describe('the server twins', () => {
 		for (const file of readdirSync(RUST_SRC, { recursive: true, encoding: 'utf8' })) {
 			if (!file.endsWith('.rs')) continue;
 			const source = readFileSync(`${RUST_SRC}/${file}`, 'utf8');
-			for (const m of source.matchAll(/pub const (\w+): &str = "([^"]*)";/g)) {
+			for (const m of source.matchAll(/pub const (\w+): &str =\s*"([^"]*)";/g)) {
 				consts.set(m[1]!, m[2]!);
 			}
-			for (const m of source.matchAll(/pub const (\w+): (?:u32|u64|usize) = ([\d_ *]+);/g)) {
+			for (const m of source.matchAll(/pub const (\w+): (?:u32|u64|usize) =\s*([\d_ *]+);/g)) {
 				const factors = m[2]!.split('*').map((f) => Number(f.trim().replaceAll('_', '')));
 				consts.set(
 					m[1]!,
@@ -810,9 +821,20 @@ describe('the output shapes', () => {
 				deleted_by_author: true,
 				mentions: [id],
 				reaction_revision: 3,
-				reactions: [{ emoji: CORD_CHAT_REACTION_EMOJIS[0], actor_ids: [id] }]
+				reactions: [{ emoji: CORD_CHAT_REACTION_EMOJIS[0], actor_ids: [id] }],
+				attachments: [{ ordinal: 0, name: 'photo.jpg', content_type: 'image/jpeg', size: 10 }]
 			},
 			nullable: ['author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
+		},
+		{
+			schema: CordChatAttachmentJson,
+			value: { ordinal: 1, name: 'notes.pdf', content_type: 'application/pdf', size: 0 },
+			nullable: none
+		},
+		{
+			schema: CordChatAttachmentUploadOutput,
+			value: { hash: `blake3:${'a'.repeat(64)}`, size: 1 },
+			nullable: none
 		},
 		{
 			schema: CordChatReactionOutput,
@@ -884,8 +906,33 @@ describe('the output shapes', () => {
 			deleted_by_author: null,
 			mentions: [] as Array<string>,
 			reaction_revision: 0,
-			reactions: [] as Array<unknown>
+			reactions: [] as Array<unknown>,
+			attachments: [] as Array<unknown>
 		};
+		// files: at most the cap's worth, each at a place below it and no larger than the cap
+		const file = {
+			ordinal: 0,
+			name: 'f',
+			content_type: 'a/b',
+			size: CORD_CHAT_ATTACHMENT_SIZE_MAX
+		};
+		const files = Array.from({ length: CORD_CHAT_ATTACHMENT_MAX + 1 }, (_, ordinal) => ({
+			...file,
+			ordinal: Math.min(ordinal, CORD_CHAT_ATTACHMENT_MAX - 1)
+		}));
+		assert.ok(is(CordChatMessageJson, { ...message, attachments: files.slice(1) }));
+		assert.ok(!is(CordChatMessageJson, { ...message, attachments: files }));
+		for (const bad of [
+			{ ordinal: CORD_CHAT_ATTACHMENT_MAX },
+			{ ordinal: -1 },
+			{ size: CORD_CHAT_ATTACHMENT_SIZE_MAX + 1 },
+			{ size: 1.5 }
+		]) {
+			assert.ok(
+				!is(CordChatMessageJson, { ...message, attachments: [{ ...file, ...bad }] }),
+				JSON.stringify(bad)
+			);
+		}
 		for (const seq of [0, 1.5, -1]) {
 			assert.ok(!is(CordChatMessageJson, { ...message, seq }), String(seq));
 		}
@@ -967,9 +1014,30 @@ describe('the input contracts', () => {
 				{
 					cord_id: '11111111-1111-4111-8111-111111111111',
 					space_id: '11111111-1111-4111-8111-111111111111',
-					body: ' \u200B '
+					body: ' \u200B ',
+					nonce: 'n'
 				},
 				ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+			],
+			[
+				CordChatMessageCreateInput,
+				{
+					cord_id: '11111111-1111-4111-8111-111111111111',
+					space_id: '11111111-1111-4111-8111-111111111111',
+					body: 'x'.repeat(CORD_CHAT_MESSAGE_MAX + 1)
+				},
+				ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
+			],
+			[
+				CordChatMessageCreateInput,
+				{
+					cord_id: '11111111-1111-4111-8111-111111111111',
+					space_id: '11111111-1111-4111-8111-111111111111',
+					body: 'x',
+					nonce: 'n',
+					attachments: []
+				},
+				ERROR_CORD_CHAT_ATTACHMENT_INVALID
 			]
 		] as const) {
 			const parsed = parse(schema, input);
@@ -1083,12 +1151,12 @@ describe('CordChatMessageBody', () => {
 		);
 	});
 
-	test('refuses a blank body: white space and invisible characters only', () => {
+	test('reads a blank body, white space and invisible characters only, as empty', () => {
 		for (const body of ['', '   ', '\n\t', '\u200b\u3000\u00ad', '\ufe0f']) {
-			assert.isFalse(is(CordChatMessageBody, body), JSON.stringify(body));
+			assert.strictEqual(parse_or_throw(CordChatMessageBody, body), '', JSON.stringify(body));
 		}
 		for (const body of ['x', '\u200bx', '🌊', '\u0600']) {
-			assert.isTrue(is(CordChatMessageBody, body), JSON.stringify(body));
+			assert.strictEqual(parse_or_throw(CordChatMessageBody, body), body, JSON.stringify(body));
 		}
 	});
 
@@ -1116,17 +1184,114 @@ describe('CordChatMessageBody', () => {
 					? String.fromCodePoint(parseInt(hex, 16))
 					: ({ n: '\n', t: '\t', r: '\r', '\\': '\\', '"': '"' } as Record<string, string>)[esc]!
 			);
+		const kept = String.raw`(?:Some\(${literal}\)|None)`;
 		const cases = Array.from(
-			table.matchAll(
-				new RegExp(`\\(\\s*${literal},\\s*(?:Some\\(${literal}\\)|None),?\\s*\\)`, 'g')
-			),
-			(m) => [unescape(m[1]!), m[2] === undefined ? null : unescape(m[2])] as const
+			table.matchAll(new RegExp(String.raw`\(\s*${literal},\s*${kept},\s*${kept},?\s*\)`, 'g')),
+			(m) =>
+				[
+					unescape(m[1]!),
+					m[2] === undefined ? null : unescape(m[2]),
+					m[3] === undefined ? null : unescape(m[3])
+				] as const
 		);
 		assert.isAbove(cases.length, 10, 'the sweep reads the Rust table');
-		for (const [body, kept] of cases) {
+		const ids = {
+			cord_id: '11111111-1111-4111-8111-111111111111',
+			space_id: '11111111-1111-4111-8111-111111111111',
+			nonce: 'n'
+		};
+		const attachments = [{ hash: `blake3:${'a'.repeat(64)}`, name: 'f', content_type: 'a/b' }];
+		for (const [body, kept, kept_attached] of cases) {
+			// with a file: the field's own rule
 			const parsed = parse(CordChatMessageBody, body);
-			assert.strictEqual(parsed.ok ? parsed.value : null, kept, JSON.stringify(body));
+			assert.strictEqual(parsed.ok ? parsed.value : null, kept_attached, JSON.stringify(body));
+			const with_file = parse(CordChatMessageCreateInput, { ...ids, body, attachments });
+			assert.strictEqual(with_file.ok ? with_file.value.body : null, kept_attached);
+			// with none: the create input's check refuses a blank one
+			const without = parse(CordChatMessageCreateInput, { ...ids, body });
+			assert.strictEqual(without.ok ? without.value.body : null, kept, JSON.stringify(body));
 		}
+	});
+});
+
+describe('the attachment rules', () => {
+	test('agree with the server on every content type case of its table', () => {
+		const rust_source = readFileSync(
+			'crates/cord_server/src/cord_chat_attachment_queries.rs',
+			'utf8'
+		);
+		const start = rust_source.indexOf('const CONTENT_TYPE_CASES');
+		const table = rust_source.slice(start, rust_source.indexOf('];', start));
+		const cases = Array.from(
+			table.matchAll(/\(\s*"((?:[^"\\]|\\.)*)",\s*(true|false),?\s*\)/g),
+			(m) => [m[1]!.replaceAll('\\n', '\n'), m[2] === 'true'] as const
+		);
+		assert.isAbove(cases.length, 10, 'the sweep reads the Rust table');
+		for (const [content_type, ok] of cases) {
+			assert.strictEqual(is(CordChatAttachmentContentType, content_type), ok, content_type);
+		}
+		const longest = `a/${'b'.repeat(CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX - 2)}`;
+		assert.ok(is(CordChatAttachmentContentType, longest));
+		assert.ok(!is(CordChatAttachmentContentType, `${longest}b`));
+	});
+
+	test("serve inline exactly the server's raster types", () => {
+		const source = readFileSync('crates/cord_server/src/cord_chat_attachment_queries.rs', 'utf8');
+		const start = source.indexOf('pub const CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES');
+		const block = source.slice(start, source.indexOf('];', start));
+		assert.deepEqual(
+			Array.from(block.matchAll(/"([^"]+)"/g), (m) => m[1]),
+			[...CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES]
+		);
+	});
+
+	test('name a file under the cord name rules', () => {
+		assert.strictEqual(parse_or_throw(CordChatAttachmentName, '  photo.jpg '), 'photo.jpg');
+		assert.ok(is(CordChatAttachmentName, 'x'.repeat(CORD_CHAT_ATTACHMENT_NAME_MAX)));
+		for (const name of [
+			'',
+			' ',
+			'a\nb',
+			'\u202Egpj.exe',
+			'x'.repeat(CORD_CHAT_ATTACHMENT_NAME_MAX + 1)
+		]) {
+			assert.ok(!is(CordChatAttachmentName, name), JSON.stringify(name));
+		}
+	});
+
+	test('take 1 to the cap of files on a create, each with its reason', () => {
+		const message = {
+			cord_id: '11111111-1111-4111-8111-111111111111',
+			space_id: '11111111-1111-4111-8111-111111111111',
+			body: '',
+			nonce: 'n'
+		};
+		const file = { hash: `blake3:${'a'.repeat(64)}`, name: 'f.png', content_type: 'image/png' };
+		const full = Array.from({ length: CORD_CHAT_ATTACHMENT_MAX }, () => file);
+		assert.ok(is(CordChatMessageCreateInput, { ...message, attachments: full }));
+		for (const attachments of [
+			[],
+			[...full, file],
+			null,
+			[{ ...file, hash: `blake3:${'A'.repeat(64)}` }],
+			[{ ...file, hash: `sha256:${'a'.repeat(64)}` }],
+			[{ ...file, name: '' }],
+			[{ ...file, content_type: 'Image/PNG' }],
+			[{ ...file, size: 1 }]
+		]) {
+			const input = { ...message, body: 'x', attachments };
+			const parsed = parse(CordChatMessageCreateInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(attachments));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordChatMessageCreateInput, parsed.issues, input),
+				ERROR_CORD_CHAT_ATTACHMENT_INVALID,
+				JSON.stringify(attachments)
+			);
+		}
+	});
+
+	test("derive a file's path from its message and place", () => {
+		assert.strictEqual(to_cord_chat_attachment_path('c', 's', 'm', 3), '/api/attachments/c/s/m/3');
 	});
 });
 

@@ -49,12 +49,20 @@ import {
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
+	CORD_CHAT_ATTACHMENT_MAX,
+	CORD_CHAT_ATTACHMENT_SIZE_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	CORD_LINE_MEMBER_MAX,
 	CORD_NAME_LENGTH_MAX,
 	CORD_SPACE_COUNT_MAX,
 	CORD_SPACE_NAME_LENGTH_MAX,
 	ERROR_CORD_BANNED,
+	ERROR_CORD_CHAT_ATTACHMENT_INVALID,
+	ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND,
+	ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
+	ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY,
+	ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_INCOMPLETE,
+	ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_TIMEOUT,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
@@ -238,7 +246,10 @@ export const CORD_USERNAME_TAKEN_MESSAGE = "That username's taken. Try another."
 export const CORD_INVITE_DEAD_MESSAGE = "This link doesn't work anymore.";
 
 /** The chat message rules, in words, for the server's refusal of a body. */
-export const CORD_CHAT_MESSAGE_RULE = `A message needs something to show, and is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
+export const CORD_CHAT_MESSAGE_RULE = `A message needs something to show, words or a file, and is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
+
+/** The rules for a chat message's files, in words, for the server's refusal of one. */
+export const CORD_CHAT_ATTACHMENT_RULE = `A message carries up to ${CORD_CHAT_ATTACHMENT_MAX} files of up to ${CORD_CHAT_ATTACHMENT_SIZE_MAX / (1024 * 1024)} MB each, each named with no invisible, control, or line-breaking characters.`;
 
 /**
  * cord's words for the failures a person can run into, by code: the cord
@@ -279,6 +290,17 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_CHAT_MESSAGE_BODY_INVALID]: () => CORD_CHAT_MESSAGE_RULE,
 	[ERROR_CORD_CHAT_MESSAGE_NOT_FOUND]: () => "That message isn't here anymore.",
 	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to change.",
+	[ERROR_CORD_CHAT_ATTACHMENT_INVALID]: () => CORD_CHAT_ATTACHMENT_RULE,
+	[ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD]: () =>
+		"One of those files didn't finish uploading here. Try adding it again.",
+	[ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND]: () =>
+		"That file isn't here anymore, or isn't open to you.",
+	[ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY]: () =>
+		'Another file is still uploading. Try again in a moment.',
+	[ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_TIMEOUT]: () =>
+		'That file took too long to send. Try again on a steadier connection.',
+	[ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_INCOMPLETE]: () =>
+		"That file didn't finish sending. Try adding it again.",
 	[ERROR_ROOM_NOT_FOUND]: () => "This line is gone, or isn't open to you.",
 	[ERROR_ROOM_FULL]: () =>
 		`This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`,

@@ -273,6 +273,11 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
 use crate::cord_authz::CordRole;
+use crate::cord_chat_attachment_queries::{
+    CordChatAttachment, CordChatAttachmentDraft, query_cord_chat_attachments_admit,
+    query_cord_chat_attachments_delete, query_cord_chat_attachments_fill,
+    query_cord_chat_attachments_insert,
+};
 use crate::cord_member_queries::{
     live_cord_grant_sql, query_cord_member_ever, query_cord_member_role,
 };
@@ -413,6 +418,10 @@ pub struct CordChatMessageRow {
     /// reacted with, in the palette's order; empty once deleted. Not a
     /// column, filled as `mentions` is.
     pub reactions: Vec<CordChatReaction>,
+    /// The files it carries, by ordinal, from `cord_chat_attachment`
+    /// ([`crate::cord_chat_attachment_queries`]); fixed when it's written,
+    /// empty once deleted. Not a column, filled as `mentions` is.
+    pub attachments: Vec<CordChatAttachment>,
 }
 
 /// One emoji's reactions to a message.
@@ -454,7 +463,8 @@ pub fn is_cord_chat_message_nonce(nonce: &str) -> bool {
 /// Why a message body was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CordChatBodyError {
-    /// It's empty, or only white space and invisible characters.
+    /// It's empty, or only white space and invisible characters, and the
+    /// message carries no file.
     #[error("a message needs something to show")]
     Blank,
     /// It's over [`CORD_CHAT_MESSAGE_MAX`] code points once trimmed.
@@ -462,11 +472,16 @@ pub enum CordChatBodyError {
     TooLong,
 }
 
-/// Validate and normalize a message body.
+/// Validate and normalize a message body, for a message that carries files
+/// (`attached`) or doesn't.
 ///
-/// In this order: trimmed ([`cord_text_trim`]), then not blank
-/// ([`cord_text_is_blank`]), then at most [`CORD_CHAT_MESSAGE_MAX`] code
-/// points. The TS twin is `CordChatMessageBody` in `cord_action_specs.ts`.
+/// In this order: trimmed ([`cord_text_trim`]), then, when blank
+/// ([`cord_text_is_blank`]), the empty string if `attached` and refused if
+/// not, so a blank body is stored as `''`, never as the invisible characters
+/// it held; then at most [`CORD_CHAT_MESSAGE_MAX`] code points. The TS twin
+/// is `CordChatMessageBody` in `cord_action_specs.ts`, which keeps a blank
+/// body as the empty string, as `attached` does here, and the create input's
+/// check refuses one with no file.
 ///
 /// U+0000, which a text column can't store, never gets here: the spine's
 /// dispatcher refuses it anywhere in a request's params (`params_nul`).
@@ -474,10 +489,17 @@ pub enum CordChatBodyError {
 /// # Errors
 ///
 /// [`CordChatBodyError`] naming the first rule the body breaks.
-pub fn validate_cord_chat_message_body(body: &str) -> Result<String, CordChatBodyError> {
+pub fn validate_cord_chat_message_body(
+    body: &str,
+    attached: bool,
+) -> Result<String, CordChatBodyError> {
     let body = cord_text_trim(body);
     if cord_text_is_blank(body) {
-        return Err(CordChatBodyError::Blank);
+        return if attached {
+            Ok(String::new())
+        } else {
+            Err(CordChatBodyError::Blank)
+        };
     }
     if cord_text_length(body) > CORD_CHAT_MESSAGE_MAX {
         return Err(CordChatBodyError::TooLong);
@@ -502,9 +524,19 @@ pub enum CordChatError {
     /// its author's role is beyond theirs to delete.
     #[error("that message isn't the caller's to change")]
     MessageForbidden,
+    /// An edit blanks the body of a message that carries no file.
+    #[error("a message needs something to show")]
+    BodyBlank,
+    /// A create names a file its author doesn't hold, or one the store
+    /// doesn't have ([`crate::cord_chat_attachment_queries`] §Possession).
+    #[error("a file the message names isn't the author's")]
+    AttachmentNotHeld,
     /// A driver or decode failure.
     #[error(transparent)]
     Db(#[from] CellError),
+    /// A fact-store query's failure.
+    #[error(transparent)]
+    Fact(#[from] fuz_fact::FactError),
 }
 
 impl From<fuz_db::tokio_postgres::Error> for CordChatError {
@@ -566,6 +598,7 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
         mentions: Vec::new(),
         reaction_revision: row.get(col!(CORD_CHAT_MESSAGE_COLUMNS, "reaction_revision")),
         reactions: Vec::new(),
+        attachments: Vec::new(),
     }
 }
 
@@ -781,15 +814,16 @@ async fn query_cord_chat_reactions_fill<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// Fill each of `messages`' `mentions` and `reactions`, the parts of a
-/// message that aren't its row's columns: what every read that answers a
-/// message calls.
+/// Fill each of `messages`' `mentions`, `reactions`, and `attachments`, the
+/// parts of a message that aren't its row's columns: what every read that
+/// answers a message calls.
 async fn query_cord_chat_message_parts_fill<C: GenericClient + ?Sized>(
     client: &C,
     messages: &mut [CordChatMessageRow],
 ) -> Result<(), CellError> {
     query_cord_chat_mentions_fill(client, messages).await?;
-    query_cord_chat_reactions_fill(client, messages).await
+    query_cord_chat_reactions_fill(client, messages).await?;
+    query_cord_chat_attachments_fill(client, messages).await
 }
 
 /// Make the counter row of the new chat space `space_id`, in the
@@ -962,8 +996,8 @@ pub async fn query_cord_chat_spaces_for_member<C: GenericClient + ?Sized>(
     Ok(spaces)
 }
 
-/// What a message create writes: its place, its author, its text, and its
-/// nonce.
+/// What a message create writes: its place, its author, its text, its
+/// nonce, and its files.
 #[derive(Debug, Clone, Copy)]
 pub struct CordChatMessageDraft<'a> {
     pub cord_id: Uuid,
@@ -976,6 +1010,10 @@ pub struct CordChatMessageDraft<'a> {
     pub body: &'a str,
     /// Validated ([`is_cord_chat_message_nonce`]).
     pub nonce: &'a str,
+    /// The files it carries, in order, at most
+    /// [`crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_MAX`]; the
+    /// author must hold each.
+    pub attachments: &'a [CordChatAttachmentDraft],
 }
 
 /// Write `draft`'s message to its chat space, returning it, or answer the
@@ -983,7 +1021,8 @@ pub struct CordChatMessageDraft<'a> {
 /// (module doc).
 ///
 /// The locks are the module doc's: the author's account row, then the
-/// space's counter.
+/// facts its files name, then the space's counter. A repeat is checked as a
+/// create is, its files' possession included, then answers the first.
 ///
 /// # Errors
 ///
@@ -999,6 +1038,7 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         author_account_id,
         body,
         nonce,
+        attachments,
     } = *draft;
     // a purge that holds the account is waited out, and its account is gone
     if client
@@ -1012,6 +1052,11 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         return Err(CordChatError::CordNotFound);
     }
     query_cord_chat_space_for_member(client, cord_id, space_id, author_id).await?;
+    // the facts before anything else past the account: only the orphan sweep
+    // locks one harder, and it skips a held one
+    if !attachments.is_empty() {
+        query_cord_chat_attachments_admit(client, author_id, attachments).await?;
+    }
     let mut mentions =
         query_cord_chat_mention_resolve(client, cord_id, space_id, author_account_id, body).await?;
     // a live chat space has its counter; a delete that committed since the
@@ -1073,6 +1118,8 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     let mut message = decode_message_row(&row);
     query_cord_chat_mention_write(client, &message, &mentions).await?;
     message.mentions = mentions;
+    message.attachments =
+        query_cord_chat_attachments_insert(client, message.id, attachments).await?;
     Ok(CordChatMessageCreated {
         message,
         created: true,
@@ -1235,12 +1282,16 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
 ///
 /// The prior body is kept as a revision, the message's `revision` bumped and
 /// `edited_at` stamped. A body the same as the one it has changes nothing.
+/// `body` is validated as for a message with files
+/// ([`validate_cord_chat_message_body`]): blank, it's `''`, which only a
+/// message carrying a file may be left with. The files stay as written.
 ///
 /// # Errors
 ///
 /// [`CordChatError::MessageNotFound`] for a deleted message,
 /// [`CordChatError::MessageForbidden`] for one the actor didn't write (a
-/// purged author's included), the gate's refusals, or a driver failure.
+/// purged author's included), [`CordChatError::BodyBlank`] for a blank body
+/// on a message with no file, the gate's refusals, or a driver failure.
 pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
@@ -1257,6 +1308,10 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     }
     if message.author_id != Some(target.actor_id) {
         return Err(CordChatError::MessageForbidden);
+    }
+    // a message's files are fixed, so what the row lock read stands
+    if body.is_empty() && message.attachments.is_empty() {
+        return Err(CordChatError::BodyBlank);
     }
     if message.body == body && message.mentions == mentions {
         return Ok(CordChatMessageChanged {
@@ -1282,10 +1337,12 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     // an edit leaves the reactions as they are, and the message's row lock
     // holds them still (module doc §Reactions)
     let reactions = message.reactions;
+    let attachments = message.attachments;
     let mut message = decode_message_row(&row);
     query_cord_chat_mention_write(client, &message, &mentions).await?;
     message.mentions = mentions;
     message.reactions = reactions;
+    message.attachments = attachments;
     Ok(CordChatMessageChanged {
         message,
         changed: true,
@@ -1301,7 +1358,7 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
 /// cord now, or, once they're no longer a live member, the role of their
 /// newest cord grant, as a ban judges a former member; and any owner or
 /// steward once its author is purged. The body is emptied, its revisions,
-/// mentions, and reactions dropped, `revision` bumped (and
+/// mentions, reactions, and files dropped, `revision` bumped (and
 /// `reaction_revision` when it had reactions), and `deleted_at`,
 /// `deleted_by`, and `deleted_by_author` stamped. The locks are the module
 /// doc's (§Locks): the author's account before the counter, and the
@@ -1358,6 +1415,8 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
         )
         .await?
         > 0;
+    // the files go with the text; their bytes stay in the store
+    query_cord_chat_attachments_delete(client, message.id).await?;
     let sql = format!(
         "UPDATE cord_chat_message
          SET body = '', revision = revision + 1, deleted_at = NOW(), deleted_by = $2,
@@ -1474,10 +1533,12 @@ pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     );
     let row = client.query_one(&sql, &[&message.id]).await?;
     let mentions = message.mentions;
+    let attachments = message.attachments;
     let mut message = [decode_message_row(&row)];
     query_cord_chat_reactions_fill(client, &mut message).await?;
     let [mut message] = message;
     message.mentions = mentions;
+    message.attachments = attachments;
     Ok(CordChatMessageChanged {
         message,
         changed: true,
@@ -1821,50 +1882,66 @@ pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
 mod tests {
     use super::*;
 
-    /// Bodies and what [`validate_cord_chat_message_body`] makes of each:
-    /// the body it keeps, or `None` when it refuses. The TS twin's test reads
-    /// this table out of this file and holds `CordChatMessageBody` to it, so
-    /// keep each entry one `(input, Some(kept))` or `(input, None)` of plain
-    /// string literals.
-    const BODY_CASES: &[(&str, Option<&str>)] = &[
-        ("hello", Some("hello")),
-        ("  hello there\n", Some("hello there")),
+    /// Bodies and what [`validate_cord_chat_message_body`] makes of each, for
+    /// a message with no file and for one carrying a file: the body it keeps,
+    /// or `None` when it refuses. The TS twin's test reads this table out of
+    /// this file and holds `CordChatMessageBody` (the second column) and the
+    /// create input's check (the first) to it, so keep each entry one
+    /// `(input, Some(kept) or None, Some(kept) or None)` of plain string
+    /// literals.
+    const BODY_CASES: &[(&str, Option<&str>, Option<&str>)] = &[
+        ("hello", Some("hello"), Some("hello")),
+        ("  hello there\n", Some("hello there"), Some("hello there")),
         (
             "\u{FEFF}line one\n\nline two\u{85}",
             Some("line one\n\nline two"),
+            Some("line one\n\nline two"),
         ),
-        ("\u{3000}\u{2028}hi\u{205F}\t", Some("hi")),
-        ("\u{200B}hi", Some("\u{200B}hi")),
-        ("hi\u{200B}", Some("hi\u{200B}")),
-        ("👩\u{200D}👩\u{200D}👧", Some("👩\u{200D}👩\u{200D}👧")),
-        ("\u{0600}", Some("\u{0600}")),
-        ("a \"quoted\" \\ word", Some("a \"quoted\" \\ word")),
-        ("", None),
-        ("   ", None),
-        ("\n\t\r", None),
-        ("\u{200B}\u{3000}\u{AD}", None),
-        ("\u{FE0F}\u{200D}", None),
-        ("\u{E0001}\u{2060}\u{180E}", None),
-        ("\u{FEFF}", None),
-        ("\u{85}\u{115F}", None),
+        ("\u{3000}\u{2028}hi\u{205F}\t", Some("hi"), Some("hi")),
+        ("\u{200B}hi", Some("\u{200B}hi"), Some("\u{200B}hi")),
+        ("hi\u{200B}", Some("hi\u{200B}"), Some("hi\u{200B}")),
+        (
+            "👩\u{200D}👩\u{200D}👧",
+            Some("👩\u{200D}👩\u{200D}👧"),
+            Some("👩\u{200D}👩\u{200D}👧"),
+        ),
+        ("\u{0600}", Some("\u{0600}"), Some("\u{0600}")),
+        (
+            "a \"quoted\" \\ word",
+            Some("a \"quoted\" \\ word"),
+            Some("a \"quoted\" \\ word"),
+        ),
+        ("", None, Some("")),
+        ("   ", None, Some("")),
+        ("\n\t\r", None, Some("")),
+        ("\u{200B}\u{3000}\u{AD}", None, Some("")),
+        ("\u{FE0F}\u{200D}", None, Some("")),
+        ("\u{E0001}\u{2060}\u{180E}", None, Some("")),
+        ("\u{FEFF}", None, Some("")),
+        ("\u{85}\u{115F}", None, Some("")),
     ];
 
     #[test]
     fn every_body_case_holds() {
-        for (body, kept) in BODY_CASES {
+        for (body, kept, kept_attached) in BODY_CASES {
             assert_eq!(
-                validate_cord_chat_message_body(body).ok().as_deref(),
+                validate_cord_chat_message_body(body, false).ok().as_deref(),
                 *kept,
                 "{body:?}"
+            );
+            assert_eq!(
+                validate_cord_chat_message_body(body, true).ok().as_deref(),
+                *kept_attached,
+                "{body:?} with a file"
             );
         }
     }
 
     #[test]
-    fn a_blank_body_is_refused_as_blank() {
-        for (body, _) in BODY_CASES.iter().filter(|(_, kept)| kept.is_none()) {
+    fn a_blank_body_is_refused_as_blank_without_a_file() {
+        for (body, ..) in BODY_CASES.iter().filter(|(_, kept, _)| kept.is_none()) {
             assert_eq!(
-                validate_cord_chat_message_body(body),
+                validate_cord_chat_message_body(body, false),
                 Err(CordChatBodyError::Blank),
                 "{body:?}"
             );
@@ -1897,13 +1974,15 @@ mod tests {
     #[test]
     fn a_body_is_bounded_after_trimming() {
         let longest = "🌊".repeat(CORD_CHAT_MESSAGE_MAX);
-        assert_eq!(
-            validate_cord_chat_message_body(&format!(" {longest} ")).unwrap(),
-            longest
-        );
-        assert_eq!(
-            validate_cord_chat_message_body(&"x".repeat(CORD_CHAT_MESSAGE_MAX + 1)),
-            Err(CordChatBodyError::TooLong)
-        );
+        for attached in [false, true] {
+            assert_eq!(
+                validate_cord_chat_message_body(&format!(" {longest} "), attached).unwrap(),
+                longest
+            );
+            assert_eq!(
+                validate_cord_chat_message_body(&"x".repeat(CORD_CHAT_MESSAGE_MAX + 1), attached),
+                Err(CordChatBodyError::TooLong)
+            );
+        }
     }
 }

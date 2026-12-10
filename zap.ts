@@ -17,7 +17,8 @@
  * - SSH hardening (root login disabled, key-only auth), applied last
  * - a hardened systemd unit (`ProtectSystem=strict`, `ProtectHome=read-only`,
  *   the kernel and namespace restrictions; the one writable path is the
- *   config dir, since `cordd` deletes the bootstrap token once it's claimed)
+ *   config dir, where `cordd` deletes the bootstrap token once it's claimed
+ *   and keeps chat's files (`facts/`))
  * - fail2ban and ufw (SSH, HTTP, HTTPS, and STUN's 3478/udp in)
  * - coturn as STUN only: it relays nothing, so it holds no secret
  * - PostgreSQL over the Unix socket as the service account (peer auth)
@@ -43,8 +44,10 @@ import { debian_ssh_service } from '@fuzdev/zap/recipe_debian_ssh.ts';
 import {
 	ssl_params,
 	SSL_PARAMS_PATH,
+	limit_conn_directives,
 	limit_zones,
 	NGINX_CONF_PATH,
+	RATE_LIMIT_ZONE,
 	NGINX_VALIDATE,
 	nginx_config_verify
 } from '@fuzdev/zap/recipe_nginx.ts';
@@ -81,7 +84,7 @@ const PORT = '4061';
 const STUN_PORT = 3478;
 
 const HOME_DIR = `/home/${DEPLOY_USER}`;
-/** Holds the one-shot bootstrap token; mode 700. */
+/** Holds the one-shot bootstrap token and chat's files (`facts/`); mode 700. */
 const CONFIG_DIR = `${HOME_DIR}/.cord`;
 const APP_DIR = `${HOME_DIR}/app`;
 const RELEASES_DIR = `${APP_DIR}/releases`;
@@ -191,6 +194,38 @@ const CSP = spa_csp({ wasm_unsafe_eval: true });
 // fallback is the build's `spa.html`, which serves `/c/<cord_id>` and its tabs
 // and renders the SPA's 404 for unknown paths.
 const SPA_TRY_FILES = '$uri $uri.html $uri/index.html /spa.html';
+
+// A chat message's files: the upload (`POST /api/attachments`) and the read
+// (`GET /api/attachments/<cord>/<space>/<message>/<ordinal>`) ride a block of
+// their own, the one place nginx takes a body past the site's small cap.
+// `client_max_body_size` matches `cordd`'s per-file cap
+// (`CORD_CHAT_ATTACHMENT_SIZE_MAX`), and `proxy_request_buffering off` streams
+// the body to `cordd` as it arrives, so the server's gate (who may upload to
+// that space) refuses before nginx has spooled a byte to disk, and `cordd`
+// counts the bytes itself. The block sets no `add_header`, so it keeps the
+// server's security headers; `cordd` adds the sandboxing ones a file is read
+// with. The `/api` block's rate limit, connection caps, and `Authorization`
+// forwarding are repeated here, since a block's own directives replace them.
+const ATTACHMENT_LOCATIONS = `    location /api/attachments {
+        limit_req zone=${RATE_LIMIT_ZONE} burst=50 nodelay;
+${limit_conn_directives()
+	.map((line) => `        ${line}`)
+	.join('\n')}
+        client_max_body_size 25m;
+        proxy_request_buffering off;
+
+        proxy_pass http://127.0.0.1:{{port}};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Authorization $http_authorization;
+
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }`;
 
 //
 // zap configuration
@@ -408,7 +443,7 @@ export default (zap: ZapBuilder): void => {
 		depends_on: ['app-dir']
 	});
 
-	// Runtime state: the bootstrap token. It must exist before systemd starts
+	// Runtime state: the bootstrap token and chat's files. It must exist before systemd starts
 	// the unit, since a missing `ReadWritePaths` entry fails namespace setup
 	// (status 226).
 	zap.directory({
@@ -485,7 +520,7 @@ export default (zap: ZapBuilder): void => {
 				limit_nofile: 8192,
 				hardening_comment: `# Additional sandboxing for an Axum/tokio daemon over local PostgreSQL (its Unix
 # socket). AF_UNIX+AF_INET[6] cover the TCP listener and the Postgres socket.
-# The only write is deleting the claimed bootstrap token in the config dir.
+# The writes are the config dir's: deleting the claimed bootstrap token, and chat's files under facts/.
 # MemoryDenyWriteExecute stays off, as on the other fuz_app hosts, for the
 # argon2/tokio runtime.`
 			})
@@ -611,8 +646,10 @@ export default (zap: ZapBuilder): void => {
 			// includeSubDomains on, which the recipe leaves off by default
 			hsts: { include_subdomains: true },
 			client_max_body_size: '1m',
-			client_max_body_size_comment: 'cordd takes no uploads; its JSON bodies stay small.',
-			spa_try_files: SPA_TRY_FILES
+			client_max_body_size_comment:
+				"cordd's JSON bodies stay small; a chat message's files ride their own location.",
+			spa_try_files: SPA_TRY_FILES,
+			extra_locations: ATTACHMENT_LOCATIONS
 		}),
 		validate: NGINX_VALIDATE,
 		depends_on: [

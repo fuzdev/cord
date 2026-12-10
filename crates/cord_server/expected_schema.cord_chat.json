@@ -1,4 +1,12 @@
 {
+  "cord_chat_attachment": [
+    "content_type",
+    "hash",
+    "message_id",
+    "name",
+    "ordinal",
+    "size"
+  ],
   "cord_chat_mention": [
     "actor_id",
     "message_id",

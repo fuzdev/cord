@@ -1931,6 +1931,9 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
         }
         .spawn(shutdown.clone()),
     ];
+    // the facts directory the orphan-temp sweeper watches: a fresh one, so
+    // its startup pass finds nothing
+    let facts_dir = std::env::temp_dir().join(format!("cord_upkeep_facts_{}", Uuid::new_v4()));
     tasks.extend(
         extra_upkeep(
             pool.clone(),
@@ -1938,11 +1941,16 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
             CordInviteSweepSchedule::Every {
                 interval: CORD_INVITE_SWEEP_INTERVAL,
             },
+            facts_dir,
         )
         .into_iter()
         .map(|task| task(shutdown.clone())),
     );
-    assert_eq!(tasks.len(), 2, "the auth cleanup and the invite sweep");
+    assert_eq!(
+        tasks.len(),
+        3,
+        "the auth cleanup, the orphan-temp sweeper, and the invite sweep"
+    );
 
     // each task's startup pass audits what it swept, in either order
     let (mut invite_expired, mut offer_expired) = (None, None);

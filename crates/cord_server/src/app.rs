@@ -6,10 +6,12 @@
 //! [`fuz_actions::ActionDispatch`], [`fuz_actions::WsRouteState`], and
 //! friends), built once from `CordApp` in [`crate::router`].
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use fuz_actions::room::IceEnv;
 use fuz_actions::server::AppBackend;
+use fuz_fact::{FactStore, PgFactStore};
 
 use crate::cord_kinds::CordKinds;
 use crate::cord_rooms::CordRooms;
@@ -38,19 +40,59 @@ pub struct CordApp {
     /// which the room verbs run on and the member and space verbs evict
     /// from; and chat, publishing to [`Self::rooms`].
     pub kinds: CordKinds,
+    /// The fact store chat's files live in
+    /// ([`crate::cord_chat_attachment_queries`]).
+    pub facts: CordFacts,
+}
+
+/// The fact store a message's files live in, over the backend's pool, its
+/// disk root `dir` holding every file past the store's embedded threshold.
+#[derive(Clone)]
+pub struct CordFacts {
+    pub store: Arc<dyn FactStore>,
+    /// The disk root, which the orphan-temp sweeper watches
+    /// (`fuz_fact::spawn_orphan_temp_sweeper`).
+    pub dir: PathBuf,
+}
+
+impl CordFacts {
+    /// The store over `backend`'s pool, on disk under `dir`.
+    #[must_use]
+    pub fn new(backend: &AppBackend, dir: PathBuf) -> Self {
+        Self {
+            store: Arc::new(PgFactStore::new(backend.pool.clone()).with_disk_root(dir.clone())),
+            dir,
+        }
+    }
+}
+
+impl std::fmt::Debug for CordFacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CordFacts")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CordApp {
     /// Compose cord's state over a spine core, mounting the kinds in
-    /// `mounts`, the lines' joins answering `ice`'s servers.
+    /// `mounts`, the lines' joins answering `ice`'s servers, and chat's files
+    /// stored under `facts_dir`.
     #[must_use]
-    pub fn new(backend: AppBackend, mounts: CordKindMounts, ice: IceEnv) -> Self {
+    pub fn new(
+        backend: AppBackend,
+        mounts: CordKindMounts,
+        ice: IceEnv,
+        facts_dir: PathBuf,
+    ) -> Self {
         let rooms = CordRooms::new(Arc::clone(&backend.realtime));
         let kinds = CordKinds::new(mounts, Arc::clone(&backend.realtime), ice, &rooms);
+        let facts = CordFacts::new(&backend, facts_dir);
         Self {
             backend,
             rooms,
             kinds,
+            facts,
         }
     }
 }

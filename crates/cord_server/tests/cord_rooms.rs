@@ -1447,6 +1447,7 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
             author_account_id: account,
             body: "before",
             nonce: "before",
+            attachments: &[],
         },
     )
     .await

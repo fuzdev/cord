@@ -82,7 +82,8 @@ const message = (
 	deleted_by_author: null,
 	mentions: [],
 	reaction_revision: 0,
-	reactions: []
+	reactions: [],
+	attachments: []
 });
 
 /** `m` edited, as its push carries it. */
