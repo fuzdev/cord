@@ -25,10 +25,17 @@
 	 * its refusal follow; the browser's undo doesn't take the pick back. No key
 	 * acts while an input method holds it (`is_key_composing`).
 	 *
+	 * With `onfiles`, files dropped onto the form or pasted into its field go
+	 * there (a paste of files alone; one with text pastes the text), and the
+	 * form shows a dashed outline while files are dragged over it;
+	 * `attachments` renders under the field, as a chat form's
+	 * `CordAttachmentPicker`. A send that keeps the draft until it lands (a
+	 * message carrying files) shows `pending_label` meanwhile.
+	 *
 	 * @module
 	 */
 
-	import { untrack } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import type { Attachment } from 'svelte/attachments';
 
 	import { cord_text_length, cord_text_trim } from '../cord_text.ts';
@@ -54,7 +61,10 @@
 		name = 'text',
 		oncancel,
 		autofocus = false,
-		mention_candidates
+		mention_candidates,
+		onfiles,
+		attachments,
+		pending_label = 'saving…'
 	}: {
 		draft: CordTextDraft;
 		/** Takes the text or refuses it at once (`CordTextSent`). */
@@ -81,7 +91,50 @@
 		 * offers none.
 		 */
 		mention_candidates?: (query: string) => ReadonlyArray<CordMentionCandidate>;
+		/** Takes files dropped onto the form or pasted into its field; absent, neither is taken. */
+		onfiles?: (files: Array<File>) => void;
+		/** Under the field, as the files the message carries; absent, nothing. */
+		attachments?: Snippet;
+		/** The words while a kept send is on its way. */
+		pending_label?: string;
 	} = $props();
+
+	/** Whether a drag over the form carries files. */
+	const drags_files = (e: DragEvent): boolean =>
+		!!onfiles && !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+
+	let dropping = $state.raw(false);
+
+	const on_dragover = (e: DragEvent): void => {
+		if (!drags_files(e)) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+		dropping = true;
+	};
+
+	const on_dragleave = (e: DragEvent): void => {
+		// leaving for one of the form's own children isn't leaving the form
+		const form = e.currentTarget as HTMLElement;
+		if (e.relatedTarget instanceof Node && form.contains(e.relatedTarget)) return;
+		dropping = false;
+	};
+
+	const on_drop = (e: DragEvent): void => {
+		dropping = false;
+		if (!onfiles || !e.dataTransfer?.files.length) return;
+		e.preventDefault();
+		onfiles(Array.from(e.dataTransfer.files));
+	};
+
+	const on_paste = (e: ClipboardEvent): void => {
+		const data = e.clipboardData;
+		if (!onfiles || !data?.files.length) return;
+		// a paste that carries text too (an office app's, which adds a picture of
+		// it) pastes the text
+		if (data.getData('text/plain')) return;
+		e.preventDefault();
+		onfiles(Array.from(data.files));
+	};
 
 	const uid = $props.id();
 	const listbox_id = `${uid}-mentions`;
@@ -218,6 +271,10 @@
 </script>
 
 <form
+	class:dropping
+	ondragover={on_dragover}
+	ondragleave={on_dragleave}
+	ondrop={on_drop}
 	oninput={() => draft.clear_refusal()}
 	onsubmit={(e) => {
 		e.preventDefault();
@@ -233,6 +290,7 @@
 		bind:this={field_el}
 		onkeydown={on_keydown}
 		oninput={read_mention}
+		onpaste={on_paste}
 		onkeyup={read_mention}
 		onclick={read_mention}
 		onfocus={() => {
@@ -258,6 +316,7 @@
 			onshown={(shown) => (list_shown = shown)}
 		/>
 	{/if}
+	{#if attachments}{@render attachments()}{/if}
 	<div class="row gap_sm">
 		<button type="submit" disabled={!can_send} aria-disabled={draft.pending || undefined}>
 			{submit_label}
@@ -266,7 +325,7 @@
 			<button type="button" onclick={oncancel}>cancel</button>
 		{/if}
 		{#if draft.pending}
-			<span class="text_50 font_size_sm">saving…</span>
+			<span class="text_50 font_size_sm">{pending_label}</span>
 		{/if}
 		{#if counter_shown}
 			<span class="font_size_sm" class:text_50={length <= max} class:color_c_50={length > max}>
@@ -278,3 +337,11 @@
 		<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{draft.refusal}</p>
 	{/if}
 </form>
+
+<style>
+	/* files dragged over the form: an outline, a shape, not a colour */
+	.dropping {
+		outline: var(--border_width_2) dashed var(--ink_50);
+		outline-offset: var(--space_xs);
+	}
+</style>

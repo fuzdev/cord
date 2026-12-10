@@ -87,6 +87,26 @@
 	 * are `CordReactionChips` and `CordReactionPalette`, which a line's text
 	 * shares.
 	 *
+	 * The form carries files: a `CordAttachmentPicker` under the field (its
+	 * button, and a drop onto the form or a paste of files into the field)
+	 * over this page's `CordAttachmentUploads`, which uploads them as they're
+	 * added. A send with files waits for them to finish, keeping the text and
+	 * the files in the form ("sending…") until the message lands, then clears
+	 * both; one that fails keeps them, with words, and sends again under the
+	 * same nonce with the same uploaded files. A message may be files alone.
+	 * A file that failed to upload holds the send back until it's tried again
+	 * or taken off. While a send waits on its files they can still be taken
+	 * off; once its create is on the wire they're fixed. A send that ended
+	 * unknown is let go from the form once its message turns up in the log,
+	 * as long as the form still holds what it sent; a form changed since sends
+	 * as a new message (`CordAttachmentUploads.take_nonce`), and one refused for files the
+	 * server no longer holds as yours uploads them again. While the space is
+	 * open, files dropped outside the form do nothing, rather than the
+	 * browser opening them in place of the page. The log shows each message's files under its body
+	 * (`CordMessageAttachments`): images inline, anything else a download, each
+	 * named for its file and message. An edit never touches them, and may
+	 * leave a message carrying files with no words.
+	 *
 	 * @module
 	 */
 
@@ -97,6 +117,7 @@
 
 	import {
 		CORD_CHAT_MESSAGE_MAX,
+		ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
 		CORD_CHAT_REACTION_EMOJIS,
 		type CordChatReactionEmoji,
 		type CordSpaceJson
@@ -126,15 +147,25 @@
 	import { to_cord_isolated } from './cord_names.ts';
 	import CordReactionChips from './CordReactionChips.svelte';
 	import CordReactionPalette from './CordReactionPalette.svelte';
-	import { CordTextDraft } from './cord_text_draft.svelte.ts';
+	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
 	import CordMessageLog, {
 		type CordMessageLogEntry,
 		type CordMessageLogMessage
 	} from './CordMessageLog.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
+	import CordAttachmentPicker from './CordAttachmentPicker.svelte';
+	import CordMessageAttachments from './CordMessageAttachments.svelte';
+	import {
+		CordAttachmentUploads,
+		create_cord_attachment_xhr_transport
+	} from './cord_attachment_uploads.svelte.ts';
 	import { to_cord_message_log_segments } from './cord_message_log.ts';
 	import { to_cord_mention_candidates, type CordMentionCandidate } from './cord_mention_picker.ts';
-	import { CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS, use_format_cord_error } from './cord_errors.ts';
+	import {
+		CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
+		CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS,
+		use_format_cord_error
+	} from './cord_errors.ts';
 
 	const format_error = use_format_cord_error();
 	const format_remove_error = use_format_cord_error(CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS);
@@ -168,6 +199,13 @@
 		// the space is gone or closed to the reader: the cord's spaces load
 		// again, and the page shows it as not found; one still there catches
 		// up again
+		// a send with files that ended unknown, found written since: the form
+		// lets it go, keeping any text typed after it
+		on_own_landed: (nonce) => {
+			if (draft.pending) return;
+			const sent_text = uploads.landed(nonce);
+			if (sent_text !== null) draft.landed(sent_text);
+		},
 		on_space_gone: (cord_id, space_id) => {
 			void spaces_state.reload(cord_id).then(() => {
 				// only a reload that loaded can say the space is still shown
@@ -333,6 +371,60 @@
 
 	const draft = new CordTextDraft();
 
+	// the page is keyed by the space, so its files are this space's alone
+	// and its first ids are its only ones; closing the page aborts what's on
+	// its way and revokes the previews
+	// svelte-ignore state_referenced_locally
+	const { cord_id: first_cord_id, id: first_space_id } = space;
+	const uploads = new CordAttachmentUploads({
+		transport: create_cord_attachment_xhr_transport(),
+		cord_id: first_cord_id,
+		space_id: first_space_id
+	});
+	$effect(() => () => uploads.dispose());
+
+	// a file dropped just past the form would have the browser open it in the
+	// tab, losing the page; while the space is open, a drop of files anywhere
+	// else does nothing
+	$effect(() => {
+		const guard = (e: DragEvent): void => {
+			// the form's own drop zone has taken it
+			if (e.defaultPrevented) return;
+			if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+			e.preventDefault();
+			// and the pointer says nothing lands here
+			e.dataTransfer.dropEffect = 'none';
+		};
+		window.addEventListener('dragover', guard);
+		window.addEventListener('drop', guard);
+		return () => {
+			window.removeEventListener('dragover', guard);
+			window.removeEventListener('drop', guard);
+		};
+	});
+
+	/**
+	 * Send the draft: with the form's files, kept in the form until the
+	 * message lands; files the server no longer holds as yours upload again.
+	 */
+	const send = (text: string): CordTextSent => {
+		if (!uploads.files.length) return chat.send(text);
+		if (uploads.failed) return { ok: false, message: CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE };
+		const sent = chat.send(text, { nonce: uploads.take_nonce(text), ready: () => uploads.ready() });
+		if (!sent.ok) return sent;
+		return {
+			...sent,
+			settled: sent.settled.then((settled) => {
+				if (settled.ok) {
+					uploads.clear();
+				} else if (settled.reason === ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD) {
+					uploads.reupload();
+				}
+				return settled;
+			})
+		};
+	};
+
 	/** The sent messages by their key, for a log entry's controls. */
 	const sent_by_key = $derived(new Map(chat.messages.map((e) => [e.key, e])));
 
@@ -445,9 +537,12 @@
 		log?.focus();
 	});
 
+	/** A message as its controls name it: "your message from …", or its author's. */
+	const message_label = (entry: CordChatMessageEntry): string =>
+		`${entry.own ? 'your' : `${to_cord_actor_label(actor_name(entry.message.author_id))}'s`} message from ${to_short_time(entry.message.created_at)}`;
+
 	/** The react control's name, and its palette's: for its message. */
-	const react_label = (entry: CordChatMessageEntry): string =>
-		`react to ${entry.own ? 'your' : `${to_cord_actor_label(actor_name(entry.message.author_id))}'s`} message from ${to_short_time(entry.message.created_at)}`;
+	const react_label = (entry: CordChatMessageEntry): string => `react to ${message_label(entry)}`;
 
 	/** Close the palette open on the message `key`, focus going back to its react control. */
 	const close_palette = (key: string): void => {
@@ -516,17 +611,33 @@
 		retry={(key) => void chat.retry(String(key))}
 		{actions}
 		{editor}
+		{attachments}
 		{reactions}
 		bind:this={log}
 	/>
 	<CordMessageForm
 		{draft}
-		send={(text) => chat.send(text)}
+		{send}
 		max={CORD_CHAT_MESSAGE_MAX}
 		placeholder="say something here"
 		onsent={() => log?.pin()}
 		{mention_candidates}
-	/>
+		onfiles={(files) => {
+			// no file joins a message while it sends, as the picker's button says
+			if (!draft.pending) uploads.add(files);
+		}}
+		pending_label={uploads.uploading ? 'sending once the files finish uploading…' : 'sending…'}
+	>
+		{#snippet attachments()}
+			<!-- while a send waits on the files, they can still be taken off; once
+			     its create is on the wire, they're fixed -->
+			<CordAttachmentPicker
+				{uploads}
+				adding_disabled={draft.pending}
+				locked={draft.pending && !uploads.uploading}
+			/>
+		{/snippet}
+	</CordMessageForm>
 {/if}
 
 <!-- where earlier messages load: as it comes into view, or on its button; a log
@@ -664,6 +775,20 @@
 				bind:el={palette_el}
 			/>
 		{/if}
+	{/if}
+{/snippet}
+
+<!-- a message's files under its body: images inline, anything else a download -->
+{#snippet attachments(log_entry: CordMessageLogMessage)}
+	{@const entry = sent_by_key.get(String(log_entry.key))}
+	{#if entry && entry.message.deleted_at === null && entry.message.attachments.length}
+		<CordMessageAttachments
+			attachments={entry.message.attachments}
+			cord_id={space.cord_id}
+			space_id={space.id}
+			message_id={entry.message.id}
+			message_label={message_label(entry)}
+		/>
 	{/if}
 {/snippet}
 

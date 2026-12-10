@@ -18,7 +18,10 @@
  * the server answers) keeps its text through a submit instead: it's
  * `pending` until the send settles, refusing another submit meanwhile, and
  * a failure's words, `unknown` included, become its `refusal`, the text
- * still there to try again.
+ * still there to try again. A send may ask the same of one submit (its
+ * answer's `keep`, as a chat message carrying files does): the draft is
+ * kept and `pending` the same way, and once it lands the text clears,
+ * unless it was changed meanwhile.
  *
  * @module
  */
@@ -37,6 +40,8 @@ export interface CordTextRefusal {
  */
 export interface CordTextFailure extends CordTextRefusal {
 	status: 'failed' | 'unknown';
+	/** The server's reason, where the sender acts on it (a chat message's file not held). */
+	reason?: string;
 }
 
 /** How a text a send took settled: sent, else `failed` or `unknown` with its words. */
@@ -44,9 +49,14 @@ export type CordTextSettled = Result<object, CordTextFailure>;
 
 /**
  * What a send answers at once: whether it took the text, and if so, how it
- * will settle.
+ * will settle, and whether the draft keeps its text until then (`keep`, as
+ * a chat message carrying files does, since it shows nowhere else until it
+ * lands).
  */
-export type CordTextSent = Result<{ settled: Promise<CordTextSettled> }, CordTextRefusal>;
+export type CordTextSent = Result<
+	{ settled: Promise<CordTextSettled>; keep?: boolean },
+	CordTextRefusal
+>;
 
 /** What a `CordTextDraft` needs. */
 export interface CordTextDraftOptions {
@@ -91,11 +101,15 @@ export class CordTextDraft {
 			return false;
 		}
 		this.refusal = null;
-		if (this.#keep) {
+		if (this.#keep || sent.keep) {
 			this.pending = true;
+			const kept_for_send = !this.#keep;
 			void sent.settled.then((settled) => {
 				this.pending = false;
 				if (!settled.ok) this.refusal = settled.message;
+				// a send that kept the text clears it once it lands, unless it's
+				// been changed since
+				else if (kept_for_send && this.text === text) this.text = '';
 			});
 			return true;
 		}
@@ -104,6 +118,19 @@ export class CordTextDraft {
 			if (!settled.ok && settled.status === 'failed' && this.text === '') this.text = text;
 		});
 		return true;
+	}
+
+	/**
+	 * A kept send that didn't settle as sent turned out to have landed (its
+	 * message found written since): the text clears if it's still what was
+	 * sent, and the refusal's words go either way.
+	 *
+	 * @param sent_text - the text that send took
+	 */
+	landed(sent_text: string): void {
+		if (this.pending) return;
+		if (this.text === sent_text) this.text = '';
+		this.refusal = null;
 	}
 
 	/** Forget a refusal's words, as typing does. */

@@ -33,7 +33,10 @@ import {
 } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
 import { USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
-import { ERROR_AUTHENTICATION_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
+import {
+	ERROR_AUTHENTICATION_REQUIRED,
+	ERROR_PAYLOAD_TOO_LARGE
+} from '@fuzdev/fuz_app/http/error_schemas.ts';
 import {
 	ERROR_ROOM_FULL,
 	ERROR_ROOM_JOIN_SUPERSEDED,
@@ -180,6 +183,20 @@ export const CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE =
 /** What a chat space's log says for a send that waited too long behind another to go out. */
 export const CORD_CHAT_MESSAGE_DEADLINE_MESSAGE =
 	"This waited too long behind the one before it, so it wasn't sent.";
+
+/**
+ * What a chat space's form says for a message whose files the server no
+ * longer holds as the sender's, as it uploads them again.
+ */
+export const CORD_ATTACHMENT_REUPLOAD_MESSAGE =
+	"Some files need to upload again; they're on their way. Send again once they're up.";
+
+/** The `error` of an upload the server had no room to store (`507`). */
+export const CORD_ATTACHMENT_STORAGE_FULL_REASON = 'storage_full';
+
+/** What a chat space's form says for a message sent while one of its files failed to upload. */
+export const CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE =
+	"A file didn't upload, so this wasn't sent. Try that file again, or take it off.";
 
 /** What a chat message's edit form says for an edit with nothing in it. */
 export const CORD_CHAT_EDIT_EMPTY_MESSAGE =
@@ -336,6 +353,18 @@ export const CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 export const CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	...CORD_REQUEST_ERROR_REASONS,
 	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to remove."
+};
+
+/**
+ * cord's words for an attachment upload's refusals: the shared ones, and
+ * the upload route's own, a file over the cap and a server out of room.
+ */
+export const CORD_ATTACHMENT_UPLOAD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
+	...CORD_REQUEST_ERROR_REASONS,
+	[ERROR_PAYLOAD_TOO_LARGE]: () =>
+		`That file is too big to attach. A file is up to ${CORD_CHAT_ATTACHMENT_SIZE_MAX / (1024 * 1024)} MB.`,
+	[CORD_ATTACHMENT_STORAGE_FULL_REASON]: () =>
+		"The instance is out of room for files right now, so this one wasn't stored."
 };
 
 /**
@@ -502,12 +531,21 @@ export const to_cord_line_reaction_failure = (error: unknown): string => {
 /**
  * How a chat message the server refused, or that the connection lost,
  * shows in the space's log: `unknown` for a send on the wire when the
- * connection dropped, else `failed`, with the shared words for its reason.
+ * connection dropped, else `failed`, with the shared words for its reason,
+ * or, for files the server doesn't hold as the sender's, words saying
+ * they're uploading again and the `reason`, so the form can.
  */
-export const to_cord_chat_send_failure = (error: unknown): CordTextFailure =>
-	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
-		? { status: 'unknown', message: CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE }
-		: { status: 'failed', message: to_cord_send_failure_message(error) };
+export const to_cord_chat_send_failure = (error: unknown): CordTextFailure => {
+	const reason = rpc_error_reason(error);
+	if (reason === CORD_SOCKET_LOST_REASON) {
+		return { status: 'unknown', message: CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE };
+	}
+	// the form uploads the files again (`CordAttachmentUploads.reupload`)
+	if (reason === ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD) {
+		return { status: 'failed', message: CORD_ATTACHMENT_REUPLOAD_MESSAGE, reason };
+	}
+	return { status: 'failed', message: to_cord_send_failure_message(error) };
+};
 
 /**
  * How an edit of a chat message the server refused, or that the connection

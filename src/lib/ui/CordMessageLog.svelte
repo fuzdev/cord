@@ -119,7 +119,9 @@
 	 * while the message is hovered or holds focus (always, where nothing
 	 * hovers), and always in the tab order, so a keyboard reaches it;
 	 * `editor` takes the body's place while the message is `editing`.
-	 * `reactions` renders under the body, out of the live region, so a
+	 * `attachments` renders under the body, a message's files, read with it;
+	 * a message of files alone has an empty body, which takes no line.
+	 * `reactions` renders under them, out of the live region, so a
 	 * reaction added or taken back doesn't read the message aloud again.
 	 *
 	 * @module
@@ -143,6 +145,7 @@
 		retry,
 		actions,
 		editor,
+		attachments,
 		reactions
 	}: {
 		entries: ReadonlyArray<CordMessageLogEntry>;
@@ -179,6 +182,11 @@
 		actions?: Snippet<[entry: CordMessageLogMessage]>;
 		/** What takes an `editing` message's body's place. */
 		editor?: Snippet<[entry: CordMessageLogMessage]>;
+		/**
+		 * Under a message's body, in the live region with it, as the files it
+		 * carries; absent, nothing. Not rendered for a tombstone.
+		 */
+		attachments?: Snippet<[entry: CordMessageLogMessage]>;
 		/**
 		 * Under a message's body, out of the live region, as its reactions;
 		 * absent, nothing. It renders nothing itself for a message with none.
@@ -354,15 +362,18 @@
 				{@render editor(entry)}
 			{:else if entry.tombstone}
 				<span class="message text_50 font_size_sm">{entry.tombstone}</span>
-			{:else if entry.segments}
+			{:else if entry.segments && entry.body !== ''}
 				<!-- one line, so no white space joins the runs -->
 				<span class="message" dir="auto" id={entry.body_id ?? undefined}>
 					{#each entry.segments as segment, i (i)}
 						{#if segment.mention}<bdi class="mention">{segment.text}</bdi>{:else}{segment.text}{/if}
 					{/each}
 				</span>
-			{:else}
+			{:else if entry.body !== ''}
 				<span class="message" dir="auto" id={entry.body_id ?? undefined}>{entry.body}</span>
+			{/if}
+			{#if attachments && !entry.tombstone}
+				{@render attachments(entry)}
 			{/if}
 			{#if reactions && !entry.editing && !entry.tombstone}
 				<div aria-live="off">{@render reactions(entry)}</div>

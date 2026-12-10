@@ -120,4 +120,36 @@ describe('CordTextDraft', () => {
 		draft.submit(send);
 		assert.isFalse(draft.pending);
 	});
+
+	test('a send that asks to keep the draft keeps it until it lands, then clears it', async () => {
+		const draft = new CordTextDraft();
+		const { sent, send } = create_send();
+		const keep = (text: string): CordTextSent => {
+			const taken = send(text);
+			return taken.ok ? { ...taken, keep: true } : taken;
+		};
+		draft.text = 'with files';
+		assert.isTrue(draft.submit(keep));
+		assert.strictEqual(draft.text, 'with files');
+		assert.isTrue(draft.pending);
+		assert.isFalse(draft.submit(keep), 'no second submit while it sends');
+		sent[0]!.settle({ ok: false, status: 'failed', message: 'not yet' });
+		await flush();
+		assert.isFalse(draft.pending);
+		assert.strictEqual(draft.text, 'with files', 'kept through a failure');
+		assert.strictEqual(draft.refusal, 'not yet');
+
+		draft.submit(keep);
+		sent[1]!.settle({ ok: true });
+		await flush();
+		assert.strictEqual(draft.text, '', 'cleared once it lands');
+
+		// changed while it sent: what was typed since stays
+		draft.text = 'again';
+		draft.submit(keep);
+		draft.text = 'again, and more';
+		sent[2]!.settle({ ok: true });
+		await flush();
+		assert.strictEqual(draft.text, 'again, and more');
+	});
 });

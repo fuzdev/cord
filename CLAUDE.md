@@ -13,7 +13,9 @@ voice, camera, screenshare, and text with reactions, browser to browser
 over WebRTC (a full mesh, over the operator's STUN and TURN servers), text
 relayed and never stored; in a chat, persisted messages arriving live, read
 state and unread counts, edit and delete (moderated by the member tiers),
-`@username` mentions with a picker, and reactions. The README's "What's here
+`@username` mentions with a picker, reactions, and files (images inline,
+anything else a download; a deleted message's bytes stay on disk, since
+no sweep removes them yet). The README's "What's here
 today" is the user-facing list. Don't describe planned features as working.
 
 ## Vocabulary and voice
@@ -83,6 +85,12 @@ Skill(fuz-stack).
   restricted spaces' lists in view, their changes by deltas, and the
   cord's members the cord layout lends the rail to name them),
   `cord_message_log.ts` (how a message log keeps the reader's place),
+  `cord_attachments.ts` (a chat message's files on the client: the checks
+  a file passes as it's added, its declared content type, whether it shows
+  inline, and its size in words) and `cord_attachment_uploads.svelte.ts`
+  (a chat form's files: their uploads, one at a time, over an injected
+  transport, the browser's an `XMLHttpRequest`, and the nonce their message
+  is sent under, kept while the form holds what was sent),
   `cord_reactions.ts` (the palette's names in words, a reaction's
   accessible name, and the stand-in words a log names an unknown
   author or reactor with, a chat message's and a line text's alike),
@@ -105,6 +113,8 @@ Skill(fuz-stack).
   part of a space's page; `CordMessageLog` and `CordMessageForm`, the
   log and the form a line's text and a chat space share, and
   `CordMentionPicker`, the members a chat form offers for an `@`;
+  `CordAttachmentPicker`, a chat form's files before they're sent, and
+  `CordMessageAttachments`, a chat message's files in the log;
   `CordReactionChips` and `CordReactionPalette`, a message's reactions
   and the palette to add one, which a chat message and a line's text
   share;
@@ -1073,7 +1083,24 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   revision and `reaction_revision` merge rules, editing, deleting, and
   reacting, where it opens, the read marks it asks for, and the stop when a
   read finds the space gone or closed to the reader (`on_space_gone`, which
-  loads the spaces again).
+  loads the spaces again). A send carrying files isn't optimistic: it waits
+  on the form's uploads, keeps the form until the create lands, and is sent
+  again from the form under the same nonce and hashes.
+- **A chat form's files** — `ui/cord_attachment_uploads.svelte.ts`, built
+  per open space by `CordChatSpace`: the checks as a file's added (the
+  twinned caps and name rule, the content type falling back to
+  `application/octet-stream`), uploads one at a time with progress and
+  abort, the server's busy refusal (one upload per account, across tabs)
+  waited out and tried again, image previews from object URLs (which need
+  `blob:` in `img-src`; `zap.ts`'s CSP adds it), `ready`, what the create
+  names (settled as not sent once the page closes), `landed`, letting a
+  send that ended unknown go once its message shows (`CordChatState`'s
+  `on_own_landed`), and `reupload`, for a create refused as
+  `cord_chat_attachment_not_held`. `CordAttachmentPicker` shows them (a button, a drop onto
+  the form, a paste into the field); `CordMessageAttachments` shows a sent
+  message's under its body, the inline raster types as images, anything
+  else a download, each link named for its file and message. While a space
+  is open, a drop of files outside its form does nothing.
 - **Live pushes** — `ui/cord_subscriptions_state.svelte.ts`: subscribes every
   cord in the rail on each connection, then the difference; routes
   `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`, and
@@ -1139,8 +1166,9 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   named in one: a member's name isolated, "you" and the stand-ins as they
   are). A page's `<title>` stays plain.
 - **Owed, not yet done:** a real screen-reader, bidi, input-method, and
-  touch pass over the chat log, its controls, and the mention picker. Don't
-  describe these as verified.
+  touch pass over the chat log, its controls, the mention picker, and a
+  chat form's files (the picker, its drop and paste, the chips, a message's
+  images and downloads). Don't describe these as verified.
 - The invites and settings tabs, and a space's settings page, show only to
   owners and stewards, and their pages guard themselves too, fetching
   nothing for anyone else.

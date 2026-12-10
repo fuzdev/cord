@@ -37,6 +37,20 @@
  * `retry` sends a `failed` or `unknown` one again with the same nonce, which
  * the server answers with the message it already wrote, if it did.
  *
+ * **Files.** A `send` may carry files (`CordChatSendFiles`, from the form's
+ * `CordAttachmentUploads`): then a blank text is taken too, as the empty
+ * body a message of files alone has, and the send isn't optimistic. It shows
+ * in no entry; the form keeps its text and files (`CordTextSent`'s `keep`)
+ * while the files finish uploading, then the create goes through the same
+ * queue, carrying the files by hash under the form's nonce, and the message
+ * shows once the server answers or pushes it. One that fails settles with
+ * words for the form, which sends it again under the same nonce, with the
+ * same hashes. An edit never changes a message's files, and may leave a
+ * message that carries some with no words. Each message of the signed-in
+ * actor's is told as it's first held (`on_own_landed`, by its nonce), so a
+ * form still holding a send whose outcome was unknown lets it go once it's
+ * found written.
+ *
  * **Revisions.** A message changes after it's written: its author edits it,
  * or it's deleted, by its author or by an owner or steward, leaving a
  * tombstone in its place (an empty body, `deleted_at` set). Each change
@@ -59,7 +73,8 @@
  * **Editing and deleting.** One of the signed-in actor's own messages at a
  * time is open for editing (`editing`, its entry's key; `start_edit`,
  * `cancel_edit`). `save_edit` answers as `send` does, refusing a blank text
- * or one over `CORD_CHAT_MESSAGE_MAX` with words, but isn't optimistic: the
+ * (unless the message carries files) or one over `CORD_CHAT_MESSAGE_MAX`
+ * with words, but isn't optimistic: the
  * message keeps its text until the server answers, then takes the row it
  * answers, and the edit closes; a failure keeps it open with words. An
  * unchanged text just closes it. `delete_message` deletes one, the caller's
@@ -163,6 +178,7 @@ import { KeyedAsyncSlot } from '@fuzdev/fuz_app/ui/keyed_async_slot.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type { Logger } from '@fuzdev/fuz_util/log.ts';
+import type { Result } from '@fuzdev/fuz_util/result.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
@@ -171,6 +187,7 @@ import {
 	CORD_CHAT_REACTION_EMOJIS,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
+	type CordChatAttachmentInput,
 	type CordChatEventParams,
 	type CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
@@ -291,6 +308,8 @@ interface CordChatQueuedSend {
 	key: string;
 	body: string;
 	nonce: string;
+	/** The files it carries, `null` with none; such a send shows in no entry until it lands. */
+	attachments: Array<CordChatAttachmentInput> | null;
 	/** When it was written (or retried), by `CordChatTimers.now`. */
 	written_at: number;
 	/** Whether its deadline came while it was on the wire, starting the stall margin. */
@@ -350,6 +369,19 @@ const default_timers: CordChatTimers = {
 	clear_timeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
 };
 
+/**
+ * The files a `send` carries: the message's key, kept by the form across
+ * its retries (`CordAttachmentUploads.nonce`), and what waits for the files
+ * to upload, answering what the create names or words for why it can't go
+ * (`CordAttachmentUploads.ready`).
+ */
+export interface CordChatSendFiles {
+	nonce: string;
+	ready: () => Promise<
+		Result<{ attachments: Array<CordChatAttachmentInput> }, { message: string }>
+	>;
+}
+
 /** What `CordChatState` needs. */
 export interface CordChatStateOptions {
 	api: ThrowingApi<FrontendActionsApi>;
@@ -371,6 +403,12 @@ export interface CordChatStateOptions {
 	 * spaces again; omitted, nothing is told.
 	 */
 	on_space_gone?: (cord_id: Uuid, space_id: Uuid) => void;
+	/**
+	 * Called with the nonce of each message of the signed-in actor's as it's
+	 * first held, however it came (an answer, a push, a page), so a form
+	 * holding a send under that nonce can let it go; omitted, nothing is told.
+	 */
+	on_own_landed?: (nonce: string) => void;
 	/** Where a failed catch-up goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
 }
@@ -382,6 +420,7 @@ export class CordChatState {
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #mark_read: ((cord_id: Uuid, space_id: Uuid, seq: number) => void) | null;
 	readonly #on_space_gone: ((cord_id: Uuid, space_id: Uuid) => void) | null;
+	readonly #on_own_landed: ((nonce: string) => void) | null;
 	readonly #log: Logger | null;
 
 	/** The newest page's load. */
@@ -501,6 +540,7 @@ export class CordChatState {
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#mark_read = options.mark_read ?? null;
 		this.#on_space_gone = options.on_space_gone ?? null;
+		this.#on_own_landed = options.on_own_landed ?? null;
 		this.#log = options.log ?? null;
 	}
 
@@ -802,15 +842,40 @@ export class CordChatState {
 	 * @returns at once, whether it took the text, so a form clears its draft
 	 * then, and how it will settle, so a form can give the draft back
 	 */
-	send(text: string): CordTextSent {
+	send(text: string, files?: CordChatSendFiles): CordTextSent {
 		return untrack((): CordTextSent => {
-			const body = cord_text_trim(text);
-			if (cord_text_is_blank(body)) return { ok: false, message: CORD_CHAT_MESSAGE_EMPTY_MESSAGE };
+			const trimmed = cord_text_trim(text);
+			const blank = cord_text_is_blank(trimmed);
+			if (blank && !files) return { ok: false, message: CORD_CHAT_MESSAGE_EMPTY_MESSAGE };
+			const body = blank ? '' : trimmed;
 			if (cord_text_length(body) > CORD_CHAT_MESSAGE_MAX) {
 				return { ok: false, message: CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE };
 			}
 			const { cord_id, space_id } = this;
 			if (!cord_id || !space_id) return { ok: false, message: CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE };
+			if (files) {
+				const key = `local:${++this.#local_keys}`;
+				const settled = files.ready().then((ready): Promise<CordTextSettled> | CordTextSettled => {
+					if (!ready.ok) return { ok: false, status: 'failed', message: ready.message };
+					if (!this.#is_on(cord_id, space_id)) {
+						return { ok: false, status: 'failed', message: CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE };
+					}
+					const { attachments } = ready;
+					// every file taken off while it waited: words alone, or nothing
+					if (!attachments.length && body === '') {
+						return { ok: false, status: 'failed', message: CORD_CHAT_MESSAGE_EMPTY_MESSAGE };
+					}
+					return this.#post(
+						cord_id,
+						space_id,
+						key,
+						body,
+						files.nonce,
+						attachments.length ? attachments : null
+					);
+				});
+				return { ok: true, keep: true, settled };
+			}
 			const key = `local:${++this.#local_keys}`;
 			// fresh per message, and kept: a retry repeats it, finding the first
 			const nonce = crypto.randomUUID();
@@ -827,7 +892,7 @@ export class CordChatState {
 					nonce
 				}
 			];
-			return { ok: true, settled: this.#post(cord_id, space_id, key, body, nonce) };
+			return { ok: true, settled: this.#post(cord_id, space_id, key, body, nonce, null) };
 		});
 	}
 
@@ -847,7 +912,7 @@ export class CordChatState {
 			this.unsent = this.unsent.map((e) =>
 				e.key === key ? { ...e, status: 'pending', error: null } : e
 			);
-			return this.#post(cord_id, space_id, key, entry.body, entry.nonce);
+			return this.#post(cord_id, space_id, key, entry.body, entry.nonce, null);
 		});
 	}
 
@@ -865,7 +930,8 @@ export class CordChatState {
 		space_id: Uuid,
 		key: string,
 		body: string,
-		nonce: string
+		nonce: string,
+		attachments: Array<CordChatAttachmentInput> | null
 	): Promise<CordTextSettled> {
 		return new Promise((settle) => {
 			const send: CordChatQueuedSend = {
@@ -874,6 +940,7 @@ export class CordChatState {
 				key,
 				body,
 				nonce,
+				attachments,
 				written_at: this.#timers.now(),
 				stalled: false,
 				deadline: null,
@@ -904,36 +971,43 @@ export class CordChatState {
 		}
 		if (!send) return;
 		this.#in_flight = send;
-		const { cord_id, space_id, body, nonce } = send;
-		this.#api.cord_chat_message_create({ cord_id, space_id, body, nonce }).then(
-			({ message }) => {
-				if (this.#is_on(cord_id, space_id)) {
-					this.unsent = this.unsent.filter((e) => e.key !== send.key);
-					// a push may have settled it first: then this merges nothing new
-					this.#merge([message], send.key);
-				}
-				this.#finish(send, { ok: true });
-			},
-			(error: unknown) => {
-				// a push or a catch-up found it written while this was failing
-				if (this.#is_on(cord_id, space_id) && this.messages.some((e) => e.key === send.key)) {
-					this.#finish(send, { ok: true });
-					return;
-				}
-				const failure = to_cord_chat_send_failure(error);
-				this.#mark_unsent(send, failure.status, failure.message);
-				if (is_cord_connection_failure(error) && this.#in_flight === send) {
-					// what waits behind it would meet the same, so it fails now, unsent
-					const words =
-						failure.status === 'unknown' ? CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE : failure.message;
-					for (const queued of this.#queue.splice(0)) {
-						this.#mark_unsent(queued, 'failed', words);
-						this.#finish(queued, { ok: false, status: 'failed', message: words });
+		const { cord_id, space_id, body, nonce, attachments } = send;
+		this.#api
+			.cord_chat_message_create(
+				attachments
+					? { cord_id, space_id, body, nonce, attachments }
+					: { cord_id, space_id, body, nonce }
+			)
+			.then(
+				({ message }) => {
+					if (this.#is_on(cord_id, space_id)) {
+						this.unsent = this.unsent.filter((e) => e.key !== send.key);
+						// a push may have settled it first: then this merges nothing new
+						this.#merge([message], send.key);
 					}
+					this.#finish(send, { ok: true });
+				},
+				(error: unknown) => {
+					// a push or a catch-up found it written while this was failing (a
+					// send carrying files has no entry, so it's found by its nonce)
+					if (this.#is_on(cord_id, space_id) && this.#is_written(send)) {
+						this.#finish(send, { ok: true });
+						return;
+					}
+					const failure = to_cord_chat_send_failure(error);
+					this.#mark_unsent(send, failure.status, failure.message);
+					if (is_cord_connection_failure(error) && this.#in_flight === send) {
+						// what waits behind it would meet the same, so it fails now, unsent
+						const words =
+							failure.status === 'unknown' ? CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE : failure.message;
+						for (const queued of this.#queue.splice(0)) {
+							this.#mark_unsent(queued, 'failed', words);
+							this.#finish(queued, { ok: false, status: 'failed', message: words });
+						}
+					}
+					this.#finish(send, { ok: false, ...failure });
 				}
-				this.#finish(send, { ok: false, ...failure });
-			}
-		);
+			);
 	}
 
 	/**
@@ -975,6 +1049,14 @@ export class CordChatState {
 			this.#in_flight = null;
 			this.#pump();
 		}
+	}
+
+	/** Whether `send` is among the messages held: under its key, or, carrying files, as an own message with its nonce. */
+	#is_written(send: CordChatQueuedSend): boolean {
+		return this.messages.some(
+			(e) =>
+				e.key === send.key || (send.attachments !== null && e.own && e.message.nonce === send.nonce)
+		);
 	}
 
 	/** Show the unsent entry of `send` as `status` with `error`, if its space is still open. */
@@ -1026,8 +1108,13 @@ export class CordChatState {
 			if (!key || !entry || entry.message.deleted_at !== null || !cord_id || !space_id) {
 				return { ok: false, message: CORD_CHAT_EDIT_GONE_MESSAGE };
 			}
-			const body = cord_text_trim(text);
-			if (cord_text_is_blank(body)) return { ok: false, message: CORD_CHAT_EDIT_EMPTY_MESSAGE };
+			const trimmed = cord_text_trim(text);
+			const blank = cord_text_is_blank(trimmed);
+			// a message carrying files may keep them alone, as it may be written
+			if (blank && !entry.message.attachments.length) {
+				return { ok: false, message: CORD_CHAT_EDIT_EMPTY_MESSAGE };
+			}
+			const body = blank ? '' : trimmed;
 			if (cord_text_length(body) > CORD_CHAT_MESSAGE_MAX) {
 				return { ok: false, message: CORD_CHAT_EDIT_TOO_LONG_MESSAGE };
 			}
@@ -1205,6 +1292,7 @@ export class CordChatState {
 		const by_seq = new Map(this.messages.map((e) => [e.message.seq, e]));
 		const self = this.#get_self_actor_id();
 		let unsent = this.unsent;
+		const landed: Array<string> = [];
 		for (const incoming_message of incoming) {
 			let message = incoming_message;
 			const existing = by_seq.get(message.seq);
@@ -1261,6 +1349,7 @@ export class CordChatState {
 			const by_self = self !== null && message.author_id === self;
 			const sent = existing || !by_self ? undefined : unsent.find((e) => e.nonce === message.nonce);
 			if (sent) unsent = unsent.filter((e) => e !== sent);
+			if (!existing && by_self) landed.push(message.nonce);
 			by_seq.set(message.seq, {
 				kind: 'message',
 				key: existing?.key ?? own_key ?? sent?.key ?? message.id,
@@ -1279,6 +1368,7 @@ export class CordChatState {
 		}
 		this.#check_gaps(shown_to);
 		this.#maybe_mark();
+		if (this.#on_own_landed) for (const nonce of landed) this.#on_own_landed(nonce);
 	}
 
 	/**

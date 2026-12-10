@@ -122,13 +122,16 @@ database.
   to pick from, and a message mentioning you is marked, as is its count in
   the rail; members react to messages from a small set of emoji, each
   reaction showing who it's from
+- files in chat: up to 10 per message, 25 MB each; pictures show in the
+  message, other files download, and only the space's members can open them
 - an a/v check page, for anyone: your camera, mic, screen share, and
   output, a recording, and a WebRTC call to itself, all local to the
   browser
 - the server, `crates/cord_server` (the `cordd` binary): accounts and
   sessions, invite-gated signup, first-account bootstrap, the cord, invite,
   member, and space actions, the chat actions (writing, paging, editing,
-  deleting, reacting, and read state), the subscriptions that push a cord's
+  deleting, reacting, and read state), the upload and serving of chat
+  messages' files, the subscriptions that push a cord's
   chat to its members' open tabs, the room actions a line's call
   runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks

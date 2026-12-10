@@ -170,9 +170,11 @@ ExecStart=/usr/bin/turnserver -c ${TURNSERVER_CONF_PATH} --pidfile=
 `;
 
 // Content-Security-Policy for the prerendered SPA: the recipe's baseline, with
-// 'wasm-unsafe-eval' for the blake3 WASM. The frontend loads nothing from other
-// origins. `connect-src` carries `wss://{{domain}}` for the WebSocket.
-const CSP = spa_csp({ wasm_unsafe_eval: true });
+// 'wasm-unsafe-eval' for the blake3 WASM and `blob:` images for a chat form's
+// previews of the files about to be sent (object URLs of the picked files). The
+// frontend loads nothing from other origins. `connect-src` carries
+// `wss://{{domain}}` for the WebSocket.
+const CSP = spa_csp({ wasm_unsafe_eval: true, img_src_extra: ['blob:'] });
 
 // The admin audit log stream (`/api/admin/audit/stream`) rides the recipe's
 // `location /api`: the spine answers it `X-Accel-Buffering: no`, so nginx
