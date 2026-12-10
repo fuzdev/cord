@@ -370,6 +370,8 @@ export const to_cord_call_ended_message = (
 		}
 		case 'evicted':
 			return "You're not in this cord anymore, so the call ended.";
+		case 'access_ended':
+			return "This line isn't open to you anymore, so the call ended.";
 		case 'room_closed':
 			return 'This line was deleted, so the call ended.';
 		case 'refused':
@@ -392,9 +394,16 @@ export const to_cord_watch_ended_message = (
 	error: unknown,
 	texts: FuzAppTexts
 ): string | null => {
-	if (watch_ended === 'evicted') return "You're not in this cord anymore.";
-	if (watch_ended === 'room_closed') return 'This line was deleted.';
-	return error ? format_cord_error(to_request_error(error), texts) : null;
+	switch (watch_ended) {
+		case 'evicted':
+			return "You're not in this cord anymore.";
+		case 'access_ended':
+			return "This line isn't open to you anymore.";
+		case 'room_closed':
+			return 'This line was deleted.';
+		case null:
+			return error ? format_cord_error(to_request_error(error), texts) : null;
+	}
 };
 
 /**

@@ -143,10 +143,14 @@ describe('to_cord_call_ended_message', () => {
 		);
 	});
 
-	test('an eviction and a deleted line', () => {
+	test('an eviction, a line closed to you, and a deleted line', () => {
 		assert.strictEqual(
 			to_cord_call_ended_message(ended('evicted'), no_names, FUZ_APP_TEXTS_EN),
 			"You're not in this cord anymore, so the call ended."
+		);
+		assert.strictEqual(
+			to_cord_call_ended_message(ended('access_ended'), no_names, FUZ_APP_TEXTS_EN),
+			"This line isn't open to you anymore, so the call ended."
 		);
 		assert.strictEqual(
 			to_cord_call_ended_message(ended('room_closed'), no_names, FUZ_APP_TEXTS_EN),
@@ -171,6 +175,10 @@ describe('to_cord_watch_ended_message', () => {
 		assert.strictEqual(
 			to_cord_watch_ended_message('evicted', FULL, FUZ_APP_TEXTS_EN),
 			"You're not in this cord anymore."
+		);
+		assert.strictEqual(
+			to_cord_watch_ended_message('access_ended', FULL, FUZ_APP_TEXTS_EN),
+			"This line isn't open to you anymore."
 		);
 		assert.strictEqual(
 			to_cord_watch_ended_message('room_closed', null, FUZ_APP_TEXTS_EN),

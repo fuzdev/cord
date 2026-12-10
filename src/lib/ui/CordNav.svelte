@@ -26,9 +26,10 @@
 	 * messages that came on the call meanwhile (`CordCallState.unread`), as a
 	 * plain link to the line. A call the server ended says why there until
 	 * dismissed, whatever page you're on. The lines nested under the cord
-	 * you're on show how many are on each, from a watch the rail holds while the line shows
-	 * (`CordCallState.watch`); a line deleted meanwhile ends its watch, and the
-	 * cord's spaces load again. A build without lines (`CordRpc.mounts`) has
+	 * you're on show how many are on each, from a watch the rail holds while
+	 * the line shows (`CordCallState.watch`); a line deleted, or closed to you,
+	 * meanwhile ends its watch, and the cord's spaces load again. A build
+	 * without lines (`CordRpc.mounts`) has
 	 * no call state, so the rail has no call bar and watches nothing.
 	 *
 	 * In a build with chat, a chat space nested under the cord you're on
@@ -145,14 +146,16 @@
 		}
 	});
 
-	// a line deleted while it shows ends its watch, so the list catches up
+	// a line deleted, or closed to you, while it shows ends its watch, so the
+	// list catches up without waiting on the cord's `cord_spaces_changed`
 	const shown_line_closed = $derived(
-		shown_line_ids.some(
-			(space_id) => call_state?.line_room(space_id)?.watch_ended === 'room_closed'
-		)
+		shown_line_ids.some((space_id) => {
+			const watch_ended = call_state?.line_room(space_id)?.watch_ended;
+			return watch_ended === 'room_closed' || watch_ended === 'access_ended';
+		})
 	);
 	$effect(() => {
-		if (shown_line_closed && selected_cord_id) void spaces_state.refresh(selected_cord_id);
+		if (shown_line_closed && selected_cord_id) void spaces_state.reload(selected_cord_id);
 	});
 
 	// the call's line and cord, by the names the loaded lists have now

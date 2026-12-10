@@ -45,11 +45,12 @@ import {
  * line and meets the others on it; anyone outside the cord, or naming the
  * line by anything but its space id, is refused `room_not_found`, as for a
  * room that doesn't exist; a line seats `CORD_LINE_MEMBER_MAX`; and a
- * member's removal or the line's delete ends their seats and watches, each
- * told why. Joining and watching take a cookie session: a member's API
- * token opens a socket but is refused both. A join answers the instance's
- * ICE servers (`cord_backend_config.ts`'s) in its `extra`, with a TURN
- * credential minted for the seat.
+ * member's removal, the line closed to them, or the line's delete ends
+ * their seats and watches, each told why, and a line closed to a member
+ * leaves them their cord's subscription. Joining and watching take a cookie
+ * session: a member's API token opens a socket but is refused both. A
+ * join answers the instance's ICE servers (`cord_backend_config.ts`'s) in
+ * its `extra`, with a TURN credential minted for the seat.
  * The verbs themselves (relay, state, exclusivity, the limiter) are the
  * spine's rooms suite's, run against its own test authorizer. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`, which drops
@@ -372,6 +373,107 @@ describe('a cord line over the WebSocket', () => {
 			assert.strictEqual(left.params.reason, 'evicted');
 			// and the line is closed to them now
 			await assert_room_refused(ada_seat, 'room_join', { room_id: line.id }, ERROR_ROOM_NOT_FOUND);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test('a line closed to a member ends their seat and watch, and the cord stays theirs', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const line = expect_output(
+			await call(fixture, fixture, 'cord_space_create', {
+				cord_id: cord.id,
+				kind: 'line',
+				name: 'the nook',
+				restricted: true,
+				actor_ids: [ada.actor.id]
+			}),
+			CordSpaceCreateOutput
+		).space;
+		const sockets = [await open(ada), await open(ada), await open(fixture)];
+		const [ada_seat, ada_watch, owner_socket] = sockets as [
+			WsTransportClient,
+			WsTransportClient,
+			WsTransportClient
+		];
+		const spaces_changed = (socket: WsTransportClient): number =>
+			socket.messages.filter(
+				is_notification_with<{ cord_id: string }>(
+					'cord_spaces_changed',
+					(p) => p.cord_id === cord.id
+				)
+			).length;
+		// a round trip, so every frame queued for `socket` before it has arrived
+		const settle = (socket: WsTransportClient) =>
+			socket.request(
+				`settle_${++next_id}`,
+				'cord_unsubscribe',
+				{ cord_ids: [crypto.randomUUID()] },
+				WAIT_MS
+			);
+		try {
+			const subscribed = await ada_seat.request(
+				`subscribe_${++next_id}`,
+				'cord_subscribe',
+				{ cord_ids: [cord.id] },
+				WAIT_MS
+			);
+			assert.deepEqual((subscribed as { cord_ids: Array<string> }).cord_ids, [cord.id]);
+			const seat = await join(ada_seat, line.id);
+			await ada_watch.request('watch', 'room_watch', { room_id: line.id }, WAIT_MS);
+			await join(owner_socket, line.id);
+
+			const removed = await call(fixture, fixture, 'cord_space_member_remove', {
+				cord_id: cord.id,
+				space_id: line.id,
+				actor_ids: [ada.actor.id]
+			});
+			assert.ok(removed.ok, JSON.stringify(removed.error));
+
+			const lost = await ada_seat.wait_for(
+				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line.id),
+				WAIT_MS
+			);
+			assert.strictEqual(lost.params.reason, 'access_ended');
+			assert.strictEqual(lost.params.member_id, seat.member_id);
+			const ended = await ada_watch.wait_for(
+				is_notification_with<RoomWatchEndedParams>(
+					'room_watch_ended',
+					(p) => p.room_id === line.id
+				),
+				WAIT_MS
+			);
+			assert.strictEqual(ended.params.reason, 'access_ended');
+			// the others see them leave, the reason told as it is
+			const left = await owner_socket.wait_for(
+				is_notification_with<RoomMemberLeftParams>(
+					'room_member_left',
+					(p) => p.room_id === line.id && p.member_id === seat.member_id
+				),
+				WAIT_MS
+			);
+			assert.strictEqual(left.params.reason, 'access_ended');
+			// the line is closed to them now
+			await assert_room_refused(ada_seat, 'room_join', { room_id: line.id }, ERROR_ROOM_NOT_FOUND);
+
+			// the cord's subscription stays: no end of it, and the next change reaches them
+			await settle(ada_seat);
+			const heard = spaces_changed(ada_seat);
+			assert.isAtLeast(heard, 1, 'the change to who sees the line');
+			await create_line(fixture, cord.id, 'the den');
+			await settle(ada_seat);
+			assert.strictEqual(spaces_changed(ada_seat), heard + 1, 'the next change');
+			assert.isFalse(
+				ada_seat.messages.some(
+					is_notification_with<RoomWatchEndedParams>(
+						'room_watch_ended',
+						(p) => p.room_id === cord.id
+					)
+				)
+			);
 		} finally {
 			await close_all(sockets);
 		}

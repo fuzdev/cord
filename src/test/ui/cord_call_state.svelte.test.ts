@@ -59,7 +59,8 @@ import {
 	CORD_LINE_TEXT_UNKNOWN_MESSAGE,
 	CORD_SOCKET_LOST_MESSAGE,
 	CORD_SOCKET_LOST_REASON,
-	to_cord_call_ended_message
+	to_cord_call_ended_message,
+	to_cord_watch_ended_message
 } from '#lib/ui/cord_errors.ts';
 import { CORD_LINE_MEMBER_MAX } from '#lib/cord_action_specs.ts';
 
@@ -540,6 +541,50 @@ describe('CordCallState seat loss', () => {
 		h.call_state.rooms.sync_connection();
 		await flush();
 		assert.strictEqual(h.rpc.methods().filter((m) => m === 'room_join').length, joins);
+	});
+
+	test('a line closed to you ends the call, says so, and doesn’t rejoin', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.rooms.receive('room_seat_lost', {
+			room_id: PORCH,
+			member_id: SEAT_1,
+			reason: 'access_ended',
+			moved_to: null
+		});
+		assert.isNull(h.call_state.call);
+		assert.isTrue(h.meshes[0]!.closed);
+		const { ended } = h.call_state;
+		assert.ok(ended);
+		assert.strictEqual(ended.reason, 'access_ended');
+		assert.strictEqual(ended.line.space_id, PORCH);
+		assert.strictEqual(
+			to_cord_call_ended_message(ended, () => null, FUZ_APP_TEXTS_EN),
+			"This line isn't open to you anymore, so the call ended."
+		);
+		// a reconnect rejoins nothing
+		const joins = h.rpc.methods().filter((m) => m === 'room_join').length;
+		h.rpc.connection = {};
+		h.call_state.rooms.sync_connection();
+		await flush();
+		assert.strictEqual(h.rpc.methods().filter((m) => m === 'room_join').length, joins);
+	});
+
+	test('someone else losing the line leaves it as anyone does, and the call carries on', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.rooms.receive('room_member_left', {
+			room_id: PORCH,
+			seq: 100,
+			member_id: PEER,
+			reason: 'access_ended'
+		});
+		assert.ok(h.call_state.call);
+		assert.isNull(h.call_state.ended);
+		assert.deepEqual(
+			h.call_state.occupancy(PORCH)?.map((m) => m.member_id),
+			[SEAT_1]
+		);
 	});
 
 	test('a seat lost to a disconnect rejoins, naming the seat it held, and the call carries on', async () => {
@@ -1618,6 +1663,31 @@ describe('CordCallState watches', () => {
 			3,
 			'a live watch sends nothing more'
 		);
+	});
+
+	test('a watch of a line closed to you ends, with words, and isn’t taken again on its own', async () => {
+		const h = create_call_state();
+		h.call_state.watch(PORCH);
+		await flush();
+		h.rpc.last('room_watch').resolve({
+			ok: true,
+			value: { room_id: PORCH, seq: 1, members: [] }
+		});
+		await flush();
+		h.call_state.rooms.receive('room_watch_ended', { room_id: PORCH, reason: 'access_ended' });
+		const room = h.call_state.line_room(PORCH);
+		assert.ok(room);
+		assert.isFalse(room.watching);
+		assert.isFalse(room.want_watch);
+		assert.strictEqual(room.watch_ended, 'access_ended');
+		assert.strictEqual(
+			to_cord_watch_ended_message(room.watch_ended, room.error, FUZ_APP_TEXTS_EN),
+			"This line isn't open to you anymore."
+		);
+		h.rpc.connection = {};
+		h.call_state.rooms.sync_connection();
+		await flush();
+		assert.deepEqual(h.rpc.methods(), ['room_watch'], 'a reconnect takes it again nowhere');
 	});
 
 	test('the occupancy of a line nobody watches is unknown, not empty', () => {

@@ -59,9 +59,10 @@
  * dropped connection isn't an end: the room client rejoins it on the next
  * connection, naming the seat it held, and the mesh connects afresh. A seat
  * the server ends, moved to a newer join of the same member (another tab or
- * device), evicted (the member left the cord, or was removed or banned), or
- * closed (the line was deleted), ends the call and records why in `ended`,
- * as does a join or rejoin the server refuses; nothing rejoins then.
+ * device), evicted (the member left the cord, or was removed or banned),
+ * its access ended (the line was closed to them, while they stay in the
+ * cord), or closed (the line was deleted), ends the call and records why in
+ * `ended`, as does a join or rejoin the server refuses; nothing rejoins then.
  *
  * **Text** on a line goes to whoever's seated on it now, relayed by the
  * server, which keeps none of it, through the room's `room_send` beside the
@@ -115,7 +116,8 @@ import {
 import type {
 	MemberId,
 	RoomMember,
-	RoomMessageParams
+	RoomMessageParams,
+	RoomSeatLostReason
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import type { RtcMeshRoom } from '@fuzdev/fuz_app/rtc/rtc_mesh.svelte.ts';
 import { create_rtc_peer_deps } from '@fuzdev/fuz_app/rtc/rtc_peer.svelte.ts';
@@ -252,11 +254,12 @@ export interface CordCallEnded {
 	line: CordLine;
 	/**
 	 * `moved` (the member joined a line from another tab or device), `evicted`
-	 * (they left the cord, or were removed or banned), `room_closed` (the line
-	 * was deleted), or `refused` (the join or a rejoin was refused, `error`
-	 * says why).
+	 * (they left the cord, or were removed or banned), `access_ended` (they're
+	 * still in the cord, but the line was closed to them), `room_closed` (the
+	 * line was deleted), or `refused` (the join or a rejoin was refused,
+	 * `error` says why). None is rejoined.
 	 */
-	reason: 'moved' | 'evicted' | 'room_closed' | 'refused';
+	reason: RoomSeatLostReason | 'refused';
 	/** The line a `moved` seat went to, `null` when the server didn't say. */
 	moved_to: string | null;
 	/** The refusal, for `refused`. */
