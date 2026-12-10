@@ -77,7 +77,7 @@
 	import { prevent_double_click_selection } from './double_click.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import CordAudienceGlyph from './CordAudienceGlyph.svelte';
-	import { to_cord_isolated } from './cord_space_audience.ts';
+	import { to_cord_isolated } from './cord_names.ts';
 
 	const site = site_context.get();
 	const get_texts = fuz_app_texts_context.get();
@@ -243,13 +243,17 @@
 			})}
 			<section class="call-bar panel p_md mt_xs mb_0" aria-label="call">
 				<a href={line_href} class="ellipsis" title={call_space_name}>{call_space_name}</a>
-				<div class="text_50 font_size_sm ellipsis" title={call_cord_name}>in {call_cord_name}</div>
+				<div class="text_50 font_size_sm ellipsis" title={call_cord_name}>
+					in <bdi>{call_cord_name}</bdi>
+				</div>
 				<div class="font_size_sm" role="status">{call_status}</div>
 				{#if unread}
 					<a
 						href={line_href}
 						class="font_size_sm"
-						aria-label="{unread} new {unread === 1 ? 'message' : 'messages'} on {call_space_name}"
+						aria-label="{unread} new {unread === 1 ? 'message' : 'messages'} on {to_cord_isolated(
+							call_space_name
+						)}"
 					>
 						{unread} new
 					</a>
@@ -277,9 +281,9 @@
 				{@const marked = !spaces?.length && !!read_state?.cord_has_unread(cord.id)}
 				{@const mentioned = marked && !!read_state?.cord_has_mention(cord.id)}
 				{@const cord_label = mentioned
-					? `${cord.name}, unread, mentioning you`
+					? `${to_cord_isolated(cord.name)}, unread, mentioning you`
 					: marked
-						? `${cord.name}, unread`
+						? `${to_cord_isolated(cord.name)}, unread`
 						: undefined}
 				<li>
 					<a

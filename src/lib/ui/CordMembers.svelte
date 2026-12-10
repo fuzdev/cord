@@ -42,6 +42,7 @@
 	} from '../cord_roles.ts';
 	import type { CordMembersState } from './cord_members_state.svelte.ts';
 	import { use_format_cord_error } from './cord_errors.ts';
+	import { to_cord_isolated, to_cord_member_name } from './cord_names.ts';
 
 	const format_error = use_format_cord_error();
 
@@ -97,8 +98,6 @@
 		// `focusVisible` shows the focus ring on this programmatic move
 		el?.focus({ focusVisible: true });
 	};
-
-	const name_of = (member: CordMemberJson): string => member.display_name ?? member.username;
 
 	const draft_of = (member: CordMemberJson): CordRole => drafts.get(member.actor_id) ?? member.role;
 
@@ -186,7 +185,7 @@
 				<li class="py_xs" tabindex="-1" {@attach ref(row_els, member.actor_id)}>
 					<div class="row_wrap gap_sm">
 						<span>
-							<strong>{name_of(member)}</strong>
+							<strong><bdi>{to_cord_member_name(member)}</bdi></strong>
 							{#if member.display_name !== null && member.display_name !== member.username}
 								<small class="text_50">{member.username}</small>
 							{/if}
@@ -197,7 +196,7 @@
 							{@const draft = draft_of(member)}
 							<select
 								class="width:auto"
-								aria-label="role for {name_of(member)}"
+								aria-label="role for {to_cord_isolated(to_cord_member_name(member))}"
 								value={draft}
 								aria-disabled={pending}
 								{@attach ref(select_els, member.actor_id)}
@@ -218,7 +217,7 @@
 								{pending}
 								aria-disabled={draft === member.role}
 								class="sized_sm"
-								title="apply the role for {name_of(member)}"
+								title="apply the role for {to_cord_isolated(to_cord_member_name(member))}"
 								onclick={() => apply(member)}
 								{@attach ref(apply_els, member.actor_id)}
 							>
@@ -233,7 +232,7 @@
 						}
 							<ConfirmButton
 								onconfirm={() => void remove(member.actor_id)}
-								title="remove {name_of(member)}"
+								title="remove {to_cord_isolated(to_cord_member_name(member))}"
 								class="sized_sm"
 								label="remove"
 								pending={members_state.removing(member.actor_id)}
@@ -244,13 +243,15 @@
 										class="palette_c background-color:var(--paper_100)"
 										onclick={() => do_confirm()}
 									>
-										<span class="py_sm">remove {name_of(member)} from this cord</span>
+										<span class="py_sm">
+											remove <bdi>{to_cord_member_name(member)}</bdi> from this cord
+										</span>
 									</button>
 								{/snippet}
 							</ConfirmButton>
 							<ConfirmButton
 								onconfirm={() => void remove(member.actor_id, true)}
-								title="ban {name_of(member)}"
+								title="ban {to_cord_isolated(to_cord_member_name(member))}"
 								class="sized_sm"
 								label="ban"
 								pending={members_state.banning(member.actor_id)}
@@ -262,7 +263,8 @@
 										onclick={() => do_confirm()}
 									>
 										<span class="py_sm">
-											ban {name_of(member)}: remove them, and no invite link brings them back
+											ban <bdi>{to_cord_member_name(member)}</bdi>: remove them, and no invite link
+											brings them back
 										</span>
 									</button>
 								{/snippet}
@@ -297,8 +299,9 @@
 								</button>
 							{:else}
 								<p class="mb_0" id={prompt_id}>
-									Make {name_of(member)} an owner? An owner can change anyone's role and remove
-									anyone from this cord, you included, and only an owner can undo it.
+									Make <bdi>{to_cord_member_name(member)}</bdi> an owner? An owner can change
+									anyone's role and remove anyone from this cord, you included, and only an owner
+									can undo it.
 								</p>
 								<button
 									type="button"

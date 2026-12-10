@@ -97,7 +97,7 @@
 
 <li class="row gap_sm">
 	<span class="speaking" class:on={level.speaking} aria-hidden="true"></span>
-	<span class="ellipsis min-width:0">{name}</span>
+	<bdi class="ellipsis min-width:0">{name}</bdi>
 	{#if self}<span class="text_50">(you)</span>{/if}
 	<span class="text_50 font_size_sm">{mic_text}</span>
 	{#if camera_text}

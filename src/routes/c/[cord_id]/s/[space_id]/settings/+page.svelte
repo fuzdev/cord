@@ -31,7 +31,7 @@
 	import CordNameForm from '#lib/ui/CordNameForm.svelte';
 	import CordSpaceAudienceForm from '#lib/ui/CordSpaceAudienceForm.svelte';
 	import { CORD_SPACE_AUDIENCE_SECTION_ID } from '#lib/ui/cord_space_audience.ts';
-	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+	import { CORD_SPACE_NOT_FOUND_MESSAGE, use_format_cord_error } from '#lib/ui/cord_errors.ts';
 
 	const format_error = use_format_cord_error();
 
@@ -80,7 +80,7 @@
 	<p class="text_50">deleted</p>
 {:else if not_found}
 	<h2>space not found</h2>
-	<p>This space is gone, or isn't open to you.</p>
+	<p>{CORD_SPACE_NOT_FOUND_MESSAGE}</p>
 {:else if !space}
 	{#if list_error !== null}
 		<Alert status="error"><p>Couldn't load the spaces: {format_error(list_error)}</p></Alert>
@@ -90,21 +90,20 @@
 {:else if !cord_page.can_manage}
 	<p class="text_50">Only this cord's owners and stewards manage its spaces.</p>
 {:else}
-	<section>
-		<!-- spaced as the space page's header row, so the gear's move doesn't jump -->
-		<header class="space-header">
-			<h2 class="space-name">manage <bdi>{space.name}</bdi></h2>
-		</header>
-		<p>
-			<a
-				href={resolve('/c/[cord_id]/s/[space_id]', { cord_id: space.cord_id, space_id: space.id })}
-			>
-				back to <bdi>{space.name}</bdi>
-			</a>
-		</p>
-	</section>
+	<!-- spaced as the space page's header row and the line under it, so the
+	     gear's move doesn't jump; not a section of its own, whose margin would
+	     double the gap under it -->
+	<header class="space-header">
+		<h2 class="space-name">manage <bdi>{space.name}</bdi></h2>
+	</header>
+	<p>
+		<a href={resolve('/c/[cord_id]/s/[space_id]', { cord_id: space.cord_id, space_id: space.id })}>
+			back to <bdi>{space.name}</bdi>
+		</a>
+	</p>
 	<section id={CORD_SPACE_AUDIENCE_SECTION_ID}>
-		<h3>who sees it</h3>
+		<!-- as close under the line above as the space page's next block sits -->
+		<h3 class="mt_0">who sees it</h3>
 		{#key space.id}
 			<CordSpaceAudienceForm {space} />
 		{/key}

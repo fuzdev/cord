@@ -18,6 +18,7 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type { CordMemberJson, CordSpaceJson } from '../cord_action_specs.ts';
 import { cord_role_can_manage, type CordRole } from '../cord_roles.ts';
+import { to_cord_isolated, to_cord_member_name } from './cord_names.ts';
 
 /** The most listed members a restricted space's phrase names before it counts them instead. */
 export const CORD_SPACE_AUDIENCE_NAMES_MAX = 5;
@@ -51,17 +52,6 @@ export interface CordSpaceViewer {
  * page's "change" link opens at.
  */
 export const CORD_SPACE_AUDIENCE_SECTION_ID = 'who-sees-it';
-
-/**
- * `text` between U+2068 and U+2069, a bidi isolate inside an accessible name
- * or a title, where a `<bdi>` can't go.
- */
-export const to_cord_isolated = (text: string): string => `\u2068${text}\u2069`;
-
-/** A member's name as the app shows it. */
-export const to_cord_member_name = (
-	member: Pick<CordMemberJson, 'display_name' | 'username'>
-): string => member.display_name ?? member.username;
 
 /**
  * Whether `member` sees a space: every member sees an open one, and a

@@ -1,9 +1,10 @@
 <script lang="ts">
 	/**
 	 * One video on a line's page, a camera or a shared screen: the video, a
-	 * placeholder until its first frame, and whose it is. Your own camera is
-	 * mirrored, as a self view reads naturally, and says "(you)". The video is
-	 * muted: a call's sound plays through its `RemoteAudio`.
+	 * placeholder until its first frame, and whose it is (the name in a bidi
+	 * isolate). Your own camera is mirrored, as a self view reads naturally,
+	 * and says "(you)". The video is muted: a call's sound plays through its
+	 * `RemoteAudio`.
 	 *
 	 * @module
 	 */
@@ -11,11 +12,15 @@
 	const {
 		track,
 		name,
+		screen = false,
 		self
 	}: {
 		/** The camera's or the screen's video track. */
 		track: MediaStreamTrack;
+		/** Whose camera or screen it is. */
 		name: string;
+		/** Whether it's a shared screen, captioned "{name}'s screen". */
+		screen?: boolean;
 		/** Whether this is this tab's own camera, shown mirrored. */
 		self: boolean;
 	} = $props();
@@ -49,7 +54,9 @@
 		<div class="placeholder text_50 font_size_sm" aria-hidden="true">starting…</div>
 	{/if}
 	<figcaption class="row gap_xs p_xs font_size_sm">
-		<span class="ellipsis min-width:0">{name}</span>
+		<span class="ellipsis min-width:0">
+			<bdi>{name}</bdi>{#if screen}'s screen{/if}
+		</span>
 		{#if self}<span class="text_50">(you)</span>{/if}
 	</figcaption>
 </figure>

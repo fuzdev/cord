@@ -18,10 +18,10 @@
 	import { format_datetime_local } from '@fuzdev/fuz_app/ui/ui_format.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
-	import type { CordFormerMemberJson } from '../cord_action_specs.ts';
 	import { CORD_ROLE_LABELS, type CordRole, cord_role_can_remove } from '../cord_roles.ts';
 	import type { CordFormerMembersState } from './cord_former_members_state.svelte.ts';
 	import { use_format_cord_error } from './cord_errors.ts';
+	import { to_cord_isolated, to_cord_member_name } from './cord_names.ts';
 
 	const format_error = use_format_cord_error();
 
@@ -36,8 +36,6 @@
 		/** Called once a ban succeeds, so a bans list can catch up. */
 		onbanned?: () => void;
 	} = $props();
-
-	const name_of = (former: CordFormerMemberJson): string => former.display_name ?? former.username;
 
 	// row elements by actor id, for focus after a ban
 	const row_els: SvelteMap<Uuid, HTMLElement> = new SvelteMap();
@@ -86,7 +84,7 @@
 				<li class="py_xs" tabindex="-1" {@attach ref(former.actor_id)}>
 					<div class="row_wrap gap_sm">
 						<span>
-							<strong>{name_of(former)}</strong>
+							<strong><bdi>{to_cord_member_name(former)}</bdi></strong>
 							{#if former.display_name !== null && former.display_name !== former.username}
 								<small class="text_50">{former.username}</small>
 							{/if}
@@ -100,7 +98,7 @@
 						{#if cord_role_can_remove(role, former.role)}
 							<ConfirmButton
 								onconfirm={() => void ban(former.actor_id)}
-								title="ban {name_of(former)}"
+								title="ban {to_cord_isolated(to_cord_member_name(former))}"
 								class="sized_sm"
 								label="ban"
 								pending={former_members_state.banning(former.actor_id)}
@@ -112,7 +110,7 @@
 										onclick={() => do_confirm()}
 									>
 										<span class="py_sm">
-											ban {name_of(former)}: no invite link brings them back
+											ban <bdi>{to_cord_member_name(former)}</bdi>: no invite link brings them back
 										</span>
 									</button>
 								{/snippet}

@@ -884,6 +884,20 @@ export class CordCallState {
 		return this.rooms.rooms.get(space_id);
 	}
 
+	/**
+	 * Why the server took `space_id`'s line from this tab, as far as it saw:
+	 * its watch's end, else the end of this tab's call on it (a refused join
+	 * aside), else `null`. It outlives the line's page, so the not-found view
+	 * that replaces the page can say why; a new watch clears the watch's, and
+	 * `dismiss_ended` the call's.
+	 */
+	line_ended(space_id: Uuid): RoomSeatLostReason | null {
+		const watch_ended = this.line_room(space_id)?.watch_ended ?? null;
+		if (watch_ended !== null) return watch_ended;
+		const { ended } = this;
+		return ended?.line.space_id === space_id && ended.reason !== 'refused' ? ended.reason : null;
+	}
+
 	/** Whether this tab is on `space_id`'s line, or joining it. */
 	is_on(space_id: Uuid): boolean {
 		return this.call?.line.space_id === space_id;

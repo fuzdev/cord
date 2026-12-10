@@ -205,3 +205,14 @@
 		{@render children()}
 	</AppShell>
 </ThemeRoot>
+
+<style>
+	/* the shell's sidebar toggle is fixed at the viewport's bottom-left corner,
+	   an `--input_height` square, so the page and the rail each end that far
+	   above the foot, and scrolling to the end brings the last control clear
+	   of the toggle */
+	:global(.app-shell-content),
+	:global(.app-shell-sidebar) {
+		padding-bottom: var(--input_height);
+	}
+</style>

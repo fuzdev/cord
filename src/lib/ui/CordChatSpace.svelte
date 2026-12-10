@@ -116,7 +116,14 @@
 		type CordChatLogEntry,
 		type CordChatMessageEntry
 	} from './cord_chat_state.svelte.ts';
-	import { to_cord_placeholder_name, type CordActorName } from './cord_reactions.ts';
+	import {
+		CORD_ACTOR_NAME_YOU,
+		to_cord_actor_label,
+		to_cord_actor_name,
+		to_cord_placeholder_name,
+		type CordActorName
+	} from './cord_reactions.ts';
+	import { to_cord_isolated } from './cord_names.ts';
 	import CordReactionChips from './CordReactionChips.svelte';
 	import CordReactionPalette from './CordReactionPalette.svelte';
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
@@ -221,12 +228,10 @@
 	/** An actor as the log names them, and which stand-in that is, if any. */
 	const actor_name = (actor_id: Uuid | null): CordActorName => {
 		if (actor_id === null) return to_cord_placeholder_name('deleted');
-		if (actor_id === cord_page.self_actor_id) return { text: 'you', placeholder: null };
+		if (actor_id === cord_page.self_actor_id) return CORD_ACTOR_NAME_YOU;
 		if (!cord_page.members_loaded) return to_cord_placeholder_name('someone');
 		const member = cord_page.members_state.get_member(actor_id);
-		return member
-			? { text: member.display_name ?? member.username, placeholder: null }
-			: to_cord_placeholder_name('former');
+		return member ? to_cord_actor_name(member) : to_cord_placeholder_name('former');
 	};
 
 	const author_name = (author_id: Uuid | null): string => actor_name(author_id).text;
@@ -442,7 +447,7 @@
 
 	/** The react control's name, and its palette's: for its message. */
 	const react_label = (entry: CordChatMessageEntry): string =>
-		`react to ${entry.own ? 'your' : `${author_name(entry.message.author_id)}'s`} message from ${to_short_time(entry.message.created_at)}`;
+		`react to ${entry.own ? 'your' : `${to_cord_actor_label(actor_name(entry.message.author_id))}'s`} message from ${to_short_time(entry.message.created_at)}`;
 
 	/** Close the palette open on the message `key`, focus going back to its react control. */
 	const close_palette = (key: string): void => {
@@ -501,7 +506,7 @@
 	{/if}
 	<CordMessageLog
 		{entries}
-		label="messages in {space.name}"
+		label="messages in {to_cord_isolated(space.name)}"
 		live_from={chat.joined_from}
 		busy={chat.earlier.loading}
 		{now}
@@ -613,7 +618,7 @@
 				{/snippet}
 			</ConfirmButton>
 		{:else if can_remove(entry)}
-			{@const name = author_name(entry.message.author_id)}
+			{@const name = to_cord_actor_label(actor_name(entry.message.author_id))}
 			<ConfirmButton
 				onconfirm={() => confirm_delete(entry.key)}
 				title="remove {name}'s message from {time}"

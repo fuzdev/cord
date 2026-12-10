@@ -21,6 +21,7 @@
 	import { CORD_OWNER, type CordRole } from '../cord_roles.ts';
 	import type { CordBansState } from './cord_bans_state.svelte.ts';
 	import { use_format_cord_error } from './cord_errors.ts';
+	import { to_cord_isolated, to_cord_member_name } from './cord_names.ts';
 
 	const format_error = use_format_cord_error();
 
@@ -35,8 +36,6 @@
 		/** Called once a ban is lifted, so a former-members list can catch up. */
 		onlifted?: () => void;
 	} = $props();
-
-	const name_of = (ban: CordBanJson): string => ban.display_name ?? ban.username;
 
 	/** Whether the viewer may lift `ban`: an owner any, a steward a steward's. */
 	const can_lift = (ban: CordBanJson): boolean =>
@@ -91,7 +90,7 @@
 				<li class="py_xs" tabindex="-1" {@attach ref(ban.actor_id)}>
 					<div class="row_wrap gap_sm">
 						<span>
-							<strong>{name_of(ban)}</strong>
+							<strong><bdi>{to_cord_member_name(ban)}</bdi></strong>
 							{#if ban.display_name !== null && ban.display_name !== ban.username}
 								<small class="text_50">{ban.username}</small>
 							{/if}
@@ -99,7 +98,7 @@
 						{#if can_lift(ban)}
 							<ConfirmButton
 								onconfirm={() => void lift(ban.actor_id)}
-								title="unban {name_of(ban)}"
+								title="unban {to_cord_isolated(to_cord_member_name(ban))}"
 								class="sized_sm"
 								label="unban"
 								pending={bans_state.unbanning(ban.actor_id)}
@@ -110,7 +109,7 @@
 										class="palette_c background-color:var(--paper_100)"
 										onclick={() => do_confirm()}
 									>
-										<span class="py_sm">unban {name_of(ban)}</span>
+										<span class="py_sm">unban <bdi>{to_cord_member_name(ban)}</bdi></span>
 									</button>
 								{/snippet}
 							</ConfirmButton>

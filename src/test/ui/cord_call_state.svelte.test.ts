@@ -1690,6 +1690,67 @@ describe('CordCallState watches', () => {
 		assert.deepEqual(h.rpc.methods(), ['room_watch'], 'a reconnect takes it again nowhere');
 	});
 
+	test('why a watch ended outlives the watch, for the not-found view, until a new one', async () => {
+		const h = create_call_state();
+		assert.isNull(h.call_state.line_ended(PORCH));
+		const release = h.call_state.watch(PORCH);
+		await flush();
+		h.rpc.last('room_watch').resolve({
+			ok: true,
+			value: { room_id: PORCH, seq: 1, members: [] }
+		});
+		await flush();
+		assert.isNull(h.call_state.line_ended(PORCH), 'a live watch is no end');
+		h.call_state.rooms.receive('room_watch_ended', { room_id: PORCH, reason: 'access_ended' });
+		assert.strictEqual(h.call_state.line_ended(PORCH), 'access_ended');
+		assert.isNull(h.call_state.line_ended(KITCHEN));
+		// the line's page goes, and its watch with it, past the linger
+		release();
+		h.timers.advance(CORD_LINE_WATCH_LINGER);
+		await flush();
+		assert.strictEqual(h.call_state.line_ended(PORCH), 'access_ended');
+		// opened to them again, a new watch forgets it
+		h.call_state.watch(PORCH);
+		assert.isNull(h.call_state.line_ended(PORCH));
+	});
+
+	test('a deleted line’s watch ends as deleted', async () => {
+		const h = create_call_state();
+		h.call_state.watch(PORCH);
+		await flush();
+		h.rpc.last('room_watch').resolve({
+			ok: true,
+			value: { room_id: PORCH, seq: 1, members: [] }
+		});
+		await flush();
+		h.call_state.rooms.receive('room_watch_ended', { room_id: PORCH, reason: 'room_closed' });
+		assert.strictEqual(h.call_state.line_ended(PORCH), 'room_closed');
+	});
+
+	test('a call the server ended says why its line went, until dismissed; a refused join doesn’t', async () => {
+		const h = create_call_state();
+		await join_porch(h);
+		h.call_state.rooms.receive('room_seat_lost', {
+			room_id: PORCH,
+			member_id: SEAT_1,
+			reason: 'access_ended',
+			moved_to: null
+		});
+		assert.strictEqual(h.call_state.line_ended(PORCH), 'access_ended');
+		assert.isNull(h.call_state.line_ended(KITCHEN));
+		h.call_state.dismiss_ended();
+		assert.isNull(h.call_state.line_ended(PORCH));
+		h.call_state.join(porch);
+		await flush();
+		h.rpc.last('room_join').resolve({
+			ok: false,
+			error: jsonrpc_error_messages.conflict('full', { reason: ERROR_ROOM_FULL })
+		});
+		await flush();
+		assert.strictEqual(h.call_state.ended?.reason, 'refused');
+		assert.isNull(h.call_state.line_ended(PORCH));
+	});
+
 	test('the occupancy of a line nobody watches is unknown, not empty', () => {
 		const h = create_call_state();
 		assert.isNull(h.call_state.occupancy(PORCH));

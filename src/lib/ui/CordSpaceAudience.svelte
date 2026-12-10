@@ -19,7 +19,8 @@
 	import { CORD_ROLE_LABELS } from '../cord_roles.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
-	import { to_cord_isolated, to_cord_space_viewers } from './cord_space_audience.ts';
+	import { to_cord_space_viewers } from './cord_space_audience.ts';
+	import { to_cord_isolated } from './cord_names.ts';
 
 	const {
 		space,

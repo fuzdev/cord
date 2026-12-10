@@ -25,7 +25,11 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_call_state_context, type CordCallPhase } from './cord_call_state.svelte.ts';
 	import { to_cord_call_ended_message, to_cord_watch_ended_message } from './cord_errors.ts';
-	import { to_cord_placeholder_name, type CordActorName } from './cord_reactions.ts';
+	import {
+		to_cord_actor_name,
+		to_cord_placeholder_name,
+		type CordActorName
+	} from './cord_reactions.ts';
 	import CordCallControls from './CordCallControls.svelte';
 	import CordLineMember from './CordLineMember.svelte';
 	import CordLineTile from './CordLineTile.svelte';
@@ -97,9 +101,7 @@
 	 */
 	const actor_name = (actor_id: Uuid | null): CordActorName => {
 		const member = actor_id ? cord_page.members_state.get_member(actor_id) : undefined;
-		return member
-			? { text: member.display_name ?? member.username, placeholder: null }
-			: to_cord_placeholder_name('someone');
+		return member ? to_cord_actor_name(member) : to_cord_placeholder_name('someone');
 	};
 	const member_name = (actor_id: Uuid | null): string => actor_name(actor_id).text;
 	const line_name = (space_id: string): string | null =>
@@ -136,7 +138,7 @@
 	<p>Text on a line reaches only whoever's on it, so you'll see what's said after you join.</p>
 	{#if other_call}
 		<p class="text_50">
-			You're on {other_call.line.space_name} now. Joining this line leaves that one.
+			You're on <bdi>{other_call.line.space_name}</bdi> now. Joining this line leaves that one.
 		</p>
 	{/if}
 	<button type="button" onclick={join} disabled={full}>join</button>

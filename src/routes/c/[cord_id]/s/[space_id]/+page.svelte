@@ -16,7 +16,9 @@
 	 * part mounts without its kind. The list loads again whenever the cord's
 	 * spaces or who sees them change (`cord_spaces_changed`), so a space
 	 * deleted, or closed to the reader, while its page is open turns into the
-	 * not-found view, whose words cover both.
+	 * not-found view, whose words cover both, unless the space was a line this
+	 * tab saw the server take (`CordCallState.line_ended`), whose own words
+	 * say which (`to_cord_space_not_found_message`).
 	 *
 	 * @module
 	 */
@@ -35,8 +37,10 @@
 	import CordChatSpace from '#lib/ui/CordChatSpace.svelte';
 	import CordSpaceAudience from '#lib/ui/CordSpaceAudience.svelte';
 	import CordAudienceGlyph from '#lib/ui/CordAudienceGlyph.svelte';
-	import { CORD_SPACE_AUDIENCE_SECTION_ID, to_cord_isolated } from '#lib/ui/cord_space_audience.ts';
-	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+	import { CORD_SPACE_AUDIENCE_SECTION_ID } from '#lib/ui/cord_space_audience.ts';
+	import { to_cord_isolated } from '#lib/ui/cord_names.ts';
+	import { to_cord_space_not_found_message, use_format_cord_error } from '#lib/ui/cord_errors.ts';
+	import { cord_call_state_context } from '#lib/ui/cord_call_state.svelte.ts';
 
 	const format_error = use_format_cord_error();
 
@@ -45,6 +49,8 @@
 	const cord_page = cord_page_state_context.get();
 	const spaces_state = cord_spaces_state_context.get();
 	const space_tabs = cord_space_tabs_context.get();
+	// unset in a build without lines
+	const call_state = cord_call_state_context.get_maybe();
 
 	const cord = $derived(cord_page.cord);
 	const space_id = $derived(to_uuid_param(page.params.space_id));
@@ -53,6 +59,11 @@
 
 	// a malformed id names no space, without waiting on the list
 	const not_found = $derived(!space_id || (!!spaces && !space));
+	const not_found_message = $derived(
+		to_cord_space_not_found_message(
+			(not_found && space_id && call_state?.line_ended(space_id)) || null
+		)
+	);
 	const list_error = $derived(cord ? spaces_state.list_error_for(cord.id) : null);
 	const preview = $derived(!!space && space_tabs.preview_id === space.id);
 
@@ -79,7 +90,7 @@
 
 {#if not_found}
 	<h2>space not found</h2>
-	<p>This space is gone, or isn't open to you.</p>
+	<p>{not_found_message}</p>
 {:else if !space}
 	{#if list_error !== null}
 		<Alert status="error"><p>Couldn't load the spaces: {format_error(list_error)}</p></Alert>

@@ -74,7 +74,7 @@
 				<ul>
 					{#each cords_state.cords as cord (cord.id)}
 						<li>
-							<a href={resolve('/c/[cord_id]', { cord_id: cord.id })}>{cord.name}</a>
+							<a href={resolve('/c/[cord_id]', { cord_id: cord.id })}><bdi>{cord.name}</bdi></a>
 							<small class="text_50">{CORD_ROLE_LABELS[cord.role]}</small>
 						</li>
 					{/each}

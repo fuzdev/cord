@@ -75,8 +75,10 @@ Skill(fuz-stack).
   pushes), `cord_chat_read_state.svelte.ts` (the reader's place in each
   chat space of the rail's cords, and what's left to read there),
   `cord_page_visibility.svelte.ts` (whether the page is visible),
-  `cord_space_audience.ts` (who sees a space, in words: "everyone in this
-  cord", or the members chosen, named and then counted, and the cord's
+  `cord_names.ts` (a member's name as shown, and `to_cord_isolated`, the
+  bidi isolate a name takes inside an accessible name, a title, or a built
+  string), `cord_space_audience.ts` (who sees a space, in words:
+  "everyone in this cord", or the members chosen, named and then counted, and the cord's
   owners and stewards) and `cord_space_audience_state.svelte.ts` (the
   restricted spaces' lists in view, their changes by deltas, and the
   cord's members the cord layout lends the rail to name them),
@@ -1064,6 +1066,12 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   mentioning you has a rule down its side. Controls are named for their
   message ("edit your message from …"). History and reactions sit outside
   the log's live region.
+- Names people chose (a cord's, a space's, a member's) are set apart from
+  the app's words: a `<bdi>` in markup where a name sits beside other words,
+  `to_cord_isolated` (U+2068 and U+2069) inside an `aria-label`, a
+  `title`, or a string built for one (`to_cord_actor_label` for an actor
+  named in one: a member's name isolated, "you" and the stand-ins as they
+  are). A page's `<title>` stays plain.
 - **Owed, not yet done:** a real screen-reader, bidi, input-method, and
   touch pass over the chat log, its controls, and the mention picker. Don't
   describe these as verified.

@@ -21,7 +21,9 @@ import {
 	CORD_SOCKET_WAIT_TIMEOUT_REASON,
 	format_cord_error,
 	is_cord_connection_failure,
+	CORD_SPACE_NOT_FOUND_MESSAGE,
 	to_cord_call_ended_message,
+	to_cord_space_not_found_message,
 	to_cord_watch_ended_message
 } from '#lib/ui/cord_errors.ts';
 import {
@@ -119,7 +121,7 @@ describe('to_cord_call_ended_message', () => {
 				},
 				FUZ_APP_TEXTS_EN
 			),
-			"You joined kitchen from another tab or device, so you've left this line here."
+			"You joined \u2068kitchen\u2069 from another tab or device, so you've left this line here."
 		);
 		assert.deepEqual(asked, [KITCHEN]);
 		assert.strictEqual(
@@ -189,6 +191,26 @@ describe('to_cord_watch_ended_message', () => {
 	test('a refusal says why, and nothing to say is null', () => {
 		assert.strictEqual(to_cord_watch_ended_message(null, FULL, FUZ_APP_TEXTS_EN), FULL_MESSAGE);
 		assert.isNull(to_cord_watch_ended_message(null, null, FUZ_APP_TEXTS_EN));
+	});
+});
+
+describe('to_cord_space_not_found_message', () => {
+	test('a line the server took from this tab says which way it went', () => {
+		assert.strictEqual(
+			to_cord_space_not_found_message('access_ended'),
+			"This line isn't open to you anymore."
+		);
+		assert.strictEqual(to_cord_space_not_found_message('room_closed'), 'This line was deleted.');
+	});
+
+	test('anything else takes the words that cover a space gone and one closed to you', () => {
+		assert.strictEqual(CORD_SPACE_NOT_FOUND_MESSAGE, "This space is gone, or isn't open to you.");
+		assert.strictEqual(to_cord_space_not_found_message(null), CORD_SPACE_NOT_FOUND_MESSAGE);
+		// a seat moved to another line, or a removal from the cord (whose
+		// pages the cord layout's own not-found view replaces), says nothing
+		// of this space
+		assert.strictEqual(to_cord_space_not_found_message('moved'), CORD_SPACE_NOT_FOUND_MESSAGE);
+		assert.strictEqual(to_cord_space_not_found_message('evicted'), CORD_SPACE_NOT_FOUND_MESSAGE);
 	});
 });
 

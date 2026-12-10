@@ -18,6 +18,7 @@
 		type CordScreenShare
 	} from './cord_call_state.svelte.ts';
 	import CordLineTile from './CordLineTile.svelte';
+	import { to_cord_isolated } from './cord_names.ts';
 
 	const {
 		main,
@@ -41,9 +42,11 @@
 </script>
 
 <section class="stage" aria-label="shared screens">
-	<CordLineTile track={main.track} name="{main_name}'s screen" self={false} />
+	<CordLineTile track={main.track} name={main_name} screen self={false} />
 	<div class="row gap_sm font_size_sm">
-		<label for={volume_id} class="mb_0 ellipsis min-width:0">sound from {main_name}'s screen</label>
+		<label for={volume_id} class="mb_0 ellipsis min-width:0">
+			sound from <bdi>{main_name}</bdi>'s screen
+		</label>
 		<input
 			class="volume"
 			id={volume_id}
@@ -60,11 +63,11 @@
 			{#each others as share (share.member.member_id)}
 				{@const name = member_name(share.member.actor_id)}
 				<li class="thumbnail">
-					<CordLineTile track={share.track} name="{name}'s screen" self={false} />
+					<CordLineTile track={share.track} {name} screen self={false} />
 					<button
 						type="button"
 						class="pick"
-						aria-label="show {name}'s screen"
+						aria-label="show {to_cord_isolated(name)}'s screen"
 						onclick={() =>
 							call_state.pin_screen(share === shares[0] ? null : share.member.member_id)}
 					></button>

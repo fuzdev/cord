@@ -44,7 +44,8 @@ import {
 	ERROR_ROOM_SEAT_MOVED,
 	ERROR_ROOM_STATE_TOO_LARGE,
 	ERROR_ROOM_WATCH_LIMIT,
-	type RoomEvictReason
+	type RoomEvictReason,
+	type RoomSeatLostReason
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
@@ -84,6 +85,7 @@ import {
 import type { CordCallEnded } from './cord_call_state.svelte.ts';
 import type { CordTextFailure } from './cord_text_draft.svelte.ts';
 import { CORD_LINE_TEXT_MAX } from './cord_line_wire.ts';
+import { to_cord_isolated } from './cord_names.ts';
 
 /**
  * The `data.reason` of a request that was on the wire when the connection
@@ -365,7 +367,7 @@ export const to_cord_call_ended_message = (
 			}
 			const name = line_name(moved_to);
 			return name !== null
-				? `You joined ${name} from another tab or device, so you've left this line here.`
+				? `You joined ${to_cord_isolated(name)} from another tab or device, so you've left this line here.`
 				: "You joined another line from another tab or device, so you've left this one here.";
 		}
 		case 'evicted':
@@ -378,6 +380,35 @@ export const to_cord_call_ended_message = (
 			return ended.error
 				? format_cord_error(to_request_error(ended.error), texts)
 				: "Couldn't join the line.";
+	}
+};
+
+/** The words for a line the server closed to the reader. */
+export const CORD_LINE_ACCESS_ENDED_MESSAGE = "This line isn't open to you anymore.";
+
+/** The words for a line deleted while the reader watched it or was on it. */
+export const CORD_LINE_DELETED_MESSAGE = 'This line was deleted.';
+
+/** A space page's words for a space it can't show, when nothing says why. */
+export const CORD_SPACE_NOT_FOUND_MESSAGE = "This space is gone, or isn't open to you.";
+
+/**
+ * A space page's words for a space it can't show: a line's own when this tab
+ * saw the server take it (`CordCallState.line_ended`: closed to the reader,
+ * or deleted), else the words that cover a space gone and one not open to
+ * the reader alike.
+ *
+ * @param line_ended - why the server took the space's line from this tab, if
+ * it did
+ */
+export const to_cord_space_not_found_message = (line_ended: RoomSeatLostReason | null): string => {
+	switch (line_ended) {
+		case 'access_ended':
+			return CORD_LINE_ACCESS_ENDED_MESSAGE;
+		case 'room_closed':
+			return CORD_LINE_DELETED_MESSAGE;
+		default:
+			return CORD_SPACE_NOT_FOUND_MESSAGE;
 	}
 };
 
@@ -398,9 +429,9 @@ export const to_cord_watch_ended_message = (
 		case 'evicted':
 			return "You're not in this cord anymore.";
 		case 'access_ended':
-			return "This line isn't open to you anymore.";
+			return CORD_LINE_ACCESS_ENDED_MESSAGE;
 		case 'room_closed':
-			return 'This line was deleted.';
+			return CORD_LINE_DELETED_MESSAGE;
 		case null:
 			return error ? format_cord_error(to_request_error(error), texts) : null;
 	}

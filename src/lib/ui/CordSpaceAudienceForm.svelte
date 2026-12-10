@@ -26,7 +26,7 @@
 	} from './cord_space_audience_state.svelte.ts';
 	import { use_format_cord_error } from './cord_errors.ts';
 	import CordMemberPicker from './CordMemberPicker.svelte';
-	import { to_cord_member_name } from './cord_space_audience.ts';
+	import { to_cord_member_name } from './cord_names.ts';
 
 	const {
 		space

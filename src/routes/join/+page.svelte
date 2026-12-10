@@ -138,11 +138,15 @@
 	{:else if view.kind === 'member'}
 		<h1>{view.cord.name}</h1>
 		<p>You're already in this cord.</p>
-		<p><a href={resolve('/c/[cord_id]', { cord_id: view.cord.id })}>Go to {view.cord.name}</a></p>
-	{:else if view.kind === 'join'}
-		<h1>join {view.cord.name}</h1>
 		<p>
-			You're invited to <strong>{view.cord.name}</strong>. You'll join as
+			<a href={resolve('/c/[cord_id]', { cord_id: view.cord.id })}>
+				Go to <bdi>{view.cord.name}</bdi>
+			</a>
+		</p>
+	{:else if view.kind === 'join'}
+		<h1>join <bdi>{view.cord.name}</bdi></h1>
+		<p>
+			You're invited to <strong><bdi>{view.cord.name}</bdi></strong>. You'll join as
 			<strong>{auth_state.account?.username}</strong>.
 		</p>
 		<PendingButton pending={join_state.accept.loading} onclick={join}>join</PendingButton>
@@ -151,8 +155,10 @@
 		{/if}
 		<p>Not you? <LogoutButton /></p>
 	{:else if view.kind === 'newcomer'}
-		<h1>join {view.cord.name}</h1>
-		<p>You're invited to <strong>{view.cord.name}</strong>, a cord on this Cord instance.</p>
+		<h1>join <bdi>{view.cord.name}</bdi></h1>
+		<p>
+			You're invited to <strong><bdi>{view.cord.name}</bdi></strong>, a cord on this Cord instance.
+		</p>
 		<div class="row gap_sm" role="group" aria-label="do you have an account here?">
 			<button
 				type="button"

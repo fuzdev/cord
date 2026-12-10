@@ -30,6 +30,7 @@
 	import { cord_space_tabs_context } from './cord_space_tabs.svelte.ts';
 	import { to_uuid_param } from './route_params.ts';
 	import Tab from './Tab.svelte';
+	import { to_cord_isolated } from './cord_names.ts';
 
 	const {
 		cord_id,
@@ -106,11 +107,11 @@
 		href={resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id: space.id })}
 		{preview}
 		title={preview
-			? `${space.name} (preview; double-click to keep it as a permanent tab)`
+			? `${to_cord_isolated(space.name)} (preview; double-click to keep it as a permanent tab)`
 			: space.name}
 		ondblclick={preview ? () => space_tabs.promote() : undefined}
 		onclose={() => close_space_tab(space.id)}
-		close_label="close {space.name}"
+		close_label="close {to_cord_isolated(space.name)}"
 	>
 		{space.name}
 	</Tab>

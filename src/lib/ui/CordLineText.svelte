@@ -38,7 +38,11 @@
 		type CordLineTextEntry
 	} from './cord_call_state.svelte.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
-	import type { CordActorName } from './cord_reactions.ts';
+	import {
+		CORD_ACTOR_NAME_YOU,
+		to_cord_actor_label,
+		type CordActorName
+	} from './cord_reactions.ts';
 	import { CORD_LINE_TEXT_MAX } from './cord_line_wire.ts';
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
 	import CordMessageLog, {
@@ -68,7 +72,7 @@
 
 	/** A reactor as the chips name them, your own as "you". */
 	const reactor_name = (actor_id: Uuid): CordActorName =>
-		actor_id === self_actor_id ? { text: 'you', placeholder: null } : actor_name(actor_id);
+		actor_id === self_actor_id ? CORD_ACTOR_NAME_YOU : actor_name(actor_id);
 
 	const to_entry = (entry: CordLineTextEntry): CordMessageLogEntry =>
 		entry.kind === 'rejoined'
@@ -98,7 +102,7 @@
 
 	/** The react control's name, and its palette's: for its sender. */
 	const react_label = (entry: CordLineMessage): string =>
-		`react to ${entry.from === 'self' ? 'your' : `${actor_name(entry.from).text}'s`} message`;
+		`react to ${entry.from === 'self' ? 'your' : `${to_cord_actor_label(actor_name(entry.from))}'s`} message`;
 
 	/** Whether you've reacted to `entry` with `emoji`. */
 	const reacted = (entry: CordLineMessage, emoji: CordChatReactionEmoji): boolean => {

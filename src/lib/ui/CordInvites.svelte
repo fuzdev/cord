@@ -26,6 +26,7 @@
 		CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS,
 		use_format_cord_error
 	} from './cord_errors.ts';
+	import { to_cord_member_name } from './cord_names.ts';
 
 	const format_error = use_format_cord_error();
 	const format_revoke_error = use_format_cord_error(CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS);
@@ -175,7 +176,7 @@
 						{#if !minter}
 							{#if invite.created_by === null}by someone no longer on this instance{/if}
 						{:else if minter.kind === 'manager' || minter.kind === 'former_manager'}
-							by {minter.member.display_name ?? minter.member.username}
+							by <bdi>{to_cord_member_name(minter.member)}</bdi>
 						{:else if minter.kind === 'former_member'}
 							by someone no longer in this cord
 						{:else}

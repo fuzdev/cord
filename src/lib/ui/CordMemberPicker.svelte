@@ -15,7 +15,7 @@
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 	import type { CordMemberJson } from '../cord_action_specs.ts';
-	import { to_cord_member_name } from './cord_space_audience.ts';
+	import { to_cord_member_name } from './cord_names.ts';
 
 	const {
 		members,

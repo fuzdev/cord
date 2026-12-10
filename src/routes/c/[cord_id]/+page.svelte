@@ -16,7 +16,7 @@
 	import CordSpaceAddForm from '#lib/ui/CordSpaceAddForm.svelte';
 	import CordAudienceGlyph from '#lib/ui/CordAudienceGlyph.svelte';
 	import { cord_space_audience_state_context } from '#lib/ui/cord_space_audience_state.svelte.ts';
-	import { to_cord_isolated } from '#lib/ui/cord_space_audience.ts';
+	import { to_cord_isolated } from '#lib/ui/cord_names.ts';
 	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
 
 	const format_error = use_format_cord_error();
@@ -120,7 +120,7 @@
 						aria-label={audience}
 						title={audience}
 					>
-						{space.name}
+						<bdi>{space.name}</bdi>
 					</a>
 					{#if space.restricted}
 						<span class="text_50" aria-hidden="true"><CordAudienceGlyph /></span>

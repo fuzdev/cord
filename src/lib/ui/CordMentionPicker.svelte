@@ -182,7 +182,7 @@
 					onclick={() => onpick(index)}
 				>
 					{#if name}
-						<span class="name">{name}</span>
+						<bdi class="name">{name}</bdi>
 					{/if}
 					<span class:text_50={!!name}>@{candidate.username}</span>
 				</li>
