@@ -52,8 +52,19 @@
 	 * member here with that username, so a name it didn't reach (a stranger's,
 	 * or a member who has since gone) stays plain; one mentioning you is marked
 	 * beside it (`CordMessageLog`'s `mentions_you`). Both forms, the send and
-	 * an edit, offer the cord's members as an `@username` is typed
-	 * (`CordMessageForm`'s `mention_candidates`), once the member list loads.
+	 * an edit, offer the members who see the space as an `@username` is typed
+	 * (`CordMessageForm`'s `mention_candidates`), once the member list loads:
+	 * every member for an open space, and for a restricted one, once its list
+	 * loads, the members on it and the cord's owners and stewards, since a
+	 * mention reaches only someone who sees the space. The list loads again
+	 * as the cord's spaces change (`cord_spaces_changed`).
+	 *
+	 * The note above the log says who can read back through the messages:
+	 * the space's audience (`CordSpaceAudienceState.phrase`), and the
+	 * instance's operator. A read the server refuses because the space is
+	 * gone or closed to the reader stops the chat state's catch-up, which
+	 * asks for the cord's spaces again (`on_space_gone`), so the page turns
+	 * into its not-found view.
 	 *
 	 * Every sent message that stands offers a `react` control among its
 	 * controls, named for its message ("react to bea's message from …"),
@@ -95,6 +106,9 @@
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_chat_read_state_context } from './cord_chat_read_state.svelte.ts';
+	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
+	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
+	import { cord_space_member_sees } from './cord_space_audience.ts';
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
 	import {
 		CordChatState,
@@ -134,6 +148,8 @@
 	// none in a build without chat's read state
 	const read_state = cord_chat_read_state_context.get_maybe();
 	const visibility = cord_page_visibility_context.get_maybe();
+	const spaces_state = cord_spaces_state_context.get();
+	const audience_state = cord_space_audience_state_context.get();
 
 	// the signed-in actor's messages are yours, and only theirs settle a send
 	const chat = new CordChatState({
@@ -141,7 +157,18 @@
 		get_self_actor_id: () => cord_page.self_actor_id,
 		mark_read: read_state
 			? (cord_id, space_id, seq) => read_state.mark_read(cord_id, space_id, seq)
-			: undefined
+			: undefined,
+		// the space is gone or closed to the reader: the cord's spaces load
+		// again, and the page shows it as not found; one still there catches
+		// up again
+		on_space_gone: (cord_id, space_id) => {
+			void spaces_state.reload(cord_id).then(() => {
+				// only a reload that loaded can say the space is still shown
+				if (!spaces_state.list_error_for(cord_id) && spaces_state.get_space(cord_id, space_id)) {
+					chat.resume();
+				}
+			});
+		}
 	});
 	// closing the page stops its timers, catch-up, and queued sends
 	$effect(() => () => chat.reset());
@@ -179,6 +206,12 @@
 		void cord_page.fetch_members(cord_id);
 	});
 
+	// who sees a restricted space bounds who a mention can reach
+	$effect(() => {
+		if (space.restricted) audience_state.ensure(cord_id, space_id);
+	});
+	const audience = $derived(audience_state.parts(space, cord_page.self_actor_id));
+
 	let now = $state.raw(Date.now());
 	$effect(() => {
 		const interval = setInterval(() => (now = Date.now()), NOW_INTERVAL);
@@ -213,12 +246,20 @@
 	 */
 	const mention_candidates = (query: string): Array<CordMentionCandidate> => {
 		if (!cord_page.members_loaded) return [];
+		let members = cord_page.members_state.members;
+		if (space.restricted) {
+			const list = audience_state.get(space_id);
+			if (!list) {
+				// a load that failed is asked again as the picker is, outside
+				// the read that asked
+				queueMicrotask(() => audience_state.ensure(cord_id, space_id));
+				return [];
+			}
+			const listed = new Set(list.actor_ids);
+			members = members.filter((m) => cord_space_member_sees(m, true, listed));
+		}
 		const self = cord_page.members_state.get_member(cord_page.self_actor_id);
-		return to_cord_mention_candidates(
-			cord_page.members_state.members,
-			query,
-			self?.username ?? null
-		);
+		return to_cord_mention_candidates(members, query, self?.username ?? null);
 	};
 
 	/** The words for a message's refused reactions, the first refused in the palette's order. */
@@ -442,9 +483,10 @@
 </script>
 
 <p class="text_50 font_size_sm">
-	Messages here are kept: everyone in the cord can read back through them, and so can the instance's
-	operator, who can also see what an edited message said before. Deleting a message takes its text
-	off the instance.
+	Messages here are kept:
+	{#each audience as part, i (i)}{#if part.name}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
+	can read back through them, and so can the instance's operator, who can also see what an edited
+	message said before. Deleting a message takes its text off the instance.
 </p>
 {#if !loaded}
 	{#if chat.list.error}

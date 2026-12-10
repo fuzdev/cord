@@ -97,7 +97,14 @@
  * gives, which changes on every new connection), and the newest page has
  * loaded, the state reads every message after the last one it holds
  * without a break, page by page until there are no more. A newest page
- * read after that subscription was answered already covers it.
+ * read after that subscription was answered already covers it. A read the
+ * server refuses because the space isn't there for the reader
+ * (`cord_space_not_found`: deleted, or closed to them since it opened, or
+ * `cord_not_found`, out of the cord) is never tried again: the state stops
+ * catching up and filling gaps for that space and says so (`on_space_gone`),
+ * so the page can load the cord's spaces again and show the space as gone;
+ * if the space is still there after that (the refusal was a passing one,
+ * such as a moment's closing and reopening), `resume` starts again.
  *
  * **Gaps.** A `seq` leaves no gap a committed message doesn't fill, so
  * where two loaded messages' `seq`s aren't consecutive, messages are
@@ -162,6 +169,8 @@ import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	CORD_CHAT_REACTION_EMOJIS,
+	ERROR_CORD_NOT_FOUND,
+	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatEventParams,
 	type CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
@@ -181,6 +190,7 @@ import {
 	CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE,
 	CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE,
 	is_cord_connection_failure,
+	rpc_error_reason,
 	to_cord_chat_edit_failure,
 	to_cord_chat_send_failure
 } from './cord_errors.ts';
@@ -355,6 +365,12 @@ export interface CordChatStateOptions {
 	 * `CordChatReadState.mark_read`); omitted, nothing is marked.
 	 */
 	mark_read?: (cord_id: Uuid, space_id: Uuid, seq: number) => void;
+	/**
+	 * Called once when a read finds the space isn't there for the reader
+	 * anymore (the module doc's catching up), so the page can load the cord's
+	 * spaces again; omitted, nothing is told.
+	 */
+	on_space_gone?: (cord_id: Uuid, space_id: Uuid) => void;
 	/** Where a failed catch-up goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
 }
@@ -365,6 +381,7 @@ export class CordChatState {
 	readonly #timers: CordChatTimers;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #mark_read: ((cord_id: Uuid, space_id: Uuid, seq: number) => void) | null;
+	readonly #on_space_gone: ((cord_id: Uuid, space_id: Uuid) => void) | null;
 	readonly #log: Logger | null;
 
 	/** The newest page's load. */
@@ -453,6 +470,8 @@ export class CordChatState {
 	#caught_up_since: number | null = null;
 	/** The subscription token the running catch-up reads for. */
 	#catching_up_since: number | null = null;
+	/** A read found the space isn't there for the reader: no more catching up. */
+	#space_gone = false;
 	#catch_up_promise: Promise<void> | null = null;
 	#catch_up_again = false;
 	#catch_up_retry_timer: unknown = null;
@@ -481,6 +500,7 @@ export class CordChatState {
 		this.#timers = options.timers ?? default_timers;
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#mark_read = options.mark_read ?? null;
+		this.#on_space_gone = options.on_space_gone ?? null;
 		this.#log = options.log ?? null;
 	}
 
@@ -519,6 +539,11 @@ export class CordChatState {
 			this.#maybe_mark();
 			this.#maybe_catch_up();
 		});
+		// the newest page refused for a space that isn't there is told as a
+		// catch-up's is; its error stays on `list`
+		if (this.#is_on(cord_id, space_id) && is_cord_space_gone(this.list.error_data)) {
+			this.#stop_space_gone();
+		}
 		this.#replay_held_pushes();
 	}
 
@@ -1141,6 +1166,7 @@ export class CordChatState {
 		this.#filling = false;
 		this.#caught_up_since = null;
 		this.#catching_up_since = null;
+		this.#space_gone = false;
 		this.#catch_up_promise = null;
 		this.#catch_up_again = false;
 		if (this.#catch_up_retry_timer !== null) this.#timers.clear_timeout(this.#catch_up_retry_timer);
@@ -1339,7 +1365,7 @@ export class CordChatState {
 			this.gaps_held = false;
 			return;
 		}
-		if (this.#gap_timer !== null || this.#filling) return;
+		if (this.#gap_timer !== null || this.#filling || this.#space_gone) return;
 		this.#gaps_shown_to = shown_to;
 		this.gaps_held = true;
 		const epoch = this.#epoch;
@@ -1367,7 +1393,7 @@ export class CordChatState {
 	/** Catch up when the cord's subscription is newer than what the messages cover. */
 	#maybe_catch_up(): void {
 		const since = this.#subscribed_since;
-		if (since === null || since === this.#caught_up_since) return;
+		if (since === null || since === this.#caught_up_since || this.#space_gone) return;
 		if (this.#catch_up_promise && since === this.#catching_up_since) return;
 		if (!this.space_id || !this.is_loaded(this.space_id)) return;
 		void this.#catch_up();
@@ -1380,7 +1406,9 @@ export class CordChatState {
 	 * the messages caught up to the subscription it began under; one that
 	 * fails is logged and tried again on a backoff
 	 * (`CORD_CHAT_CATCH_UP_RETRY_DELAY` up to
-	 * `CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX`) until the space closes.
+	 * `CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX`) until the space closes, except a
+	 * refusal saying the space isn't there for the reader, which stops it
+	 * for good and calls `on_space_gone`.
 	 *
 	 * @returns resolves once no catch-up is running; never rejects
 	 */
@@ -1408,6 +1436,11 @@ export class CordChatState {
 					failed = false;
 					if (epoch === this.#epoch && since !== null) this.#caught_up_since = since;
 				} catch (error) {
+					if (epoch === this.#epoch && is_cord_space_gone(error)) {
+						failed = false;
+						this.#stop_space_gone();
+						break;
+					}
 					failed = true;
 					this.#log?.warn('[cord_chat] catching up failed:', error);
 				}
@@ -1433,6 +1466,32 @@ export class CordChatState {
 		return promise;
 	}
 
+	/**
+	 * Catch up again after a read found the space wasn't there for the reader,
+	 * once the page has found it's still shown (`on_space_gone`'s reload).
+	 * Untracked.
+	 */
+	resume(): void {
+		untrack(() => {
+			if (!this.#space_gone) return;
+			this.#space_gone = false;
+			this.#maybe_catch_up();
+		});
+	}
+
+	/** Stop catching up for a space a read found isn't there, and say so once. */
+	#stop_space_gone(): void {
+		if (this.#space_gone) return;
+		this.#space_gone = true;
+		const { cord_id, space_id } = this;
+		if (!cord_id || !space_id) return;
+		try {
+			this.#on_space_gone?.(cord_id, space_id);
+		} catch (error) {
+			this.#log?.error('[cord_chat] on_space_gone failed:', error);
+		}
+	}
+
 	async #catch_up_pages(epoch: number): Promise<void> {
 		for (;;) {
 			const { cord_id, space_id } = this;
@@ -1451,6 +1510,15 @@ export class CordChatState {
 		}
 	}
 }
+
+/**
+ * Whether a refused read says the space isn't there for the reader: deleted,
+ * closed to them, or its cord no longer theirs.
+ */
+const is_cord_space_gone = (error: unknown): boolean => {
+	const reason = rpc_error_reason(error);
+	return reason === ERROR_CORD_SPACE_NOT_FOUND || reason === ERROR_CORD_NOT_FOUND;
+};
 
 /**
  * The log of a chat space: `messages` in `seq` order with a `gap` wherever

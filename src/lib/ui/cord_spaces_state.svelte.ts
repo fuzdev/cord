@@ -1,6 +1,6 @@
 /**
- * Reactive state for one cord's spaces: the list, and adding, renaming, and
- * deleting a space.
+ * Reactive state for one cord's spaces: the list, and adding, renaming,
+ * restricting or opening, and deleting a space.
  *
  * The root layout provides the one `CordSpacesState` through
  * `cord_spaces_state_context`, rather than the cord layout owning it beside
@@ -17,7 +17,10 @@
  *
  * `fetch` reads no reactive state trackably, so a page may call it from an
  * `$effect`. A response for a cord the state has since moved off is
- * dropped, as is a write's result.
+ * dropped, as is a write's result. A `cord_spaces_changed` push (any change
+ * to the cord's spaces or to who sees them) reaches `reload`, which loads
+ * the list again only when it's the cord the state holds, so a space closed
+ * to the reader leaves the list, and its page shows it as not found.
  *
  * @module
  */
@@ -57,6 +60,8 @@ export class CordSpacesState {
 	readonly create: AsyncSlot<CordSpaceCreateOutput> = new AsyncSlot();
 	/** Renames, by space id. */
 	readonly rename: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot();
+	/** Restricting or opening a space, by space id. */
+	readonly restrict: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot();
 	/** Deletions, by space id. */
 	readonly delete: KeyedAsyncSlot<Uuid, CordSpaceDeleteOutput> = new KeyedAsyncSlot();
 
@@ -69,6 +74,9 @@ export class CordSpacesState {
 	loaded_cord_id: Uuid | null = $state.raw(null);
 	/** The spaces, oldest first. */
 	spaces: ReadonlyArray<CordSpaceJson> = $state.raw([]);
+
+	/** The reload on its way, and whether it's asked again (`reload`). */
+	#reloading: { cord_id: Uuid; again: boolean; promise: Promise<void> } | null = null;
 
 	constructor(options: CordSpacesStateOptions) {
 		this.#api = options.api;
@@ -87,6 +95,7 @@ export class CordSpacesState {
 				this.loaded_cord_id = null;
 				this.create.reset();
 				this.rename.reset();
+				this.restrict.reset();
 				this.delete.reset();
 			}
 			this.cord_id = cord_id;
@@ -112,15 +121,49 @@ export class CordSpacesState {
 		await this.fetch(cord_id);
 	}
 
+	/**
+	 * Load the spaces of `cord_id` again when the state holds that cord,
+	 * superseding a load on its way, which may have read the list before the
+	 * change that asked for this (`cord_spaces_changed`). One reload runs at
+	 * a time: asked again while one runs, it loads once more after it, so a
+	 * burst of pushes costs at most two loads. Another cord's changes are left
+	 * alone: its list loads when it's opened. Reads nothing trackably.
+	 *
+	 * @returns resolves once no reload of `cord_id` is running
+	 */
+	reload(cord_id: Uuid): Promise<void> {
+		if (untrack(() => this.cord_id !== cord_id)) return Promise.resolve();
+		const running = this.#reloading;
+		if (running?.cord_id === cord_id) {
+			running.again = true;
+			return running.promise;
+		}
+		const entry = { cord_id, again: false, promise: Promise.resolve() };
+		this.#reloading = entry;
+		entry.promise = (async () => {
+			try {
+				do {
+					entry.again = false;
+					await this.fetch(cord_id);
+				} while (entry.again && untrack(() => this.cord_id === cord_id));
+			} finally {
+				if (this.#reloading === entry) this.#reloading = null;
+			}
+		})();
+		return entry.promise;
+	}
+
 	/** Forget every cord's spaces, as when the account changes. */
 	reset(): void {
 		this.list.reset();
 		this.create.reset();
 		this.rename.reset();
+		this.restrict.reset();
 		this.delete.reset();
 		this.cord_id = null;
 		this.loaded_cord_id = null;
 		this.spaces = [];
+		this.#reloading = null;
 	}
 
 	/** The spaces of `cord_id` once loaded, else `null`. */
@@ -153,16 +196,30 @@ export class CordSpacesState {
 	}
 
 	/**
-	 * Add a space to the cord the state is for, at the end of the list.
+	 * Add a space to the cord the state is for, at the end of the list, open
+	 * to everyone in the cord, or with `audience`, restricted to the members
+	 * it names and the cord's owners and stewards.
 	 *
 	 * @returns the new space, or `undefined` when adding failed (the error is on `create`)
 	 */
-	async create_space(kind: CordSpaceKind, name: string): Promise<CordSpaceJson | undefined> {
+	async create_space(
+		kind: CordSpaceKind,
+		name: string,
+		audience: CordSpaceAudienceChoice = CORD_SPACE_AUDIENCE_EVERYONE
+	): Promise<CordSpaceJson | undefined> {
 		const cord_id = this.cord_id;
 		if (!cord_id) return undefined;
-		const result = await this.create.run(() =>
-			this.#api.cord_space_create({ cord_id, kind, name })
-		);
+		const input = audience.restricted
+			? {
+					cord_id,
+					kind,
+					name,
+					restricted: true,
+					// an empty list is the managers' alone, and needs no field
+					...(audience.actor_ids.length ? { actor_ids: [...audience.actor_ids] } : {})
+				}
+			: { cord_id, kind, name };
+		const result = await this.create.run(() => this.#api.cord_space_create(input));
 		if (result === undefined || this.cord_id !== cord_id) return undefined;
 		const { space } = result;
 		if (
@@ -203,6 +260,31 @@ export class CordSpacesState {
 	}
 
 	/**
+	 * Restrict the space `space_id` to its listed members and the cord's
+	 * owners and stewards, or open it to everyone in the cord. Its list stays
+	 * either way.
+	 *
+	 * @returns whether the change succeeded (the error is on `restrict`)
+	 */
+	async set_restricted(space_id: Uuid, restricted: boolean): Promise<boolean> {
+		const cord_id = this.cord_id;
+		if (!cord_id) return false;
+		const result = await this.restrict.run(space_id, () =>
+			this.#api.cord_space_update({ cord_id, space_id, restricted })
+		);
+		if (this.cord_id !== cord_id) return false;
+		if (result === undefined) {
+			const reason = rpc_error_reason(this.restrict.get(space_id)?.error_data);
+			if (reason === ERROR_CORD_SPACE_NOT_FOUND) void this.fetch(cord_id);
+			return false;
+		}
+		const { space } = result;
+		this.spaces = this.spaces.map((s) => (s.id === space.id ? space : s));
+		if (this.list.loading) void this.fetch(cord_id);
+		return true;
+	}
+
+	/**
 	 * Delete the space `space_id`. A space the server no longer has counts
 	 * as deleted: it's gone either way, so it leaves the list.
 	 *
@@ -227,6 +309,15 @@ export class CordSpacesState {
 	}
 }
 
+/** Who a new space is for: everyone in the cord, or the members chosen (and the managers). */
+export type CordSpaceAudienceChoice =
+	{ restricted: false } | { restricted: true; actor_ids: ReadonlyArray<Uuid> };
+
+/** A new space open to everyone in the cord, the add form's default. */
+export const CORD_SPACE_AUDIENCE_EVERYONE: CordSpaceAudienceChoice = Object.freeze({
+	restricted: false
+});
+
 /**
  * Each kind's words in the add form, or `null` for a kind this frontend
  * can't show yet, so isn't offered; keyed by every kind so a new one can't
@@ -234,7 +325,7 @@ export class CordSpacesState {
  */
 export const CORD_SPACE_KIND_DESCRIPTIONS: Readonly<Record<CordSpaceKind, string | null>> = {
 	line: 'a live room for voice, video, and screenshare, with text that isn’t kept',
-	chat: 'messages that are kept, for everyone in the cord to read back through'
+	chat: 'messages that are kept, for everyone who sees it to read back through'
 };
 
 /**

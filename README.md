@@ -82,6 +82,12 @@ database.
   rename them, and delete them; its members see them in the rail and open
   them as tabs on the cord's page, a preview tab and the ones they keep
   (remembered in the browser)
+- who sees a space: a space is open to everyone in the cord, or only to
+  the members its owners and stewards choose, along with the owners and
+  stewards themselves, who always see it. They choose when they add a
+  space and can change it later from its settings; each space's page
+  says who sees it, and in the rail a small figure of two people marks
+  each space that isn't open to everyone
 - voice and video on a line: a line's page shows who's on it; joining
   turns nothing on, and your mic, camera, and screen stay off until you
   turn them on; whoever has their camera on shows in a tile above the

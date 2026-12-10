@@ -59,6 +59,11 @@
  * (`listen_chat`): an open chat space's page. `receive_chat_reaction_event`
  * hands every `cord_chat_reaction_event` only to the views listening on its
  * space (`listen_chat_reactions`): a reaction is never unread.
+ * `receive_spaces_changed` hands every `cord_spaces_changed` to
+ * `on_spaces_changed` (the root's, which loads the cord's spaces, unread
+ * counts, and space lists again). A change to who sees a space never ends
+ * the cord's subscription: the server keeps the watch and filters what it
+ * pushes, and only `room_watch_ended` takes a cord out of the rail.
  *
  * Every method reads nothing trackably but `sync`, which the state's own
  * effect calls, so a component may call them from an `$effect`.
@@ -91,7 +96,8 @@ import {
 	cord_subscribe_action_spec,
 	cord_unsubscribe_action_spec,
 	type CordChatEventParams,
-	type CordChatReactionEventParams
+	type CordChatReactionEventParams,
+	type CordSpacesChangedParams
 } from '../cord_action_specs.ts';
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 
@@ -192,6 +198,8 @@ export interface CordSubscriptionsStateOptions {
 	on_ended?: (cord_id: Uuid) => void;
 	/** Called with every pushed chat message, before the views listening on its space. */
 	on_chat_event?: (params: CordChatEventParams) => void;
+	/** Called with every cord whose spaces, or who sees them, changed (`cord_spaces_changed`). */
+	on_spaces_changed?: (params: CordSpacesChangedParams) => void;
 	timers?: CordSubscriptionsTimers;
 	/** Where a runner failure goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
@@ -215,6 +223,7 @@ export class CordSubscriptionsState {
 	readonly #get_cord_ids: () => ReadonlyArray<Uuid>;
 	readonly #on_ended: ((cord_id: Uuid) => void) | null;
 	readonly #on_chat_event: ((params: CordChatEventParams) => void) | null;
+	readonly #on_spaces_changed: ((params: CordSpacesChangedParams) => void) | null;
 	readonly #timers: CordSubscriptionsTimers;
 	readonly #log: Logger | null;
 
@@ -239,6 +248,7 @@ export class CordSubscriptionsState {
 		this.#get_cord_ids = options.get_cord_ids;
 		this.#on_ended = options.on_ended ?? null;
 		this.#on_chat_event = options.on_chat_event ?? null;
+		this.#on_spaces_changed = options.on_spaces_changed ?? null;
 		this.#timers = options.timers ?? default_timers;
 		this.#log = options.log ?? null;
 		// follows the connection and the rail; on the server the compiler makes
@@ -323,6 +333,22 @@ export class CordSubscriptionsState {
 	 */
 	receive_chat_reaction_event(params: CordChatReactionEventParams): void {
 		this.#dispatch(this.#reaction_listeners, params.space_id, params, 'reaction listener');
+	}
+
+	/**
+	 * Hand a cord's `cord_spaces_changed` to `on_spaces_changed`, for a cord
+	 * the rail holds; it never touches the cord's subscription.
+	 */
+	receive_spaces_changed(params: CordSpacesChangedParams): void {
+		const held = untrack(
+			() => this.subscribed.has(params.cord_id) || this.#wanted.has(params.cord_id)
+		);
+		if (!held) return;
+		try {
+			this.#on_spaces_changed?.(params);
+		} catch (error) {
+			this.#log?.error('[cord_subscriptions] spaces changed handler failed:', error);
+		}
 	}
 
 	/**
@@ -476,7 +502,8 @@ const listen = <T>(
 
 /**
  * The `receive` handlers the subscriptions take, for `create_cord_rpc`:
- * `cord_chat_event`, `cord_chat_reaction_event`, and `room_watch_ended`. The
+ * `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`, and
+ * `room_watch_ended`. The
  * root layout merges them with the call state's room handlers
  * (`merge_frontend_action_handlers`), since both hear `room_watch_ended`.
  */
@@ -486,6 +513,9 @@ export const create_cord_subscription_handlers = (
 	cord_chat_event: { receive: ({ data }) => subscriptions.receive_chat_event(data.input) },
 	cord_chat_reaction_event: {
 		receive: ({ data }) => subscriptions.receive_chat_reaction_event(data.input)
+	},
+	cord_spaces_changed: {
+		receive: ({ data }) => subscriptions.receive_spaces_changed(data.input)
 	},
 	room_watch_ended: { receive: ({ data }) => subscriptions.receive_watch_ended(data.input) }
 });

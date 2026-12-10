@@ -269,7 +269,7 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_INVITE_NOT_FOR_NEWCOMERS]: () => CORD_INVITE_DEAD_MESSAGE,
 	[ERROR_CORD_INVITE_USERNAME_INVALID]: () => CORD_USERNAME_RULE,
 	[ERROR_CORD_INVITE_USERNAME_UNAVAILABLE]: () => CORD_USERNAME_TAKEN_MESSAGE,
-	[ERROR_CORD_SPACE_NOT_FOUND]: () => "That space isn't here anymore.",
+	[ERROR_CORD_SPACE_NOT_FOUND]: () => "That space is gone, or isn't open to you.",
 	[ERROR_CORD_SPACE_FORBIDDEN]: () => "Only the cord's owners and stewards can manage its spaces.",
 	[ERROR_CORD_SPACE_NAME_INVALID]: () => CORD_SPACE_NAME_RULE,
 	[ERROR_CORD_SPACE_LIMIT_REACHED]: () =>
@@ -277,7 +277,7 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_CHAT_MESSAGE_BODY_INVALID]: () => CORD_CHAT_MESSAGE_RULE,
 	[ERROR_CORD_CHAT_MESSAGE_NOT_FOUND]: () => "That message isn't here anymore.",
 	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to change.",
-	[ERROR_ROOM_NOT_FOUND]: () => "This line isn't here anymore, or you're not in its cord.",
+	[ERROR_ROOM_NOT_FOUND]: () => "This line is gone, or isn't open to you.",
 	[ERROR_ROOM_FULL]: () =>
 		`This line is full. It holds up to ${CORD_LINE_MEMBER_MAX} people at once.`,
 	[ERROR_ROOM_JOIN_SUPERSEDED]: () => 'You left before the join went through.',

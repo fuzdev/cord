@@ -21,6 +21,10 @@
 	import { CordsState, cords_state_context } from '#lib/ui/cords_state.svelte.ts';
 	import { CordSpacesState, cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
 	import {
+		CordSpaceAudienceState,
+		cord_space_audience_state_context
+	} from '#lib/ui/cord_space_audience_state.svelte.ts';
+	import {
 		CordSpaceTabs,
 		cord_space_tabs_context,
 		cord_space_tabs_local_storage
@@ -108,7 +112,15 @@
 			rpc: create_cord_subscriptions_rpc(socket),
 			get_cord_ids: () => cords_state.cords.map((c) => c.id),
 			on_ended: (cord_id) => cords_state.remove_cord(cord_id),
-			on_chat_event: (params) => read_state?.receive_chat_event(params)
+			on_chat_event: (params) => read_state?.receive_chat_event(params),
+			// a cord's spaces, or who sees them, changed: everything showing
+			// them loads again, so a space closed to you leaves the rail and
+			// its page, live, while the cord's subscription stays
+			on_spaces_changed: ({ cord_id }) => {
+				void spaces_state.reload(cord_id);
+				void audience_state.reload_cord(cord_id);
+				read_state?.reload(cord_id);
+			}
 		})
 	);
 	// whether this page is visible: a chat message counts as read only once
@@ -143,6 +155,9 @@
 	// than in the cord layout because the rail nests them; the cord layout
 	// keys both to the route's cord
 	const spaces_state = cord_spaces_state_context.set(new CordSpacesState({ api, mounts }));
+	// who sees the restricted spaces in view, which the rail names as the
+	// space's page does
+	const audience_state = cord_space_audience_state_context.set(new CordSpaceAudienceState({ api }));
 	const space_tabs = cord_space_tabs_context.set(
 		new CordSpaceTabs({ get_storage: cord_space_tabs_local_storage })
 	);
@@ -157,6 +172,7 @@
 	$effect(() => {
 		cords_state.reset();
 		spaces_state.reset();
+		audience_state.reset();
 		space_tabs.reset();
 		call_state?.reset();
 		subscriptions.reset();

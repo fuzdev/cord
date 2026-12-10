@@ -28,6 +28,8 @@ import {
 	CORD_CHAT_REACTION_EMOJIS,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
+	CordSpacesChangedParams,
+	CORD_KIND_MOUNTS_ALL,
 	CordSubscribeOutput,
 	CordUnsubscribeOutput
 } from '#lib/cord_action_specs.ts';
@@ -42,6 +44,7 @@ import {
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CordChatState } from '#lib/ui/cord_chat_state.svelte.ts';
 import { CordChatReadState } from '#lib/ui/cord_chat_read_state.svelte.ts';
+import { CordSpacesState } from '#lib/ui/cord_spaces_state.svelte.ts';
 import {
 	CordSubscriptionsState,
 	type CordSubscriptionsRpc
@@ -67,7 +70,10 @@ import {
  * written, and the latest of an edit and a delete whatever order their pushes
  * are taken in, and the newer of two reactions' pushes taken in reverse,
  * reacting through it too, and `CordChatReadState` counts what's unread
- * over the pushes and clears it once marked read. Each test starts from a
+ * over the pushes and clears it once marked read, and a space closed to a
+ * member leaves `CordSpacesState` and `CordChatReadState` live, on
+ * `cord_spaces_changed`, while the cord's subscription stays and the open
+ * space's catch-up, refused, stops. Each test starts from a
  * fresh keeper and no cords (`_testing_reset`, which drops every
  * subscription too).
  */
@@ -200,6 +206,28 @@ const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActions
 		cord_chat_reaction_remove: (input: unknown) =>
 			socket.request(`unreact_${++next_id}`, 'cord_chat_reaction_remove', input, WAIT_MS)
 	}) as unknown as ThrowingApi<FrontendActionsApi>;
+
+/**
+ * `method` over `socket`, throwing a refusal as its JSON-RPC error object,
+ * `data.reason` and all, as the RPC client's thrown errors carry it (the
+ * transport's own `request` throws only words).
+ */
+const request_rpc = async (
+	socket: WsTransportClient,
+	method: string,
+	params: unknown
+): Promise<unknown> => {
+	const id = `rpc_${++next_id}`;
+	await socket.send({ jsonrpc: '2.0', id, method, params });
+	const frame: { result?: unknown; error?: { message?: string } } = await socket.wait_for(
+		is_response_for(id),
+		WAIT_MS
+	);
+	if (frame.error !== undefined) {
+		throw Object.assign(new Error(frame.error.message ?? method), frame.error);
+	}
+	return frame.result;
+};
 
 /** Close every socket, ignoring the ones already closed. */
 const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
@@ -784,6 +812,111 @@ describe("a cord's push room over the WebSocket", () => {
 			assert.strictEqual(read.unread(table), 0);
 			assert.strictEqual(read.mentions(table), 0);
 			assert.ok(!read.cord_has_unread(cord.id));
+		} finally {
+			await socket.close();
+		}
+	});
+	test("a space closed to a member leaves their spaces and counts live, their open space's catch-up stops, and the cord stays", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, bea);
+		const snug = expect_output(
+			await call(fixture, fixture, 'cord_space_create', {
+				cord_id: cord.id,
+				kind: 'chat',
+				name: 'the snug',
+				restricted: true,
+				actor_ids: [bea.actor.id]
+			}),
+			CordSpaceCreateOutput
+		).space.id;
+		const table = (await create_chat(fixture, cord.id, 'the table')) as Uuid;
+		await send(fixture, fixture, cord.id, snug, 'in the snug');
+		const socket = await open(bea);
+		try {
+			let list_reads = 0;
+			const api = {
+				...socket_chat_api(socket),
+				// a refusal thrown as the RPC client throws it, its `data.reason` kept
+				cord_chat_message_list: (input: unknown) => {
+					list_reads++;
+					return request_rpc(socket, 'cord_chat_message_list', input);
+				},
+				cord_space_list: (input: unknown) => request_rpc(socket, 'cord_space_list', input)
+			} as unknown as ThrowingApi<FrontendActionsApi>;
+			const spaces = new CordSpacesState({ api, mounts: CORD_KIND_MOUNTS_ALL });
+			const subscriptions = new CordSubscriptionsState({
+				rpc: socket_subscriptions_rpc(socket),
+				get_cord_ids: () => [cord.id],
+				on_chat_event: (params) => read.receive_chat_event(params),
+				on_spaces_changed: ({ cord_id }) => {
+					void spaces.reload(cord_id);
+					read.reload(cord_id);
+				}
+			});
+			const read = new CordChatReadState({
+				api,
+				get_cord_ids: () => [cord.id],
+				get_subscribed: () => subscriptions.subscribed,
+				visibility: { visible: true },
+				get_self_actor_id: () => bea.actor.id
+			});
+			const gone: Array<Uuid> = [];
+			const chat = new CordChatState({
+				api,
+				on_space_gone: (_cord_id, space_id) => gone.push(space_id)
+			});
+			await spaces.fetch(cord.id);
+			assert.deepEqual(
+				spaces.spaces.map((s) => [s.name, s.restricted]),
+				[
+					['the snug', true],
+					['the table', false]
+				]
+			);
+			subscriptions.sync();
+			await until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscribe');
+			const since = subscriptions.subscribed_since(cord.id);
+			read.sync();
+			await until(() => read.get(snug) !== undefined, 'the counts');
+			await chat.fetch(cord.id, snug);
+			chat.set_subscribed(since);
+			assert.deepEqual(
+				chat.messages.map((e) => e.body),
+				['in the snug']
+			);
+
+			// the keeper takes bea off the snug's list: the push names only the
+			// cord, and the test plays the RPC client's routing
+			await call(fixture, fixture, 'cord_space_member_remove', {
+				cord_id: cord.id,
+				space_id: snug,
+				actor_ids: [bea.actor.id]
+			});
+			const frame = await socket.wait_for(
+				is_notification_with<CordSpacesChangedParams>('cord_spaces_changed', () => true),
+				WAIT_MS
+			);
+			subscriptions.receive_spaces_changed(parse_or_throw(CordSpacesChangedParams, frame.params));
+			await until(() => !spaces.get_space(cord.id, snug), 'the spaces reload');
+			assert.deepEqual(
+				spaces.spaces.map((s) => s.id),
+				[table]
+			);
+			await until(() => read.get(snug) === undefined, 'the counts reload');
+			assert.isDefined(read.get(table));
+			assert.strictEqual(subscriptions.subscribed_since(cord.id), since, 'the cord stays');
+			assert.isFalse(socket.messages.some(is_notification('room_watch_ended')));
+
+			// a reconnect's catch-up for the open snug is refused, and stops
+			chat.set_subscribed((since ?? 0) + 1);
+			await until(() => gone.length > 0, 'the catch-up to stop');
+			assert.deepEqual(gone, [snug]);
+			const before = list_reads;
+			chat.set_subscribed((since ?? 0) + 2);
+			await settle(socket);
+			assert.strictEqual(list_reads, before, 'nothing more read');
 		} finally {
 			await socket.close();
 		}

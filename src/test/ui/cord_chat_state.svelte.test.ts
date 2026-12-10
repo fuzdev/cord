@@ -10,6 +10,8 @@ import {
 	CORD_CHAT_MESSAGE_MAX,
 	CordChatMessageNonce,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+	ERROR_CORD_NOT_FOUND,
+	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatMessageJson,
 	type CordChatMessageListOutput
 } from '#lib/cord_action_specs.ts';
@@ -788,6 +790,100 @@ describe('CordChatState', () => {
 			lists[2]!.answer({ messages: [message(2)], has_more: false });
 			await settle();
 			assert.deepEqual(seqs(chat), [1, 2]);
+		});
+
+		test('a catch-up refused because the space is gone stops for good and says so once', async () => {
+			const held = create_held_api();
+			const timers = new FakeTimers();
+			const gone: Array<string> = [];
+			const chat = new CordChatState({
+				api: held.api,
+				timers,
+				get_self_actor_id: () => ME,
+				on_space_gone: (cord_id, space_id) => gone.push(`${cord_id}:${space_id}`)
+			});
+			const fetched = chat.fetch(PORCH, HEARTH);
+			held.lists[0]!.answer({ messages: [message(1)], has_more: false });
+			await fetched;
+			chat.set_subscribed(1);
+			assert.strictEqual(held.lists.length, 2);
+			held.lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+			await settle();
+			assert.deepEqual(gone, [`${PORCH}:${HEARTH}`]);
+			assert.strictEqual(timers.pending_count, 0, 'no retry waits');
+			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY * 100);
+			chat.set_subscribed(2); // a reconnect reads nothing for a space that's gone
+			push(chat, message(5)); // nor does a gap a push opens
+			timers.advance(CORD_CHAT_GAP_GRACE);
+			await settle();
+			assert.strictEqual(held.lists.length, 2, 'nothing more read');
+			assert.deepEqual(gone, [`${PORCH}:${HEARTH}`], 'said once');
+		});
+
+		test('resume catches up again once the space is found still shown', async () => {
+			const held = create_held_api();
+			const gone: Array<Uuid> = [];
+			const chat = new CordChatState({
+				api: held.api,
+				timers: new FakeTimers(),
+				on_space_gone: (_cord_id, space_id) => gone.push(space_id)
+			});
+			const fetched = chat.fetch(PORCH, HEARTH);
+			held.lists[0]!.answer({ messages: [message(1)], has_more: false });
+			await fetched;
+			chat.resume(); // nothing stopped, so nothing to do
+			chat.set_subscribed(1);
+			held.lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+			await settle();
+			assert.deepEqual(gone, [HEARTH]);
+			assert.strictEqual(held.lists.length, 2);
+			chat.resume();
+			assert.strictEqual(held.lists.length, 3, 'the catch-up reads again');
+			assert.strictEqual(held.lists[2]!.input.after_seq, 1);
+			held.lists[2]!.answer({ messages: [message(2)], has_more: false });
+			await settle();
+			assert.deepEqual(seqs(chat), [1, 2]);
+			// stopped again, it says so again
+			chat.set_subscribed(2);
+			held.lists[3]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+			await settle();
+			assert.deepEqual(gone, [HEARTH, HEARTH]);
+		});
+
+		test('a newest page refused because the space is gone says so too', async () => {
+			const held = create_held_api();
+			const gone: Array<Uuid> = [];
+			const chat = new CordChatState({
+				api: held.api,
+				timers: new FakeTimers(),
+				on_space_gone: (_cord_id, space_id) => gone.push(space_id)
+			});
+			const fetched = chat.fetch(PORCH, HEARTH);
+			held.lists[0]!.fail(rpc_error(ERROR_CORD_NOT_FOUND));
+			await fetched;
+			assert.deepEqual(gone, [HEARTH]);
+		});
+
+		test('a catch-up refused for another reason still retries, and tells nothing', async () => {
+			const held = create_held_api();
+			const timers = new FakeTimers();
+			const gone: Array<Uuid> = [];
+			const chat = new CordChatState({
+				api: held.api,
+				timers,
+				on_space_gone: (_cord_id, space_id) => gone.push(space_id)
+			});
+			const fetched = chat.fetch(PORCH, HEARTH);
+			held.lists[0]!.answer({ messages: [message(1)], has_more: false });
+			await fetched;
+			chat.set_subscribed(1);
+			held.lists[1]!.fail(
+				rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable)
+			);
+			await settle();
+			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY);
+			assert.strictEqual(held.lists.length, 3);
+			assert.deepEqual(gone, []);
 		});
 
 		test('a newer subscription mid catch-up reads again after a success too', async () => {

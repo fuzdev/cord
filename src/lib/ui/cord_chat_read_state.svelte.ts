@@ -56,6 +56,10 @@
  * meanwhile, which is sent; the open space asks again on its next message,
  * scroll into view, or return to the page.
  *
+ * **Spaces changing.** A `cord_spaces_changed` push loads the cord's counts
+ * again (`reload`), so a chat space closed to the reader leaves them and one
+ * opened to them, or made, joins.
+ *
  * Every method reads nothing trackably but `sync`, which the state's own
  * effect calls, so a component may call them from an `$effect`.
  *
@@ -259,6 +263,16 @@ export class CordChatReadState {
 			if (!this.#cords.has(cord_id) || this.spaces.has(space_id)) return;
 			this.#load(cord_id);
 		});
+	}
+
+	/**
+	 * Load `cord_id`'s counts again, once more after a load on its way, as
+	 * when its spaces or who sees them changed (`cord_spaces_changed`): a
+	 * space closed to the reader leaves the counts, and one opened to them
+	 * joins. A cord the state doesn't count is left alone. Untracked.
+	 */
+	reload(cord_id: Uuid): void {
+		untrack(() => this.#load(cord_id));
 	}
 
 	/** Count a pushed chat message (the module doc). Untracked. */

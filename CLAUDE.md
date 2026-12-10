@@ -75,6 +75,11 @@ Skill(fuz-stack).
   pushes), `cord_chat_read_state.svelte.ts` (the reader's place in each
   chat space of the rail's cords, and what's left to read there),
   `cord_page_visibility.svelte.ts` (whether the page is visible),
+  `cord_space_audience.ts` (who sees a space, in words: "everyone in this
+  cord", or the members chosen, named and then counted, and the cord's
+  owners and stewards) and `cord_space_audience_state.svelte.ts` (the
+  restricted spaces' lists in view, their changes by deltas, and the
+  cord's members the cord layout lends the rail to name them),
   `cord_message_log.ts` (how a message log keeps the reader's place),
   `cord_reactions.ts` (the palette's names in words, a reaction's
   accessible name, and the stand-in words a log names an unknown
@@ -88,7 +93,11 @@ Skill(fuz-stack).
   `route_params.ts`, `double_click.ts`, the `*_state.svelte.ts` classes,
   and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route
   tabs, a cord's space tabs among them, which `CordSpaceTabStrip`
-  renders; `CordNameForm`, for cord and space names; `CordMembers`,
+  renders; `CordNameForm`, for cord and space names;
+  `CordSpaceAudience`, a space's "Seen by …" line and its full list,
+  `CordSpaceAudienceForm`, changing who sees it, `CordMemberPicker`, the
+  boxes it and the add form share, and `CordAudienceGlyph`, the figure a
+  restricted space carries beside its words; `CordMembers`,
   `CordFormerMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
   `CordNewcomerForm`; `CordLineSpace` and `CordChatSpace`, each kind's
   part of a space's page; `CordMessageLog` and `CordMessageForm`, the
@@ -994,10 +1003,13 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   open space by `CordChatSpace` (keyed by the space): paging by `seq`, sends
   one at a time with a nonce, the live merge and catch-up, the held gap, the
   revision and `reaction_revision` merge rules, editing, deleting, and
-  reacting, where it opens, and the read marks it asks for.
+  reacting, where it opens, the read marks it asks for, and the stop when a
+  read finds the space gone or closed to the reader (`on_space_gone`, which
+  loads the spaces again).
 - **Live pushes** — `ui/cord_subscriptions_state.svelte.ts`: subscribes every
   cord in the rail on each connection, then the difference; routes
-  `cord_chat_event`, `cord_chat_reaction_event`, and `room_watch_ended`.
+  `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`, and
+  `room_watch_ended`.
 - **Unread counts** — `ui/cord_chat_read_state.svelte.ts`: per chat space of
   the rail's cords, loaded on each subscription and when the page comes back
   into view, counted up from pushes, marks sent forward only.
@@ -1013,7 +1025,19 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   counts, `@` while one mentions you), account, admin for instance admins,
   a/v check, about, log out; signed out, log in, sign up, a/v check, about,
   and the claim link while the instance has no accounts. The call bar sits
-  under home while you're on a line.
+  under home while you're on a line. A restricted space carries
+  `CordAudienceGlyph`, its link named with who sees it.
+- **Who sees a space** — `ui/cord_space_audience.ts` (the words) and
+  `ui/cord_space_audience_state.svelte.ts` (the lists, in the root's
+  context beside `CordSpacesState`): the space's page names its audience
+  (`CordSpaceAudience`), and its settings page, for owners and stewards,
+  changes it (`CordSpaceAudienceForm`); the add form chooses it at create.
+  Never a tag word like "private": a space names its audience. A
+  `cord_spaces_changed` push (`CordSubscriptionsState`'s
+  `on_spaces_changed`, the root's) loads again the cord's spaces, its
+  unread counts, and its held lists, so a space closed to you leaves the
+  rail and its page turns not-found, live; it never ends the cord's
+  subscription.
 - **A cord's pages** — the `c/[cord_id]` layout owns `CordPageState`
   (`ui/cord_page_state.svelte.ts`), holds the session gates, the not-found
   view, and loading and error states, and mounts a tab page only once the
@@ -1043,8 +1067,9 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
 - **Owed, not yet done:** a real screen-reader, bidi, input-method, and
   touch pass over the chat log, its controls, and the mention picker. Don't
   describe these as verified.
-- The invites and settings tabs show only to owners and stewards, and their
-  pages guard themselves too, fetching nothing for anyone else.
+- The invites and settings tabs, and a space's settings page, show only to
+  owners and stewards, and their pages guard themselves too, fetching
+  nothing for anyone else.
 
 The typed surface is generated: `action_specs.ts` lists every spec the
 server mounts with every kind and the notifications it pushes,
@@ -1068,14 +1093,20 @@ Routes, prerendered anonymous and filled in client-side:
   `members` (the members, and leaving; for owners and stewards, banning, the
   former members, banned from there, and the bans list), for owners and
   stewards `invites` (invite links) and `settings` (rename), and the space
-  tabs, each `/c/[cord_id]/s/[space_id]` (a line's page: who's on it, from a
-  watch, before you join; join (disabled while the line is full), and once on
-  it, the call's status, the mic, the camera, sharing your screen, leave,
-  the stage while someone else shares, a tile for each camera on, the
-  call's text, and who's speaking; renaming and deleting it for owners and
-  stewards; a chat space's page: its messages, earlier ones as you scroll
-  up, and the form to write one, with renaming and deleting it for owners
-  and stewards; an id the loaded list lacks shows the not-found view);
+  tabs, each `/c/[cord_id]/s/[space_id]` (a header row: a restricted
+  space's glyph, the name, "keep as a permanent tab" while it's a preview,
+  and for owners and stewards a gear, "manage {space}"; then "Seen by …"
+  with, for them, a "change" link; then the kind's part. A line's page: who's
+  on it, from a watch, before you join; join (disabled while the line is
+  full), and once on it, the call's status, the mic, the camera, sharing
+  your screen, leave, the stage while someone else shares, a tile for each
+  camera on, the call's text, and who's speaking; a chat space's page: its
+  messages, earlier ones as you scroll up, and the form to write one; an id
+  the loaded list lacks shows the not-found view), and under each
+  `/c/[cord_id]/s/[space_id]/settings`, the space's settings for owners and
+  stewards (who sees it, at `#who-sees-it`, the name, and delete; anyone
+  else gets a quiet line, and a space they can't see the not-found view),
+  the space's tab staying current there;
   the one section not prerendered, so the web server must fall back to the
   build's `spa.html` for all of it
 - `/join` — where an invite link lands (`/join#<token>`)

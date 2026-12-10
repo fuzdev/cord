@@ -428,6 +428,32 @@ describe('CordSubscriptionsState', () => {
 		subscriptions.receive_chat_reaction_event(event(1, 2));
 		assert.deepEqual(heard, ['reactions 1@1']);
 	});
+
+	test('cord_spaces_changed reaches `on_spaces_changed` for a cord the rail holds, and never ends its subscription', async () => {
+		const changed: Array<Uuid> = [];
+		const rpc = new FakeSubscriptionsRpc();
+		const rail = { cord_ids: [PORCH] };
+		const ended: Array<Uuid> = [];
+		const subscriptions = new CordSubscriptionsState({
+			rpc,
+			get_cord_ids: () => rail.cord_ids,
+			on_ended: (cord_id) => ended.push(cord_id),
+			on_spaces_changed: ({ cord_id }) => changed.push(cord_id),
+			timers: new FakeTimers()
+		});
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		const since = subscriptions.subscribed_since(PORCH);
+		assert.isNotNull(since);
+		subscriptions.receive_spaces_changed({ cord_id: PORCH });
+		subscriptions.receive_spaces_changed({ cord_id: MILL });
+		assert.deepEqual(changed, [PORCH], 'a cord the rail doesn’t hold is ignored');
+		assert.strictEqual(subscriptions.subscribed_since(PORCH), since, 'still subscribed');
+		assert.deepEqual(ended, []);
+		assert.deepEqual(rail.cord_ids, [PORCH]);
+		assert.deepEqual(rpc.shapes(), [`cord_subscribe: ${PORCH}`], 'nothing more sent');
+	});
 });
 
 describe('over the socket', () => {
@@ -474,10 +500,12 @@ describe('over the socket', () => {
 		const rooms = new RoomClient(create_room_rpc(socket));
 		const room_receive = vi.spyOn(rooms, 'receive');
 		const rail = { cord_ids: [PORCH] };
+		const spaces_changed: Array<Uuid> = [];
 		const subscriptions = new CordSubscriptionsState({
 			rpc: create_cord_subscriptions_rpc(socket),
 			get_cord_ids: () => rail.cord_ids,
-			on_ended: (cord_id) => (rail.cord_ids = rail.cord_ids.filter((id) => id !== cord_id))
+			on_ended: (cord_id) => (rail.cord_ids = rail.cord_ids.filter((id) => id !== cord_id)),
+			on_spaces_changed: ({ cord_id }) => spaces_changed.push(cord_id)
 		});
 		create_cord_rpc({
 			socket,
@@ -503,6 +531,15 @@ describe('over the socket', () => {
 		});
 		await settle();
 		assert.deepEqual(heard, [7]);
+
+		client.push({
+			jsonrpc: '2.0',
+			method: 'cord_spaces_changed',
+			params: { cord_id: PORCH }
+		});
+		await settle();
+		assert.deepEqual(spaces_changed, [PORCH]);
+		assert.isNotNull(subscriptions.subscribed_since(PORCH), 'a spaces change keeps the cord');
 
 		client.push({
 			jsonrpc: '2.0',

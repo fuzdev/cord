@@ -42,6 +42,13 @@
 	 * becomes an `@` while any of its spaces mentions you. A shape, not a
 	 * colour, tells the two apart.
 	 *
+	 * A restricted space nested under the cord you're on carries a small
+	 * figure of two people (`CordAudienceGlyph`), and its link's name says
+	 * who sees it, the same words its page shows
+	 * (`CordSpaceAudienceState.phrase`, "seen by …"), so the figure never
+	 * means anything by its shape alone; the rail loads each such space's
+	 * list to name them.
+	 *
 	 * @module
 	 */
 
@@ -67,6 +74,9 @@
 		format_cord_chat_unread
 	} from './cord_chat_read_state.svelte.ts';
 	import { prevent_double_click_selection } from './double_click.ts';
+	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
+	import CordAudienceGlyph from './CordAudienceGlyph.svelte';
+	import { to_cord_isolated } from './cord_space_audience.ts';
 
 	const site = site_context.get();
 	const get_texts = fuz_app_texts_context.get();
@@ -75,6 +85,7 @@
 	const cords_state = cords_state_context.get();
 	const spaces_state = cord_spaces_state_context.get();
 	const space_tabs = cord_space_tabs_context.get();
+	const audience_state = cord_space_audience_state_context.get();
 	const { socket } = cord_rpc_context.get();
 	// none in a build without lines
 	const call_state = cord_call_state_context.get_maybe();
@@ -124,6 +135,14 @@
 		return () => {
 			for (const release of releases) release();
 		};
+	});
+
+	// a restricted space shown names who sees it, from its list
+	$effect(() => {
+		if (!auth_state.signed_in || !selected_cord_id) return;
+		for (const space of spaces_state.loaded_spaces(selected_cord_id) ?? []) {
+			if (space.restricted) audience_state.ensure(space.cord_id, space.id);
+		}
 	});
 
 	// a line deleted while it shows ends its watch, so the list catches up
@@ -293,13 +312,22 @@
 										space.kind === 'chat' && read_state
 											? format_cord_chat_unread(read_state.mentions(space.id))
 											: '0'}
-									{@const label =
+									{@const audience = space.restricted
+										? `seen by ${audience_state.phrase(space, auth_state.actor?.id ?? null, true)}`
+										: null}
+									{@const state_words =
 										on_line > 0
-											? `${space.name}, ${on_line} on the line`
+											? `${on_line} on the line`
 											: unread !== '0'
-												? `${space.name}, ${unread} unread` +
+												? `${unread} unread` +
 													(mentions !== '0' ? `, ${mentions} mentioning you` : '')
-												: undefined}
+												: null}
+									{@const label =
+										audience || state_words
+											? [to_cord_isolated(space.name), audience, state_words]
+													.filter(Boolean)
+													.join(', ')
+											: undefined}
 									<li>
 										<a
 											href={space_href}
@@ -315,6 +343,11 @@
 											}}
 										>
 											<span class="ellipsis min-width:0">{space.name}</span>
+											{#if space.restricted}
+												<span class="text_50 font_size_sm row" aria-hidden="true">
+													<CordAudienceGlyph />
+												</span>
+											{/if}
 											{#if on_line > 0}
 												<span class="text_50 font_size_sm" aria-hidden="true">{on_line}</span>
 											{:else if unread !== '0'}

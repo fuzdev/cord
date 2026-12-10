@@ -364,6 +364,37 @@ describe('CordChatReadState pushes', () => {
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [7, 3]);
 	});
 
+	test('reload loads the counts again, dropping a space closed to the reader; another cord is left alone', async () => {
+		const { read, lists } = await loaded([
+			unread_json(HEARTH, 3, 1, 2),
+			unread_json(TABLE, 4, 0, 4)
+		]);
+		read.reload(BARN);
+		assert.strictEqual(lists.length, 1, 'a cord the state doesn’t count loads nothing');
+		read.reload(PORCH);
+		assert.strictEqual(lists.length, 2);
+		assert.deepEqual(lists[1]!.input, { cord_id: PORCH });
+		lists[1]!.answer([unread_json(HEARTH, 3, 1, 2)]);
+		await settle();
+		assert.isUndefined(read.get(TABLE), 'closed to the reader, so gone');
+		assert.strictEqual(read.unread(HEARTH), 2);
+		assert.isFalse(read.cord_has_unread(BARN));
+	});
+
+	test('reload during a load loads once more after it', async () => {
+		const { read, lists, inputs } = create_read_state();
+		inputs.subscribed = new Map([[PORCH, 1]]);
+		read.sync();
+		read.reload(PORCH);
+		assert.strictEqual(lists.length, 1);
+		lists[0]!.answer([unread_json(HEARTH, 1, 0, 1)]);
+		await settle();
+		assert.strictEqual(lists.length, 2, 'the load on its way may predate the change');
+		lists[1]!.answer([]);
+		await settle();
+		assert.isUndefined(read.get(HEARTH));
+	});
+
 	test('a push for a cord not in the rail is ignored', async () => {
 		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		push(read, message(1, LOFT), BARN);

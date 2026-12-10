@@ -273,7 +273,7 @@ describe('CordSpacesState', () => {
 		assert.isFalse(await state.rename_space(HEARTH, 'den'));
 		assert.strictEqual(
 			cord_error_text(state.rename.error(HEARTH)),
-			"That space isn't here anymore."
+			"That space is gone, or isn't open to you."
 		);
 		// the reload the refusal started
 		await settle();
@@ -369,6 +369,136 @@ describe('CordSpacesState', () => {
 			cord_error_text(state.delete.error(HEARTH)),
 			"Only the cord's owners and stewards can manage its spaces."
 		);
+	});
+
+	test('create_space sends who sees the space: open by default, or restricted with the members chosen', async () => {
+		const inputs: Array<unknown> = [];
+		const state = new CordSpacesState({
+			mounts: CORD_KIND_MOUNTS_ALL,
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_space_list: () => Promise.resolve({ spaces: [] }),
+				cord_space_create: (input: { cord_id: string; name: string; restricted?: boolean }) => {
+					inputs.push(input);
+					return Promise.resolve({
+						space: { ...space(LOFT, input.name), restricted: input.restricted ?? false }
+					});
+				}
+			})
+		});
+		await state.fetch(PORCH);
+		await state.create_space('line', 'loft');
+		const den = await state.create_space('chat', 'den', {
+			restricted: true,
+			actor_ids: [YARD, HEARTH]
+		});
+		assert.isTrue(den?.restricted);
+		await state.create_space('chat', 'nook', { restricted: true, actor_ids: [] });
+		assert.deepEqual(inputs, [
+			{ cord_id: PORCH, kind: 'line', name: 'loft' },
+			{ cord_id: PORCH, kind: 'chat', name: 'den', restricted: true, actor_ids: [YARD, HEARTH] },
+			// nobody chosen is the owners' and stewards' alone, with no list to send
+			{ cord_id: PORCH, kind: 'chat', name: 'nook', restricted: true }
+		]);
+	});
+
+	test('set_restricted restricts or opens a space, replacing it in the list', async () => {
+		const inputs: Array<unknown> = [];
+		const state = new CordSpacesState({
+			mounts: CORD_KIND_MOUNTS_ALL,
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_space_list: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
+				cord_space_update: (input: { space_id: string; restricted?: boolean }) => {
+					inputs.push(input);
+					return Promise.resolve({
+						space: { ...space(HEARTH, 'hearth'), restricted: !!input.restricted }
+					});
+				}
+			})
+		});
+		await state.fetch(PORCH);
+		assert.isTrue(await state.set_restricted(HEARTH, true));
+		assert.isTrue(state.get_space(PORCH, HEARTH)?.restricted);
+		assert.isTrue(await state.set_restricted(HEARTH, false));
+		assert.isFalse(state.get_space(PORCH, HEARTH)?.restricted);
+		assert.deepEqual(inputs, [
+			{ cord_id: PORCH, space_id: HEARTH, restricted: true },
+			{ cord_id: PORCH, space_id: HEARTH, restricted: false }
+		]);
+	});
+
+	test('a refused set_restricted keeps the space and its error; one gone reloads the list', async () => {
+		let refusal = rpc_error(ERROR_CORD_SPACE_FORBIDDEN);
+		const { api: base, calls } = create_spaces_api({ [PORCH]: [space(HEARTH, 'hearth')] });
+		const state = new CordSpacesState({
+			mounts: CORD_KIND_MOUNTS_ALL,
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_space_list: (input: { cord_id: string }) => base.cord_space_list(input),
+				cord_space_update: () => Promise.reject(refusal)
+			})
+		});
+		await state.fetch(PORCH);
+		assert.isFalse(await state.set_restricted(HEARTH, true));
+		assert.isFalse(state.get_space(PORCH, HEARTH)?.restricted);
+		assert.isTrue(state.restrict.failed(HEARTH));
+		assert.deepEqual(calls, [`list:${PORCH}`]);
+		refusal = rpc_error(ERROR_CORD_SPACE_NOT_FOUND);
+		assert.isFalse(await state.set_restricted(HEARTH, true));
+		await settle();
+		assert.deepEqual(calls, [`list:${PORCH}`, `list:${PORCH}`]);
+	});
+
+	test('reload loads the cord the state holds again, superseding a load on its way, and leaves another cord alone', async () => {
+		const held = create_held_lists();
+		const state = new CordSpacesState({
+			mounts: CORD_KIND_MOUNTS_ALL,
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_space_list: held.cord_space_list
+			})
+		});
+		const first = state.fetch(PORCH);
+		held.answers[0]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		await first;
+		void state.reload(YARD);
+		assert.strictEqual(held.answers.length, 1, 'another cord’s change loads nothing');
+		const older = state.refresh(PORCH);
+		const newer = state.reload(PORCH);
+		assert.strictEqual(held.answers.length, 3, 'reload doesn’t wait on the load on its way');
+		held.answers[2]!([space(HEARTH, 'hearth')]);
+		await newer;
+		held.answers[1]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		await older;
+		assert.deepEqual(
+			state.spaces.map((s) => s.id),
+			[HEARTH],
+			'the older answer is dropped, so a space closed meanwhile stays gone'
+		);
+	});
+
+	test('a burst of reloads loads at most twice, the second after the first', async () => {
+		const held = create_held_lists();
+		const state = new CordSpacesState({
+			mounts: CORD_KIND_MOUNTS_ALL,
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_space_list: held.cord_space_list
+			})
+		});
+		const first = state.fetch(PORCH);
+		held.answers[0]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		await first;
+		const reloads = [state.reload(PORCH), state.reload(PORCH), state.reload(PORCH)];
+		assert.strictEqual(held.answers.length, 2, 'one load on its way');
+		held.answers[1]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		await settle();
+		assert.strictEqual(held.answers.length, 3, 'one more for the rest of the burst');
+		held.answers[2]!([space(HEARTH, 'hearth')]);
+		await Promise.all(reloads);
+		assert.strictEqual(held.answers.length, 3, 'and no more');
+		assert.deepEqual(
+			state.spaces.map((s) => s.id),
+			[HEARTH]
+		);
+		void state.reload(PORCH);
+		assert.strictEqual(held.answers.length, 4, 'a later push starts afresh');
 	});
 
 	test('reset forgets everything', async () => {

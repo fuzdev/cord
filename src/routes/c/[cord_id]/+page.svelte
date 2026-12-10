@@ -4,15 +4,19 @@
 	import { resolve } from '$app/paths';
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
 
-	import { CORD_ROLE_LABELS } from '#lib/cord_roles.ts';
+	import { CORD_ROLE_LABELS, cord_role_can_manage } from '#lib/cord_roles.ts';
 	import type { CordSpaceKind } from '#lib/cord_action_specs.ts';
 	import { cord_page_state_context } from '#lib/ui/cord_page_state.svelte.ts';
 	import {
 		cord_space_addable_kinds,
-		cord_spaces_state_context
+		cord_spaces_state_context,
+		type CordSpaceAudienceChoice
 	} from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { cord_rpc_context } from '#lib/ui/rpc.ts';
 	import CordSpaceAddForm from '#lib/ui/CordSpaceAddForm.svelte';
+	import CordAudienceGlyph from '#lib/ui/CordAudienceGlyph.svelte';
+	import { cord_space_audience_state_context } from '#lib/ui/cord_space_audience_state.svelte.ts';
+	import { to_cord_isolated } from '#lib/ui/cord_space_audience.ts';
 	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
 
 	const format_error = use_format_cord_error();
@@ -35,6 +39,14 @@
 	});
 
 	const spaces = $derived(cord_id ? spaces_state.loaded_spaces(cord_id) : null);
+
+	// a restricted space names who sees it, as the rail does, from its list
+	const audience_state = cord_space_audience_state_context.get();
+	$effect(() => {
+		for (const space of spaces ?? []) {
+			if (space.restricted) audience_state.ensure(space.cord_id, space.id);
+		}
+	});
 	const list_error = $derived(cord_id ? spaces_state.list_error_for(cord_id) : null);
 
 	// with spaces, the add form opens from a button; an empty cord shows it open
@@ -53,9 +65,21 @@
 
 	// a new space opens in the preview tab, by its URL, unless the form was
 	// cancelled or the route has moved on while the create ran
-	const add_space = async (kind: CordSpaceKind, name: string): Promise<boolean> => {
+	// who a restricted space can be kept to: the plain members, since the
+	// owners and stewards always see it
+	const choosable = $derived(
+		cord_page.members_loaded
+			? cord_page.members_state.members.filter((m) => !cord_role_can_manage(m.role))
+			: null
+	);
+
+	const add_space = async (
+		kind: CordSpaceKind,
+		name: string,
+		audience: CordSpaceAudienceChoice
+	): Promise<boolean> => {
 		create_cancelled = false;
-		const space = await spaces_state.create_space(kind, name);
+		const space = await spaces_state.create_space(kind, name, audience);
 		if (!space) return false;
 		adding = false;
 		if (create_cancelled) return true;
@@ -87,10 +111,20 @@
 	{:else if spaces.length > 0}
 		<ul>
 			{#each spaces as space (space.id)}
+				{@const audience = space.restricted
+					? `${to_cord_isolated(space.name)}, seen by ${audience_state.phrase(space, cord_page.self_actor_id, true)}`
+					: undefined}
 				<li>
-					<a href={resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id: space.id })}>
+					<a
+						href={resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id: space.id })}
+						aria-label={audience}
+						title={audience}
+					>
 						{space.name}
 					</a>
+					{#if space.restricted}
+						<span class="text_50" aria-hidden="true"><CordAudienceGlyph /></span>
+					{/if}
 					<small class="text_50">{space.kind}</small>
 				</li>
 			{/each}
@@ -101,6 +135,7 @@
 		</p>
 		<CordSpaceAddForm
 			kinds={addable_kinds}
+			members={choosable}
 			onsubmit={add_space}
 			pending={spaces_state.create.loading}
 			error={spaces_state.create.error}
@@ -117,6 +152,7 @@
 			<h2>add a space</h2>
 			<CordSpaceAddForm
 				kinds={addable_kinds}
+				members={choosable}
 				onsubmit={add_space}
 				focus_on_mount
 				oncancel={() => {

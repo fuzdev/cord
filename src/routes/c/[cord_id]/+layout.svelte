@@ -19,7 +19,9 @@
 	 * exact-only `selected` from `page.route.id`.
 	 *
 	 * The cord's spaces load with the cord, into the root layout's
-	 * `CordSpacesState` (the rail nests them). After the management tabs,
+	 * `CordSpacesState` (the rail nests them), and the cord's members are lent
+	 * to the root's `CordSpaceAudienceState`, so the rail names who sees a
+	 * restricted space as its page does. After the management tabs,
 	 * the strip shows the space tabs, which `CordSpaceTabStrip` renders and
 	 * keeps: keyed to the viewer's account and the route's cord, the route's
 	 * space in the preview tab, and closing a tab.
@@ -38,6 +40,7 @@
 	import { cords_state_context } from '#lib/ui/cords_state.svelte.ts';
 	import { CordPageState, cord_page_state_context } from '#lib/ui/cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
+	import { cord_space_audience_state_context } from '#lib/ui/cord_space_audience_state.svelte.ts';
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import Tabs from '#lib/ui/Tabs.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
@@ -110,6 +113,22 @@
 	const spaces_state = cord_spaces_state_context.get();
 	$effect(() => {
 		if (loaded_cord_id) void spaces_state.refresh(loaded_cord_id);
+	});
+
+	// the cord's members name who sees each restricted space, in the rail as
+	// on the space's page, so the rail borrows this layout's list while it's
+	// the route's cord
+	const audience_state = cord_space_audience_state_context.get();
+	$effect(() => {
+		if (!loaded_cord_id) return;
+		const cord_id = loaded_cord_id;
+		return audience_state.lend_members(
+			cord_id,
+			() => (cord_page.members_loaded ? cord_page.members_state.members : null),
+			// roles decide who an owner or steward is, so a spaces change loads
+			// the members again with the lists
+			() => cord_page.members_state.fetch(cord_id)
+		);
 	});
 
 	const strip_id = $props.id();
