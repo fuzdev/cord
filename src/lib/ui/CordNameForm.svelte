@@ -87,7 +87,7 @@
 		<input name="name" type="text" bind:value={name} {placeholder} readonly={pending} />
 	</label>
 	<div class="row gap_sm">
-		<PendingButton {pending} disabled={false} aria-disabled={pending} onclick={submit}>
+		<PendingButton {pending} onclick={submit}>
 			{submit_label}
 		</PendingButton>
 		{@render actions?.()}

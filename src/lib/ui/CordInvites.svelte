@@ -11,7 +11,7 @@
 	import { resolve } from '$app/paths';
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
 	import CopyToClipboard from '@fuzdev/fuz_ui/CopyToClipboard.svelte';
-	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
+	import ConfirmButton from '@fuzdev/fuz_ui/ConfirmButton.svelte';
 	import { format_datetime_local, format_relative_time } from '@fuzdev/fuz_app/ui/ui_format.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 

@@ -154,9 +154,7 @@
 		<p class="color_c_50 font_size_sm mt_0 mb_xs">{field_error.message}</p>
 	{/if}
 	<div class="row gap_sm">
-		<PendingButton {pending} disabled={false} aria-disabled={pending} onclick={submit}>
-			join
-		</PendingButton>
+		<PendingButton {pending} onclick={submit}>join</PendingButton>
 	</div>
 	{#if form_error ?? (signup_failed ? signup_error_text : null)}
 		<p class="color_c_50 font_size_sm mt_xs mb_0">

@@ -133,9 +133,7 @@
 		/>
 	</label>
 	<div class="row gap_sm">
-		<PendingButton {pending} disabled={false} aria-disabled={pending} onclick={submit}>
-			make a link
-		</PendingButton>
+		<PendingButton {pending} onclick={submit}>make a link</PendingButton>
 	</div>
 	{#if invalid ?? error}
 		<p class="color_c_50 font_size_sm mt_xs mb_0">{invalid ?? format_error(error)}</p>

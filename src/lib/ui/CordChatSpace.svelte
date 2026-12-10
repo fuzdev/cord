@@ -80,7 +80,7 @@
 	 */
 
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
-	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
+	import ConfirmButton from '@fuzdev/fuz_ui/ConfirmButton.svelte';
 	import { intersect } from '@fuzdev/fuz_ui/intersect.svelte.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 

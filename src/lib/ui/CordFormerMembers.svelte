@@ -14,7 +14,7 @@
 	import type { Attachment } from 'svelte/attachments';
 	import { SvelteMap } from 'svelte/reactivity';
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
-	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
+	import ConfirmButton from '@fuzdev/fuz_ui/ConfirmButton.svelte';
 	import { format_datetime_local } from '@fuzdev/fuz_app/ui/ui_format.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 

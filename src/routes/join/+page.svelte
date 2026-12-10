@@ -145,14 +145,7 @@
 			You're invited to <strong>{view.cord.name}</strong>. You'll join as
 			<strong>{auth_state.account?.username}</strong>.
 		</p>
-		<PendingButton
-			pending={join_state.accept.loading}
-			disabled={false}
-			aria-disabled={join_state.accept.loading}
-			onclick={join}
-		>
-			join
-		</PendingButton>
+		<PendingButton pending={join_state.accept.loading} onclick={join}>join</PendingButton>
 		{#if join_state.accept.error}
 			<p class="color_c_50 font_size_sm">Couldn't join: {format_error(join_state.accept.error)}</p>
 		{/if}

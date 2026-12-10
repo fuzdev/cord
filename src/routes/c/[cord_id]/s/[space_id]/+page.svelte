@@ -17,7 +17,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
-	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
+	import ConfirmButton from '@fuzdev/fuz_ui/ConfirmButton.svelte';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 	import { CordSpaceName } from '#lib/cord_action_specs.ts';

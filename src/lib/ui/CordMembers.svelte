@@ -28,7 +28,7 @@
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
 	import PendingButton from '@fuzdev/fuz_ui/PendingButton.svelte';
 	import { autofocus } from '@fuzdev/fuz_ui/autofocus.svelte.ts';
-	import ConfirmButton from '@fuzdev/fuz_app/ui/ConfirmButton.svelte';
+	import ConfirmButton from '@fuzdev/fuz_ui/ConfirmButton.svelte';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 	import type { CordMemberJson } from '../cord_action_specs.ts';
@@ -216,8 +216,7 @@
 							</select>
 							<PendingButton
 								{pending}
-								disabled={false}
-								aria-disabled={pending || draft === member.role}
+								aria-disabled={draft === member.role}
 								class="sized_sm"
 								title="apply the role for {name_of(member)}"
 								onclick={() => apply(member)}
