@@ -116,8 +116,15 @@
 //! **Locks.** A message create takes no cord lock and adds nothing to the
 //! membership changes' order (`cord_member_queries`): it takes the author's
 //! account row `FOR KEY SHARE`, then reads the gate, then locks the space's
-//! counter row (`FOR NO KEY UPDATE`), which only a create and a space delete
-//! lock, then looks for the nonce, then bumps the counter and inserts. The
+//! counter row (`FOR NO KEY UPDATE`), which only a create, a change to who
+//! sees the space (`FOR UPDATE`), and a space delete lock, then reads the
+//! space's audience and re-checks the author against it, then looks for the
+//! nonce, then bumps the counter and inserts. The gate read came before the
+//! counter, so a change to who sees the space that committed while the
+//! create waited there is seen only now: an author it closed the space to is
+//! refused `SpaceNotFound`, as the gate would answer after it, and the
+//! mentions are kept only within that audience. An edit, a delete, and a
+//! reaction re-check their actor the same way once they hold the counter. The
 //! counter's lock makes the nonce's lookup exact: two creates in one space
 //! run one at a time from it, so a repeat sees the first's message once that
 //! commits, and a repeat takes no number, leaving no gap. The account row
@@ -272,7 +279,7 @@ use crate::cord_member_queries::{
 use crate::cord_read_marker_queries::query_cord_read_marker_advance;
 use crate::cord_space_queries::{
     CORD_SPACE_CELL_KIND, CordKindMounts, CordSpaceKind, CordSpaceRow, LIVE_SPACES_OF_CORD,
-    query_cord_space_get, query_cord_spaces,
+    cord_space_visible_sql, query_cord_space_audience, query_cord_space_get, query_cord_spaces,
 };
 use crate::cord_text::{
     cord_text_is_blank, cord_text_length, cord_text_mention_usernames, cord_text_trim,
@@ -424,6 +431,11 @@ pub struct CordChatReaction {
 pub struct CordChatMessageCreated {
     pub message: CordChatMessageRow,
     pub created: bool,
+    /// Who the new message's push may reach, read under the counter's lock
+    /// (`crate::cord_space_queries::query_cord_space_audience`): `None` for
+    /// everyone in the cord, an open space's, else the restricted space's
+    /// viewers. `None` too for a repeat, which pushes nothing.
+    pub audience: Option<Vec<Uuid>>,
 }
 
 /// Whether `nonce` is a message nonce.
@@ -557,10 +569,11 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
     }
 }
 
-/// Read whom `body` mentions in the cord `cord_id` now, as written by an
-/// actor of the account `author_account_id`, locking their accounts (module
-/// doc §Mentions, §Locks): every live actor in the cord of each account
-/// named, but none of the author's own account, the first
+/// Read whom `body` mentions in the chat space `space_id` of the cord
+/// `cord_id` now, as written by an actor of the account
+/// `author_account_id`, locking their accounts (module doc §Mentions,
+/// §Locks): every live actor in the cord of each account named who may see
+/// the space, but none of the author's own account, the first
 /// [`CORD_CHAT_MESSAGE_MENTION_MAX`] in the body's order, answered sorted.
 ///
 /// Three statements: the cord's live members among the names, read with no
@@ -571,6 +584,7 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
 async fn query_cord_chat_mention_resolve<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
+    space_id: Uuid,
     author_account_id: Uuid,
     body: &str,
 ) -> Result<Vec<Uuid>, CellError> {
@@ -583,9 +597,15 @@ async fn query_cord_chat_mention_resolve<C: GenericClient + ?Sized>(
     if usernames.is_empty() {
         return Ok(Vec::new());
     }
+    // only the space's viewers: a name reaches no one who can't read it
     let sql = live_cord_grant_sql(
         "ac.id, a.id, a.username",
-        "rg.scope_id = $3 AND a.username = ANY($4) AND a.id <> $5 ORDER BY ac.id",
+        &format!(
+            "rg.scope_id = $3 AND a.username = ANY($4) AND a.id <> $5
+             AND EXISTS (SELECT 1 FROM cell ms WHERE ms.id = $6 AND {visible})
+             ORDER BY ac.id",
+            visible = cord_space_visible_sql("ms", "ac.id"),
+        ),
     );
     let rows = client
         .query(
@@ -596,6 +616,7 @@ async fn query_cord_chat_mention_resolve<C: GenericClient + ?Sized>(
                 &cord_id,
                 &usernames,
                 &author_account_id,
+                &space_id,
             ],
         )
         .await?;
@@ -629,12 +650,25 @@ async fn query_cord_chat_mention_resolve<C: GenericClient + ?Sized>(
         )
         .await?;
     // under the locks, a purge that committed while one waited is seen gone,
-    // and so is a member who left meanwhile
-    let sql = live_cord_grant_sql("DISTINCT ac.id", "rg.scope_id = $3 AND ac.id = ANY($4)");
+    // and so is a member who left, or lost the space, meanwhile
+    let sql = live_cord_grant_sql(
+        "DISTINCT ac.id",
+        &format!(
+            "rg.scope_id = $3 AND ac.id = ANY($4)
+             AND EXISTS (SELECT 1 FROM cell ms WHERE ms.id = $5 AND {visible})",
+            visible = cord_space_visible_sql("ms", "ac.id"),
+        ),
+    );
     let rows = client
         .query(
             &sql,
-            &[&CORD_SCOPE_KIND, &CORD_ROLES.as_slice(), &cord_id, &chosen],
+            &[
+                &CORD_SCOPE_KIND,
+                &CORD_ROLES.as_slice(),
+                &cord_id,
+                &chosen,
+                &space_id,
+            ],
         )
         .await?;
     let mut mentions: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
@@ -799,6 +833,64 @@ pub async fn query_cord_chat_space_delete<C: GenericClient + ?Sized>(
     Ok(())
 }
 
+/// Who a chat write's push may reach, read holding the space's counter
+/// ([`query_cord_space_audience`]), refusing the writing actor `actor_id`
+/// when the space is restricted and they aren't among its viewers.
+///
+/// The write's gate read came before the counter, so a change to who sees
+/// the space (a list removal, restricting it, a demotion) that committed
+/// while the write waited at the counter isn't in the gate's read; this is
+/// where the write sees it, and the actor then reads the space as missing
+/// (`SpaceNotFound`), as the gate would have answered after the change. An
+/// open space has no audience to check.
+async fn query_cord_chat_write_audience<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    actor_id: Uuid,
+) -> Result<Option<Vec<Uuid>>, CordChatError> {
+    let audience = query_cord_space_audience(client, cord_id, space_id).await?;
+    if audience
+        .as_ref()
+        .is_some_and(|viewers| !viewers.contains(&actor_id))
+    {
+        return Err(CordChatError::SpaceNotFound);
+    }
+    Ok(audience)
+}
+
+/// Keep of `mentions` only the actors in `audience`, when the space is
+/// restricted: the mentions were resolved before the counter, and a change
+/// that committed since may have closed the space to one of them.
+fn retain_audience(mentions: &mut Vec<Uuid>, audience: Option<&[Uuid]>) {
+    if let Some(viewers) = audience {
+        mentions.retain(|id| viewers.contains(id));
+    }
+}
+
+/// Lock the chat space `space_id`'s counter `FOR UPDATE`.
+///
+/// A change to who sees the space takes it, holding the space's row (module
+/// doc §Locks), so every
+/// chat write's push reads its audience wholly before the change or wholly
+/// after it. A space with no counter (deleted) locks nothing.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_chat_space_audience_lock<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+) -> Result<(), CellError> {
+    client
+        .query_opt(
+            "SELECT 1 FROM cord_chat_space WHERE space_id = $1 FOR UPDATE",
+            &[&space_id],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Require that the actor `actor_id` is a live member of the cord `cord_id`
 /// now: the membership read both gates share (module doc).
 ///
@@ -920,8 +1012,8 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         return Err(CordChatError::CordNotFound);
     }
     query_cord_chat_space_for_member(client, cord_id, space_id, author_id).await?;
-    let mentions =
-        query_cord_chat_mention_resolve(client, cord_id, author_account_id, body).await?;
+    let mut mentions =
+        query_cord_chat_mention_resolve(client, cord_id, space_id, author_account_id, body).await?;
     // a live chat space has its counter; a delete that committed since the
     // gate's read took it away
     if client
@@ -934,6 +1026,12 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     {
         return Err(CordChatError::SpaceNotFound);
     }
+    // under the counter's lock, a change to who sees the space has committed
+    // before this read, or waits for this write to commit; one that
+    // committed since the gate's read may have closed the space to the
+    // author, who then reads it as missing, a repeat of a nonce included
+    let audience = query_cord_chat_write_audience(client, cord_id, space_id, author_id).await?;
+    retain_audience(&mut mentions, audience.as_deref());
     // under the counter's lock, a create with this nonce before this one has
     // committed, so its message is seen here
     let sql = format!(
@@ -951,6 +1049,7 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
         return Ok(CordChatMessageCreated {
             message,
             created: false,
+            audience: None,
         });
     }
     let counter = client
@@ -977,6 +1076,7 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     Ok(CordChatMessageCreated {
         message,
         created: true,
+        audience,
     })
 }
 
@@ -1000,6 +1100,8 @@ pub struct CordChatMessageTarget {
 pub struct CordChatMessageChanged {
     pub message: CordChatMessageRow,
     pub changed: bool,
+    /// Who the change's push may reach, as [`CordChatMessageCreated`]'s.
+    pub audience: Option<Vec<Uuid>>,
 }
 
 /// A message delete's outcome: [`CordChatMessageChanged`], and whether the
@@ -1023,17 +1125,27 @@ enum CordChatMessageChange<'a> {
     React,
 }
 
+/// A message [`lock_cord_chat_message`] holds, and what it read on the way.
+struct LockedChatMessage {
+    message: CordChatMessageRow,
+    /// The actor's role, as the gate read it.
+    role: CordRole,
+    /// An edit's mentions, resolved from its new body; empty otherwise.
+    mentions: Vec<Uuid>,
+    /// Who a push of the change may reach, read under the counter's lock.
+    audience: Option<Vec<Uuid>>,
+}
+
 /// Lock and read the message `target` names, after the locks every change
 /// to a message takes first (module doc §Locks): the actor's account, the
 /// gate, then what `change` adds (an edit's mentioned accounts, a delete's
 /// author's account), the space's counter, then the message's row, its
-/// mentions and reactions filled. Answers it with the actor's role as the
-/// gate read it, and an edit's mentions.
+/// mentions and reactions filled.
 async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
     change: CordChatMessageChange<'_>,
-) -> Result<(CordChatMessageRow, CordRole, Vec<Uuid>), CordChatError> {
+) -> Result<LockedChatMessage, CordChatError> {
     let CordChatMessageTarget {
         cord_id,
         space_id,
@@ -1053,9 +1165,9 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         return Err(CordChatError::CordNotFound);
     }
     let (_, role) = query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
-    let mentions = match change {
+    let mut mentions = match change {
         CordChatMessageChange::Edit { body } => {
-            query_cord_chat_mention_resolve(client, cord_id, account_id, body).await?
+            query_cord_chat_mention_resolve(client, cord_id, space_id, account_id, body).await?
         }
         CordChatMessageChange::Delete => {
             // read unlocked, then locked: a purge of the author that commits
@@ -1094,6 +1206,9 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
     {
         return Err(CordChatError::SpaceNotFound);
     }
+    // under the counter's lock, as a create reads and checks it
+    let audience = query_cord_chat_write_audience(client, cord_id, space_id, actor_id).await?;
+    retain_audience(&mut mentions, audience.as_deref());
     let sql = format!(
         "SELECT {} FROM cord_chat_message m
          WHERE m.id = $1 AND m.space_id = $2
@@ -1107,7 +1222,12 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
     let mut message = [decode_message_row(&row)];
     query_cord_chat_message_parts_fill(client, &mut message).await?;
     let [message] = message;
-    Ok((message, role, mentions))
+    Ok(LockedChatMessage {
+        message,
+        role,
+        mentions,
+        audience,
+    })
 }
 
 /// Replace the body of the message `target` names with `body`, as its
@@ -1126,8 +1246,12 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     target: &CordChatMessageTarget,
     body: &str,
 ) -> Result<CordChatMessageChanged, CordChatError> {
-    let (message, _, mentions) =
-        lock_cord_chat_message(client, target, CordChatMessageChange::Edit { body }).await?;
+    let LockedChatMessage {
+        message,
+        mentions,
+        audience,
+        ..
+    } = lock_cord_chat_message(client, target, CordChatMessageChange::Edit { body }).await?;
     if message.deleted_at.is_some() {
         return Err(CordChatError::MessageNotFound);
     }
@@ -1138,6 +1262,7 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
         return Ok(CordChatMessageChanged {
             message,
             changed: false,
+            audience,
         });
     }
     client
@@ -1164,6 +1289,7 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     Ok(CordChatMessageChanged {
         message,
         changed: true,
+        audience,
     })
 }
 
@@ -1191,8 +1317,12 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
 ) -> Result<CordChatMessageDeleted, CordChatError> {
-    let (message, role, _) =
-        lock_cord_chat_message(client, target, CordChatMessageChange::Delete).await?;
+    let LockedChatMessage {
+        message,
+        role,
+        audience,
+        ..
+    } = lock_cord_chat_message(client, target, CordChatMessageChange::Delete).await?;
     let by_author = message.author_id == Some(target.actor_id);
     if !by_author && !query_cord_chat_may_moderate(client, target.cord_id, &message, role).await? {
         return Err(CordChatError::MessageForbidden);
@@ -1202,6 +1332,7 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
             deleted: CordChatMessageChanged {
                 message,
                 changed: false,
+                audience,
             },
             moderated: false,
         });
@@ -1251,6 +1382,7 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
         deleted: CordChatMessageChanged {
             message: decode_message_row(&row),
             changed: true,
+            audience,
         },
         moderated: !by_author,
     })
@@ -1311,8 +1443,9 @@ pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     emoji: &'static str,
     add: bool,
 ) -> Result<CordChatMessageChanged, CordChatError> {
-    let (message, _, _) =
-        lock_cord_chat_message(client, target, CordChatMessageChange::React).await?;
+    let LockedChatMessage {
+        message, audience, ..
+    } = lock_cord_chat_message(client, target, CordChatMessageChange::React).await?;
     if message.deleted_at.is_some() {
         return Err(CordChatError::MessageNotFound);
     }
@@ -1330,6 +1463,7 @@ pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
         return Ok(CordChatMessageChanged {
             message,
             changed: false,
+            audience,
         });
     }
     let sql = format!(
@@ -1347,6 +1481,7 @@ pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     Ok(CordChatMessageChanged {
         message,
         changed: true,
+        audience,
     })
 }
 
@@ -1527,14 +1662,17 @@ pub async fn query_cord_chat_read_all<C: GenericClient + ?Sized>(
 /// Move the read markers of `actor_ids` in the chat space `space_id` up to
 /// its newest message.
 ///
-/// Someone who comes to see the space (added to its list, or the space
-/// opened) starts with nothing unread in it, as a joiner does
-/// ([`query_cord_chat_read_all`]).
+/// Someone who comes to see the space (added to its list, the space opened,
+/// or promoted from member past its list) starts with nothing unread in it,
+/// as a joiner does ([`query_cord_chat_read_all`]).
 ///
 /// No gate: the caller has just let the actors see the space, in its own
-/// transaction, holding the cord's row, the space's row, and its audience
-/// (its counter), so the newest message read is the newest there is. A space
-/// with no messages yet gets no rows, which reads the same.
+/// transaction, holding the cord's row and the space's row, and, for a
+/// change to who sees the space, its audience (its counter), so the newest
+/// message read is the newest there is. A promotion doesn't hold the
+/// counter: a message committing meanwhile lands past the marker, unread,
+/// which it is to them. A space with no messages yet gets no rows, which
+/// reads the same.
 ///
 /// A purge doesn't take the cord's lock, so one of the actors may be mid-purge
 /// (its account held `FOR UPDATE`, its actor row deleted, uncommitted). So it

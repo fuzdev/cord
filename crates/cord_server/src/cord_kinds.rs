@@ -17,7 +17,12 @@
 //! transaction, so each kind sets what it keeps of a member (chat starts
 //! them read through every chat space's newest message), and a change to who
 //! sees a space tells `CordKinds::space_viewers_gained_rows` whom it let in
-//! (chat starts them read through that space's newest). Remove, leave, and
+//! (chat starts them read through that space's newest), after locking the
+//! space's audience (a promotion, which only opens spaces, locks their rows
+//! alone) (`CordKinds::lock_space_audience`: a chat space's counter); once
+//! it commits, `CordKinds::queue_space_viewers_lost` tells
+//! the space's kind whom it closed the space to (a line evicts them).
+//! Remove, leave, and
 //! ban tell the cord rooms whom they took out of a cord
 //! (`crate::cord_rooms::CordRooms::queue_members_left`), which pass it on
 //! to `CordKinds::queue_members_left`, and a space delete
@@ -44,10 +49,12 @@ use uuid::Uuid;
 
 use crate::cord_chat_actions::CordChat;
 use crate::cord_chat_queries::{
-    query_cord_chat_read_all, query_cord_chat_read_through, query_cord_chat_space_create,
-    query_cord_chat_space_delete,
+    query_cord_chat_read_all, query_cord_chat_read_through, query_cord_chat_space_audience_lock,
+    query_cord_chat_space_create, query_cord_chat_space_delete,
 };
-use crate::cord_lines::{CordLines, queue_cord_line_close, queue_cord_line_evictions};
+use crate::cord_lines::{
+    CordLines, queue_cord_line_access_ended, queue_cord_line_close, queue_cord_line_evictions,
+};
 use crate::cord_rooms::CordRooms;
 use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
 
@@ -167,10 +174,35 @@ impl CordKinds {
         Ok(())
     }
 
+    /// In a transaction that changes who sees `space`, right after it locks
+    /// the space's row, lock the space's audience: a chat space's counter,
+    /// `FOR UPDATE`, which every chat write's counter lock waits on and which
+    /// waits on them (`crate::cord_chat_queries` §Locks). A write that
+    /// commits before the change reads its audience before it, and one after
+    /// reads it after, so no message that commits after a change reaches
+    /// someone it closed the space to. A line holds no audience in the
+    /// database: its seats and watches are evicted after commit
+    /// ([`Self::queue_space_viewers_lost`]).
+    ///
+    /// # Errors
+    ///
+    /// [`CellError`] on a driver failure.
+    pub(crate) async fn lock_space_audience<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        space: &CordSpaceRow,
+    ) -> Result<(), CellError> {
+        match space.kind {
+            CordSpaceKind::Line => Ok(()),
+            CordSpaceKind::Chat => query_cord_chat_space_audience_lock(client, space.id).await,
+        }
+    }
+
     /// In the transaction that lets `actor_ids` see `space` (added to its
-    /// list, or the space opened), set what the space's kind keeps of a
-    /// viewer: chat moves their read marker up to the space's newest message,
-    /// so they start with nothing unread there
+    /// list, the space opened, or promoted from member past its list), set
+    /// what the space's kind keeps of a viewer: chat moves their read marker
+    /// up to the space's newest message, so they start with nothing unread
+    /// there
     /// ([`query_cord_chat_read_through`]). A line keeps nothing.
     ///
     /// # Errors
@@ -204,6 +236,29 @@ impl CordKinds {
     ) {
         if let Some(lines) = &self.line {
             queue_cord_line_evictions(effects, &lines.registry, cord_id, actor_ids);
+        }
+    }
+
+    /// Once the request's transaction commits, or its commit step fails, tell
+    /// the space's kind that `actor_ids` can no longer see `space` while
+    /// staying in its cord (taken off its list, the space restricted, or
+    /// demoted while unlisted): a line evicts each one's seat, join in
+    /// flight, and watch on it, ending them with `access_ended`
+    /// ([`queue_cord_line_access_ended`]). A chat space holds nothing of a
+    /// viewer in memory: its pushes read their audience as they're written.
+    pub(crate) fn queue_space_viewers_lost(
+        &self,
+        effects: &PostCommitEffects,
+        space: &CordSpaceRow,
+        actor_ids: &[Uuid],
+    ) {
+        match space.kind {
+            CordSpaceKind::Line => {
+                if let Some(lines) = &self.line {
+                    queue_cord_line_access_ended(effects, &lines.registry, space.id, actor_ids);
+                }
+            }
+            CordSpaceKind::Chat => {}
         }
     }
 

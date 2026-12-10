@@ -43,7 +43,8 @@
 //! member, and an unknown name left out; every live actor of a name in the
 //! cord mentioned; the cap; an edit recomputing them, a no-op only when the
 //! body and the mentions both match; a delete and a purge dropping the rows;
-//! the unread list's `mentions` past the marker, capped; and a write
+//! the unread list's `mentions` past the marker, capped; in a restricted
+//! space, only its viewers mentioned, an edit following its list; and a write
 //! mentioning a member and a purge of that member each waiting the other out
 //! (PostgreSQL only). Reactions: added and removed, each answering the
 //! message's whole set and a higher `reaction_revision`, listed in the
@@ -1612,6 +1613,69 @@ async fn chat_messages_mention_members() {
     scenario_a_delete_drops_the_mentions(&world, cord, owner, member).await;
     scenario_a_purge_takes_its_mentions(&world, cord, owner).await;
     scenario_unread_counts_mentions(&world, cord, owner, member).await;
+    scenario_a_restricted_space_mentions_its_viewers(&world, cord, owner, member).await;
+}
+
+/// In a restricted space a name reaches only who may see it: a listed
+/// member and a steward (a manager), never an unlisted member; an edit
+/// after someone is listed reaches them, and one after they're taken off
+/// drops them.
+async fn scenario_a_restricted_space_mentions_its_viewers(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let steward = seed_actor(pool, "mention_veil_steward").await;
+    let unlisted = seed_actor(pool, "mention_veil_unlisted").await;
+    add_member(pool, cord, steward, CordRole::Steward).await;
+    add_member(pool, cord, unlisted, CordRole::Member).await;
+    let created = assert_rpc_ok(
+        world
+            .call(
+                owner,
+                "cord_space_create",
+                json!({
+                    "cord_id": cord,
+                    "kind": "chat",
+                    "name": "the back room",
+                    "restricted": true,
+                    "actor_ids": [member],
+                }),
+            )
+            .await,
+    );
+    let space: Uuid = serde_json::from_value(created["space"]["id"].clone()).expect("a space id");
+    let names = "@mention_ada @mention_veil_steward @mention_veil_unlisted";
+    let sent = world.send(owner, cord, space, names).await;
+    assert_eq!(mentions(&sent), sorted(vec![member, steward]));
+    let list = |method: &str| {
+        let method = method.to_owned();
+        async move {
+            assert_rpc_ok(
+                world
+                    .call(
+                        owner,
+                        &method,
+                        json!({ "cord_id": cord, "space_id": space, "actor_ids": [unlisted] }),
+                    )
+                    .await,
+            );
+        }
+    };
+    list("cord_space_member_add").await;
+    let edited = assert_rpc_ok(
+        world
+            .edit(owner, cord, space, &sent, &format!("{names} !"))
+            .await,
+    )["message"]
+        .clone();
+    assert_eq!(mentions(&edited), sorted(vec![member, steward, unlisted]));
+    list("cord_space_member_remove").await;
+    let edited =
+        assert_rpc_ok(world.edit(owner, cord, space, &sent, names).await)["message"].clone();
+    assert_eq!(mentions(&edited), sorted(vec![member, steward]));
 }
 
 /// The actor ids of a message's `mentions`.

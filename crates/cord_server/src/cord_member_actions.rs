@@ -62,7 +62,32 @@
 //! actor's subscriptions, so no message committed after the
 //! removal reaches them; and the mounted kinds ([`crate::cord_kinds`]): the
 //! lines evict each actor's seats and watches ([`crate::cord_lines`]). A role
-//! set evicts no one.
+//! set evicts no one from the cord. A demotion from owner or steward to
+//! member closes the restricted spaces the member isn't listed on
+//! ([`crate::cord_space_queries`] §Who sees a space). Before the role change
+//! touches the member's account it takes the cord's scope lock and row
+//! (which the change re-takes), then locks every live restricted space's row
+//! (`FOR NO KEY UPDATE`, in id order) and each one's audience (a chat
+//! space's counter, `FOR UPDATE`), so no message committed after the
+//! demotion is pushed to the member there. Once the change is written it
+//! reads which of those spaces the member can no longer see, through the
+//! visibility predicate, and once it commits the lines among them end the
+//! member's seat and watch with `access_ended`
+//! (`CordKinds::queue_space_viewers_lost`); it then
+//! tells the cord its spaces changed (`cord_spaces_changed`), as a promotion
+//! does when the cord holds a restricted space. A promotion from member
+//! opens the restricted spaces the member isn't listed on: after the cord's
+//! locks it locks those spaces' rows (`FOR NO KEY UPDATE`, in id order) while
+//! the member is still one, then makes the change, then starts the member
+//! read through the newest message of each such chat space
+//! (`CordKinds::space_viewers_gained_rows`), holding their account through
+//! the grant revoke. The spaces and counters come
+//! before the member's account and offers (which the grant revoke locks), so
+//! the demotion never waits on a counter while holding a row a purge or
+//! another revoke could be waiting on: a chat write waiting at a counter
+//! holds accounts only `FOR KEY SHARE`, which the revoke's account lock
+//! doesn't meet, and a change to who sees a space queues on the cord's
+//! lock.
 //!
 //! A change that leaves its member unable to manage the cord (remove, leave,
 //! or a role set to plain member) ends the links they minted on it, in the
@@ -80,7 +105,7 @@ use fuz_actions::{ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec,
 use fuz_auth::role_grant_offer_queries::{RoleGrantOfferError, SupersededOffer};
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext,
-    emit_revoke_supersede_audits, queue_revoke_supersede_notifications,
+    emit_revoke_supersede_audits, query_scope_lock_shared, queue_revoke_supersede_notifications,
 };
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source, invalid_params,
@@ -100,10 +125,16 @@ use crate::cord_member_queries::{
     CORD_FORMER_MEMBER_LIST_MAX, CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE,
     CORD_REVOKE_REASON_REMOVE, CORD_REVOKE_REASON_ROLE_SET, CordFormerMember, CordMember,
     CordMemberChange, CordMemberError, cord_offer_check, query_cord_ban_lift,
-    query_cord_former_members, query_cord_leave, query_cord_member_ban, query_cord_member_remove,
-    query_cord_member_role_set, query_cord_members,
+    query_cord_former_members, query_cord_leave, query_cord_lock, query_cord_member_ban,
+    query_cord_member_remove, query_cord_member_role, query_cord_member_role_set,
+    query_cord_members,
 };
 use crate::cord_rooms::CordRooms;
+use crate::cord_space_actions::queue_cord_spaces_changed;
+use crate::cord_space_queries::{
+    query_cord_has_restricted_space, query_cord_spaces_hidden_lock,
+    query_cord_spaces_restricted_lock,
+};
 use crate::invite::queries::{
     CORD_INVITE_END_REASON_MINTER_BANNED, CORD_INVITE_END_REASON_MINTER_DEMOTED,
     CORD_INVITE_END_REASON_MINTER_LEFT, CORD_INVITE_END_REASON_MINTER_REMOVED,
@@ -424,8 +455,60 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordMemberRoleSetInput,
+    kinds: &CordKinds,
+    rooms: &CordRooms,
 ) -> Result<Value, JsonrpcError> {
+    const METHOD: &str = "cord_member_role_set";
     require_member(auth, input.cord_id)?;
+    // A demotion to member closes the restricted spaces the member isn't
+    // listed on, and a promotion from member opens them: either locks those
+    // spaces before the role change takes the member's account (module
+    // doc), the cord's own locks first, which the change re-takes. Every
+    // role set takes the cord's locks; only a change it will make, by an
+    // owner, locks any space.
+    query_scope_lock_shared(client, input.cord_id)
+        .await
+        .map_err(|e| internal_error_with_source(METHOD, &e))?;
+    query_cord_lock(client, input.cord_id)
+        .await
+        .map_err(|e| internal_error_with_source(METHOD, &e))?;
+    let role_of = async |actor_id| {
+        query_cord_member_role(client, input.cord_id, actor_id)
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))
+    };
+    let (demoting, promoting) = if role_of(auth.actor.id)
+        .await?
+        .is_some_and(CordRole::can_set_member_roles)
+    {
+        let target_manages = role_of(input.actor_id).await?.map(CordRole::can_manage);
+        let to_manager = input.role.can_manage();
+        (
+            target_manages == Some(true) && !to_manager,
+            target_manages == Some(false) && to_manager,
+        )
+    } else {
+        (false, false)
+    };
+    // the spaces a promotion opens, read while the member is still one
+    let opened = if promoting {
+        query_cord_spaces_hidden_lock(client, input.cord_id, input.actor_id, kinds.mounts())
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))?
+    } else {
+        Vec::new()
+    };
+    if demoting {
+        let restricted = query_cord_spaces_restricted_lock(client, input.cord_id, kinds.mounts())
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))?;
+        for space in &restricted {
+            kinds
+                .lock_space_audience(client, space)
+                .await
+                .map_err(|e| internal_error_with_source(METHOD, &e))?;
+        }
+    }
     let change = query_cord_member_role_set(
         client,
         &cord_offer_check(&ctx.db),
@@ -435,7 +518,44 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
         input.role,
     )
     .await
-    .map_err(|e| member_error("cord_member_role_set", e))?;
+    .map_err(|e| member_error(METHOD, e))?;
+    let was_manager = change.member.role.can_manage();
+    if change.changed() && was_manager != input.role.can_manage() {
+        if was_manager {
+            // the spaces it closed, among the ones locked above, read through
+            // the visibility predicate now that the member's role is changed
+            let hidden = query_cord_spaces_hidden_lock(
+                client,
+                input.cord_id,
+                input.actor_id,
+                kinds.mounts(),
+            )
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))?;
+            for space in &hidden {
+                kinds.queue_space_viewers_lost(ctx.post_commit_effects, space, &[input.actor_id]);
+            }
+            if !hidden.is_empty() {
+                queue_cord_spaces_changed(ctx.post_commit_effects, rooms, input.cord_id);
+            }
+        } else {
+            // a promotion opens every restricted space to the member, who
+            // starts read through the newest message of each chat space it
+            // opened, as someone added to its list does
+            for space in &opened {
+                kinds
+                    .space_viewers_gained_rows(client, space, &[input.actor_id])
+                    .await
+                    .map_err(|e| internal_error_with_source(METHOD, &e))?;
+            }
+            if query_cord_has_restricted_space(client, input.cord_id)
+                .await
+                .map_err(|e| internal_error_with_source(METHOD, &e))?
+            {
+                queue_cord_spaces_changed(ctx.post_commit_effects, rooms, input.cord_id);
+            }
+        }
+    }
     audit_member_change(
         client,
         ctx,
@@ -692,8 +812,9 @@ async fn handle_cord_ban_delete<C: GenericClient + ?Sized>(
 // -- Specs --------------------------------------------------------------------
 
 /// An action handler that takes the kinds and the cord rooms beside its
-/// params and context, for the verbs that take someone out of a cord. Each
-/// call gets its own clones, which are cheap.
+/// params and context, for the verbs that take someone out of a cord or
+/// change what they see in it. Each call gets its own clones, which are
+/// cheap.
 fn members_left_handler<F>(kinds: &CordKinds, rooms: &CordRooms, handle: F) -> ActionHandler
 where
     F: for<'a> Fn(Value, ActionContext<'a>, CordKinds, CordRooms) -> ActionHandlerFuture<'a>
@@ -726,11 +847,14 @@ pub(crate) fn cord_member_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> 
             "cord_member_role_set",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            action_handler(|params, ctx| {
+            members_left_handler(kinds, rooms, |params, ctx, kinds, rooms| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordMemberRoleSetInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_member_role_set(auth, &input))
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_member_role_set(auth, &input, &kinds, &rooms)
+                    )
                 })
             }),
         )

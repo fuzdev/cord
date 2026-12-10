@@ -96,6 +96,7 @@ export const ActionSpecs: ActionSpecs = {
 	cord_chat_unread_list: cord_specs.cord_chat_unread_list_action_spec,
 	cord_chat_event: cord_specs.cord_chat_event_action_spec,
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
+	cord_spaces_changed: cord_specs.cord_spaces_changed_action_spec,
 	cord_subscribe: cord_specs.cord_subscribe_action_spec,
 	cord_unsubscribe: cord_specs.cord_unsubscribe_action_spec,
 	room_join: cord_specs.room_join_action_spec,
@@ -187,6 +188,7 @@ export type ActionSpecs = {
 	readonly cord_chat_unread_list: typeof cord_specs.cord_chat_unread_list_action_spec;
 	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
+	readonly cord_spaces_changed: typeof cord_specs.cord_spaces_changed_action_spec;
 	readonly cord_subscribe: typeof cord_specs.cord_subscribe_action_spec;
 	readonly cord_unsubscribe: typeof cord_specs.cord_unsubscribe_action_spec;
 	readonly room_join: typeof cord_specs.room_join_action_spec;
@@ -311,6 +313,7 @@ export interface ActionInputs {
 	cord_chat_unread_list: Infer<typeof cord_specs.cord_chat_unread_list_action_spec.input>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
+	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.input>;
 	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.input>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.input>;
@@ -449,6 +452,7 @@ export interface ActionCallInputs {
 	cord_chat_reaction_event: InferInput<
 		typeof cord_specs.cord_chat_reaction_event_action_spec.input
 	>;
+	cord_spaces_changed: InferInput<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_subscribe: InferInput<typeof cord_specs.cord_subscribe_action_spec.input>;
 	cord_unsubscribe: InferInput<typeof cord_specs.cord_unsubscribe_action_spec.input>;
 	room_join: InferInput<typeof cord_specs.room_join_action_spec.input>;
@@ -571,6 +575,7 @@ export interface ActionOutputs {
 	cord_chat_unread_list: Infer<typeof cord_specs.cord_chat_unread_list_action_spec.output>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
+	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.output>;
 	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.output>;
 	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.output>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.output>;
@@ -955,6 +960,10 @@ export interface ActionEventDatas {
 	cord_chat_reaction_event: ActionEventRemoteNotificationData<
 		'cord_chat_reaction_event',
 		ActionInputs['cord_chat_reaction_event']
+	>;
+	cord_spaces_changed: ActionEventRemoteNotificationData<
+		'cord_spaces_changed',
+		ActionInputs['cord_spaces_changed']
 	>;
 	cord_subscribe: ActionEventRequestResponseData<
 		'cord_subscribe',

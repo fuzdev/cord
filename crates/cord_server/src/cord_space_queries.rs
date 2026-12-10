@@ -798,6 +798,140 @@ pub async fn query_cord_space_viewers<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
+/// Who a push about the space `space_id` of the cord `cord_id` may reach
+/// now: `None` while the space is open (everyone in the cord), else its
+/// viewers ([`query_cord_space_viewers`]).
+///
+/// A chat write calls it holding the space's counter, which a change to who
+/// sees the space holds `FOR UPDATE` (`crate::cord_kinds::CordKinds::lock_space_audience`),
+/// so the answer is exact for the write: a change that commits first is
+/// read, and one after waits for the write.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_space_audience<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+) -> Result<Option<Vec<Uuid>>, CellError> {
+    let restricted: bool = client
+        .query_opt(
+            "SELECT COALESCE((c.data->>'restricted')::boolean, false) FROM cell c
+             WHERE c.id = $1",
+            &[&space_id],
+        )
+        .await?
+        .is_some_and(|row| row.get(0));
+    if !restricted {
+        return Ok(None);
+    }
+    Ok(Some(
+        query_cord_space_viewers(client, cord_id, space_id).await?,
+    ))
+}
+
+/// The cord `cord_id`'s live restricted spaces of a kind in `mounts` that
+/// the actor `actor_id` may not see now ([`cord_space_visible_sql`]),
+/// locked `FOR NO KEY UPDATE` in id order.
+///
+/// A demotion to member calls it once the new grant is in its transaction,
+/// under the cord's lock, so no visibility change runs meanwhile, and having
+/// locked every restricted space and its audience already
+/// ([`query_cord_spaces_restricted_lock`]): the spaces the demotion closed to
+/// the actor.
+///
+/// A promotion from member calls it before the role change, under the
+/// cord's lock: the spaces the promotion will open to the actor.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub async fn query_cord_spaces_hidden_lock<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_id: Uuid,
+    mounts: CordKindMounts,
+) -> Result<Vec<CordSpaceRow>, CellError> {
+    let sql = format!(
+        "SELECT {cols} FROM cell c
+         WHERE {LIVE_SPACES_OF_CORD} AND NOT {visible}
+         ORDER BY c.id
+         FOR NO KEY UPDATE",
+        cols = space_columns("c"),
+        visible = cord_space_visible_sql("c", "$3"),
+    );
+    let rows = client
+        .query(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND, &actor_id])
+        .await?;
+    let mut spaces = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if let Some(space) = decode_space_row(row)?
+            && mounts.is_mounted(space.kind)
+        {
+            spaces.push(space);
+        }
+    }
+    Ok(spaces)
+}
+
+/// The cord `cord_id`'s live restricted spaces of a kind in `mounts`,
+/// locked `FOR NO KEY UPDATE` in id order.
+///
+/// A demotion to member locks them before it changes the role, under the
+/// cord's lock: the spaces it may close to the member
+/// (`crate::cord_member_actions` module doc).
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub async fn query_cord_spaces_restricted_lock<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    mounts: CordKindMounts,
+) -> Result<Vec<CordSpaceRow>, CellError> {
+    let sql = format!(
+        "SELECT {cols} FROM cell c
+         WHERE {LIVE_SPACES_OF_CORD}
+           AND COALESCE((c.data->>'restricted')::boolean, false)
+         ORDER BY c.id
+         FOR NO KEY UPDATE",
+        cols = space_columns("c"),
+    );
+    let rows = client
+        .query(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND])
+        .await?;
+    let mut spaces = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if let Some(space) = decode_space_row(row)?
+            && mounts.is_mounted(space.kind)
+        {
+            spaces.push(space);
+        }
+    }
+    Ok(spaces)
+}
+
+/// Whether the cord `cord_id` holds a live restricted space, of any kind. A
+/// plain read with no lock.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_has_restricted_space<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+) -> Result<bool, CellError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM cell c WHERE {LIVE_SPACES_OF_CORD}
+           AND COALESCE((c.data->>'restricted')::boolean, false))"
+    );
+    let row = client
+        .query_one(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND])
+        .await?;
+    Ok(row.get(0))
+}
+
 /// The actors listed on the space `space_id` of the cord `cord_id` who are
 /// live members of it, sorted. A plain read with no lock.
 ///

@@ -249,10 +249,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   Opening a space keeps its list, the managers' draft for restricting it
   again: `cord_space_member_list` answers an open space's list to managers
   only, empty to anyone else, and a restricted one's to everyone who sees
-  it. Someone who comes to see a chat space (added, or the space opened)
-  starts read through its newest message
-  (`CordKinds::space_viewers_gained_rows`, the forward-only marker upsert,
-  in the change's transaction). Remove,
+  it. Someone who comes to see a chat space (added, the space opened, or
+  promoted from member past its list) starts read through its newest
+  message (`CordKinds::space_viewers_gained_rows`, the forward-only marker
+  upsert, in the change's transaction). Remove,
   leave, and ban drop the actors' list rows in their transaction (every
   actor of a banned account), so someone back through a link sees no
   restricted space they were on; a purge takes them with the actor. A
@@ -263,8 +263,19 @@ The load-bearing rules. Each module named holds the full reasoning.
   audited (`cord_space_member_add` and `cord_space_member_remove`, with the
   actors they changed, ids only, when
   they changed any), and the flag is in `cord_space_create`'s and
-  `cord_space_update`'s events. (`cord_space_queries.rs`,
-  `cord_space_actions.rs`)
+  `cord_space_update`'s events. Who sees a space also bounds what reaches
+  them live: a chat write in a restricted space pushes to its viewers alone
+  (§Invariants, the cord rooms), a mention reaches only someone who may see
+  the space (§Invariants, chat spaces), and someone a change closes a line
+  to loses their seat and watch on it, told `access_ended` (§Invariants,
+  lines are rooms). A demotion from owner or steward to member closes every
+  restricted space the member isn't listed on, as a list removal would. Any
+  change to a cord's spaces or to who sees them (create, rename, delete,
+  the flag, a list change that changed anyone, a demotion that closed a
+  space, a promotion in a cord holding a restricted space) publishes
+  `cord_spaces_changed` (`{cord_id}`, nameless) to the cord's whole push
+  room once it commits, so a client refetches its spaces and counts.
+  (`cord_space_queries.rs`, `cord_space_actions.rs`)
 - **Kinds mount at runtime.** A binary names the space kinds it mounts
   (`RunAppOptions.kinds`, a `CordKindMounts` with a field per kind;
   `cordd` mounts every kind, and `testing_cordd` every kind unless
@@ -351,7 +362,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   followed by an `@`, or after a `/` is none, so `@josé`, `café@ada.com`,
   `@ada@mastodon.social`, and a profile link mention no one) are resolved by
   the server as the message is written, against the cord's live members
-  then: a name reaches every live actor of its account in the cord; an
+  then who may see the space (§Invariants, per-space visibility; both the
+  unlocked read and the re-read under the locks apply it, so someone taken
+  off the list meanwhile drops, and the mentions are then kept only within
+  the audience the write reads under the space's counter, so a change that
+  committed while the write waited there drops them too): a name reaches
+  every such live actor of its account in the cord; an
   unknown, former, purged, or soft-deleted one reaches no one and never
   refuses the message; the author's own account is never mentioned (the
   person, not the actor); past `CORD_CHAT_MESSAGE_MENTION_MAX` actors in the
@@ -455,8 +471,22 @@ The load-bearing rules. Each module named holds the full reasoning.
   soft-delete or purge (the spine's) closes the account's sockets after its
   commit, without it, so a message that commits between the two can still
   reach them; that is residual, as for the lines. The guard is one
-  process's, as the rooms are. Per-space visibility will make a cord-wide
-  publish too broad (a filtered publish or per-space rooms then).
+  process's, as the rooms are. **A restricted space's pushes** stay in the
+  cord's one room, filtered: a chat write (create, edit, delete, reaction)
+  reads its space's audience in its transaction, under the counter's lock
+  (`query_cord_space_audience`: none while the space is open, else its
+  viewers), and publishes to the subscriptions admitted as those actors
+  alone (the spine's `publish_to_actors`). Every change to who sees a chat
+  space takes its counter `FOR UPDATE` before it writes
+  (`CordKinds::lock_space_audience`), so a message that commits after the
+  change reads the audience after it, and someone it closed the space to
+  hears nothing written there after, while their cord subscription, and
+  all it carries, stays: a visibility change never ends a cord watch (the
+  client reads any end of one as removal from the cord). A message
+  committed before may publish after, to the audience it read. The filter
+  is by actor, and a socket is one account's: another actor of that account
+  on it hears what the filter lets through, so visibility is per person in
+  effect, as a ban treats an account's actors.
   (`cord_rooms.rs`, `cord_member_actions.rs`, `cord_chat_actions.rs`)
 - **Lines are rooms.** A binary that mounts lines mounts the spine's room
   verbs (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
@@ -477,7 +507,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   revocation), from each verb's `post_commit_effects` through the kinds'
   hooks: remove, leave, and ban (every actor of the account it takes out)
   evict the actor's seats, joins in flight, and watches under the cord's
-  scope, and a space delete closes the space's room; a role change evicts no
+  scope, and a space delete closes the space's room. A change that closes a
+  restricted line to someone still in the cord (restricting it, taking them
+  off its list, demoting them while unlisted) evicts that actor's seat,
+  join in flight, and watch on that line alone (the spine's
+  `RoomEvictTarget::ActorInRoom`), told `access_ended`
+  (`CordKinds::queue_space_viewers_lost`); any other role change evicts no
   one. Evicting for a change that didn't land ends the member's call or
   watch as a removal would (the client doesn't rejoin, and says why); they
   join again by hand, and the authorizer reads afresh. That is rare and
@@ -556,13 +591,38 @@ The load-bearing rules. Each module named holds the full reasoning.
   cascade then taking the new row. A chat space's read-through for those
   who gained it (`query_cord_chat_read_through`) locks their accounts `FOR
   KEY SHARE` in id order first, whatever the caller holds (a list add holds
-  them already, and opening a space holds none), so a purge of one of them,
-  which takes no cord lock, is waited out there; it then upserts in one
-  statement the markers of those whose actors still exist, so a purged one
-  is left out. The upsert key-shares their actors (accounts held) and the
-  space's cell (held). `FOR KEY SHARE` meets only a purge's `FOR UPDATE`,
-  and a purge never waits on a cord's row or a space's, so the wait closes
-  no cycle. Remove, leave, and ban drop the actors' list
+  them already, a promotion holds the member's through its revoke, and
+  opening a space holds none), so a purge of one of them, which takes no
+  cord lock, is waited out there; it then upserts in one statement the
+  markers of those whose actors still exist, so a purged one is left out.
+  The upsert key-shares their actors (accounts held) and the space's cell
+  (held). `FOR KEY SHARE` meets only a purge's `FOR UPDATE`, and a purge
+  never waits on a cord's row, a space's, or a counter, so the wait closes
+  no cycle. After the space's row, a visibility change
+  locks the space's audience (`CordKinds::lock_space_audience`: a chat
+  space's counter, `FOR UPDATE`, which conflicts with every chat write's
+  counter lock, the key-share ones included), then writes. A chat write
+  waiting at the counter holds only accounts `FOR KEY SHARE` and its own
+  gate reads, none of which the change wants, so the counter adds no
+  cycle: the write then reads the audience the change left. A chat write
+  whose gate read came before a visibility change waits at the counter
+  and then re-checks its actor against the audience it reads there: one
+  the change closed the space to is refused `cord_space_not_found`, as the
+  gate would answer after the change, so nothing lands, is edited, deleted,
+  or reacted to by someone who can no longer see the space (a create checks
+  before its nonce's lookup). A role set takes the cord's scope
+  lock and row first (which the role change re-takes). A demotion to
+  member (of a steward or owner) then locks every live restricted space's
+  row `FOR NO KEY UPDATE` in id order, then each one's audience, and only
+  then the role change's own locks (the member's account and offers); once
+  the grant is written it reads which of those spaces the member no longer
+  sees. A promotion from member locks the restricted spaces the member
+  isn't listed on (`FOR NO KEY UPDATE`, id order) while still a member,
+  then the role change's locks, then reads them through each such chat
+  space (above), holding their account. The spaces and counters come
+  before the account, so it never waits on a counter while holding a row a
+  purge or revoke waits on, and visibility changes and space creates queue
+  on the cord lock it holds. Remove, leave, and ban drop the actors' list
   rows after their revokes and link ends, under the cord lock and the
   accounts the revoke (or the ban's key share) holds, so the drop waits on
   no one: the rows are theirs, list writers queue on the cord lock, and a
@@ -571,9 +631,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   the author's account `FOR KEY SHARE` first (so a purge of the author is
   waited out, or waits, and never meets the insert midway), then reads the
   gate, then locks the space's counter row (`FOR NO KEY UPDATE`, before
-  its nonce's lookup and its bump), which only creates and a space
-  delete lock (the delete after the space's row, which the insert's
-  foreign-key key share doesn't wait on): a create at the counter first
+  its nonce's lookup and its bump, and its audience's read), which only
+  creates, a visibility change, and a space delete lock (the delete after
+  the space's row, which the insert's foreign-key key share doesn't wait
+  on): a create at the counter first
   lands before the delete, and one after it finds no counter and is
   `cord_space_not_found`. A message edit or delete takes the caller's
   account `FOR KEY SHARE` first too, then reads the gate (which answers
@@ -802,8 +863,10 @@ The load-bearing rules. Each module named holds the full reasoning.
 
 The server pushes, over `/api/ws`: `cord_chat_event` (with chat; a message
 written, edited, or deleted) and `cord_chat_reaction_event` (with chat; a
-message's reactions changed) to a cord's subscribers, `room_watch_ended` to
-a subscription a removal ended (and to a line's watcher), and the room
+message's reactions changed) to a cord's subscribers (a restricted space's
+viewers among them), `cord_spaces_changed` (`{cord_id}`, whatever the kinds;
+a cord's spaces or who sees them changed) to all of them, `room_watch_ended`
+to a subscription a removal ended (and to a line's watcher), and the room
 notifications to a line's seats and watchers.
 
 The verbs that confer or strip a role or mint a credential

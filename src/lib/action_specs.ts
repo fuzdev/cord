@@ -32,6 +32,7 @@ import {
 	all_cord_domain_action_specs,
 	cord_chat_action_specs,
 	cord_chat_notification_action_specs,
+	cord_notification_action_specs,
 	cord_room_action_specs,
 	cord_subscription_action_specs,
 	CordSpaceKind,
@@ -57,7 +58,9 @@ const line_room_notification_action_specs: Array<ActionSpecUnion> =
  * to the call state's room client; `room_watch_ended` also reaches a socket
  * subscribed to a cord it was taken out of, and `cord_chat_event` and
  * `cord_chat_reaction_event` one subscribed to the cord a message was
- * written in or reacted to. A pushed notification
+ * written in or reacted to (only its viewers, for a restricted space), and
+ * `cord_spaces_changed` one subscribed to the cord whose spaces changed. A
+ * pushed notification
  * the client lists but has no handler for is parsed and dropped quietly; one
  * it doesn't list logs a method-not-found warning, so every push the server
  * sends is listed here.
@@ -70,6 +73,7 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...role_grant_offer_notification_action_specs,
 	...all_cord_domain_action_specs,
 	...cord_chat_notification_action_specs,
+	...cord_notification_action_specs,
 	...cord_subscription_action_specs,
 	room_watch_ended_action_spec,
 	...cord_room_action_specs,

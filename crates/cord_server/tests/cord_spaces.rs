@@ -11,11 +11,12 @@
 //! cord reads as missing; a deleted space is gone from the list and from
 //! every verb; and the cap on live spaces holds, under concurrent creates
 //! too. A restricted space is its list's and its managers' alone, through
-//! every read and verb; its list's writes are audited; someone added starts
-//! read through its newest message; removals drop the list rows; a demoted
-//! steward keeps only the spaces they're listed on; and, on PostgreSQL, a
-//! listing and a purge of the listed wait each other out, and opening a
-//! space waits out a purge of someone it opens it to, leaving them out.
+//! every read and verb; its list's writes are audited; someone added, or
+//! promoted past it, starts read through its newest message; removals drop
+//! the list rows; a demoted steward keeps only the spaces they're listed on;
+//! and, on PostgreSQL, a listing and a purge of the listed wait each other
+//! out, and opening a space waits out a purge of someone it opens it to,
+//! leaving them out.
 //!
 //! The scenarios run in order from one test function, over a database of
 //! their own (`common::DB`). The ones that observe a lock wait, which
@@ -1077,6 +1078,7 @@ async fn a_restricted_space_is_its_lists_and_managers_alone() {
     scenario_restricting_and_opening(&verbs).await;
     scenario_removals_drop_the_list_rows(&verbs).await;
     scenario_a_demoted_steward_keeps_only_their_listed_spaces(&verbs).await;
+    scenario_a_promotion_starts_read_through(&verbs).await;
 }
 
 /// Opening a restricted chat space starts each member it opens it to read
@@ -1138,6 +1140,49 @@ async fn opening_waits_out_a_purge_of_a_gainer() {
         .collect();
     assert!(markers.contains(&n.listed), "{markers:?}");
     assert!(!markers.contains(&n.unlisted), "{markers:?}");
+}
+
+/// A member promoted to steward starts read through the newest message of
+/// each restricted chat space the promotion opened to them, as someone added
+/// to its list does; a space they were listed on, or an open one, keeps
+/// their place.
+async fn scenario_a_promotion_starts_read_through(verbs: &Verbs) {
+    let n = seed_nook(verbs, "promoted").await;
+    let closed = verbs
+        .space(
+            n.owner,
+            n.cord,
+            "chat",
+            json!({ "restricted": true, "actor_ids": [n.listed] }),
+        )
+        .await;
+    let open = verbs.space(n.owner, n.cord, "chat", json!({})).await;
+    for body in ["one", "two", "three"] {
+        verbs.send(n.owner, n.cord, closed, body).await;
+        verbs.send(n.owner, n.cord, open, body).await;
+    }
+    assert_eq!(verbs.unread_in(n.unlisted, n.cord, closed).await, None);
+    for member in [n.unlisted, n.listed] {
+        verbs
+            .ok(
+                n.owner,
+                "cord_member_role_set",
+                json!({ "cord_id": n.cord, "actor_id": member, "role": "cord_steward" }),
+            )
+            .await;
+    }
+    assert_eq!(
+        verbs.unread_in(n.unlisted, n.cord, closed).await,
+        Some((3, 0))
+    );
+    assert_eq!(
+        verbs.unread_in(n.unlisted, n.cord, open).await,
+        Some((0, 3))
+    );
+    assert_eq!(
+        verbs.unread_in(n.listed, n.cord, closed).await,
+        Some((0, 3))
+    );
 }
 
 /// The list, one space, the chat gates, the unread list, and a line's

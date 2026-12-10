@@ -957,6 +957,11 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_chat_reaction_event', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
+	cord_spaces_changed?: {
+		receive?: (
+			action_event: TypedActionEvent<'cord_spaces_changed', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
 	cord_subscribe?: {
 		send_request?: (
 			action_event: TypedActionEvent<'cord_subscribe', 'send_request', 'handling'>

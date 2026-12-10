@@ -58,7 +58,10 @@ import {
  * message they left, a higher revision each, and an edit to the body it has
  * pushes nothing; a reaction reaches every subscriber once as
  * `cord_chat_reaction_event`, the message's whole set, and a repeat pushes
- * nothing; an unsubscribe stops the stream; and the client's own
+ * nothing; a restricted space's messages reach its viewers alone, someone
+ * taken off its list hearing nothing written there after while keeping the
+ * cord, and every change to who sees it tells every subscriber
+ * `cord_spaces_changed`; an unsubscribe stops the stream; and the client's own
  * states over a socket (`CordSubscriptionsState` subscribing, `CordChatState`
  * catching up and taking pushes) show another member's message as it's
  * written, and the latest of an edit and a delete whatever order their pushes
@@ -438,6 +441,72 @@ describe("a cord's push room over the WebSocket", () => {
 			assert.deepEqual(chat_events(bea_socket), []);
 			// and can't come back in
 			assert.deepEqual(await subscribe(bea_socket, [cord.id]), []);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test("a restricted space's messages reach its viewers alone, and a change to who sees it tells everyone", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const sockets = [await open(ada), await open(bea)];
+		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
+		const spaces_changed = (socket: WsTransportClient) =>
+			socket.messages
+				.filter(is_notification('cord_spaces_changed'))
+				.map((frame) => (frame as { params: unknown }).params);
+		try {
+			await subscribe(ada_socket, [cord.id]);
+			await subscribe(bea_socket, [cord.id]);
+
+			const snug = expect_output(
+				await call(fixture, fixture, 'cord_space_create', {
+					cord_id: cord.id,
+					kind: 'chat',
+					name: 'the snug',
+					restricted: true,
+					actor_ids: [ada.actor.id]
+				}),
+				CordSpaceCreateOutput
+			).space.id;
+			const message = await send(fixture, ada, cord.id, snug, 'just us, @bea');
+			// bea can't see the space, so isn't mentioned
+			assert.deepEqual(message.mentions, []);
+			await ada_socket.wait_for(
+				is_notification_with<CordChatEventParams>(
+					'cord_chat_event',
+					(p) => p.message.id === message.id
+				),
+				WAIT_MS
+			);
+			await settle(bea_socket);
+			assert.deepEqual(chat_events(bea_socket), []);
+			// the create told both, naming only the cord
+			for (const socket of sockets) {
+				await settle(socket);
+				assert.deepEqual(spaces_changed(socket), [{ cord_id: cord.id }]);
+			}
+
+			// taken off the list, ada hears nothing written there after, and
+			// keeps the cord
+			await call(fixture, fixture, 'cord_space_member_remove', {
+				cord_id: cord.id,
+				space_id: snug,
+				actor_ids: [ada.actor.id]
+			});
+			const after = await send(fixture, fixture, cord.id, snug, 'keeper alone');
+			await settle(ada_socket);
+			assert.deepEqual(
+				chat_events(ada_socket).map((e) => e.message.id),
+				[message.id]
+			);
+			assert.isFalse(ada_socket.messages.some(is_notification('room_watch_ended')));
+			assert.strictEqual(spaces_changed(ada_socket).length, 2);
+			assert.notStrictEqual(after.id, message.id);
 		} finally {
 			await close_all(sockets);
 		}

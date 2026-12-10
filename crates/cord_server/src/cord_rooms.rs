@@ -1,6 +1,6 @@
 //! A cord's push room: the room each cord has for what the server pushes to
-//! its members (a chat message written, edited, or deleted), whatever kinds
-//! are mounted.
+//! its members (a chat message written, edited, or deleted, a reaction, its
+//! spaces changed), whatever kinds are mounted.
 //!
 //! [`CordRooms`] sits on [`crate::app::CordApp`] beside the kinds
 //! ([`crate::cord_kinds`]): one non-exclusive room registry over the
@@ -78,15 +78,39 @@
 //! (`dispatch_in_tx` releases it before settling the effects). A publisher holds the guard only across the registry's
 //! non-blocking publish, with no database client in hand.
 //!
+//! **Restricted spaces.** One push room per cord stays the audience for
+//! every space, and a push about a restricted space narrows it: a chat write
+//! in one reads its viewers in its own transaction, under the space's counter
+//! lock (`crate::cord_space_queries::query_cord_space_audience`), and its
+//! publish reaches only the subscriptions admitted as those actors
+//! ([`CordRooms::publish_to`], over the spine's `publish_to_actors`). A
+//! change to who sees the space takes that counter `FOR UPDATE` before it
+//! writes (`crate::cord_kinds::CordKinds::lock_space_audience`), so a message
+//! committed after the change reads the audience after it: someone the change
+//! closed the space to hears nothing written there after it, while their
+//! subscription to the cord, and everything else it carries, stays. A message
+//! committed before the change may publish after it, to the audience it read,
+//! which saw it legitimately. The filter is by actor, and a connection is one
+//! account's: another actor of the same account on that socket hears what
+//! the filter lets through, so visibility is per person in effect, as bans
+//! treat an account's actors. A space's visibility change never ends a cord
+//! subscription (`access_ended` is a line's word alone): the client reads any
+//! end of a cord's watch as removal from the cord. A nameless
+//! `cord_spaces_changed` (`{cord_id}`) goes to the whole room after any change
+//! to the cord's spaces or to who sees them, so a client refetches its spaces
+//! and unread counts.
+//!
 //! **What the guard covers.** It orders cord's own removal verbs against the
 //! publishes, and nothing else. An account soft-delete or purge (the spine's)
 //! closes the account's sockets after its commit, without the guard, so a
 //! message that commits between the two can still reach them. That is
 //! residual, as it is for a line's seats and watches. The guard is in
-//! memory, one per process, as the rooms are: a restart empties both.
+//! memory, one per process, as the rooms are: a restart empties both. A
+//! change to who sees a space needs no guard: its exactness is the counter's
+//! (§Restricted spaces).
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -226,10 +250,35 @@ impl CordRooms {
         method: &str,
         params: &(impl Serialize + Sync),
     ) -> Result<usize, fuz_realtime::RoomPublishError> {
+        self.publish_to(cord_id, None, method, params).await
+    }
+
+    /// [`Self::publish`] narrowed to `audience`, when given: only the
+    /// subscriptions admitted as one of those actors hear it (the spine's
+    /// `publish_to_actors`), so a push about a restricted space reaches its
+    /// viewers alone (module doc §Restricted spaces). `None` is the whole
+    /// room.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::publish`].
+    pub async fn publish_to(
+        &self,
+        cord_id: Uuid,
+        audience: Option<&HashSet<Uuid>>,
+        method: &str,
+        params: &(impl Serialize + Sync),
+    ) -> Result<usize, fuz_realtime::RoomPublishError> {
         let guard = self.guards.of(cord_id);
         let _read = guard.read().await;
-        self.registry
-            .publish(&cord_room_id(cord_id), method, params)
+        let room_id = cord_room_id(cord_id);
+        audience.map_or_else(
+            || self.registry.publish(&room_id, method, params),
+            |actor_ids| {
+                self.registry
+                    .publish_to_actors(&room_id, actor_ids, method, params)
+            },
+        )
     }
 
     /// Once the request's transaction commits, publish `method` with
@@ -243,9 +292,27 @@ impl CordRooms {
         method: &'static str,
         params: Value,
     ) {
+        self.queue_publish_to(effects, cord_id, None, method, params);
+    }
+
+    /// [`Self::queue_publish`] narrowed to `audience`, when given
+    /// ([`Self::publish_to`]): the audience its write read in its
+    /// transaction.
+    pub(crate) fn queue_publish_to(
+        &self,
+        effects: &PostCommitEffects,
+        cord_id: Uuid,
+        audience: Option<Vec<Uuid>>,
+        method: &'static str,
+        params: Value,
+    ) {
         let rooms = self.clone();
+        let audience: Option<HashSet<Uuid>> = audience.map(|ids| ids.into_iter().collect());
         effects.push_fn(move || async move {
-            if let Err(e) = rooms.publish(cord_id, method, &params).await {
+            if let Err(e) = rooms
+                .publish_to(cord_id, audience.as_ref(), method, &params)
+                .await
+            {
                 tracing::error!(
                     error = %fuz_sys::cli::format_error_chain(&e),
                     method,

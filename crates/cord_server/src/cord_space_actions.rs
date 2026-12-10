@@ -51,7 +51,7 @@
 //! `cord_space_not_found` to the verbs that name it.
 
 use deadpool_postgres::GenericClient;
-use fuz_actions::{ActionContext, ActionSpec, action_handler};
+use fuz_actions::{ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec, action_handler};
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
@@ -62,8 +62,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
-use crate::cord_kinds::{CordKinds, cord_kinds_handler};
+use crate::cord_kinds::CordKinds;
 use crate::cord_member_actions::{ERROR_CORD_MEMBER_NOT_FOUND, require_member};
+use crate::cord_rooms::CordRooms;
 use crate::cord_space_queries::{
     CORD_SPACE_MEMBER_IDS_MAX, CordKindMounts, CordSpaceAudience, CordSpaceAudienceChange,
     CordSpaceError, CordSpaceKind, CordSpaceList, CordSpaceRow, query_cord_space_create,
@@ -83,6 +84,30 @@ pub const ERROR_CORD_SPACE_FORBIDDEN: &str = "cord_space_forbidden";
 pub const ERROR_CORD_SPACE_NAME_INVALID: &str = "cord_space_name_invalid";
 /// Error reason: the cord already holds as many live spaces as it may.
 pub const ERROR_CORD_SPACE_LIMIT_REACHED: &str = "cord_space_limit_reached";
+
+/// The notification a change to a cord's spaces, or to who sees them,
+/// publishes to the cord's push room.
+///
+/// Its params are `{cord_id}`, nameless, so a client
+/// refetches its spaces and unread counts (`crate::cord_rooms` §Restricted
+/// spaces). The TS twin is `cord_spaces_changed_action_spec` in
+/// `cord_action_specs.ts`.
+pub const CORD_SPACES_CHANGED_METHOD: &str = "cord_spaces_changed";
+
+/// Once the request's transaction commits, tell everyone subscribed to the
+/// cord `cord_id` that its spaces changed ([`CORD_SPACES_CHANGED_METHOD`]).
+pub(crate) fn queue_cord_spaces_changed(
+    effects: &fuz_actions::PostCommitEffects,
+    rooms: &CordRooms,
+    cord_id: Uuid,
+) {
+    rooms.queue_publish(
+        effects,
+        cord_id,
+        CORD_SPACES_CHANGED_METHOD,
+        json!({ "cord_id": cord_id }),
+    );
+}
 
 // -- Wire inputs --------------------------------------------------------------
 
@@ -382,6 +407,7 @@ async fn handle_cord_space_create<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: &CordSpaceCreateInput,
     kinds: &CordKinds,
+    rooms: &CordRooms,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let space = query_cord_space_create(
@@ -418,6 +444,7 @@ async fn handle_cord_space_create<C: GenericClient + ?Sized>(
         }),
     )
     .await?;
+    queue_cord_spaces_changed(ctx.post_commit_effects, rooms, space.cord_id);
     Ok(json!({ "space": to_cord_space_json(&space) }))
 }
 
@@ -427,6 +454,7 @@ async fn handle_cord_space_update<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: &CordSpaceUpdateInput,
     kinds: &CordKinds,
+    rooms: &CordRooms,
 ) -> Result<Value, JsonrpcError> {
     const METHOD: &str = "cord_space_update";
     require_member(auth, input.cord_id)?;
@@ -444,6 +472,10 @@ async fn handle_cord_space_update<C: GenericClient + ?Sized>(
         )
         .await
         .map_err(|e| space_error(METHOD, e))?;
+        kinds
+            .lock_space_audience(client, &space)
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))?;
         let change = query_cord_space_data_set(
             client,
             &space,
@@ -491,6 +523,8 @@ async fn handle_cord_space_update<C: GenericClient + ?Sized>(
         }),
     )
     .await?;
+    kinds.queue_space_viewers_lost(ctx.post_commit_effects, space, &change.lost);
+    queue_cord_spaces_changed(ctx.post_commit_effects, rooms, space.cord_id);
     Ok(json!({ "space": to_cord_space_json(space) }))
 }
 
@@ -500,6 +534,7 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: &CordSpaceDeleteInput,
     kinds: &CordKinds,
+    rooms: &CordRooms,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let space = query_cord_space_delete(
@@ -524,6 +559,7 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
     )
     .await?;
     kinds.queue_space_deleted(ctx.post_commit_effects, &space);
+    queue_cord_spaces_changed(ctx.post_commit_effects, rooms, space.cord_id);
     Ok(json!({ "ok": true }))
 }
 
@@ -535,6 +571,7 @@ async fn handle_cord_space_members_set<C: GenericClient + ?Sized>(
     input: &CordSpaceMembersInput,
     add: bool,
     kinds: &CordKinds,
+    rooms: &CordRooms,
 ) -> Result<Value, JsonrpcError> {
     let method = if add {
         "cord_space_member_add"
@@ -552,6 +589,10 @@ async fn handle_cord_space_members_set<C: GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| space_error(method, e))?;
+    kinds
+        .lock_space_audience(client, &space)
+        .await
+        .map_err(|e| internal_error_with_source(method, &e))?;
     let change = if add {
         query_cord_space_members_add(client, &space, &input.actor_ids).await
     } else {
@@ -575,6 +616,8 @@ async fn handle_cord_space_members_set<C: GenericClient + ?Sized>(
             }),
         )
         .await?;
+        kinds.queue_space_viewers_lost(ctx.post_commit_effects, &space, &change.lost);
+        queue_cord_spaces_changed(ctx.post_commit_effects, rooms, space.cord_id);
     }
     let actor_ids = query_cord_space_listed(client, space.cord_id, space.id)
         .await
@@ -606,11 +649,26 @@ async fn handle_cord_space_member_list<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
+/// An action handler that takes the kinds and the cord rooms beside its
+/// params and context, for the space verbs: they tell the kinds what they
+/// changed and the cord's push room that its spaces did. Each call gets its
+/// own clones, which are cheap.
+fn space_handler<F>(kinds: &CordKinds, rooms: &CordRooms, handle: F) -> ActionHandler
+where
+    F: for<'a> Fn(Value, ActionContext<'a>, CordKinds, CordRooms) -> ActionHandlerFuture<'a>
+        + Send
+        + Sync
+        + 'static,
+{
+    let (kinds, rooms) = (kinds.clone(), rooms.clone());
+    action_handler(move |params, ctx| handle(params, ctx, kinds.clone(), rooms.clone()))
+}
+
 /// The space action specs over the mounted `kinds`; create has the new
 /// space's kind add its rows, delete tells the space's kind after it
 /// commits, and a change to who sees a space has the space's kind set what
 /// it keeps of someone who gains it.
-pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
+pub(crate) fn cord_space_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> Vec<ActionSpec> {
     let mounts = kinds.mounts();
     vec![
         ActionSpec::read_only(
@@ -630,11 +688,14 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
             "cord_space_create",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            cord_kinds_handler(kinds, move |params, ctx, kinds| {
+            space_handler(kinds, rooms, move |params, ctx, kinds, rooms| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_create_params(&params, mounts)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_create(auth, &input, &kinds))
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_space_create(auth, &input, &kinds, &rooms)
+                    )
                 })
             }),
         )
@@ -647,11 +708,14 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
             "cord_space_update",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            cord_kinds_handler(kinds, |params, ctx, kinds| {
+            space_handler(kinds, rooms, |params, ctx, kinds, rooms| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_update_params(&params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_update(auth, &input, &kinds))
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_space_update(auth, &input, &kinds, &rooms)
+                    )
                 })
             }),
         )
@@ -664,11 +728,14 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
             "cord_space_delete",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            cord_kinds_handler(kinds, |params, ctx, kinds| {
+            space_handler(kinds, rooms, |params, ctx, kinds, rooms| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordSpaceDeleteInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_delete(auth, &input, &kinds))
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_space_delete(auth, &input, &kinds, &rooms)
+                    )
                 })
             }),
         )
@@ -681,13 +748,13 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
             "cord_space_member_add",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            cord_kinds_handler(kinds, |params, ctx, kinds| {
+            space_handler(kinds, rooms, |params, ctx, kinds, rooms| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_members_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_space_members_set(auth, &input, true, &kinds)
+                        handle_cord_space_members_set(auth, &input, true, &kinds, &rooms)
                     )
                 })
             }),
@@ -698,13 +765,13 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
             "cord_space_member_remove",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            cord_kinds_handler(kinds, |params, ctx, kinds| {
+            space_handler(kinds, rooms, |params, ctx, kinds, rooms| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_members_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_space_members_set(auth, &input, false, &kinds)
+                        handle_cord_space_members_set(auth, &input, false, &kinds, &rooms)
                     )
                 })
             }),
@@ -757,9 +824,9 @@ mod tests {
             CordKindMounts::ALL,
             std::sync::Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_actions::room::IceEnv::default(),
-            &crate::cord_rooms::CordRooms::detached(),
+            &CordRooms::detached(),
         );
-        let specs = cord_space_action_specs(&kinds);
+        let specs = cord_space_action_specs(&kinds, &CordRooms::detached());
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
             assert!(spec.auth.needs_actor(), "{}", spec.method);

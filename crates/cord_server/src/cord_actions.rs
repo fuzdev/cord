@@ -438,7 +438,9 @@ pub fn cord_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> Vec<ActionSpec
     specs.extend(crate::cord_member_actions::cord_member_action_specs(
         kinds, rooms,
     ));
-    specs.extend(crate::cord_space_actions::cord_space_action_specs(kinds));
+    specs.extend(crate::cord_space_actions::cord_space_action_specs(
+        kinds, rooms,
+    ));
     specs.extend(rooms.action_specs());
     specs
 }

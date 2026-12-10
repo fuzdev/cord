@@ -9,8 +9,9 @@
 //! A line's room key is its space's id, in the wire's lowercase hyphenated
 //! form and no other, so one space is one room and an eviction by room
 //! reaches every seat on it. The authorizer ([`CordLineAuthorize`]) admits a
-//! live member of a live cord into a live line of that cord, to join or to
-//! watch, under the cord as the room scope
+//! live member of a live cord into a live line of that cord they may see
+//! (`crate::cord_space_queries` §Who sees a space), to join or to watch,
+//! under the cord as the room scope
 //! ([`crate::cord_rooms::cord_room_scope`], the cord rooms' too); anyone
 //! else, and any key that isn't a canonical space id, is denied, which the
 //! verbs answer `room_not_found`, as for a room that doesn't exist (the IDOR
@@ -39,12 +40,16 @@
 //! [`queue_room_evict`], a revocation: it runs once the change commits, and
 //! also when the commit step fails, since that commit may have landed, while a
 //! rollback drops it. Remove, leave, and ban evict each actor they took out of
-//! the cord from the cord's scope (seats, joins in flight, and watches); a
-//! space delete closes the space's room. A role change evicts no one: every
-//! role may be on a line. Evicting for a change that didn't land ends the
-//! member's call or watch as a removal would (the client doesn't rejoin, and
-//! says why); they join again by hand, and the authorizer reads afresh. That
-//! is rare and recoverable, where missing one that landed would leak the line.
+//! the cord from the cord's scope (seats, joins in flight, and watches), each
+//! ended `evicted`; a space delete closes the space's room. A change to who
+//! sees a restricted line (it's restricted, someone is taken off its list,
+//! or an unlisted steward is demoted to member) ends each one who lost it on
+//! that line alone (`RoomEvictTarget::ActorInRoom`), as `access_ended`: they
+//! stay in the cord, and its push room keeps them. Any other role change
+//! evicts no one. Evicting for a change that didn't land ends the member's
+//! call or watch as a removal would (the client doesn't rejoin, and says
+//! why); they join again by hand, and the authorizer reads afresh. That is
+//! rare and recoverable, where missing one that landed would leak the line.
 //! The join and eviction race closes in the spine's two-phase join: an
 //! eviction either commits before the authorizer reads, which then denies, or
 //! reaches the join in flight.
@@ -181,6 +186,30 @@ pub(crate) fn queue_cord_line_evictions(
                 scope: cord_room_scope(cord_id),
             },
             RoomEvictReason::Evicted,
+        );
+    }
+}
+
+/// End each of `actor_ids`' seat, join in flight, and watch on the line
+/// `space_id` once the request's transaction commits, or its commit step
+/// fails (module doc): they're still in the cord but may no longer see the
+/// line, so each ends with `access_ended`, not `evicted`, and the cord's own
+/// push room keeps them.
+pub(crate) fn queue_cord_line_access_ended(
+    effects: &PostCommitEffects,
+    registry: &Arc<RoomRegistry>,
+    space_id: Uuid,
+    actor_ids: &[Uuid],
+) {
+    for actor_id in actor_ids {
+        queue_room_evict(
+            effects,
+            registry,
+            RoomEvictTarget::ActorInRoom {
+                actor_id: *actor_id,
+                room_id: cord_line_room_id(space_id),
+            },
+            RoomEvictReason::AccessEnded,
         );
     }
 }

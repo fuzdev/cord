@@ -546,9 +546,10 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
     .map_err(|e| chat_error("cord_chat_message_create", e))?;
     // a repeat was published when it was written
     if created.created {
-        rooms.queue_publish(
+        rooms.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
+            created.audience,
             CORD_CHAT_EVENT_METHOD,
             to_cord_chat_event_params(input.cord_id, &created.message),
         );
@@ -578,9 +579,10 @@ async fn handle_cord_chat_message_update<C: GenericClient + ?Sized>(
     .await
     .map_err(|e| chat_error("cord_chat_message_update", e))?;
     if updated.changed {
-        rooms.queue_publish(
+        rooms.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
+            updated.audience,
             CORD_CHAT_EVENT_METHOD,
             to_cord_chat_event_params(input.cord_id, &updated.message),
         );
@@ -626,9 +628,10 @@ async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
             )
             .await?;
         }
-        rooms.queue_publish(
+        rooms.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
+            deleted.deleted.audience.clone(),
             CORD_CHAT_EVENT_METHOD,
             to_cord_chat_event_params(input.cord_id, message),
         );
@@ -666,9 +669,10 @@ async fn handle_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     .await
     .map_err(|e| chat_error(method, e))?;
     if set.changed {
-        rooms.queue_publish(
+        rooms.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
+            set.audience.clone(),
             CORD_CHAT_REACTION_EVENT_METHOD,
             to_cord_chat_reaction_event_params(input.cord_id, &set.message),
         );

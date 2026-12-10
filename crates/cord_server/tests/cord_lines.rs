@@ -12,7 +12,11 @@
 //! post-commit queue: remove, leave, and ban (every actor of the account)
 //! end the member's seats and watches on the cord's lines and no one
 //! else's, a space delete closes its line for everyone on it, and a role
-//! change leaves everyone where they were.
+//! change leaves everyone where they were on an open line. A restricted
+//! line: restricting it, taking someone off its list, and demoting an
+//! unlisted steward each end the seat and watch of each member it closes it
+//! to, told `access_ended`, and only theirs; the authorizer then refuses
+//! them.
 //!
 //! The seats and watches sit on a real room registry over a connection
 //! registry whose connections are channels the test reads, each admitted on
@@ -313,6 +317,158 @@ async fn lines_admit_live_members_and_evict_after_commit() {
     scenario_space_delete_closes_the_line(&world).await;
     scenario_a_role_change_evicts_no_one(&world).await;
     scenario_an_eviction_reaches_a_join_in_flight(&world).await;
+    scenario_restricting_ends_the_unlisted(&world).await;
+    scenario_taken_off_the_list_ends_access(&world).await;
+    scenario_a_demotion_ends_unlisted_lines(&world).await;
+}
+
+/// Restricting a line ends the seat and watch of each member it closes it
+/// to, told `access_ended`, while its listed members and managers stay; the
+/// authorizer then refuses them.
+async fn scenario_restricting_ends_the_unlisted(world: &World) {
+    let (cord, owner, line) = world.cord("booth").await;
+    let listed = world.member(&cord, "booth_listed", CordRole::Member).await;
+    let unlisted = world
+        .member(&cord, "booth_unlisted", CordRole::Member)
+        .await;
+    let steward = world
+        .member(&cord, "booth_steward", CordRole::Steward)
+        .await;
+    let mut seat = world.sit(unlisted, line.id).await;
+    let mut watch = world.watch(unlisted, line.id).await;
+    let mut listed_seat = world.sit(listed, line.id).await;
+    let mut steward_watch = world.watch(steward, line.id).await;
+    world
+        .call(
+            owner,
+            "cord_space_member_add",
+            json!({ "cord_id": cord.id, "space_id": line.id, "actor_ids": [listed] }),
+        )
+        .await;
+    frames(&mut seat);
+    frames(&mut listed_seat);
+    frames(&mut steward_watch);
+
+    world
+        .call(
+            owner,
+            "cord_space_update",
+            json!({ "cord_id": cord.id, "space_id": line.id, "restricted": true }),
+        )
+        .await;
+
+    assert_eq!(world.seated(line.id), [listed]);
+    assert_eq!(
+        heard(&frames(&mut seat), "room_seat_lost").as_deref(),
+        Some("access_ended")
+    );
+    assert_eq!(
+        heard(&frames(&mut watch), "room_watch_ended").as_deref(),
+        Some("access_ended")
+    );
+    assert_eq!(
+        heard(&frames(&mut listed_seat), "room_member_left").as_deref(),
+        Some("access_ended")
+    );
+    assert_eq!(heard(&frames(&mut steward_watch), "room_watch_ended"), None);
+    let room = cord_line_room_id(line.id);
+    assert_eq!(
+        world.verdict(unlisted, &room, RoomAccess::Join).await,
+        RoomVerdict::Deny
+    );
+    assert_eq!(
+        world.verdict(listed, &room, RoomAccess::Join).await,
+        allowed(&cord)
+    );
+}
+
+/// Taken off a restricted line's list, a member's seat ends `access_ended`;
+/// a steward taken off it keeps theirs, as a manager.
+async fn scenario_taken_off_the_list_ends_access(world: &World) {
+    let (cord, owner, line) = world.cord("nook").await;
+    let member = world.member(&cord, "nook_member", CordRole::Member).await;
+    let steward = world.member(&cord, "nook_steward", CordRole::Steward).await;
+    world
+        .call(
+            owner,
+            "cord_space_update",
+            json!({ "cord_id": cord.id, "space_id": line.id, "restricted": true }),
+        )
+        .await;
+    world
+        .call(
+            owner,
+            "cord_space_member_add",
+            json!({ "cord_id": cord.id, "space_id": line.id, "actor_ids": [member, steward] }),
+        )
+        .await;
+    let mut seat = world.sit(member, line.id).await;
+    let mut steward_seat = world.sit(steward, line.id).await;
+    frames(&mut seat);
+
+    world
+        .call(
+            owner,
+            "cord_space_member_remove",
+            json!({ "cord_id": cord.id, "space_id": line.id, "actor_ids": [member, steward] }),
+        )
+        .await;
+
+    assert_eq!(world.seated(line.id), [steward]);
+    assert_eq!(
+        heard(&frames(&mut seat), "room_seat_lost").as_deref(),
+        Some("access_ended")
+    );
+    assert_eq!(heard(&frames(&mut steward_seat), "room_seat_lost"), None);
+}
+
+/// A steward demoted to member loses the restricted lines they aren't
+/// listed on, told `access_ended`, and keeps the one they are and the open
+/// one.
+async fn scenario_a_demotion_ends_unlisted_lines(world: &World) {
+    let (cord, owner, open) = world.cord("loft").await;
+    let steward = world.member(&cord, "loft_steward", CordRole::Steward).await;
+    let restricted = |actor_ids: Vec<Uuid>| {
+        json!({
+            "cord_id": cord.id,
+            "kind": "line",
+            "name": "a closed line",
+            "restricted": true,
+            "actor_ids": actor_ids,
+        })
+    };
+    let space_id = |created: Value| -> Uuid {
+        serde_json::from_value(created["space"]["id"].clone()).expect("a space id")
+    };
+    let theirs = space_id(
+        world
+            .call(owner, "cord_space_create", restricted(vec![steward]))
+            .await,
+    );
+    let others = space_id(
+        world
+            .call(owner, "cord_space_create", restricted(Vec::new()))
+            .await,
+    );
+    let mut seat = world.sit(steward, others).await;
+    let mut theirs_watch = world.watch(steward, theirs).await;
+    let mut open_watch = world.watch(steward, open.id).await;
+
+    world
+        .call(
+            owner,
+            "cord_member_role_set",
+            json!({ "cord_id": cord.id, "actor_id": steward, "role": "cord_member" }),
+        )
+        .await;
+
+    assert!(world.seated(others).is_empty());
+    assert_eq!(
+        heard(&frames(&mut seat), "room_seat_lost").as_deref(),
+        Some("access_ended")
+    );
+    assert_eq!(heard(&frames(&mut theirs_watch), "room_watch_ended"), None);
+    assert_eq!(heard(&frames(&mut open_watch), "room_watch_ended"), None);
 }
 
 /// The authorizer, for every way in and every way out.

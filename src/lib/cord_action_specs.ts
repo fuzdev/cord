@@ -1783,6 +1783,32 @@ export const cord_chat_reaction_event_action_spec = {
 		"A chat message's reactions, as they stand after one was added or removed, to every socket subscribed to the cord, the reactor's included. Of two snapshots of one message's reactions, the higher `reaction_revision` is the newer."
 } satisfies RemoteNotificationActionSpec;
 
+/** `cord_spaces_changed`'s params: the cord whose spaces changed, and nothing of how. */
+export const CordSpacesChangedParams = object({
+	cord_id: Uuid
+});
+export type CordSpacesChangedParams = Infer<typeof CordSpacesChangedParams>;
+
+/**
+ * A cord's spaces changed, or who sees them did: pushed to every socket
+ * subscribed to the cord once the change has committed. It's nameless (it
+ * says only which cord), since a change to a restricted space is no one's
+ * business but its viewers', so a client refetches its spaces and unread
+ * counts. It mounts whatever the kinds.
+ */
+export const cord_spaces_changed_action_spec = {
+	method: 'cord_spaces_changed',
+	kind: 'remote_notification',
+	initiator: 'backend',
+	auth: null,
+	side_effects: true,
+	input: CordSpacesChangedParams,
+	output: fuz_void,
+	async: true,
+	description:
+		"A cord's spaces, or who sees them, changed, to every socket subscribed to the cord: fetch them again."
+} satisfies RemoteNotificationActionSpec;
+
 /**
  * Hear a cord's live events on this socket: a watch of each cord's push
  * room. WebSocket-only, like the room verbs, and a cookie session only,
@@ -1799,7 +1825,7 @@ export const cord_subscribe_action_spec = {
 	output: CordSubscribeOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `Hear the cords' live events on this socket: the chat messages written in them. Answers the cords subscribed, those the caller is a member of; any other is left out. A socket hears at most ${CORD_SUBSCRIPTION_MAX} cords. Over the WebSocket only, and a cookie session only. A member taken out of a cord stops hearing it, told \`room_watch_ended\`.`
+	description: `Hear the cords' live events on this socket: the chat messages written in them, and their spaces changing. Answers the cords subscribed, those the caller is a member of; any other is left out. A socket hears at most ${CORD_SUBSCRIPTION_MAX} cords. Over the WebSocket only, and a cookie session only. A member taken out of a cord stops hearing it, told \`room_watch_ended\`.`
 } satisfies RequestResponseActionSpec;
 
 /**
@@ -1872,6 +1898,11 @@ export const cord_chat_action_specs: Array<ActionSpecUnion> = [
 export const cord_chat_notification_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_event_action_spec,
 	cord_chat_reaction_event_action_spec
+];
+
+/** The notifications a cord's push room carries whatever the kinds. */
+export const cord_notification_action_specs: Array<ActionSpecUnion> = [
+	cord_spaces_changed_action_spec
 ];
 
 /**
