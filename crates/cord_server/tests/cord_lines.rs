@@ -38,7 +38,9 @@ use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_lines::{CordLineAuthorize, CordLines, cord_line_room_id};
 use cord_server::cord_queries::CordRow;
 use cord_server::cord_rooms::{CordRooms, cord_room_scope};
-use cord_server::cord_space_queries::{CordSpaceKind, CordSpaceRow, query_cord_space_create};
+use cord_server::cord_space_queries::{
+    CordSpaceAudience, CordSpaceKind, CordSpaceRow, query_cord_space_create,
+};
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
@@ -245,7 +247,8 @@ impl World {
             cord.id,
             owner,
             CordSpaceKind::Line,
-            name
+            name,
+            &CordSpaceAudience::Everyone
         ))
         .expect("a line")
     }

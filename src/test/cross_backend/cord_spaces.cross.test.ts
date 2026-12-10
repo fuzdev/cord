@@ -17,13 +17,16 @@ import {
 } from './cord_cross_helpers.ts';
 import {
 	CORD_SPACE_COUNT_MAX,
+	CORD_SPACE_MEMBER_IDS_MAX,
 	CORD_SPACE_NAME_LENGTH_MAX,
 	CordInviteAcceptOutput,
 	CordMemberRoleSetOutput,
 	CordSpaceCreateOutput,
 	CordSpaceDeleteOutput,
 	CordSpaceListOutput,
+	CordSpaceMemberListOutput,
 	CordSpaceUpdateOutput,
+	ERROR_CORD_MEMBER_NOT_FOUND,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_LIMIT_REACHED,
 	ERROR_CORD_SPACE_FORBIDDEN,
@@ -35,9 +38,10 @@ import { CORD_MEMBER, CORD_STEWARD, type CordRole } from '#lib/cord_roles.ts';
 
 /**
  * A cord's spaces end to end against a spawned `testing_cordd`: the cord's
- * owner and stewards create, rename, and delete spaces, its members list them,
- * and everyone outside the cord gets `cord_not_found` from every space verb,
- * whatever space they name. Each test starts from a fresh keeper and no cords
+ * owner and stewards create, rename, restrict, and delete spaces and change
+ * who's listed on them, its members list the ones they may see, and everyone
+ * outside the cord gets `cord_not_found` from every space verb, whatever space
+ * they name. Each test starts from a fresh keeper and no cords
  * (`_testing_reset`).
  */
 
@@ -95,7 +99,14 @@ describe('cord spaces', () => {
 		const space = await create_space(fixture, fixture, cord.id, '  the hearth  ');
 		assert.deepEqual(
 			{ ...space, id: '', created_at: '' },
-			{ id: '', cord_id: cord.id, kind: 'line', name: 'the hearth', created_at: '' }
+			{
+				id: '',
+				cord_id: cord.id,
+				kind: 'line',
+				name: 'the hearth',
+				restricted: false,
+				created_at: ''
+			}
 		);
 		const second = await create_space(fixture, fixture, cord.id, 'the stove');
 		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), [space, second], 'oldest first');
@@ -138,12 +149,32 @@ describe('cord spaces', () => {
 		assert.deepEqual(await metadata('cord_space_create'), [
 			[
 				fixture.actor.id,
-				{ cord_id: cord.id, space_id: space.id, kind: 'line', name: 'the hearth' }
+				{
+					cord_id: cord.id,
+					space_id: space.id,
+					kind: 'line',
+					name: 'the hearth',
+					restricted: false,
+					actor_ids: []
+				}
 			],
-			[fixture.actor.id, { cord_id: cord.id, space_id: second.id, kind: 'line', name: 'the stove' }]
+			[
+				fixture.actor.id,
+				{
+					cord_id: cord.id,
+					space_id: second.id,
+					kind: 'line',
+					name: 'the stove',
+					restricted: false,
+					actor_ids: []
+				}
+			]
 		]);
 		assert.deepEqual(await metadata('cord_space_update'), [
-			[fixture.actor.id, { cord_id: cord.id, space_id: space.id, name: 'the porch swing' }]
+			[
+				fixture.actor.id,
+				{ cord_id: cord.id, space_id: space.id, name: 'the porch swing', restricted: false }
+			]
 		]);
 		assert.deepEqual(await metadata('cord_space_delete'), [
 			[fixture.actor.id, { cord_id: cord.id, space_id: second.id, name: 'the stove' }]
@@ -276,6 +307,147 @@ describe('cord spaces', () => {
 			);
 		}
 		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), [space]);
+	});
+
+	test("a restricted space is its list's and its managers' alone", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const steward = await fixture.create_account({ username: 'steward' });
+		const listed = await fixture.create_account({ username: 'listed' });
+		const unlisted = await fixture.create_account({ username: 'unlisted' });
+		const stranger = await fixture.create_account({ username: 'stranger' });
+		await join_as(fixture, cord.id, steward, CORD_STEWARD);
+		await join_as(fixture, cord.id, listed);
+		await join_as(fixture, cord.id, unlisted);
+
+		const open = await create_space(fixture, fixture, cord.id, 'the hearth');
+		const closed = expect_output(
+			await call(fixture, steward, 'cord_space_create', {
+				cord_id: cord.id,
+				kind: 'chat',
+				name: 'the snug',
+				restricted: true,
+				actor_ids: [listed.actor.id]
+			}),
+			CordSpaceCreateOutput
+		).space;
+		assert.strictEqual(closed.restricted, true);
+		for (const viewer of [fixture, steward, listed]) {
+			assert.deepEqual(await list_spaces(fixture, viewer, cord.id), [open, closed]);
+		}
+		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open]);
+
+		// past the cord's mask, a space they can't see is no space at all
+		const named = { cord_id: cord.id, space_id: closed.id };
+		for (const [method, params] of [
+			['cord_space_member_list', named],
+			['cord_chat_message_list', named],
+			['cord_chat_message_create', { ...named, body: 'knock', nonce: 'knock' }],
+			['cord_chat_read_set', { ...named, seq: 0 }]
+		] as const) {
+			assert_refused(
+				await call(fixture, unlisted, method, params),
+				ERROR_CORD_SPACE_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+			assert_refused(
+				await call(fixture, stranger, method, params),
+				ERROR_CORD_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+		}
+
+		const list = async (caller: Caller, space_id: string) =>
+			expect_output(
+				await call(fixture, caller, 'cord_space_member_list', { cord_id: cord.id, space_id }),
+				CordSpaceMemberListOutput
+			);
+		assert.deepEqual(await list(listed, closed.id), {
+			restricted: true,
+			actor_ids: [listed.actor.id]
+		});
+		const added = expect_output(
+			await call(fixture, fixture, 'cord_space_member_add', {
+				...named,
+				actor_ids: [unlisted.actor.id]
+			}),
+			CordSpaceMemberListOutput
+		);
+		assert.deepEqual(added.actor_ids, [listed.actor.id, unlisted.actor.id].sort());
+		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open, closed]);
+		for (const actor_ids of [[stranger.actor.id], [crypto.randomUUID()]]) {
+			assert_refused(
+				await call(fixture, fixture, 'cord_space_member_add', { ...named, actor_ids }),
+				ERROR_CORD_MEMBER_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+		}
+		assert_refused(
+			await call(fixture, listed, 'cord_space_member_remove', {
+				...named,
+				actor_ids: [unlisted.actor.id]
+			}),
+			ERROR_CORD_SPACE_FORBIDDEN,
+			JSONRPC_ERROR_CODES.forbidden
+		);
+		expect_output(
+			await call(fixture, steward, 'cord_space_member_remove', {
+				...named,
+				actor_ids: [unlisted.actor.id]
+			}),
+			CordSpaceMemberListOutput
+		);
+		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open]);
+
+		// opened, it's everyone's, and its list stays the managers' draft
+		const opened = expect_output(
+			await call(fixture, fixture, 'cord_space_update', { ...named, restricted: false }),
+			CordSpaceUpdateOutput
+		).space;
+		assert.deepEqual(opened, { ...closed, restricted: false });
+		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open, opened]);
+		assert.deepEqual(await list(unlisted, closed.id), { restricted: false, actor_ids: [] });
+		assert.deepEqual(await list(steward, closed.id), {
+			restricted: false,
+			actor_ids: [listed.actor.id]
+		});
+		const metadata = async (event_type: string) =>
+			(await audit_events(fixture, event_type)).map((e) => [e.actor_id, e.metadata]);
+		assert.deepEqual(await metadata('cord_space_member_add'), [
+			[fixture.actor.id, { ...named, actor_ids: [unlisted.actor.id] }]
+		]);
+		assert.deepEqual(await metadata('cord_space_member_remove'), [
+			[steward.actor.id, { ...named, actor_ids: [unlisted.actor.id] }]
+		]);
+	});
+
+	test('a list names one to the cap, only with restricted, and a session only', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const space = await create_space(fixture, fixture, cord.id, 'the hearth');
+		const named = { cord_id: cord.id, space_id: space.id };
+		for (const actor_ids of [
+			[],
+			Array.from({ length: CORD_SPACE_MEMBER_IDS_MAX + 1 }, () => crypto.randomUUID())
+		]) {
+			assert_invalid_params(
+				await call(fixture, fixture, 'cord_space_member_add', { ...named, actor_ids }),
+				`${actor_ids.length} actors`
+			);
+		}
+		assert_invalid_params(
+			await call(fixture, fixture, 'cord_space_create', {
+				cord_id: cord.id,
+				kind: 'line',
+				name: 'n',
+				actor_ids: [fixture.actor.id]
+			}),
+			'a list on an open space'
+		);
+		assert_invalid_params(
+			await call(fixture, fixture, 'cord_space_update', named),
+			'an update naming nothing'
+		);
 	});
 
 	test(`a cord holds at most ${CORD_SPACE_COUNT_MAX} spaces`, async () => {

@@ -20,9 +20,11 @@
 //! cord. Anyone outside the cord is [`CordChatError::CordNotFound`], before
 //! any space is looked up (the IDOR mask); a member naming a space that
 //! isn't a live chat space of the cord (missing, deleted, another cord's, or
-//! another kind's) is [`CordChatError::SpaceNotFound`]. Per-space
-//! visibility, a space open to a chosen few, will narrow the pair, and only
-//! the pair.
+//! another kind's, or one the member may not see) is
+//! [`CordChatError::SpaceNotFound`]. Per-space visibility narrows the pair,
+//! and only the pair, through the space reads' one predicate
+//! (`crate::cord_space_queries` §Who sees a space): a member who can't see a
+//! restricted space reads, writes, and counts nothing in it.
 //!
 //! **Read state.** Each actor's read marker in a chat space
 //! ([`crate::cord_read_marker_queries`]) is the `seq` they've read through,
@@ -822,7 +824,9 @@ async fn query_cord_chat_member<C: GenericClient + ?Sized>(
 ///
 /// The actor's role is read afresh (`query_cord_chat_member`: a live
 /// grant on a live actor of a live account), then the space: a live space of
-/// the cord of kind [`CordSpaceKind::Chat`]. A plain read with no lock.
+/// the cord of kind [`CordSpaceKind::Chat`] that the actor may see
+/// (`crate::cord_space_queries::cord_space_visible_sql`). A plain read with
+/// no lock.
 /// Answers the space and the actor's role as read, which moderation weighs.
 ///
 /// # Errors
@@ -837,7 +841,7 @@ pub async fn query_cord_chat_space_for_member<C: GenericClient + ?Sized>(
     actor_id: Uuid,
 ) -> Result<(CordSpaceRow, CordRole), CordChatError> {
     let role = query_cord_chat_member(client, cord_id, actor_id).await?;
-    let space = query_cord_space_get(client, cord_id, space_id, CordKindMounts::ALL)
+    let space = query_cord_space_get(client, cord_id, space_id, actor_id, CordKindMounts::ALL)
         .await?
         .filter(|space| space.kind == CordSpaceKind::Chat)
         .ok_or(CordChatError::SpaceNotFound)?;
@@ -845,7 +849,7 @@ pub async fn query_cord_chat_space_for_member<C: GenericClient + ?Sized>(
 }
 
 /// The live chat spaces of the cord `cord_id` the actor `actor_id` may see
-/// now, oldest first.
+/// now (`crate::cord_space_queries::cord_space_visible_sql`), oldest first.
 ///
 /// The gate of every read across a cord's chat spaces, the sibling of
 /// [`query_cord_chat_space_for_member`] (module doc). A plain read with no
@@ -861,7 +865,7 @@ pub async fn query_cord_chat_spaces_for_member<C: GenericClient + ?Sized>(
     actor_id: Uuid,
 ) -> Result<Vec<CordSpaceRow>, CordChatError> {
     query_cord_chat_member(client, cord_id, actor_id).await?;
-    let mut spaces = query_cord_spaces(client, cord_id, CordKindMounts::ALL).await?;
+    let mut spaces = query_cord_spaces(client, cord_id, actor_id, CordKindMounts::ALL).await?;
     spaces.retain(|space| space.kind == CordSpaceKind::Chat);
     Ok(spaces)
 }
@@ -1516,6 +1520,75 @@ pub async fn query_cord_chat_read_all<C: GenericClient + ?Sized>(
     );
     client
         .execute(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND, &actor_id])
+        .await?;
+    Ok(())
+}
+
+/// Move the read markers of `actor_ids` in the chat space `space_id` up to
+/// its newest message.
+///
+/// Someone who comes to see the space (added to its list, or the space
+/// opened) starts with nothing unread in it, as a joiner does
+/// ([`query_cord_chat_read_all`]).
+///
+/// No gate: the caller has just let the actors see the space, in its own
+/// transaction, holding the cord's row, the space's row, and its audience
+/// (its counter), so the newest message read is the newest there is. A space
+/// with no messages yet gets no rows, which reads the same.
+///
+/// A purge doesn't take the cord's lock, so one of the actors may be mid-purge
+/// (its account held `FOR UPDATE`, its actor row deleted, uncommitted). So it
+/// locks the actors' accounts `FOR KEY SHARE` in id order first (a lock the
+/// caller may already hold, a stronger one included: a no-op then), waiting
+/// out such a purge, then re-reads which actors still exist and upserts
+/// their markers in one statement. The upsert key-shares those actors, whose
+/// accounts it holds, and the space's cell, which the caller holds; the
+/// marker rows it may update are theirs. `FOR KEY SHARE` meets only a
+/// purge's `FOR UPDATE`, and a purge never waits on a cord's row, a space's,
+/// or a counter, so waiting on it holding them closes no cycle.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_chat_read_through<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    actor_ids: &[Uuid],
+) -> Result<(), CellError> {
+    if actor_ids.is_empty() {
+        return Ok(());
+    }
+    let Some(counter) = client
+        .query_opt(
+            "SELECT last_seq FROM cord_chat_space WHERE space_id = $1",
+            &[&space_id],
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let last_seq: i64 = counter.get(0);
+    if last_seq == 0 {
+        return Ok(());
+    }
+    client
+        .query(
+            "SELECT a.id FROM account a
+             WHERE a.id IN (SELECT ac.account_id FROM actor ac WHERE ac.id = ANY($1))
+             ORDER BY a.id
+             FOR KEY SHARE",
+            &[&actor_ids],
+        )
+        .await?;
+    // under the locks, an actor whose purge committed while one waited is gone
+    client
+        .execute(
+            "INSERT INTO cord_read_marker (actor_id, space_id, seq)
+             SELECT ac.id, $2, $3 FROM actor ac WHERE ac.id = ANY($1)
+             ON CONFLICT (actor_id, space_id)
+             DO UPDATE SET seq = GREATEST(cord_read_marker.seq, EXCLUDED.seq)",
+            &[&actor_ids, &space_id, &last_seq],
+        )
         .await?;
     Ok(())
 }

@@ -73,3 +73,29 @@ async fn each_kind_fragment_matches_what_its_namespace_adds() {
         );
     }
 }
+
+/// The `cord` chain fences rollbacks: a binary that declares fewer `cord`
+/// migrations than the database has applied refuses to migrate, so it never
+/// serves (the runner's `binary-older-than-db`). The newest migration,
+/// `cord_space_member_schema`, leans on it: a binary older than per-space
+/// visibility would show a restricted space to everyone in its cord.
+#[tokio::test]
+async fn a_binary_older_than_the_cord_chain_refuses_to_boot() {
+    let db = DB.open().await;
+    let migrations = cord_server::migrations::CORD_MIGRATIONS.migrations;
+    let (newest, older) = migrations.split_last().expect("the chain has migrations");
+    assert_eq!(newest.name, "cord_space_member_schema");
+    let older =
+        fuz_db::MigrationNamespace::new(cord_server::migrations::CORD_MIGRATIONS_NAMESPACE, older);
+    let refused = fuz_db::run_migrations(db.pool(), &[older]).await;
+    match refused {
+        Err(fuz_db::DbError::Migration(fuz_db::MigrationError::Diverged {
+            namespace,
+            divergence: fuz_db::Divergence::BinaryOlder { unknown, .. },
+        })) => {
+            assert_eq!(namespace, "cord");
+            assert_eq!(unknown, [newest.name]);
+        }
+        other => panic!("expected binary-older-than-db, got {other:?}"),
+    }
+}

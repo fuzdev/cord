@@ -37,7 +37,7 @@ use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_LIMIT_REACHED, ERROR_CORD_SPACE_NOT_FOUND};
 use cord_server::cord_space_queries::{
-    CORD_SPACE_COUNT_MAX, CordKindMounts, CordSpaceKind, query_cord_space_create,
+    CORD_SPACE_COUNT_MAX, CordKindMounts, CordSpaceAudience, CordSpaceKind, query_cord_space_create,
 };
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionSpec;
@@ -324,7 +324,8 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
             cord,
             owner,
             CordSpaceKind::Line,
-            &format!("line {i}")
+            &format!("line {i}"),
+            &CordSpaceAudience::Everyone
         ))
         .expect("a line");
     }

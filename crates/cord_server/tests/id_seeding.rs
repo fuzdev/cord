@@ -201,9 +201,13 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     ),
     (
         "cord_space_create",
-        seed!(|w| vec![
-            json!({"cord_id": w.row("cord_id"), "kind": "line", "name": "another space"})
-        ]),
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "kind": "line",
+            "name": "another space",
+            "restricted": true,
+            "actor_ids": [w.row("member_actor_id")],
+        })]),
     ),
     (
         "cord_space_update",
@@ -214,6 +218,26 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     (
         "cord_space_delete",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("space_id")})]),
+    ),
+    (
+        "cord_space_member_add",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "actor_ids": [w.row("member_actor_id")],
+        })]),
+    ),
+    (
+        "cord_space_member_remove",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "actor_ids": [w.row("member_actor_id")],
+        })]),
+    ),
+    (
+        "cord_space_member_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id")})]),
     ),
     (
         "cord_chat_message_create",

@@ -13,9 +13,30 @@
 //! the spine's view checks admit exactly the cord's members, as they do for
 //! the cord. As for the cord, the grants don't open the spine's edit paths
 //! (`can_edit_cell` treats a `created_by = NULL` cell as admin-only), so a
-//! space changes only through Cord's space verbs. Per-space visibility, a
-//! space open to a chosen few, will narrow the member grant; owners and
-//! stewards keep seeing every space.
+//! space changes only through Cord's space verbs.
+//!
+//! **Who sees a space.** A space is open to everyone in its cord, or
+//! restricted (`restricted` in its `data`): then it's seen by the members
+//! listed on it (`cord_space_member` rows, one per actor) and by the cord's
+//! owners and stewards, always. A restricted space with nobody listed is its
+//! managers' alone. [`cord_space_visible_sql`] is that rule in SQL, the one
+//! predicate every read of a space for a member goes through: the space list
+//! ([`query_cord_spaces`]), one space ([`query_cord_space_get`], the chat
+//! gates' read), a line's authorizer ([`query_cord_line_cord_for_member`]),
+//! a space's viewers ([`query_cord_space_viewers`]), and the members a chat
+//! message may mention. Someone who can't see a space reads it as missing,
+//! as a deleted one reads. A restricted space carries no member viewer grant
+//! (the stamped `cord_member` one is dropped when it's restricted and stamped
+//! again when it opens), so the spine's view checks admit only its managers;
+//! its listed members reach it only through Cord's verbs. The list is kept
+//! when a space opens, the managers' draft for restricting it again.
+//!
+//! Only a live member of the cord is listed: a list names actors, any role
+//! (a listed steward keeps seeing the space after a demotion), and remove,
+//! leave, and ban drop the actor's rows in their transaction
+//! ([`query_cord_space_members_drop`]); a purge takes them with the actor. A
+//! listed actor who is soft-deleted keeps the row, which no read admits
+//! (every reader is a live member first).
 //!
 //! Every managing write reads the caller's role afresh in its transaction
 //! ([`query_cord_member_role`]), never the request's snapshot:
@@ -30,10 +51,25 @@
 //!   membership changes take the same lock, a demotion that commits first is
 //!   honored.
 //! - **Rename and delete** take no cord lock. They read the role with a
-//!   plain SELECT, then lock the space's own row, which only they lock, so
-//!   they add no edge to the lock order either. A demotion that commits
-//!   before that read is honored; one that commits while the verb runs is
-//!   ordered after it.
+//!   plain SELECT, then lock the space's own row, so they add no edge to the
+//!   lock order either. A demotion that commits before that read is honored;
+//!   one that commits while the verb runs is ordered after it.
+//! - **A visibility change** (restricting or opening a space, adding to or
+//!   removing from its list) takes the cord's lock first, as create does,
+//!   then reads the role, then reads the listed actors' membership with no
+//!   lock and locks their accounts `FOR KEY SHARE` in id order, then locks
+//!   the space's row ([`query_cord_space_lock_for_visibility`]); the caller
+//!   then locks the space's audience (a chat space's counter, through
+//!   `crate::cord_kinds::CordKinds::lock_space_audience`) before it writes.
+//!   The cord's lock orders it against the membership changes (a member
+//!   removed, banned, or demoted while being listed is seen one way or the
+//!   other, never half), and so against each other. The accounts come
+//!   before the space's row and the counter, so it never waits on an account
+//!   holding either: a purge of a listed member is waited out (and the
+//!   member is then gone, `CordSpaceError::MemberNotFound`) or waits for the
+//!   change, its cascade then taking the new row. `FOR KEY SHARE` meets only
+//!   a purge. A purge never writes the cord's row, a space's, or a counter,
+//!   so holding them while waiting on an account closes no cycle.
 //!
 //! A space names no actor, as its cord doesn't: `created_by` and
 //! `updated_by` stay `NULL` through create, rename, and delete. The audit
@@ -51,6 +87,11 @@
 //! it ends.
 
 use deadpool_postgres::GenericClient;
+use fuz_auth::role_grant_live_sql;
+use fuz_cell::cell_grant_queries::{
+    query_cell_grant_create, query_cell_grant_delete, query_cell_grant_list_for_cell,
+};
+use fuz_cell::cell_grant_schema::CellGrantPrincipalInput;
 use fuz_cell::cell_queries::{query_cell_create, query_cell_delete, query_cell_update};
 use fuz_cell::{CellError, CellVisibility};
 use fuz_db::tokio_postgres::Row;
@@ -61,10 +102,10 @@ use uuid::Uuid;
 
 use crate::cord_member_queries::{live_cord_grant_sql, query_cord_lock, query_cord_member_role};
 use crate::cord_queries::{
-    CORD_CELL_KIND, CordNameError, query_cord_cell_grants_stamp, validate_name_under_cord_rules,
+    CORD_CELL_KIND, CORD_STAMPED_GRANTS, CordNameError, validate_name_under_cord_rules,
 };
 use crate::migrations::{CORD_CHAT_SCHEMA, CordKindSchema};
-use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
+use crate::roles::{CORD_MEMBER, CORD_OWNER, CORD_ROLES, CORD_SCOPE_KIND, CORD_STEWARD};
 
 /// The `cell.kind` of a space.
 pub const CORD_SPACE_CELL_KIND: &str = "space";
@@ -76,6 +117,15 @@ pub const CORD_SPACE_NAME_LENGTH_MAX: usize = 100;
 /// The most live spaces a cord may hold. The TS twin is
 /// `CORD_SPACE_COUNT_MAX` in `cord_action_specs.ts`.
 pub const CORD_SPACE_COUNT_MAX: usize = 50;
+
+/// The most actors one `cord_space_create`, `cord_space_member_add`, or
+/// `cord_space_member_remove` names. The TS twin is
+/// `CORD_SPACE_MEMBER_IDS_MAX` in `cord_action_specs.ts`.
+pub const CORD_SPACE_MEMBER_IDS_MAX: usize = 100;
+
+/// `cord_space_member`'s columns: who a restricted space is open to, beside
+/// its managers (module doc).
+pub const CORD_SPACE_MEMBER_COLUMNS: [&str; 3] = ["space_id", "actor_id", "created_at"];
 
 /// The `cell` columns a space read projects, a subset of `fuz_cell`'s
 /// `CELL_COLUMNS` (a unit test pins it), decoded by name ([`col!`]).
@@ -148,6 +198,20 @@ impl CordKindMounts {
 pub struct CordSpaceData {
     pub kind: CordSpaceKind,
     pub name: String,
+    /// Whether only its listed members and the cord's managers see it
+    /// (module doc); absent reads as open.
+    #[serde(default)]
+    pub restricted: bool,
+}
+
+/// Who a new space is open to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CordSpaceAudience {
+    /// Everyone in the cord.
+    Everyone,
+    /// The cord's owners and stewards, and these actors, live members of
+    /// the cord (at most [`CORD_SPACE_MEMBER_IDS_MAX`], each once).
+    Restricted(Vec<Uuid>),
 }
 
 /// Validate and normalize a space name: the cord name rules
@@ -168,6 +232,8 @@ pub struct CordSpaceRow {
     pub cord_id: Uuid,
     pub kind: CordSpaceKind,
     pub name: String,
+    /// Whether only its listed members and the cord's managers see it.
+    pub restricted: bool,
     /// UTC ISO-8601, second precision.
     pub created_at: String,
 }
@@ -187,6 +253,9 @@ pub enum CordSpaceError {
     /// The cord already holds [`CORD_SPACE_COUNT_MAX`] live spaces.
     #[error("the cord holds as many spaces as it may")]
     LimitReached,
+    /// An actor named for a space's list isn't a live member of the cord.
+    #[error("no such member of the cord")]
+    MemberNotFound,
     /// A driver or decode failure.
     #[error(transparent)]
     Db(#[from] CellError),
@@ -232,8 +301,39 @@ fn decode_space_row(row: &Row) -> Result<Option<CordSpaceRow>, CellError> {
         cord_id,
         kind: data.kind,
         name: data.name,
+        restricted: data.restricted,
         created_at: row.get(col!(CORD_SPACE_CELL_COLUMNS, "created_at")),
     }))
+}
+
+/// Whether the actor `actor` may see the space `space`: the one visibility
+/// predicate (module doc §Who sees a space).
+///
+/// Over `cell` aliased `space` and an actor id expression (`$3`, or a
+/// column such as `rg.actor_id`); every read of a space for a member goes
+/// through it.
+///
+/// Open, or `actor` listed on it, or `actor` a live owner or steward of the
+/// space's cord. It reads no membership beyond the managers' arm: every
+/// caller has already required `actor` to be a live member of the cord, or
+/// reads only live members, so a listed former or soft-deleted actor's row
+/// admits no one. Its own aliases are prefixed `vis_`.
+#[must_use]
+pub fn cord_space_visible_sql(space: &str, actor: &str) -> String {
+    format!(
+        "(NOT COALESCE(({space}.data->>'restricted')::boolean, false)
+          OR EXISTS (SELECT 1 FROM cord_space_member vis_m
+                     WHERE vis_m.space_id = {space}.id AND vis_m.actor_id = {actor})
+          OR EXISTS (SELECT 1 FROM role_grant vis_rg
+                     JOIN actor vis_ac ON vis_ac.id = vis_rg.actor_id
+                     JOIN account vis_a ON vis_a.id = vis_ac.account_id
+                     WHERE {live}
+                       AND vis_rg.scope_kind = '{CORD_SCOPE_KIND}'
+                       AND vis_rg.scope_id = {space}.parent_id
+                       AND vis_rg.actor_id = {actor}
+                       AND vis_rg.role IN ('{CORD_OWNER}', '{CORD_STEWARD}')))",
+        live = role_grant_live_sql("vis_rg", "vis_ac", "vis_a"),
+    )
 }
 
 /// The `WHERE` that picks out a cord's live spaces, over `cell` as `c`:
@@ -243,9 +343,11 @@ fn decode_space_row(row: &Row) -> Result<Option<CordSpaceRow>, CellError> {
 pub(crate) const LIVE_SPACES_OF_CORD: &str = "c.root_id = $1 AND c.parent_id = $1 AND c.kind = $2
            AND c.deleted_at IS NULL";
 
-/// The cord's live spaces of a kind in `mounts`, oldest first
-/// (`created_at`, then id). Reads no membership: the caller has already
-/// checked the reader is in the cord.
+/// The cord's live spaces of a kind in `mounts` that the actor `viewer_id`
+/// may see ([`cord_space_visible_sql`]).
+///
+/// Oldest first (`created_at`, then id). Reads no membership: the caller has
+/// already checked the reader is in the cord.
 ///
 /// # Errors
 ///
@@ -253,16 +355,18 @@ pub(crate) const LIVE_SPACES_OF_CORD: &str = "c.root_id = $1 AND c.parent_id = $
 pub async fn query_cord_spaces<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
+    viewer_id: Uuid,
     mounts: CordKindMounts,
 ) -> Result<Vec<CordSpaceRow>, CellError> {
     let sql = format!(
         "SELECT {cols} FROM cell c
-         WHERE {LIVE_SPACES_OF_CORD}
+         WHERE {LIVE_SPACES_OF_CORD} AND {visible}
          ORDER BY c.created_at, c.id",
         cols = space_columns("c"),
+        visible = cord_space_visible_sql("c", "$3"),
     );
     let rows = client
-        .query(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND])
+        .query(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND, &viewer_id])
         .await?;
     let mut spaces = Vec::with_capacity(rows.len());
     for row in &rows {
@@ -291,10 +395,10 @@ async fn query_cord_space_count<C: GenericClient + ?Sized>(
 /// The cord of the line `space_id`, when the actor `actor_id` may be on it
 /// now.
 ///
-/// The space is a live line, a direct child of a live cord, and the actor
+/// The space is a live line, a direct child of a live cord, the actor
 /// holds a live grant on that cord (`live_cord_grant_sql`: a live actor of a
-/// live account). `None` for anything else, a space of a kind this build
-/// doesn't know included.
+/// live account), and may see the line ([`cord_space_visible_sql`]). `None`
+/// for anything else, a space of a kind this build doesn't know included.
 ///
 /// A plain read with no lock, the room authorizer's
 /// ([`crate::cord_lines`]): it runs inside the room registry's reserve
@@ -320,8 +424,10 @@ pub async fn query_cord_line_cord_for_member<C: GenericClient + ?Sized>(
          WHERE s.id = $3 AND s.kind = $5 AND s.root_id = s.parent_id
            AND s.deleted_at IS NULL
            AND cord.kind = $6 AND cord.deleted_at IS NULL
-           AND EXISTS ({member})",
+           AND EXISTS ({member})
+           AND {visible}",
         cols = space_columns("s"),
+        visible = cord_space_visible_sql("s", "$4"),
     );
     let Some(row) = client
         .query_opt(
@@ -345,7 +451,9 @@ pub async fn query_cord_line_cord_for_member<C: GenericClient + ?Sized>(
 }
 
 /// The live space `space_id` under the cord `cord_id`, when it's of a kind
-/// in `mounts`. A plain read with no lock; it reads no membership.
+/// in `mounts` and the actor `viewer_id` may see it
+/// ([`cord_space_visible_sql`]). A plain read with no lock; it reads no
+/// membership.
 ///
 /// # Errors
 ///
@@ -354,14 +462,19 @@ pub async fn query_cord_space_get<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     space_id: Uuid,
+    viewer_id: Uuid,
     mounts: CordKindMounts,
 ) -> Result<Option<CordSpaceRow>, CellError> {
     let sql = format!(
-        "SELECT {cols} FROM cell c WHERE c.id = $3 AND {LIVE_SPACES_OF_CORD}",
+        "SELECT {cols} FROM cell c WHERE c.id = $3 AND {LIVE_SPACES_OF_CORD} AND {visible}",
         cols = space_columns("c"),
+        visible = cord_space_visible_sql("c", "$4"),
     );
     let Some(row) = client
-        .query_opt(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND, &space_id])
+        .query_opt(
+            &sql,
+            &[&cord_id, &CORD_SPACE_CELL_KIND, &space_id, &viewer_id],
+        )
         .await?
     else {
         return Ok(None);
@@ -400,13 +513,15 @@ async fn query_cord_space_lock<C: GenericClient + ?Sized>(
 }
 
 /// Create a space in the cord `cord_id` as the caller: its cell, as a child
-/// of the cord's, and the stamped grants.
+/// of the cord's, the stamped grants, and, for a restricted space, its list.
 ///
 /// The cord's owner or stewards only, by the role read under the cord's lock.
 /// Refuses once the cord holds [`CORD_SPACE_COUNT_MAX`] live spaces. `name`
-/// must already be validated ([`validate_cord_space_name`]). The cell's
-/// `created_by` stays `NULL`; the caller records the creator in an audit
-/// event.
+/// must already be validated ([`validate_cord_space_name`]). A restricted
+/// space gets no member viewer grant (module doc §Who sees a space), and its
+/// listed actors must be live members of the cord, whose accounts are locked
+/// as a visibility change locks them (module doc). The cell's `created_by`
+/// stays `NULL`; the caller records the creator in an audit event.
 ///
 /// # Errors
 ///
@@ -417,6 +532,7 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
     caller_actor_id: Uuid,
     kind: CordSpaceKind,
     name: &str,
+    audience: &CordSpaceAudience,
 ) -> Result<CordSpaceRow, CordSpaceError> {
     if query_cord_lock(client, cord_id).await?.is_none() {
         return Err(CordSpaceError::CordNotFound);
@@ -426,9 +542,15 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
     if usize::try_from(count).map_or(true, |count| count >= CORD_SPACE_COUNT_MAX) {
         return Err(CordSpaceError::LimitReached);
     }
+    let (restricted, listed) = match audience {
+        CordSpaceAudience::Everyone => (false, &[][..]),
+        CordSpaceAudience::Restricted(actor_ids) => (true, actor_ids.as_slice()),
+    };
+    lock_cord_space_listable(client, cord_id, listed).await?;
     let data = serde_json::json!(CordSpaceData {
         kind,
         name: name.to_owned(),
+        restricted,
     });
     let cell = query_cell_create(
         client,
@@ -443,12 +565,31 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
         None,
     )
     .await?;
-    query_cord_cell_grants_stamp(client, cell.id, cord_id).await?;
+    for (role, level) in CORD_STAMPED_GRANTS {
+        if restricted && role == CORD_MEMBER {
+            continue;
+        }
+        query_cell_grant_create(
+            client,
+            cell.id,
+            level,
+            &CellGrantPrincipalInput::Role {
+                role: role.to_owned(),
+                scope_id: Some(cord_id),
+            },
+            None,
+        )
+        .await?;
+    }
+    for actor_id in listed {
+        query_cord_space_member_insert(client, cell.id, *actor_id).await?;
+    }
     Ok(CordSpaceRow {
         id: cell.id,
         cord_id,
         kind,
         name: name.to_owned(),
+        restricted,
         created_at: cell.created_at,
     })
 }
@@ -459,7 +600,10 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
 /// The cord's owner or stewards only, by the role read afresh. A space of
 /// a kind not in `mounts` is no space. `name` must already be validated
 /// ([`validate_cord_space_name`]). The cell's `updated_by` stays `NULL`;
-/// the caller records the renamer in an audit event.
+/// the caller records the renamer in an audit event. A change to who sees
+/// the space takes the cord's lock first instead
+/// ([`query_cord_space_lock_for_visibility`], then
+/// [`query_cord_space_data_set`]).
 ///
 /// # Errors
 ///
@@ -473,23 +617,14 @@ pub async fn query_cord_space_rename<C: GenericClient + ?Sized>(
     mounts: CordKindMounts,
 ) -> Result<CordSpaceRow, CordSpaceError> {
     require_space_manager(client, cord_id, caller_actor_id).await?;
-    let Some((space, mut data)) = query_cord_space_lock(client, cord_id, space_id, mounts).await?
-    else {
+    let Some((space, _)) = query_cord_space_lock(client, cord_id, space_id, mounts).await? else {
         return Err(CordSpaceError::SpaceNotFound);
     };
-    let Value::Object(fields) = &mut data else {
-        return Err(CellError::Decode("space data is not an object".to_owned()).into());
-    };
-    fields.insert("name".to_owned(), Value::String(name.to_owned()));
-    // the row is locked and live, so the update finds it; `updated_by:
-    // Some(None)` writes `NULL`, as a space names no actor
-    query_cell_update(client, space_id, Some(&data), None, None, Some(None), true)
-        .await?
-        .ok_or(CordSpaceError::SpaceNotFound)?;
-    Ok(CordSpaceRow {
-        name: name.to_owned(),
-        ..space
-    })
+    Ok(
+        query_cord_space_data_set(client, &space, Some(name), None, mounts)
+            .await?
+            .space,
+    )
 }
 
 /// Delete the space `space_id` in the cord `cord_id` as the caller: a soft
@@ -518,6 +653,450 @@ pub async fn query_cord_space_delete<C: GenericClient + ?Sized>(
         return Err(CordSpaceError::SpaceNotFound);
     }
     Ok(space)
+}
+
+/// Require that each of `actor_ids` is a live member of the cord `cord_id`,
+/// and lock their accounts `FOR KEY SHARE` in id order (module doc, a
+/// visibility change): the members read with no lock, then their accounts
+/// locked, then read again under the locks, so one purged or taken out of
+/// the cord meanwhile is refused.
+async fn lock_cord_space_listable<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_ids: &[Uuid],
+) -> Result<(), CordSpaceError> {
+    if actor_ids.is_empty() {
+        return Ok(());
+    }
+    let sql = live_cord_grant_sql(
+        "DISTINCT ac.id, a.id",
+        "rg.scope_id = $3 AND ac.id = ANY($4)",
+    );
+    let read = || async {
+        let rows = client
+            .query(
+                &sql,
+                &[
+                    &CORD_SCOPE_KIND,
+                    &CORD_ROLES.as_slice(),
+                    &cord_id,
+                    &actor_ids,
+                ],
+            )
+            .await
+            .map_err(CellError::Db)?;
+        let members: Vec<(Uuid, Uuid)> = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
+        if actor_ids
+            .iter()
+            .any(|id| !members.iter().any(|(actor_id, _)| actor_id == id))
+        {
+            return Err(CordSpaceError::MemberNotFound);
+        }
+        Ok(members)
+    };
+    let mut account_ids: Vec<Uuid> = read().await?.into_iter().map(|(_, a)| a).collect();
+    account_ids.sort_unstable();
+    account_ids.dedup();
+    client
+        .query(
+            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+            &[&account_ids],
+        )
+        .await
+        .map_err(CellError::Db)?;
+    read().await?;
+    Ok(())
+}
+
+/// List the actor `actor_id` on the space `space_id`; `false` when they
+/// already are.
+async fn query_cord_space_member_insert<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    actor_id: Uuid,
+) -> Result<bool, CellError> {
+    let inserted = client
+        .execute(
+            "INSERT INTO cord_space_member (space_id, actor_id) VALUES ($1, $2)
+             ON CONFLICT (space_id, actor_id) DO NOTHING",
+            &[&space_id, &actor_id],
+        )
+        .await?;
+    Ok(inserted > 0)
+}
+
+/// Stamp the space `space_id`'s member viewer grant, scoped to the cord
+/// `cord_id` (`present`), or drop it: an open space has it, a restricted
+/// one doesn't (module doc §Who sees a space).
+async fn query_cord_space_member_grant_set<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    cord_id: Uuid,
+    present: bool,
+) -> Result<(), CellError> {
+    if present {
+        for (role, level) in CORD_STAMPED_GRANTS {
+            if role == CORD_MEMBER {
+                query_cell_grant_create(
+                    client,
+                    space_id,
+                    level,
+                    &CellGrantPrincipalInput::Role {
+                        role: role.to_owned(),
+                        scope_id: Some(cord_id),
+                    },
+                    None,
+                )
+                .await?;
+            }
+        }
+        return Ok(());
+    }
+    for grant in query_cell_grant_list_for_cell(client, space_id).await? {
+        if grant.role.as_deref() == Some(CORD_MEMBER) && grant.scope_id == Some(cord_id) {
+            query_cell_grant_delete(client, grant.id, None).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The live members of the cord `cord_id` who may see the space `space_id`
+/// now ([`cord_space_visible_sql`]), sorted.
+///
+/// Every member of an open space; a restricted one's listed members and the
+/// cord's managers. A plain read with no lock; a write that needs it exact
+/// holds the space's audience locked (module doc, a visibility change).
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_space_viewers<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+) -> Result<Vec<Uuid>, CellError> {
+    let sql = live_cord_grant_sql(
+        "DISTINCT rg.actor_id",
+        &format!(
+            "rg.scope_id = $3
+             AND EXISTS (SELECT 1 FROM cell vs WHERE vs.id = $4 AND {visible})
+             ORDER BY rg.actor_id",
+            visible = cord_space_visible_sql("vs", "rg.actor_id"),
+        ),
+    );
+    let rows = client
+        .query(
+            &sql,
+            &[
+                &CORD_SCOPE_KIND,
+                &CORD_ROLES.as_slice(),
+                &cord_id,
+                &space_id,
+            ],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// The actors listed on the space `space_id` of the cord `cord_id` who are
+/// live members of it, sorted. A plain read with no lock.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_space_listed<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+) -> Result<Vec<Uuid>, CellError> {
+    let member = live_cord_grant_sql("1", "rg.scope_id = $4 AND rg.actor_id = m.actor_id");
+    let sql = format!(
+        "SELECT m.actor_id FROM cord_space_member m
+         WHERE m.space_id = $3 AND EXISTS ({member})
+         ORDER BY m.actor_id"
+    );
+    let rows = client
+        .query(
+            &sql,
+            &[
+                &CORD_SCOPE_KIND,
+                &CORD_ROLES.as_slice(),
+                &space_id,
+                &cord_id,
+            ],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// A space's list as `cord_space_member_list` answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordSpaceList {
+    pub restricted: bool,
+    /// The listed live members, sorted; on an open space, empty unless the
+    /// reader manages the cord (the list is the managers' draft then).
+    pub actor_ids: Vec<Uuid>,
+}
+
+/// The list of the space `space_id` in the cord `cord_id`, as the actor
+/// `actor_id` reads it: a live member of the cord who may see the space
+/// (module doc §Who sees a space). Plain reads with no lock.
+///
+/// # Errors
+///
+/// [`CordSpaceError::CordNotFound`] outside the cord,
+/// [`CordSpaceError::SpaceNotFound`] for a space that isn't a live space of
+/// the cord the actor may see, or a driver failure.
+pub async fn query_cord_space_list_for_member<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    actor_id: Uuid,
+    mounts: CordKindMounts,
+) -> Result<CordSpaceList, CordSpaceError> {
+    let role = query_cord_member_role(client, cord_id, actor_id)
+        .await?
+        .ok_or(CordSpaceError::CordNotFound)?;
+    let space = query_cord_space_get(client, cord_id, space_id, actor_id, mounts)
+        .await?
+        .ok_or(CordSpaceError::SpaceNotFound)?;
+    let actor_ids = if space.restricted || role.can_manage() {
+        query_cord_space_listed(client, cord_id, space.id).await?
+    } else {
+        Vec::new()
+    };
+    Ok(CordSpaceList {
+        restricted: space.restricted,
+        actor_ids,
+    })
+}
+
+/// What a change to who sees a space did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordSpaceAudienceChange {
+    /// The space as the change leaves it.
+    pub space: CordSpaceRow,
+    /// The actors whose list rows it wrote (an add) or dropped (a remove),
+    /// in the order named; empty for a change to the flag alone.
+    pub changed: Vec<Uuid>,
+    /// The live members who see the space now and didn't, sorted.
+    pub gained: Vec<Uuid>,
+    /// The live members who saw the space and no longer do, sorted.
+    pub lost: Vec<Uuid>,
+}
+
+impl CordSpaceAudienceChange {
+    fn new(space: CordSpaceRow, changed: Vec<Uuid>, before: &[Uuid], after: &[Uuid]) -> Self {
+        Self {
+            space,
+            changed,
+            gained: after
+                .iter()
+                .filter(|id| !before.contains(id))
+                .copied()
+                .collect(),
+            lost: before
+                .iter()
+                .filter(|id| !after.contains(id))
+                .copied()
+                .collect(),
+        }
+    }
+}
+
+/// Take the locks a change to who sees the space `space_id` in the cord
+/// `cord_id` takes before its kind's (module doc, a visibility change).
+///
+/// The cord's row, then the caller's role read afresh, then `actor_ids`'
+/// accounts once each is found a live member of the cord, then the space's
+/// row.
+/// Returns the space. The caller locks its audience next
+/// (`crate::cord_kinds::CordKinds::lock_space_audience`), then writes.
+///
+/// # Errors
+///
+/// [`CordSpaceError`] naming the refusal: the cord's masks first, then a
+/// space the cord doesn't hold, then an actor who isn't a live member; or a
+/// driver failure.
+pub async fn query_cord_space_lock_for_visibility<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    caller_actor_id: Uuid,
+    actor_ids: &[Uuid],
+    mounts: CordKindMounts,
+) -> Result<CordSpaceRow, CordSpaceError> {
+    if query_cord_lock(client, cord_id).await?.is_none() {
+        return Err(CordSpaceError::CordNotFound);
+    }
+    require_space_manager(client, cord_id, caller_actor_id).await?;
+    // the space is named before its members are; a manager sees every space
+    if query_cord_space_get(client, cord_id, space_id, caller_actor_id, mounts)
+        .await?
+        .is_none()
+    {
+        return Err(CordSpaceError::SpaceNotFound);
+    }
+    lock_cord_space_listable(client, cord_id, actor_ids).await?;
+    let (space, _) = query_cord_space_lock(client, cord_id, space_id, mounts)
+        .await?
+        .ok_or(CordSpaceError::SpaceNotFound)?;
+    Ok(space)
+}
+
+/// Write `name` and `restricted`, each when given, to `space`, whose row and
+/// audience the caller holds.
+///
+/// The caller took them with [`query_cord_space_lock_for_visibility`].
+/// Restricting the space drops its member viewer grant, opening it stamps it
+/// again, and its list stays either way. Answers whom it opened the space to
+/// or closed it to.
+///
+/// # Errors
+///
+/// [`CordSpaceError::SpaceNotFound`] when the space is gone, or a driver
+/// failure.
+pub async fn query_cord_space_data_set<C: GenericClient + ?Sized>(
+    client: &C,
+    space: &CordSpaceRow,
+    name: Option<&str>,
+    restricted: Option<bool>,
+    mounts: CordKindMounts,
+) -> Result<CordSpaceAudienceChange, CordSpaceError> {
+    let flips = restricted.is_some_and(|restricted| restricted != space.restricted);
+    let before = if flips {
+        query_cord_space_viewers(client, space.cord_id, space.id).await?
+    } else {
+        Vec::new()
+    };
+    let Some((locked, mut data)) =
+        query_cord_space_lock(client, space.cord_id, space.id, mounts).await?
+    else {
+        return Err(CordSpaceError::SpaceNotFound);
+    };
+    let Value::Object(fields) = &mut data else {
+        return Err(CellError::Decode("space data is not an object".to_owned()).into());
+    };
+    if let Some(name) = name {
+        fields.insert("name".to_owned(), Value::String(name.to_owned()));
+    }
+    if let Some(restricted) = restricted {
+        fields.insert("restricted".to_owned(), Value::Bool(restricted));
+    }
+    // the row is locked and live, so the update finds it; `updated_by:
+    // Some(None)` writes `NULL`, as a space names no actor
+    query_cell_update(client, space.id, Some(&data), None, None, Some(None), true)
+        .await?
+        .ok_or(CordSpaceError::SpaceNotFound)?;
+    let updated = CordSpaceRow {
+        name: name.map_or(locked.name, str::to_owned),
+        restricted: restricted.unwrap_or(locked.restricted),
+        ..locked
+    };
+    if !flips {
+        return Ok(CordSpaceAudienceChange::new(updated, Vec::new(), &[], &[]));
+    }
+    query_cord_space_member_grant_set(client, space.id, space.cord_id, !updated.restricted).await?;
+    let after = query_cord_space_viewers(client, space.cord_id, space.id).await?;
+    Ok(CordSpaceAudienceChange::new(
+        updated,
+        Vec::new(),
+        &before,
+        &after,
+    ))
+}
+
+/// List `actor_ids` on `space`, whose row and audience the caller holds.
+///
+/// The caller took them with [`query_cord_space_lock_for_visibility`], which
+/// found each a live member and locked their accounts. An actor already
+/// listed changes nothing.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_space_members_add<C: GenericClient + ?Sized>(
+    client: &C,
+    space: &CordSpaceRow,
+    actor_ids: &[Uuid],
+) -> Result<CordSpaceAudienceChange, CellError> {
+    let before = query_cord_space_viewers(client, space.cord_id, space.id).await?;
+    let mut changed = Vec::new();
+    for actor_id in actor_ids {
+        if query_cord_space_member_insert(client, space.id, *actor_id).await? {
+            changed.push(*actor_id);
+        }
+    }
+    let after = query_cord_space_viewers(client, space.cord_id, space.id).await?;
+    Ok(CordSpaceAudienceChange::new(
+        space.clone(),
+        changed,
+        &before,
+        &after,
+    ))
+}
+
+/// Take `actor_ids` off `space`'s list, as
+/// [`query_cord_space_members_add`] puts them on. An actor not listed
+/// changes nothing.
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_space_members_remove<C: GenericClient + ?Sized>(
+    client: &C,
+    space: &CordSpaceRow,
+    actor_ids: &[Uuid],
+) -> Result<CordSpaceAudienceChange, CellError> {
+    let before = query_cord_space_viewers(client, space.cord_id, space.id).await?;
+    let rows = client
+        .query(
+            "DELETE FROM cord_space_member WHERE space_id = $1 AND actor_id = ANY($2)
+             RETURNING actor_id",
+            &[&space.id, &actor_ids],
+        )
+        .await?;
+    let dropped: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    let changed = actor_ids
+        .iter()
+        .filter(|id| dropped.contains(id))
+        .copied()
+        .collect();
+    let after = query_cord_space_viewers(client, space.cord_id, space.id).await?;
+    Ok(CordSpaceAudienceChange::new(
+        space.clone(),
+        changed,
+        &before,
+        &after,
+    ))
+}
+
+/// Drop `actor_ids` from every list of the cord `cord_id`'s spaces, deleted
+/// ones included.
+///
+/// What remove, leave, and ban do in their transaction, under the cord's
+/// lock and after the actors' grant revokes (module doc).
+///
+/// # Errors
+///
+/// [`CellError`] on a driver failure.
+pub async fn query_cord_space_members_drop<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    actor_ids: &[Uuid],
+) -> Result<(), CellError> {
+    if actor_ids.is_empty() {
+        return Ok(());
+    }
+    client
+        .execute(
+            "DELETE FROM cord_space_member
+             WHERE actor_id = ANY($3)
+               AND space_id IN (SELECT c.id FROM cell c WHERE c.parent_id = $1 AND c.kind = $2)",
+            &[&cord_id, &CORD_SPACE_CELL_KIND, &actor_ids],
+        )
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -570,14 +1149,17 @@ mod tests {
         let data = serde_json::json!(CordSpaceData {
             kind: CordSpaceKind::Line,
             name: "the den".to_owned(),
+            restricted: true,
         });
         assert_eq!(
             data,
-            serde_json::json!({ "kind": "line", "name": "the den" })
+            serde_json::json!({ "kind": "line", "name": "the den", "restricted": true })
         );
+        // a space written before visibility reads as open
         let chat: CordSpaceData =
             serde_json::from_value(serde_json::json!({ "kind": "chat", "name": "x" })).unwrap();
         assert_eq!(chat.kind, CordSpaceKind::Chat);
+        assert!(!chat.restricted);
         for unknown in [
             serde_json::json!({ "kind": "forum", "name": "x" }),
             serde_json::json!({ "kind": "Line", "name": "x" }),

@@ -81,7 +81,8 @@ const DAEMON_TOKEN_DIR_ENV: &str = "CORD_DAEMON_TOKEN_DIR";
 const TESTING_DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4161);
 
-/// cord's own tables — its invite links, their redemptions, and its bans —
+/// cord's own tables — its invite links, their redemptions, its bans, the
+/// read markers, and the spaces' lists —
 /// which `_testing_reset`'s `reset_state` hook empties with the cell tables
 /// (cords live there) and the mounted kinds' own (`kind_tables`).
 /// The auth tables are then wiped and a fresh keeper seeded, all in one
@@ -95,6 +96,7 @@ const CORD_TABLES: &[&str] = &[
     "cord_invite",
     "cord_invite_redemption",
     "cord_read_marker",
+    "cord_space_member",
 ];
 
 /// The mounted kinds' own tables, emptied with the rest: each kind's

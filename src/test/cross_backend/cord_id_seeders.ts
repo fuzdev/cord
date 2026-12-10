@@ -127,13 +127,30 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 	cord_former_member_list: seed((r) => ({ cord_id: r.cord_id })),
 	cord_ban_delete: seed((r) => ({ cord_id: r.cord_id, actor_id: r.banned_actor_id })),
 	cord_space_list: seed((r) => ({ cord_id: r.cord_id })),
-	cord_space_create: seed((r) => ({ cord_id: r.cord_id, kind: 'line', name: 'another space' })),
+	cord_space_create: seed((r) => ({
+		cord_id: r.cord_id,
+		kind: 'line',
+		name: 'another space',
+		restricted: true,
+		actor_ids: [r.member_actor_id]
+	})),
 	cord_space_update: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.space_id,
 		name: 'a renamed space'
 	})),
 	cord_space_delete: seed((r) => ({ cord_id: r.cord_id, space_id: r.space_id })),
+	cord_space_member_add: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		actor_ids: [r.member_actor_id]
+	})),
+	cord_space_member_remove: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		actor_ids: [r.member_actor_id]
+	})),
+	cord_space_member_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
 	cord_chat_message_create: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,

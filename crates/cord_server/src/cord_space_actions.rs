@@ -1,26 +1,48 @@
 //! Cord's space actions.
 //!
-//! - `cord_space_list`: any member. The cord's live spaces, oldest first.
-//! - `cord_space_create`: the cord's owner or stewards. Creates a space of a
-//!   kind, under the cord's row lock and its cap on live spaces
+//! - `cord_space_list`: any member. The cord's live spaces the caller may
+//!   see, oldest first: every open space, and each restricted one they're
+//!   listed on, or every one for the cord's owners and stewards
+//!   ([`crate::cord_space_queries`] §Who sees a space).
+//! - `cord_space_create`: the cord's owner or stewards, over a cookie
+//!   session only, since it decides who sees the space. Creates a space of a
+//!   kind, open to the cord or restricted (`restricted`, with a starting
+//!   list, `actor_ids`, live members of the cord), under the cord's row lock
+//!   and its cap on live spaces
 //!   ([`crate::cord_space_queries::CORD_SPACE_COUNT_MAX`]), with the rows its
 //!   kind keeps for it ([`crate::cord_kinds`]: a chat space's message
 //!   counter), then audits `cord_space_create`.
-//! - `cord_space_update`: the cord's owner or stewards. Renames a space, then
-//!   audits `cord_space_update`.
+//! - `cord_space_update`: the cord's owner or stewards, over a cookie
+//!   session only, since its flag decides who sees the space. Renames a space,
+//!   restricts or opens it (`restricted`), or both, then audits
+//!   `cord_space_update`. Opening a space keeps its list.
 //! - `cord_space_delete`: the cord's owner or stewards. Deletes a space with
 //!   the rows its kind keeps for it (a chat space's counter, though not its
 //!   messages), then audits `cord_space_delete`; once that commits, the
 //!   space's kind is told
 //!   ([`crate::cord_kinds`]), so a line closes for everyone on it
 //!   ([`crate::cord_lines`]).
+//! - `cord_space_member_add` and `cord_space_member_remove`: the cord's owner
+//!   or stewards, over a cookie session only, since a list confers who sees
+//!   a space. Put live members of the cord on a space's list, or take them
+//!   off (`actor_ids`, at most
+//!   [`crate::cord_space_queries::CORD_SPACE_MEMBER_IDS_MAX`]), answering the
+//!   list as it stands (`{restricted, actor_ids}`); one already on it, or not
+//!   on it, changes nothing. Someone the add lets see a chat space starts
+//!   read through its newest message. Audited as the verb, with the actors
+//!   it changed, when it changed any.
+//! - `cord_space_member_list`: anyone who may see the space. Its list
+//!   (`{restricted, actor_ids}`, the listed live members); on an open space
+//!   the list is the managers' draft, answered empty to anyone else.
 //!
 //! Every verb names the cord, and a space by its cord and its id. Anyone
 //! outside the cord gets `cord_not_found`, as for a cord that doesn't exist,
 //! before any space is looked up; a member naming a space that isn't a live
-//! space of that cord gets `cord_space_not_found`. The request's role-grant
-//! snapshot answers `cord_not_found` early; the managing verbs then read the
-//! caller's role afresh in their transaction ([`crate::cord_space_queries`]).
+//! space of that cord, or one they may not see, gets `cord_space_not_found`,
+//! and an actor named for a list who isn't a live member of the cord is
+//! `cord_member_not_found`, after both. The request's role-grant snapshot
+//! answers `cord_not_found` early; the managing verbs then read the caller's
+//! role afresh in their transaction ([`crate::cord_space_queries`]).
 //! Instance admins get no implicit access.
 //!
 //! The verbs follow the binary's mounts ([`CordKindMounts`]): create refuses
@@ -41,10 +63,14 @@ use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
 use crate::cord_kinds::{CordKinds, cord_kinds_handler};
-use crate::cord_member_actions::require_member;
+use crate::cord_member_actions::{ERROR_CORD_MEMBER_NOT_FOUND, require_member};
 use crate::cord_space_queries::{
-    CordKindMounts, CordSpaceError, CordSpaceKind, CordSpaceRow, query_cord_space_create,
-    query_cord_space_delete, query_cord_space_rename, query_cord_spaces, validate_cord_space_name,
+    CORD_SPACE_MEMBER_IDS_MAX, CordKindMounts, CordSpaceAudience, CordSpaceAudienceChange,
+    CordSpaceError, CordSpaceKind, CordSpaceList, CordSpaceRow, query_cord_space_create,
+    query_cord_space_data_set, query_cord_space_delete, query_cord_space_list_for_member,
+    query_cord_space_listed, query_cord_space_lock_for_visibility, query_cord_space_members_add,
+    query_cord_space_members_remove, query_cord_space_rename, query_cord_spaces,
+    validate_cord_space_name,
 };
 
 /// Error reason: no live space under the cord has that id.
@@ -83,19 +109,61 @@ struct CordSpaceCreateInput {
     /// Validated and trimmed
     /// ([`validate_cord_space_name`]).
     name: String,
+    /// `restricted`, and `actor_ids` with it, deduplicated.
+    audience: CordSpaceAudience,
 }
 
 /// The input of `cord_space_update`. Decoded by hand
 /// ([`parse_cord_space_update_params`]), so every refusal of `name` can carry
-/// its reason.
+/// its reason. At least one of `name` and `restricted`.
 #[derive(Debug)]
 struct CordSpaceUpdateInput {
     cord_id: Uuid,
     space_id: Uuid,
     /// Validated and trimmed
     /// ([`validate_cord_space_name`]).
-    name: String,
+    name: Option<String>,
+    restricted: Option<bool>,
 }
+
+/// The input of `cord_space_member_add` and `cord_space_member_remove`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordSpaceMembersInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid_vec")]
+    actor_ids: Vec<Uuid>,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+/// The input of `cord_space_member_list`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordSpaceMemberListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+/// A list of wire UUIDs, for the one field `parse_cord_space_create_params`
+/// decodes through serde.
+#[derive(Debug, Deserialize)]
+struct WireUuids(#[serde(deserialize_with = "fuz_http::deserialize_wire_uuid_vec")] Vec<Uuid>);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,8 +190,15 @@ fn to_cord_space_json(space: &CordSpaceRow) -> Value {
         "cord_id": space.cord_id,
         "kind": space.kind,
         "name": space.name,
+        "restricted": space.restricted,
         "created_at": space.created_at,
     })
+}
+
+/// A space's list as its viewers see it: `CordSpaceMemberListOutput` in
+/// `cord_action_specs.ts`.
+fn to_cord_space_list_json(list: &CordSpaceList) -> Value {
+    json!({ "restricted": list.restricted, "actor_ids": list.actor_ids })
 }
 
 // -- Helpers ------------------------------------------------------------------
@@ -140,6 +215,9 @@ fn space_error(method: &str, e: CordSpaceError) -> JsonrpcError {
             "the cord holds as many spaces as it may; delete one first",
             Some(ERROR_CORD_SPACE_LIMIT_REACHED),
         ),
+        CordSpaceError::MemberNotFound => {
+            not_found("cord member", Some(ERROR_CORD_MEMBER_NOT_FOUND))
+        }
         CordSpaceError::Db(e) => internal_error_with_source(method, &e),
     }
 }
@@ -154,13 +232,21 @@ fn space_error(method: &str, e: CordSpaceError) -> JsonrpcError {
 // reads and checks it, not these parsers.
 
 /// The keys of `CordSpaceCreateInput`'s TS twin.
-const CORD_SPACE_CREATE_KEYS: &[&str] = &["cord_id", "kind", "name", "acting"];
+const CORD_SPACE_CREATE_KEYS: &[&str] = &[
+    "cord_id",
+    "kind",
+    "name",
+    "restricted",
+    "actor_ids",
+    "acting",
+];
 
 /// The keys of `CordSpaceUpdateInput`'s TS twin.
-const CORD_SPACE_UPDATE_KEYS: &[&str] = &["cord_id", "space_id", "name", "acting"];
+const CORD_SPACE_UPDATE_KEYS: &[&str] = &["cord_id", "space_id", "name", "restricted", "acting"];
 
 /// Decode `cord_space_create`'s params; a kind not in `mounts` is refused
-/// as one that doesn't exist.
+/// as one that doesn't exist. `actor_ids` only with `restricted: true`, as
+/// the twin's check holds, once every field has passed.
 fn parse_cord_space_create_params(
     params: &Value,
     mounts: CordKindMounts,
@@ -174,10 +260,26 @@ fn parse_cord_space_create_params(
         .filter(|kind| mounts.is_mounted(*kind))
         .ok_or_else(|| invalid_input_params("'kind' is not a space kind", None))?;
     let name = parse_cord_space_name_param(params)?;
+    let restricted = parse_restricted_param(params)?;
+    let actor_ids = match params.get("actor_ids") {
+        None => None,
+        Some(actor_ids) => Some(parse_space_actor_ids(actor_ids, 0)?),
+    };
+    let audience = match (restricted, actor_ids) {
+        (Some(true), actor_ids) => CordSpaceAudience::Restricted(actor_ids.unwrap_or_default()),
+        (_, None) => CordSpaceAudience::Everyone,
+        (_, Some(_)) => {
+            return Err(invalid_input_params(
+                "'actor_ids' lists a restricted space's members, so it needs 'restricted'",
+                None,
+            ));
+        }
+    };
     Ok(CordSpaceCreateInput {
         cord_id,
         kind,
         name,
+        audience,
     })
 }
 
@@ -185,12 +287,67 @@ fn parse_cord_space_update_params(params: &Value) -> Result<CordSpaceUpdateInput
     reject_unknown_keys(params, CORD_SPACE_UPDATE_KEYS)?;
     let cord_id = parse_uuid_param(params, "cord_id")?;
     let space_id = parse_uuid_param(params, "space_id")?;
-    let name = parse_cord_space_name_param(params)?;
+    let name = match params.get("name") {
+        None => None,
+        Some(_) => Some(parse_cord_space_name_param(params)?),
+    };
+    let restricted = parse_restricted_param(params)?;
+    if name.is_none() && restricted.is_none() {
+        return Err(invalid_input_params(
+            "an update names a 'name', 'restricted', or both",
+            None,
+        ));
+    }
     Ok(CordSpaceUpdateInput {
         cord_id,
         space_id,
         name,
+        restricted,
     })
+}
+
+/// Read the optional `restricted`: a boolean when present (the twin's
+/// `optional(boolean)` refuses `null`).
+fn parse_restricted_param(params: &Value) -> Result<Option<bool>, JsonrpcError> {
+    match params.get("restricted") {
+        None => Ok(None),
+        Some(Value::Bool(restricted)) => Ok(Some(*restricted)),
+        Some(_) => Err(invalid_input_params("'restricted' must be a boolean", None)),
+    }
+}
+
+/// Read a list of actor ids for a space's list: wire UUIDs, at least
+/// `length_min` and at most [`CORD_SPACE_MEMBER_IDS_MAX`] of them, each kept
+/// once, in the order first named.
+fn parse_space_actor_ids(value: &Value, length_min: usize) -> Result<Vec<Uuid>, JsonrpcError> {
+    let WireUuids(named) = serde_json::from_value(value.clone())
+        .map_err(|_| invalid_input_params("'actor_ids' must be a list of uuids", None))?;
+    dedupe_space_actor_ids(named, length_min)
+}
+
+/// Bound and deduplicate a list of actor ids ([`parse_space_actor_ids`]).
+fn dedupe_space_actor_ids(named: Vec<Uuid>, length_min: usize) -> Result<Vec<Uuid>, JsonrpcError> {
+    if !(length_min..=CORD_SPACE_MEMBER_IDS_MAX).contains(&named.len()) {
+        return Err(invalid_input_params(
+            &format!("'actor_ids' names {length_min} to {CORD_SPACE_MEMBER_IDS_MAX} actors"),
+            None,
+        ));
+    }
+    let mut actor_ids: Vec<Uuid> = Vec::with_capacity(named.len());
+    for actor_id in named {
+        if !actor_ids.contains(&actor_id) {
+            actor_ids.push(actor_id);
+        }
+    }
+    Ok(actor_ids)
+}
+
+/// Decode `cord_space_member_add`'s and `cord_space_member_remove`'s params:
+/// one to [`CORD_SPACE_MEMBER_IDS_MAX`] actors, each kept once.
+fn parse_cord_space_members_params(params: Value) -> Result<CordSpaceMembersInput, JsonrpcError> {
+    let mut input: CordSpaceMembersInput = parse_strict_params(params)?;
+    input.actor_ids = dedupe_space_actor_ids(std::mem::take(&mut input.actor_ids), 1)?;
+    Ok(input)
 }
 
 /// Read `name` as the twin's `CordSpaceName`, returning it trimmed. Every
@@ -212,7 +369,7 @@ async fn handle_cord_space_list<C: GenericClient + ?Sized>(
     mounts: CordKindMounts,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let spaces = query_cord_spaces(client, input.cord_id, mounts)
+    let spaces = query_cord_spaces(client, input.cord_id, auth.actor.id, mounts)
         .await
         .map_err(|e| internal_error_with_source("cord_space_list", &e))?;
     let spaces: Vec<Value> = spaces.iter().map(to_cord_space_json).collect();
@@ -233,6 +390,7 @@ async fn handle_cord_space_create<C: GenericClient + ?Sized>(
         auth.actor.id,
         input.kind,
         &input.name,
+        &input.audience,
     )
     .await
     .map_err(|e| space_error("cord_space_create", e))?;
@@ -240,6 +398,10 @@ async fn handle_cord_space_create<C: GenericClient + ?Sized>(
         .create_space_rows(client, &space)
         .await
         .map_err(|e| internal_error_with_source("cord_space_create", &e))?;
+    let listed: &[Uuid] = match &input.audience {
+        CordSpaceAudience::Everyone => &[],
+        CordSpaceAudience::Restricted(actor_ids) => actor_ids,
+    };
     // the cell has no `created_by`, so the audit row is the creator's record
     audit_cord_event(
         client,
@@ -251,6 +413,8 @@ async fn handle_cord_space_create<C: GenericClient + ?Sized>(
             "space_id": space.id,
             "kind": space.kind,
             "name": space.name,
+            "restricted": space.restricted,
+            "actor_ids": listed,
         }),
     )
     .await?;
@@ -262,28 +426,72 @@ async fn handle_cord_space_update<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordSpaceUpdateInput,
-    mounts: CordKindMounts,
+    kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
+    const METHOD: &str = "cord_space_update";
     require_member(auth, input.cord_id)?;
-    let space = query_cord_space_rename(
-        client,
-        input.cord_id,
-        input.space_id,
-        auth.actor.id,
-        &input.name,
-        mounts,
-    )
-    .await
-    .map_err(|e| space_error("cord_space_update", e))?;
+    let mounts = kinds.mounts();
+    let change = if input.restricted.is_some() {
+        // who sees the space changes: the cord's lock first, then the space's
+        // row, then its audience
+        let space = query_cord_space_lock_for_visibility(
+            client,
+            input.cord_id,
+            input.space_id,
+            auth.actor.id,
+            &[],
+            mounts,
+        )
+        .await
+        .map_err(|e| space_error(METHOD, e))?;
+        let change = query_cord_space_data_set(
+            client,
+            &space,
+            input.name.as_deref(),
+            input.restricted,
+            mounts,
+        )
+        .await
+        .map_err(|e| space_error(METHOD, e))?;
+        kinds
+            .space_viewers_gained_rows(client, &change.space, &change.gained)
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))?;
+        change
+    } else {
+        let name = input.name.as_deref().unwrap_or_default();
+        let space = query_cord_space_rename(
+            client,
+            input.cord_id,
+            input.space_id,
+            auth.actor.id,
+            name,
+            mounts,
+        )
+        .await
+        .map_err(|e| space_error(METHOD, e))?;
+        CordSpaceAudienceChange {
+            space,
+            changed: Vec::new(),
+            gained: Vec::new(),
+            lost: Vec::new(),
+        }
+    };
+    let space = &change.space;
     audit_cord_event(
         client,
         ctx,
         Some(auth),
-        "cord_space_update",
-        json!({ "cord_id": space.cord_id, "space_id": space.id, "name": space.name }),
+        METHOD,
+        json!({
+            "cord_id": space.cord_id,
+            "space_id": space.id,
+            "name": space.name,
+            "restricted": space.restricted,
+        }),
     )
     .await?;
-    Ok(json!({ "space": to_cord_space_json(&space) }))
+    Ok(json!({ "space": to_cord_space_json(space) }))
 }
 
 async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
@@ -319,11 +527,89 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
     Ok(json!({ "ok": true }))
 }
 
+/// `cord_space_member_add` (`add`) or `cord_space_member_remove`.
+async fn handle_cord_space_members_set<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordSpaceMembersInput,
+    add: bool,
+    kinds: &CordKinds,
+) -> Result<Value, JsonrpcError> {
+    let method = if add {
+        "cord_space_member_add"
+    } else {
+        "cord_space_member_remove"
+    };
+    require_member(auth, input.cord_id)?;
+    let space = query_cord_space_lock_for_visibility(
+        client,
+        input.cord_id,
+        input.space_id,
+        auth.actor.id,
+        &input.actor_ids,
+        kinds.mounts(),
+    )
+    .await
+    .map_err(|e| space_error(method, e))?;
+    let change = if add {
+        query_cord_space_members_add(client, &space, &input.actor_ids).await
+    } else {
+        query_cord_space_members_remove(client, &space, &input.actor_ids).await
+    }
+    .map_err(|e| internal_error_with_source(method, &e))?;
+    kinds
+        .space_viewers_gained_rows(client, &space, &change.gained)
+        .await
+        .map_err(|e| internal_error_with_source(method, &e))?;
+    if !change.changed.is_empty() {
+        audit_cord_event(
+            client,
+            ctx,
+            Some(auth),
+            method,
+            json!({
+                "cord_id": space.cord_id,
+                "space_id": space.id,
+                "actor_ids": change.changed,
+            }),
+        )
+        .await?;
+    }
+    let actor_ids = query_cord_space_listed(client, space.cord_id, space.id)
+        .await
+        .map_err(|e| internal_error_with_source(method, &e))?;
+    Ok(to_cord_space_list_json(&CordSpaceList {
+        restricted: space.restricted,
+        actor_ids,
+    }))
+}
+
+async fn handle_cord_space_member_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordSpaceMemberListInput,
+    mounts: CordKindMounts,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let list = query_cord_space_list_for_member(
+        client,
+        input.cord_id,
+        input.space_id,
+        auth.actor.id,
+        mounts,
+    )
+    .await
+    .map_err(|e| space_error("cord_space_member_list", e))?;
+    Ok(to_cord_space_list_json(&list))
+}
+
 // -- Specs --------------------------------------------------------------------
 
 /// The space action specs over the mounted `kinds`; create has the new
-/// space's kind add its rows, and delete tells the space's kind after it
-/// commits.
+/// space's kind add its rows, delete tells the space's kind after it
+/// commits, and a change to who sees a space has the space's kind set what
+/// it keeps of someone who gains it.
 pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
     let mounts = kinds.mounts();
     vec![
@@ -342,7 +628,7 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
         .with_id_access(&[("cord_id", IdAccess::Member)]),
         ActionSpec::with_side_effects(
             "cord_space_create",
-            AuthSpec::authenticated(CredentialGate::Any),
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             cord_kinds_handler(kinds, move |params, ctx, kinds| {
                 Box::pin(async move {
@@ -352,17 +638,20 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
                 })
             }),
         )
-        .with_id_access(&[("cord_id", IdAccess::Manage)])
+        .with_id_access(&[
+            ("cord_id", IdAccess::Manage),
+            ("actor_ids[]", IdAccess::Bound { to: "cord_id" }),
+        ])
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cord_space_update",
-            AuthSpec::authenticated(CredentialGate::Any),
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            action_handler(move |params, ctx| {
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_space_update_params(&params)?;
-                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_update(auth, &input, mounts))
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_space_update(auth, &input, &kinds))
                 })
             }),
         )
@@ -388,8 +677,70 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
             ("space_id", IdAccess::Bound { to: "cord_id" }),
         ])
         .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_space_member_add",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input = parse_cord_space_members_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_space_members_set(auth, &input, true, &kinds)
+                    )
+                })
+            }),
+        )
+        .with_id_access(SPACE_MEMBERS_ACCESS)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_space_member_remove",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            cord_kinds_handler(kinds, |params, ctx, kinds| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input = parse_cord_space_members_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_space_members_set(auth, &input, false, &kinds)
+                    )
+                })
+            }),
+        )
+        .with_id_access(SPACE_MEMBERS_ACCESS)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::read_only(
+            "cord_space_member_list",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordSpaceMemberListInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(
+                        ctx,
+                        handle_cord_space_member_list(auth, &input, mounts)
+                    )
+                })
+            }),
+        )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Member),
+            ("space_id", IdAccess::Bound { to: "cord_id" }),
+        ])
+        .with_rate_limit(RateLimitClass::Account),
     ]
 }
+
+/// The id fields of `cord_space_member_add` and `cord_space_member_remove`:
+/// a manager's cord, a space of it, and members of it.
+const SPACE_MEMBERS_ACCESS: &[(&str, IdAccess)] = &[
+    ("cord_id", IdAccess::Manage),
+    ("space_id", IdAccess::Bound { to: "cord_id" }),
+    ("actor_ids[]", IdAccess::Bound { to: "cord_id" }),
+];
 
 #[cfg(test)]
 mod tests {
@@ -412,12 +763,28 @@ mod tests {
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
             assert!(spec.auth.needs_actor(), "{}", spec.method);
-            assert_eq!(
-                spec.side_effects,
-                spec.method != "cord_space_list",
-                "{}",
-                spec.method
-            );
+            let reads = matches!(spec.method, "cord_space_list" | "cord_space_member_list");
+            assert_eq!(spec.side_effects, !reads, "{}", spec.method);
+            // who sees a space is conferred by its create, its update (the
+            // flag), and its list's writes, so they take a session
+            let gate = if matches!(
+                spec.method,
+                "cord_space_create"
+                    | "cord_space_update"
+                    | "cord_space_member_add"
+                    | "cord_space_member_remove"
+            ) {
+                CredentialGate::SESSION_ONLY
+            } else {
+                CredentialGate::Any
+            };
+            assert_eq!(spec.auth, AuthSpec::authenticated(gate), "{}", spec.method);
+            let budget = match spec.method {
+                "cord_space_list" => None,
+                "cord_space_member_list" => Some(RateLimitClass::Account),
+                _ => Some(RateLimitClass::Mutation),
+            };
+            assert_eq!(spec.rate_limit, budget, "{}", spec.method);
         }
         let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
         assert_eq!(
@@ -426,8 +793,132 @@ mod tests {
                 "cord_space_list",
                 "cord_space_create",
                 "cord_space_update",
-                "cord_space_delete"
+                "cord_space_delete",
+                "cord_space_member_add",
+                "cord_space_member_remove",
+                "cord_space_member_list"
             ]
+        );
+    }
+
+    const ACTOR_A: &str = "44444444-4444-4444-8444-444444444444";
+    const ACTOR_B: &str = "55555555-5555-4555-8555-555555555555";
+
+    #[test]
+    fn a_create_names_who_sees_the_space() {
+        let parse = |extra: Value| {
+            let mut params = json!({ "cord_id": CORD_ID, "kind": "chat", "name": "x" });
+            if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
+                params.extend(extra.clone());
+            }
+            parse_cord_space_create_params(&params, CordKindMounts::ALL)
+        };
+        let id = |s: &str| Uuid::parse_str(s).unwrap();
+        assert_eq!(
+            parse(json!({})).unwrap().audience,
+            CordSpaceAudience::Everyone
+        );
+        assert_eq!(
+            parse(json!({ "restricted": false })).unwrap().audience,
+            CordSpaceAudience::Everyone
+        );
+        assert_eq!(
+            parse(json!({ "restricted": true })).unwrap().audience,
+            CordSpaceAudience::Restricted(Vec::new())
+        );
+        assert_eq!(
+            parse(json!({ "restricted": true, "actor_ids": [ACTOR_A, ACTOR_B, ACTOR_A] }))
+                .unwrap()
+                .audience,
+            CordSpaceAudience::Restricted(vec![id(ACTOR_A), id(ACTOR_B)])
+        );
+        // a list only with `restricted: true`, and each field the twin's type
+        for extra in [
+            json!({ "actor_ids": [ACTOR_A] }),
+            json!({ "actor_ids": [] }),
+            json!({ "restricted": false, "actor_ids": [ACTOR_A] }),
+            json!({ "restricted": null }),
+            json!({ "restricted": "yes" }),
+            json!({ "restricted": true, "actor_ids": null }),
+            json!({ "restricted": true, "actor_ids": ["not-a-uuid"] }),
+            json!({ "restricted": true, "actor_ids": ACTOR_A }),
+        ] {
+            assert_refused(parse(extra.clone()), None, &extra.to_string());
+        }
+        let longest: Vec<String> = (0..CORD_SPACE_MEMBER_IDS_MAX)
+            .map(|_| Uuid::new_v4().to_string())
+            .collect();
+        assert!(parse(json!({ "restricted": true, "actor_ids": longest })).is_ok());
+        let too_many: Vec<String> = (0..=CORD_SPACE_MEMBER_IDS_MAX)
+            .map(|_| Uuid::new_v4().to_string())
+            .collect();
+        assert_refused(
+            parse(json!({ "restricted": true, "actor_ids": too_many })),
+            None,
+            "too many",
+        );
+        // the name's own refusal comes first, with its reason
+        assert_refused(
+            parse_cord_space_create_params(
+                &json!({ "cord_id": CORD_ID, "kind": "chat", "name": "", "actor_ids": [ACTOR_A] }),
+                CordKindMounts::ALL,
+            ),
+            Some(ERROR_CORD_SPACE_NAME_INVALID),
+            "a bad name first",
+        );
+    }
+
+    #[test]
+    fn an_update_takes_a_name_a_flag_or_both() {
+        let base = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID });
+        let parse = |extra: Value| {
+            let mut params = base.clone();
+            if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
+                params.extend(extra.clone());
+            }
+            parse_cord_space_update_params(&params)
+        };
+        let flag = parse(json!({ "restricted": true })).unwrap();
+        assert_eq!((flag.name, flag.restricted), (None, Some(true)));
+        let both = parse(json!({ "name": " the nook ", "restricted": false })).unwrap();
+        assert_eq!(
+            (both.name.as_deref(), both.restricted),
+            (Some("the nook"), Some(false))
+        );
+        assert_refused(parse(json!({})), None, "neither");
+        assert_refused(parse(json!({ "restricted": null })), None, "a null flag");
+        assert_refused(
+            parse(json!({ "name": null, "restricted": true })),
+            Some(ERROR_CORD_SPACE_NAME_INVALID),
+            "a null name",
+        );
+    }
+
+    #[test]
+    fn a_list_change_names_one_to_the_cap() {
+        let parse = |actor_ids: Value| {
+            parse_cord_space_members_params(
+                json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "actor_ids": actor_ids }),
+            )
+        };
+        assert_eq!(
+            parse(json!([ACTOR_B, ACTOR_B, ACTOR_A])).unwrap().actor_ids,
+            [
+                Uuid::parse_str(ACTOR_B).unwrap(),
+                Uuid::parse_str(ACTOR_A).unwrap()
+            ]
+        );
+        let too_many: Vec<String> = (0..=CORD_SPACE_MEMBER_IDS_MAX)
+            .map(|_| Uuid::new_v4().to_string())
+            .collect();
+        for actor_ids in [json!([]), json!(null), json!(["nope"]), json!(too_many)] {
+            assert_refused(parse(actor_ids.clone()), None, &actor_ids.to_string());
+        }
+        assert!(
+            parse_cord_space_members_params(
+                json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "actor_ids": [ACTOR_A], "extra": 1 })
+            )
+            .is_err()
         );
     }
 
@@ -446,8 +937,9 @@ mod tests {
         );
     }
 
-    /// Every refusal of `name` on both verbs that take one: missing, `null`,
-    /// a non-string, and each rule of `validate_cord_space_name`.
+    /// Every refusal of `name` on both verbs that take one: missing (create's
+    /// alone; an update naming nothing is refused with no reason), `null`, a
+    /// non-string, and each rule of `validate_cord_space_name`.
     #[test]
     fn every_name_refusal_carries_its_reason() {
         let too_long = "x".repeat(CORD_SPACE_NAME_LENGTH_MAX + 1);
@@ -466,6 +958,8 @@ mod tests {
         for (case, name) in cases {
             let mut create = json!({ "cord_id": CORD_ID, "kind": "line" });
             let mut update = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID });
+            // an update may leave the name out, naming `restricted` instead
+            let update_reason = name.is_some().then_some(ERROR_CORD_SPACE_NAME_INVALID);
             if let Some(name) = name {
                 create["name"] = name.clone();
                 update["name"] = name;
@@ -476,7 +970,7 @@ mod tests {
                 reason,
                 case,
             );
-            assert_refused(parse_cord_space_update_params(&update), reason, case);
+            assert_refused(parse_cord_space_update_params(&update), update_reason, case);
         }
     }
 
@@ -501,11 +995,11 @@ mod tests {
         }))
         .expect("parses");
         assert_eq!(
-            (parsed.cord_id, parsed.space_id, parsed.name.as_str()),
+            (parsed.cord_id, parsed.space_id, parsed.name.as_deref()),
             (
                 Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111),
                 Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3333),
-                "the nook"
+                Some("the nook")
             )
         );
     }
@@ -586,6 +1080,10 @@ mod tests {
             reason(CordSpaceError::LimitReached),
             Some(json!(ERROR_CORD_SPACE_LIMIT_REACHED))
         );
+        assert_eq!(
+            reason(CordSpaceError::MemberNotFound),
+            Some(json!(ERROR_CORD_MEMBER_NOT_FOUND))
+        );
     }
 
     /// An unmounted kind is refused as one that doesn't exist: the same
@@ -629,6 +1127,7 @@ mod tests {
             cord_id: Uuid::from_u128(2),
             kind: CordSpaceKind::Line,
             name: "the den".to_owned(),
+            restricted: true,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
         };
         assert_eq!(
@@ -638,6 +1137,7 @@ mod tests {
                 "cord_id": Uuid::from_u128(2),
                 "kind": "line",
                 "name": "the den",
+                "restricted": true,
                 "created_at": "2026-01-01T00:00:00Z",
             })
         );

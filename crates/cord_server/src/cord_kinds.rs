@@ -15,7 +15,9 @@
 //! space's message counter). An invite accept that grants a role tells
 //! `CordKinds::member_joined_rows` whom it brought into the cord, in its
 //! transaction, so each kind sets what it keeps of a member (chat starts
-//! them read through every chat space's newest message). Remove, leave, and
+//! them read through every chat space's newest message), and a change to who
+//! sees a space tells `CordKinds::space_viewers_gained_rows` whom it let in
+//! (chat starts them read through that space's newest). Remove, leave, and
 //! ban tell the cord rooms whom they took out of a cord
 //! (`crate::cord_rooms::CordRooms::queue_members_left`), which pass it on
 //! to `CordKinds::queue_members_left`, and a space delete
@@ -42,7 +44,8 @@ use uuid::Uuid;
 
 use crate::cord_chat_actions::CordChat;
 use crate::cord_chat_queries::{
-    query_cord_chat_read_all, query_cord_chat_space_create, query_cord_chat_space_delete,
+    query_cord_chat_read_all, query_cord_chat_read_through, query_cord_chat_space_create,
+    query_cord_chat_space_delete,
 };
 use crate::cord_lines::{CordLines, queue_cord_line_close, queue_cord_line_evictions};
 use crate::cord_rooms::CordRooms;
@@ -162,6 +165,29 @@ impl CordKinds {
             query_cord_chat_read_all(client, cord_id, actor_id).await?;
         }
         Ok(())
+    }
+
+    /// In the transaction that lets `actor_ids` see `space` (added to its
+    /// list, or the space opened), set what the space's kind keeps of a
+    /// viewer: chat moves their read marker up to the space's newest message,
+    /// so they start with nothing unread there
+    /// ([`query_cord_chat_read_through`]). A line keeps nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`CellError`] on a driver failure.
+    pub(crate) async fn space_viewers_gained_rows<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        space: &CordSpaceRow,
+        actor_ids: &[Uuid],
+    ) -> Result<(), CellError> {
+        match space.kind {
+            CordSpaceKind::Line => Ok(()),
+            // a space of an unmounted kind is no space to the verbs that
+            // change who sees it, so chat is mounted here
+            CordSpaceKind::Chat => query_cord_chat_read_through(client, space.id, actor_ids).await,
+        }
     }
 
     /// Once the request's transaction commits, or its commit step fails, tell

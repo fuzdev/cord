@@ -18,6 +18,7 @@ import {
 	array,
 	boolean,
 	check,
+	check_at,
 	integer,
 	literal,
 	max_length,
@@ -184,6 +185,12 @@ export const CORD_SPACE_NAME_LENGTH_MAX = 100;
 
 /** The most live spaces a cord may hold; the twin of the server's constant. */
 export const CORD_SPACE_COUNT_MAX = 50;
+
+/**
+ * The most actors one `cord_space_create`, `cord_space_member_add`, or
+ * `cord_space_member_remove` names; the twin of the server's constant.
+ */
+export const CORD_SPACE_MEMBER_IDS_MAX = 100;
 
 /**
  * The longest chat message, in code points after trimming (`cord_text.ts`);
@@ -484,12 +491,17 @@ export type CordKindMounts = Readonly<Record<CordSpaceKind, boolean>>;
 /** Every kind, as `cordd` mounts them and cord's own build shows them. */
 export const CORD_KIND_MOUNTS_ALL: CordKindMounts = Object.freeze({ line: true, chat: true });
 
-/** A space in a cord, as the cord's members see it. */
+/**
+ * A space in a cord, as the cord's members see it. A `restricted` one is seen
+ * only by the members listed on it (`cord_space_member_list`) and by the
+ * cord's owners and stewards, always; anyone else is never answered it.
+ */
 export const CordSpaceJson = object({
 	id: Uuid,
 	cord_id: Uuid,
 	kind: CordSpaceKind,
 	name: string,
+	restricted: boolean,
 	created_at: Timestamp
 });
 export type CordSpaceJson = Infer<typeof CordSpaceJson>;
@@ -928,35 +940,79 @@ export type CordSpaceListInput = Infer<typeof CordSpaceListInput>;
 export const CordSpaceListOutput = object({ spaces: array(CordSpaceJson) });
 export type CordSpaceListOutput = Infer<typeof CordSpaceListOutput>;
 
-export const CordSpaceCreateInput = object({
-	cord_id: meta(Uuid, {
-		id_access: { kind: 'manage' },
-		description: 'The cord to add the space to.'
+/** The actors a space's list names, up to `CORD_SPACE_MEMBER_IDS_MAX`, each a live member of the cord. */
+const CordSpaceActorIds = pipe(array(Uuid), max_length(CORD_SPACE_MEMBER_IDS_MAX));
+
+/** `CordSpaceActorIds` naming at least one actor, as a change to a list does. */
+const CordSpaceActorIdsChange = pipe(
+	array(Uuid),
+	min_length(1),
+	max_length(CORD_SPACE_MEMBER_IDS_MAX)
+);
+
+/**
+ * `cord_space_create`'s input. `actor_ids` lists a restricted space's first
+ * members, so it comes only with `restricted: true`: the check runs once
+ * every field has passed, as the server's does.
+ */
+export const CordSpaceCreateInput = pipe(
+	object({
+		cord_id: meta(Uuid, {
+			id_access: { kind: 'manage' },
+			description: 'The cord to add the space to.'
+		}),
+		kind: meta(CordSpaceKind, { description: 'What the space is.' }),
+		name: meta(CordSpaceName, {
+			description: "The new space's name.",
+			invalid_reason: ERROR_CORD_SPACE_NAME_INVALID
+		}),
+		restricted: meta(optional(boolean), {
+			description:
+				"Whether only the members listed and the cord's owners and stewards see it; absent, everyone in the cord does."
+		}),
+		actor_ids: meta(optional(CordSpaceActorIds), {
+			id_access: { kind: 'bound', to: 'cord_id' },
+			description: `A restricted space's first members, at most ${CORD_SPACE_MEMBER_IDS_MAX}, each a member of the cord.`
+		}),
+		acting: ActingActor
 	}),
-	kind: meta(CordSpaceKind, { description: 'What the space is.' }),
-	name: meta(CordSpaceName, {
-		description: "The new space's name.",
-		invalid_reason: ERROR_CORD_SPACE_NAME_INVALID
-	}),
-	acting: ActingActor
-});
+	message(
+		check_at('actor_ids', (input) => input.actor_ids === undefined || input.restricted === true),
+		"actor_ids lists a restricted space's members, so it needs restricted"
+	)
+);
 export type CordSpaceCreateInput = Infer<typeof CordSpaceCreateInput>;
 
 export const CordSpaceCreateOutput = object({ space: CordSpaceJson });
 export type CordSpaceCreateOutput = Infer<typeof CordSpaceCreateOutput>;
 
-export const CordSpaceUpdateInput = object({
-	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The space's cord." }),
-	space_id: meta(Uuid, {
-		id_access: { kind: 'bound', to: 'cord_id' },
-		description: 'The space to rename.'
+/**
+ * `cord_space_update`'s input: a new name, who sees the space, or both, at
+ * least one of them, checked once every field has passed, as the server's
+ * check is.
+ */
+export const CordSpaceUpdateInput = pipe(
+	object({
+		cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The space's cord." }),
+		space_id: meta(Uuid, {
+			id_access: { kind: 'bound', to: 'cord_id' },
+			description: 'The space to change.'
+		}),
+		name: meta(optional(CordSpaceName), {
+			description: "The space's new name.",
+			invalid_reason: ERROR_CORD_SPACE_NAME_INVALID
+		}),
+		restricted: meta(optional(boolean), {
+			description:
+				"Restrict the space to its listed members and the cord's owners and stewards, or open it to everyone in the cord; its list stays either way."
+		}),
+		acting: ActingActor
 	}),
-	name: meta(CordSpaceName, {
-		description: "The space's new name.",
-		invalid_reason: ERROR_CORD_SPACE_NAME_INVALID
-	}),
-	acting: ActingActor
-});
+	message(
+		check_at('restricted', (input) => input.name !== undefined || input.restricted !== undefined),
+		'an update names a name, restricted, or both'
+	)
+);
 export type CordSpaceUpdateInput = Infer<typeof CordSpaceUpdateInput>;
 
 export const CordSpaceUpdateOutput = object({ space: CordSpaceJson });
@@ -974,6 +1030,42 @@ export type CordSpaceDeleteInput = Infer<typeof CordSpaceDeleteInput>;
 
 export const CordSpaceDeleteOutput = object({ ok: literal(true) });
 export type CordSpaceDeleteOutput = Infer<typeof CordSpaceDeleteOutput>;
+
+/** `cord_space_member_add`'s and `cord_space_member_remove`'s input. */
+export const CordSpaceMembersInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The space whose list to change.'
+	}),
+	actor_ids: meta(CordSpaceActorIdsChange, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: `The members to put on the list or take off it, 1 to ${CORD_SPACE_MEMBER_IDS_MAX}, each a member of the cord.`
+	}),
+	acting: ActingActor
+});
+export type CordSpaceMembersInput = Infer<typeof CordSpaceMembersInput>;
+
+export const CordSpaceMemberListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The space whose list to read.'
+	}),
+	acting: ActingActor
+});
+export type CordSpaceMemberListInput = Infer<typeof CordSpaceMemberListInput>;
+
+/**
+ * A space's list: whether it's restricted, and the members listed on it, by
+ * actor id, sorted. On an open space the list is the managers' draft for
+ * restricting it again, answered empty to anyone else.
+ */
+export const CordSpaceMemberListOutput = object({
+	restricted: boolean,
+	actor_ids: array(Uuid)
+});
+export type CordSpaceMemberListOutput = Infer<typeof CordSpaceMemberListOutput>;
 
 export const CordChatMessageCreateInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
@@ -1464,26 +1556,27 @@ export const cord_space_create_action_spec = {
 	method: 'cord_space_create',
 	kind: 'request_response',
 	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordSpaceCreateInput,
 	output: CordSpaceCreateOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: `Add a space to a cord. The cord's owner or stewards only; a cord holds at most ${CORD_SPACE_COUNT_MAX} spaces.`
+	description: `Add a space to a cord, open to everyone in it or restricted to the members listed and the cord's owners and stewards. The cord's owner or stewards only; a cord holds at most ${CORD_SPACE_COUNT_MAX} spaces. A cookie session only.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_update_action_spec = {
 	method: 'cord_space_update',
 	kind: 'request_response',
 	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordSpaceUpdateInput,
 	output: CordSpaceUpdateOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: "Rename a space. The cord's owner or stewards only."
+	description:
+		"Rename a space, restrict it to its listed members and the cord's owners and stewards, or open it to everyone in the cord. The cord's owner or stewards only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_delete_action_spec = {
@@ -1497,6 +1590,48 @@ export const cord_space_delete_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description: "Delete a space. The cord's owner or stewards only."
+} satisfies RequestResponseActionSpec;
+
+export const cord_space_member_add_action_spec = {
+	method: 'cord_space_member_add',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordSpaceMembersInput,
+	output: CordSpaceMemberListOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Put members of the cord on a space's list, so a restricted space opens to them; one already on it changes nothing. Answers the list as it stands. The cord's owner or stewards only, over a cookie session only."
+} satisfies RequestResponseActionSpec;
+
+export const cord_space_member_remove_action_spec = {
+	method: 'cord_space_member_remove',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordSpaceMembersInput,
+	output: CordSpaceMemberListOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Take members off a space's list, so a restricted space closes to them unless they're an owner or steward; one not on it changes nothing. Answers the list as it stands. The cord's owner or stewards only, over a cookie session only."
+} satisfies RequestResponseActionSpec;
+
+export const cord_space_member_list_action_spec = {
+	method: 'cord_space_member_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordSpaceMemberListInput,
+	output: CordSpaceMemberListOutput,
+	async: true,
+	rate_limit: 'account',
+	description:
+		"A space's list: whether it's restricted, and the members listed on it. Anyone who sees the space; on an open space the list is answered only to the cord's owners and stewards."
 } satisfies RequestResponseActionSpec;
 
 export const cord_chat_message_create_action_spec = {
@@ -1773,5 +1908,8 @@ export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_space_create_action_spec,
 	cord_space_update_action_spec,
 	cord_space_delete_action_spec,
+	cord_space_member_add_action_spec,
+	cord_space_member_remove_action_spec,
+	cord_space_member_list_action_spec,
 	...cord_chat_action_specs
 ];

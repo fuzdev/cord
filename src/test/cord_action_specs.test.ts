@@ -41,6 +41,9 @@ import {
 	CORD_KIND_MOUNTS_ALL,
 	CORD_SPACE_NAME_LENGTH_MAX,
 	CordSpaceCreateInput,
+	CordSpaceMemberListOutput,
+	CordSpaceMembersInput,
+	CORD_SPACE_MEMBER_IDS_MAX,
 	CordSpaceKind,
 	CordSpaceJson,
 	CordSpaceName,
@@ -263,6 +266,8 @@ describe('cord action specs', () => {
 			'cord_space_create',
 			'cord_space_update',
 			'cord_space_delete',
+			'cord_space_member_add',
+			'cord_space_member_remove',
 			'cord_chat_message_create',
 			'cord_chat_message_update',
 			'cord_chat_message_delete',
@@ -272,8 +277,12 @@ describe('cord action specs', () => {
 		]);
 	});
 
-	test('take the verbs that confer or strip a role, mint a link, ban, or speak for someone over a cookie session only', () => {
+	test('take the verbs that confer or strip a role, mint a link, ban, change who sees a space, or speak for someone over a cookie session only', () => {
 		const session_methods = new Set([
+			'cord_space_create',
+			'cord_space_update',
+			'cord_space_member_add',
+			'cord_space_member_remove',
 			'cord_chat_message_create',
 			'cord_chat_message_update',
 			'cord_chat_message_delete',
@@ -323,6 +332,7 @@ describe('cord action specs', () => {
 		// message and unread lists, reads a client repeats as it scrolls and
 		// moves between cords
 		const account_methods = new Set([
+			'cord_space_member_list',
 			'cord_chat_message_list',
 			'cord_chat_unread_list',
 			'cord_create',
@@ -781,7 +791,7 @@ describe('the output shapes', () => {
 		{ schema: CordInviteCreateOutput, value: { invite, token: 't' }, nullable: none },
 		{
 			schema: CordSpaceJson,
-			value: { id, cord_id: id, kind: 'line', name: 'the den', created_at: AT },
+			value: { id, cord_id: id, kind: 'line', name: 'the den', restricted: true, created_at: AT },
 			nullable: none
 		},
 		{
@@ -849,11 +859,14 @@ describe('the output shapes', () => {
 			assert.ok(!is(CordInviteJson, { ...invite, ...bad }), JSON.stringify(bad));
 		}
 		for (const kind of ['line', 'chat']) {
-			assert.ok(is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', created_at: AT }), kind);
+			assert.ok(
+				is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT }),
+				kind
+			);
 		}
 		for (const kind of ['forum', 'Line', '']) {
 			assert.ok(
-				!is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', created_at: AT }),
+				!is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT }),
 				JSON.stringify(kind)
 			);
 		}
@@ -982,6 +995,60 @@ describe('the input contracts', () => {
 			);
 		}
 		assert.ok(is(CordChatMessageCreateInput, { ...message, nonce: crypto.randomUUID() }));
+	});
+
+	test("name a space's list only with restricted, and change one by one to the cap", () => {
+		const cord_id = '11111111-1111-4111-8111-111111111111';
+		const space_id = '22222222-2222-4222-8222-222222222222';
+		const actor = '33333333-3333-4333-8333-333333333333';
+		const create = { cord_id, kind: 'chat', name: 'n' };
+		assert.ok(is(CordSpaceCreateInput, create));
+		assert.ok(is(CordSpaceCreateInput, { ...create, restricted: true }));
+		assert.ok(is(CordSpaceCreateInput, { ...create, restricted: true, actor_ids: [actor] }));
+		assert.ok(is(CordSpaceCreateInput, { ...create, restricted: true, actor_ids: [] }));
+		for (const bad of [
+			{ actor_ids: [actor] },
+			{ actor_ids: [] },
+			{ restricted: false, actor_ids: [actor] },
+			{ restricted: null },
+			{ restricted: true, actor_ids: null },
+			{ restricted: true, actor_ids: ['nope'] },
+			{
+				restricted: true,
+				actor_ids: Array.from({ length: CORD_SPACE_MEMBER_IDS_MAX + 1 }, () => crypto.randomUUID())
+			}
+		]) {
+			const input = { ...create, ...bad };
+			const parsed = parse(CordSpaceCreateInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(bad));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordSpaceCreateInput, parsed.issues, input),
+				undefined,
+				JSON.stringify(bad)
+			);
+		}
+		const update = { cord_id, space_id };
+		assert.ok(is(CordSpaceUpdateInput, { ...update, restricted: true }));
+		assert.ok(is(CordSpaceUpdateInput, { ...update, name: 'n', restricted: false }));
+		for (const bad of [{}, { restricted: null }]) {
+			const input = { ...update, ...bad };
+			const parsed = parse(CordSpaceUpdateInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(bad));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordSpaceUpdateInput, parsed.issues, input),
+				undefined,
+				JSON.stringify(bad)
+			);
+		}
+		const members = { cord_id, space_id };
+		assert.ok(is(CordSpaceMembersInput, { ...members, actor_ids: [actor, actor] }));
+		const longest = Array.from({ length: CORD_SPACE_MEMBER_IDS_MAX }, () => crypto.randomUUID());
+		assert.ok(is(CordSpaceMembersInput, { ...members, actor_ids: longest }));
+		for (const actor_ids of [[], [...longest, actor], null, ['nope']]) {
+			assert.ok(!is(CordSpaceMembersInput, { ...members, actor_ids }), JSON.stringify(actor_ids));
+		}
+		assert.ok(is(CordSpaceMemberListOutput, { restricted: false, actor_ids: [] }));
+		assert.ok(!is(CordSpaceMemberListOutput, { restricted: false }));
 	});
 
 	test('owe no reason for a bad space kind, which comes before the name', () => {

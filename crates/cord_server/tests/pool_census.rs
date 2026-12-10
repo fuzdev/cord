@@ -65,6 +65,18 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
         ),
         ("cord_space_delete", json!({"cord_id": id, "space_id": id})),
         (
+            "cord_space_member_add",
+            json!({"cord_id": id, "space_id": id, "actor_ids": [id]}),
+        ),
+        (
+            "cord_space_member_remove",
+            json!({"cord_id": id, "space_id": id, "actor_ids": [id]}),
+        ),
+        (
+            "cord_space_member_list",
+            json!({"cord_id": id, "space_id": id}),
+        ),
+        (
             "cord_chat_message_create",
             json!({"cord_id": id, "space_id": id, "body": "pool census", "nonce": "pool_census"}),
         ),

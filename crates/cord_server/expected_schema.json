@@ -159,6 +159,11 @@
     "seq",
     "space_id"
   ],
+  "cord_space_member": [
+    "actor_id",
+    "created_at",
+    "space_id"
+  ],
   "invite": [
     "claimed_at",
     "claimed_by",

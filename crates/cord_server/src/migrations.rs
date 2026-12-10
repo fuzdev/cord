@@ -41,6 +41,7 @@ use crate::cord_chat_queries::{
     CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
 };
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
+use crate::cord_space_queries::CORD_SPACE_MEMBER_COLUMNS;
 use crate::invite::queries::CORD_INVITE_COLUMNS;
 use crate::invite::redemption_queries::CORD_INVITE_REDEMPTION_COLUMNS;
 
@@ -194,6 +195,36 @@ CREATE TABLE IF NOT EXISTS cord_read_marker (
 CREATE INDEX IF NOT EXISTS cord_read_marker_space_idx ON cord_read_marker (space_id);
 ";
 
+/// `cord_space_member`: who a restricted space is open to, beside the
+/// cord's owners and stewards, one row per space and actor
+/// ([`crate::cord_space_queries`] §Who sees a space).
+///
+/// - Keyed by actor, as grants, markers, and mentions are; the row goes with
+///   the actor (a purge) and with the space's cell. Remove, leave, and ban
+///   drop the actor's rows in their transaction; a space delete, a soft
+///   delete, keeps them.
+/// - No `added_by`: a purge of the manager who listed someone would write
+///   the row, a new edge for the purge to meet. The audit events are the
+///   record, as for the space itself.
+/// - `actor_id` is indexed for the purge's cascade and the removals' drop;
+///   the primary key serves a space's reads.
+///
+/// A one-way fence, as [`CORD_STEWARD_RENAME`] is: a binary older than this
+/// migration would show a restricted space to everyone in its cord (it
+/// reads no `restricted` flag), so a rollback past it isn't safe. The
+/// runner refuses that rollback on its own: an older `cordd` meets a
+/// database with more `cord` migrations than it declares and refuses to boot
+/// (`binary-older-than-db`).
+const CORD_SPACE_MEMBER_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_space_member (
+    space_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (space_id, actor_id)
+);
+CREATE INDEX IF NOT EXISTS cord_space_member_actor_idx ON cord_space_member (actor_id);
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_invite_schema",
@@ -214,6 +245,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_read_marker_schema",
         sql: CORD_READ_MARKER_SCHEMA,
+    },
+    Migration {
+        name: "cord_space_member_schema",
+        sql: CORD_SPACE_MEMBER_SCHEMA,
     },
 ];
 
@@ -245,6 +280,7 @@ pub const CORD_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_invite_redemption", &CORD_INVITE_REDEMPTION_COLUMNS),
         ("cord_ban", &CORD_BAN_COLUMNS),
         ("cord_read_marker", &CORD_READ_MARKER_COLUMNS),
+        ("cord_space_member", &CORD_SPACE_MEMBER_COLUMNS),
     ],
     exempt: &[],
 };

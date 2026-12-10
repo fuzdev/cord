@@ -29,10 +29,12 @@ export const CORD_ID_ACCESS_OVERRIDES: Readonly<Record<string, IdAccessOverride>
 export const CORD_LINE_ID_ACCESS_OVERRIDES: Readonly<Record<string, IdAccessOverride>> = {
 	'room_join.room_id': {
 		access: { kind: 'member' },
-		reason: "cord's line authorizer admits a live member of the line's live cord"
+		reason:
+			"cord's line authorizer admits a live member of the line's live cord who may see the line"
 	},
 	'room_watch.room_id': {
 		access: { kind: 'member' },
-		reason: "cord's line authorizer admits a live member of the line's live cord"
+		reason:
+			"cord's line authorizer admits a live member of the line's live cord who may see the line"
 	}
 };

@@ -138,9 +138,12 @@ signup invites.
 - **Backups aren't set up yet.** Until a nightly `pg_dump` lands, take
   dumps by hand: `ssh cord@<host> 'pg_dump -Fc cord' > cord.dump`.
 - **Migrations run when `cordd` starts**, and a rollback swaps the release
-  back without undoing them, so every migration has to be additive,
-  except `cord_steward_role_rename`: a release older than it can't read
-  the rows it rewrote, so never roll back past it.
+  back without undoing them. A release that declares fewer migrations than
+  the database has applied refuses to start (`binary-older-than-db`), so a
+  rollback past a migration doesn't boot. Never force one past two of
+  them: `cord_steward_role_rename`, whose rows an older release can't
+  read, and `cord_space_member_schema`, before which a release shows a
+  restricted space to everyone in its cord.
 - **Calls use STUN only.** coturn runs `stun-only` from
   `/etc/turnserver.cord.conf` (root's, 644, with no secret), which a unit
   drop-in, `/etc/systemd/system/coturn.service.d/cord.conf`, points it at

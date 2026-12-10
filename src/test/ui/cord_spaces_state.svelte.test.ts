@@ -25,6 +25,7 @@ const space = (id: Uuid, name: string, cord_id: Uuid = PORCH): CordSpaceJson => 
 	cord_id,
 	kind: 'line',
 	name,
+	restricted: false,
 	created_at: '2026-01-01T00:00:00Z'
 });
 
@@ -43,10 +44,10 @@ const create_spaces_api = (initial: Record<string, Array<CordSpaceJson>>) => {
 			by_cord.set(input.cord_id, [...(by_cord.get(input.cord_id) ?? []), created]);
 			return Promise.resolve({ space: created });
 		},
-		cord_space_update: (input: { cord_id: string; space_id: string; name: string }) => {
+		cord_space_update: (input: { cord_id: string; space_id: string; name?: string }) => {
 			calls.push(`update:${input.space_id}`);
 			const spaces = (by_cord.get(input.cord_id) ?? []).map((s) =>
-				s.id === input.space_id ? { ...s, name: input.name } : s
+				s.id === input.space_id ? { ...s, name: input.name ?? s.name } : s
 			);
 			by_cord.set(input.cord_id, spaces);
 			return Promise.resolve({ space: spaces.find((s) => s.id === input.space_id)! });

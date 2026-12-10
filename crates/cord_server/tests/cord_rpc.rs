@@ -41,7 +41,7 @@ use cord_server::cord_chat_queries::{
     CordChatMessageDraft, query_cord_chat_message_create, query_cord_chat_space_create,
 };
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_NAME_INVALID, ERROR_CORD_SPACE_NOT_FOUND};
-use cord_server::cord_space_queries::{CordSpaceKind, query_cord_space_create};
+use cord_server::cord_space_queries::{CordSpaceAudience, CordSpaceKind, query_cord_space_create};
 use cord_server::invite::actions::{
     ERROR_CORD_INVITE_USERNAME_INVALID, ERROR_CORD_INVITE_USERNAME_UNAVAILABLE,
 };
@@ -236,8 +236,15 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     let (token, _) = mint(&db, cord, admin, None, None, false).await;
     // a chat space, as `cord_space_create` makes one: its cell and its counter
     let chat = in_tx!(db, |tx| async {
-        let space =
-            query_cord_space_create(&tx, cord, admin, CordSpaceKind::Chat, "the table").await?;
+        let space = query_cord_space_create(
+            &tx,
+            cord,
+            admin,
+            CordSpaceKind::Chat,
+            "the table",
+            &CordSpaceAudience::Everyone,
+        )
+        .await?;
         query_cord_chat_space_create(&tx, space.id).await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(space.id)
     })
@@ -400,6 +407,24 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_space_delete",
             Admits::Actors,
             json!({ "cord_id": id }),
+            None,
+        ),
+        (
+            "cord_space_member_add",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "actor_ids": [] }),
+            None,
+        ),
+        (
+            "cord_space_member_remove",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat }),
+            None,
+        ),
+        (
+            "cord_space_member_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "extra": 1 }),
             None,
         ),
         // chat (`cord_chat_actions.rs`)
@@ -694,6 +719,57 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
+        ),
+        (
+            "cord_space_member_list",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": chat }),
+            Expect::Ok(&["actor_ids", "restricted"]),
+        ),
+        (
+            "cord_space_member_list",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat }),
+            cord_not_found(),
+        ),
+        (
+            "cord_space_member_add",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "actor_ids": [admin] }),
+            Expect::Ok(&["actor_ids", "restricted"]),
+        ),
+        (
+            "cord_space_member_remove",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "actor_ids": [admin] }),
+            cord_not_found(),
+        ),
+        // session only: a space's create, its update, and its list decide
+        // who sees it, so the instance admin's own API token is refused,
+        // ahead of the params
+        (
+            "cord_space_create",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_space_update",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_space_member_add",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_space_member_remove",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
         ),
         // chat: members, writing over a cookie session only, and masked outside
         (

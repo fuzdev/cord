@@ -217,12 +217,54 @@ The load-bearing rules. Each module named holds the full reasoning.
   set: `line` and `chat`). A space names no actor, as its cord doesn't:
   `updated_by` stays `NULL` through rename and delete, and the audit
   events are the record, so no purge reaches the row. The cord's three
-  role-shaped grants are stamped on it, scoped to the cord; per-space
-  visibility will narrow the member one. Owners and stewards create, rename,
-  and delete; members list. A space is always named with its cord, and one
-  that isn't a live space of that cord is `cord_space_not_found`, but only
-  after the IDOR mask. Space names share the cord name rules and
-  validator, with their own length. (`cord_space_queries.rs`)
+  role-shaped grants are stamped on it, scoped to the cord, the member one
+  only while the space is open (§Invariants, per-space visibility). Owners
+  and stewards create, rename, restrict, and delete; members list. A space
+  is always named with its cord, and one that isn't a live space of that
+  cord is `cord_space_not_found`, but only after the IDOR mask. Space names
+  share the cord name rules and validator, with their own length.
+  (`cord_space_queries.rs`)
+- **Per-space visibility.** A space is open to everyone in its cord, or
+  restricted (`restricted` in its cell's `data`, absent reading as open):
+  then it's seen by the members listed on it (`cord_space_member`, one row
+  per space and actor, in the base `cord` namespace, no `added_by` so a
+  purge never writes it) and by the cord's live owners and stewards,
+  always; a restricted space nobody is listed on is its managers' alone. A
+  restricted space carries no member viewer cell grant (dropped when it's
+  restricted, stamped again when it opens; never stamped when it's created
+  restricted), so the spine's view paths admit only its managers.
+  `cord_space_visible_sql` (`cord_space_queries.rs`) is the one predicate,
+  and every read of a space for a member goes through it: the space list,
+  one space (the chat gates' read, so every chat read and write and the
+  unread counts), and the line authorizer. Someone who may not see a space
+  reads it as missing: `cord_space_not_found` after the cord's mask, a
+  line's `room_not_found`. A list names live members of the cord, any role
+  (a listed steward keeps the space after a demotion); naming anyone else
+  is `cord_member_not_found`, after the space's mask. Owners and stewards
+  write the list by deltas (`cord_space_member_add`,
+  `cord_space_member_remove`, at most `CORD_SPACE_MEMBER_IDS_MAX` actors,
+  each answering the list as it stands; one already on, or not on, changes
+  nothing) and set the flag through `cord_space_update` or at
+  `cord_space_create` (whose `actor_ids` come only with `restricted`).
+  Opening a space keeps its list, the managers' draft for restricting it
+  again: `cord_space_member_list` answers an open space's list to managers
+  only, empty to anyone else, and a restricted one's to everyone who sees
+  it. Someone who comes to see a chat space (added, or the space opened)
+  starts read through its newest message
+  (`CordKinds::space_viewers_gained_rows`, the forward-only marker upsert,
+  in the change's transaction). Remove,
+  leave, and ban drop the actors' list rows in their transaction (every
+  actor of a banned account), so someone back through a link sees no
+  restricted space they were on; a purge takes them with the actor. A
+  soft-deleted actor's row stays: it admits no one (every reader is a live
+  member first), is shown nowhere (the list answers live members), and
+  can't be removed by name (the list verbs name live members only), and it
+  admits them again on an undelete, as their grants do. The list verbs are
+  audited (`cord_space_member_add` and `cord_space_member_remove`, with the
+  actors they changed, ids only, when
+  they changed any), and the flag is in `cord_space_create`'s and
+  `cord_space_update`'s events. (`cord_space_queries.rs`,
+  `cord_space_actions.rs`)
 - **Kinds mount at runtime.** A binary names the space kinds it mounts
   (`RunAppOptions.kinds`, a `CordKindMounts` with a field per kind;
   `cordd` mounts every kind, and `testing_cordd` every kind unless
@@ -268,9 +310,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   `query_cord_chat_space_for_member`, then a live chat space of that cord,
   for a verb naming a space, and `query_cord_chat_spaces_for_member`, the
   cord's live chat spaces, for one reading across them; per-space
-  visibility will narrow the pair there and only there. Outside the cord
-  is `cord_not_found` (the IDOR mask), and a missing, deleted, other cord's,
-  or other kind's space is `cord_space_not_found` after it. A message's
+  visibility narrows the pair there and only there, through the space
+  reads' predicate. Outside the cord is `cord_not_found` (the IDOR mask),
+  and a missing, deleted, other cord's, or other kind's space, or one the
+  reader may not see, is `cord_space_not_found` after it. A message's
   `author_id` is the actor who wrote it, nulled by a purge, which keeps the
   message. Its author edits it (`cord_chat_message_update`; nobody else,
   and a purged author's stays as written), the body it replaced kept in
@@ -422,8 +465,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   line's room key is its space id in the wire's lowercase hyphenated form
   and no other, so a space is one room. A line's membership is checked at
   join and watch: the authorizer admits a live member (a live grant on a
-  live actor and account) of a live cord into a live line of that cord,
-  under the cord as the room scope, reading the database inside the
+  live actor and account) of a live cord into a live line of that cord
+  they may see (§Invariants, per-space visibility), under the cord as the
+  room scope, reading the database inside the
   registry's reserve window, never the request's grants; anything else is
   `room_not_found`, as a missing room is (the IDOR mask). It checks the
   cord's own liveness, which the space verbs don't. Join and watch take a
@@ -495,7 +539,35 @@ The load-bearing rules. Each module named holds the full reasoning.
   takes the cord lock alone, then reads the role and counts live spaces
   against `CORD_SPACE_COUNT_MAX`, so the cap is exact; space rename and
   delete take no cord lock, read the role afresh, and lock only the space's
-  row. A chat message create takes no cord lock and adds no edge: it takes
+  row. A visibility change (restricting or opening a space, a list add or
+  remove, and a create naming a list) takes the cord lock first, as space
+  create does, so it serializes against the membership changes and each
+  other: a member removed, banned, or demoted while being listed is seen
+  one way or the other. Then it reads the role, then the named actors'
+  membership unlocked, locks their accounts `FOR KEY SHARE` in id order,
+  reads them again under the locks (a purged or departed one is
+  `cord_member_not_found`), and then locks the space's row `FOR NO KEY
+  UPDATE` (`query_cord_space_lock_for_visibility`). The accounts come
+  before the space's row, so it never waits on an account holding the
+  space or its counter; a purge, the one writer `FOR KEY SHARE` meets,
+  never writes the cord's row, a space's, or a counter, so holding them
+  while waiting on an account closes no cycle. A purge of a listed member
+  is waited out (the member then gone) or waits for the change, its
+  cascade then taking the new row. A chat space's read-through for those
+  who gained it (`query_cord_chat_read_through`) locks their accounts `FOR
+  KEY SHARE` in id order first, whatever the caller holds (a list add holds
+  them already, and opening a space holds none), so a purge of one of them,
+  which takes no cord lock, is waited out there; it then upserts in one
+  statement the markers of those whose actors still exist, so a purged one
+  is left out. The upsert key-shares their actors (accounts held) and the
+  space's cell (held). `FOR KEY SHARE` meets only a purge's `FOR UPDATE`,
+  and a purge never waits on a cord's row or a space's, so the wait closes
+  no cycle. Remove, leave, and ban drop the actors' list
+  rows after their revokes and link ends, under the cord lock and the
+  accounts the revoke (or the ban's key share) holds, so the drop waits on
+  no one: the rows are theirs, list writers queue on the cord lock, and a
+  purge's cascade waits at the account. A chat message create takes no
+  cord lock and adds no edge: it takes
   the author's account `FOR KEY SHARE` first (so a purge of the author is
   waited out, or waits, and never meets the insert midway), then reads the
   gate, then locks the space's counter row (`FOR NO KEY UPDATE`, before
@@ -582,8 +654,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   was a plain member. The ban removes the account's live actors, revokes
   every unrevoked cord grant of its actors (a soft-deleted actor's or
   account's included, so an undelete brings nobody back), and ends their
-  links, all in one transaction; the last-owner rule counts live members
-  only, and nobody bans themself. Accept refuses a banned account first,
+  links, and drops its actors from the cord's spaces' lists, all in one
+  transaction; the last-owner rule counts live members only, and nobody
+  bans themself. Accept refuses a banned account first,
   under the cord's lock, as `forbidden` with `cord_banned`, unmasked.
   Lifting a ban takes a role at least its `banned_as` (an owner lifts
   any, a steward only a steward's) and grants nothing; the person comes back
@@ -696,8 +769,14 @@ The load-bearing rules. Each module named holds the full reasoning.
 - `invite/actions.rs`: `cord_invite_create`, `cord_invite_list`,
   `cord_invite_revoke`, `cord_invite_preview`, `cord_invite_redeem`,
   `cord_invite_accept`
-- `cord_space_actions.rs`: `cord_space_list`, `cord_space_create`,
-  `cord_space_update`, `cord_space_delete`
+- `cord_space_actions.rs`: `cord_space_list`, `cord_space_create`
+  (`{cord_id, kind, name, restricted?, actor_ids?}`, `actor_ids` only with
+  `restricted: true`), `cord_space_update` (`{cord_id, space_id, name?,
+  restricted?}`, at least one), `cord_space_delete`,
+  `cord_space_member_add` and `cord_space_member_remove` (`{cord_id,
+  space_id, actor_ids}`, 1 to `CORD_SPACE_MEMBER_IDS_MAX`), and
+  `cord_space_member_list` (`{cord_id, space_id}`), the three answering
+  `{restricted, actor_ids}`; a space answered carries `restricted`
 - `cord_chat_actions.rs`, mounted with chat: `cord_chat_message_create`,
   `cord_chat_message_list` (newest first below `before_seq`, or oldest
   first after `after_seq`, both bounding a window; `has_more` says whether
@@ -730,8 +809,11 @@ notifications to a line's seats and watchers.
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
 `cord_invite_accept`), the ban verbs (`cord_member_ban`, `cord_ban_list`,
-`cord_ban_delete`), `cord_former_member_list`, `cord_chat_message_create`,
-`cord_chat_message_update`, `cord_chat_reaction_add`, and
+`cord_ban_delete`), `cord_former_member_list`, the verbs that decide who
+sees a space (`cord_space_create`, `cord_space_update`, whose flag restricts
+or opens it, `cord_space_member_add`, `cord_space_member_remove`),
+`cord_chat_message_create`, `cord_chat_message_update`,
+`cord_chat_reaction_add`, and
 `cord_chat_reaction_remove` (each speaks in its author's or reactor's name to
 everyone in the space), `cord_chat_message_delete` (a moderator's takes down
 another member's words), `cord_subscribe` (it hears every message written in
@@ -752,8 +834,9 @@ cords it names), and join, send, and state set on the spine's per-connection
 room limiter, at its default. `cord_chat_message_create`,
 `cord_chat_message_update`, `cord_chat_message_delete`,
 `cord_chat_reaction_add`, `cord_chat_reaction_remove`, and
-`cord_chat_read_set` draw on the mutation budget, as the space writes do,
-and `cord_chat_message_list` and `cord_chat_unread_list` on the per-account
+`cord_chat_read_set` draw on the mutation budget, as the space writes (the
+list writes among them) do, and `cord_chat_message_list`,
+`cord_chat_unread_list`, and `cord_space_member_list` on the per-account
 one, since a client pages and repeats them as it scrolls.
 
 ## Recipes
@@ -1063,8 +1146,12 @@ What's cord-specific, beyond the stock fuz_app recipes:
 - **The deploy** builds locally (`cargo xtask check-release`, the release
   `cordd`, `gro build`, then the binary into `dist_artifacts/`, after
   `gro build` since it deletes `dist_*`) and gates on `/ready`. A rollback
-  doesn't undo migrations, so they stay additive, except
-  `cord_steward_role_rename`, which fences rollbacks.
+  doesn't undo migrations, and a binary that declares fewer `cord`
+  migrations than the database has applied refuses to boot (the spine's
+  `binary-older-than-db`), so every migration fences a rollback past it.
+  Two must never be forced past: `cord_steward_role_rename` (an older
+  binary can't read its rows) and `cord_space_member_schema` (an older
+  binary would show restricted spaces to everyone in their cord).
 
 ## The static site
 

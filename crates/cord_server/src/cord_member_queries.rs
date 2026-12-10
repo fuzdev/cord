@@ -50,6 +50,15 @@
 //! the cord's lock, then the member's account (the spine's grant revoke takes
 //! it), then the links, the order accept and redeem take them.
 //!
+//! Remove, leave, and ban also drop the actors they take out from every list
+//! of the cord's spaces ([`query_cord_space_members_drop`]), after the links:
+//! a list names only live members (`crate::cord_space_queries` §Who sees a
+//! space), so someone who comes back through a link sees no restricted space
+//! they were listed on before. The rows are theirs alone, and a change to a
+//! list takes the cord's lock first, so the drop waits on no one and nobody
+//! lists them meanwhile; a purge's cascade, the rows' only other writer,
+//! waits at the account the revoke (or the ban's key share) already holds.
+//!
 //! A grant revoke also ends the pending role-grant offers it stood behind
 //! (the spine's `query_revoke_role_grant`): offers of the revoked role at the
 //! cord made to the member, and offers the member made that the grants they
@@ -78,6 +87,7 @@ use crate::cord_ban_queries::{
     query_cord_ban_get_by_actor,
 };
 use crate::cord_queries::{CORD_CELL_KIND, CordData, CordRow};
+use crate::cord_space_queries::query_cord_space_members_drop;
 use crate::invite::queries::{CordInviteRevoked, query_cord_invite_revoke_by_minter};
 use crate::roles::{CORD_OFFER_AUTHORIZE, CORD_ROLES, CORD_SCOPE_KIND, cord_role_registry};
 
@@ -792,6 +802,7 @@ pub async fn query_cord_member_remove<C: GenericClient + ?Sized>(
     )
     .await?;
     let ended_links = query_cord_invite_revoke_by_minter(client, cord_id, target.actor_id).await?;
+    query_cord_space_members_drop(client, cord_id, &[target.actor_id]).await?;
     Ok(CordMemberChange {
         member: target,
         revoked,
@@ -827,6 +838,7 @@ pub async fn query_cord_leave<C: GenericClient + ?Sized>(
     )
     .await?;
     let ended_links = query_cord_invite_revoke_by_minter(client, cord_id, caller_actor_id).await?;
+    query_cord_space_members_drop(client, cord_id, &[caller_actor_id]).await?;
     Ok(CordMemberChange {
         member: caller,
         revoked,
@@ -1102,6 +1114,12 @@ pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
             ended_links,
         });
     }
+    // the spaces' lists name none of the account's actors any more
+    let dropped: Vec<Uuid> = std::iter::once(target_actor_id)
+        .chain(removed.iter().map(|change| change.member.actor_id))
+        .chain(grants.iter().map(|grant| grant.actor_id))
+        .collect();
+    query_cord_space_members_drop(client, cord_id, &dropped).await?;
     let created = query_cord_ban_create(
         client,
         cord_id,
