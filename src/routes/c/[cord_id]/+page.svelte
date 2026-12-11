@@ -14,6 +14,7 @@
 	} from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { cord_rpc_context } from '#lib/ui/rpc.ts';
 	import CordSpaceAddForm from '#lib/ui/CordSpaceAddForm.svelte';
+	import CordPresenceCordForm from '#lib/ui/CordPresenceCordForm.svelte';
 	import CordAudienceGlyph from '#lib/ui/CordAudienceGlyph.svelte';
 	import { cord_space_audience_state_context } from '#lib/ui/cord_space_audience_state.svelte.ts';
 	import { to_cord_isolated } from '#lib/ui/cord_names.ts';
@@ -179,4 +180,7 @@
 			add a space
 		</button>
 	{/if}
+{/if}
+{#if cord_id}
+	<CordPresenceCordForm {cord_id} />
 {/if}

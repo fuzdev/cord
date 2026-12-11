@@ -122,6 +122,12 @@ database.
   to pick from, and a message mentioning you is marked, as is its count in
   the rail; members react to messages from a small set of emoji, each
   reaction showing who it's from
+- who's online: each member chooses whether the members of their cords
+  can see when they have Cord open, off until they turn it on, and can
+  choose differently for any cord; the rail lists who's online in the cord
+  you're on and the members tab marks them. It shows only that someone is
+  here, never which space they're in or what they're doing; the instance itself knows when
+  you're connected either way
 - files in chat: up to 10 per message, 25 MB each; pictures show in the
   message, other files download, and only the space's members can open them
 - an a/v check page, for anyone: your camera, mic, screen share, and
@@ -132,7 +138,7 @@ database.
   member, and space actions, the chat actions (writing, paging, editing,
   deleting, reacting, and read state), the upload and serving of chat
   messages' files, the subscriptions that push a cord's
-  chat to its members' open tabs, the room actions a line's call
+  chat to its members' open tabs, the online roster and its setting, the room actions a line's call
   runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 

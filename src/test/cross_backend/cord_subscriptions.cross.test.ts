@@ -31,6 +31,7 @@ import {
 	CordSpacesChangedParams,
 	CORD_KIND_MOUNTS_ALL,
 	CordSubscribeOutput,
+	CordRosterJoinOutput,
 	CordUnsubscribeOutput
 } from '#lib/cord_action_specs.ts';
 import {
@@ -182,6 +183,13 @@ const socket_subscriptions_rpc = (socket: WsTransportClient): CordSubscriptionsR
 		value: parse_or_throw(
 			CordUnsubscribeOutput,
 			await socket.request(`unsubscribe_${++next_id}`, 'cord_unsubscribe', { cord_ids }, WAIT_MS)
+		)
+	}),
+	cord_roster_join: async (cord_ids) => ({
+		ok: true,
+		value: parse_or_throw(
+			CordRosterJoinOutput,
+			await socket.request(`roster_join_${++next_id}`, 'cord_roster_join', { cord_ids }, WAIT_MS)
 		)
 	})
 });

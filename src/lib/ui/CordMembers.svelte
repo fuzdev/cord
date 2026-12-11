@@ -1,6 +1,7 @@
 <script lang="ts">
 	/**
-	 * A cord's members, for anyone in it: each member's name and role, role
+	 * A cord's members, for anyone in it: each member's name and role, whether
+	 * they're online (a ring and the word, for those who chose to be seen), role
 	 * controls for owners, remove and ban for owners and stewards where the
 	 * member rules allow it, and leaving, each with a confirm step. A ban
 	 * removes the member and keeps them out of every invite link until it's
@@ -43,6 +44,7 @@
 	import type { CordMembersState } from './cord_members_state.svelte.ts';
 	import { use_format_cord_error } from './cord_errors.ts';
 	import { to_cord_isolated, to_cord_member_name } from './cord_names.ts';
+	import CordOnlineMark from './CordOnlineMark.svelte';
 
 	const format_error = use_format_cord_error();
 
@@ -52,7 +54,8 @@
 		self_actor_id,
 		onleft,
 		onremoved,
-		onbanned
+		onbanned,
+		is_online
 	}: {
 		members_state: CordMembersState;
 		/** The viewer's role in the cord. */
@@ -65,6 +68,8 @@
 		onremoved?: () => void;
 		/** Called once a ban succeeds, so a bans list can catch up. */
 		onbanned?: () => void;
+		/** Whether a member is online in the cord now; omitted, nobody is marked. */
+		is_online?: (actor_id: Uuid) => boolean;
 	} = $props();
 
 	const can_set_roles = $derived(cord_role_can_set_member_roles(role));
@@ -191,6 +196,9 @@
 							{/if}
 							{#if is_self}<small class="text_50">(you)</small>{/if}
 						</span>
+						{#if is_online?.(member.actor_id)}
+							<small class="row gap_xs"><CordOnlineMark />online</small>
+						{/if}
 						{#if can_set_roles}
 							{@const pending = members_state.role_changing(member.actor_id)}
 							{@const draft = draft_of(member)}
@@ -331,6 +339,9 @@
 				</li>
 			{/each}
 		</ul>
+		{#if is_online}
+			<p class="text_50 font_size_sm">Only members who chose to be seen show as online.</p>
+		{/if}
 		{#if members_state.list.failed}
 			<p class="color_c_50 font_size_sm">
 				Couldn't refresh the members: {format_error(members_state.list.error)}

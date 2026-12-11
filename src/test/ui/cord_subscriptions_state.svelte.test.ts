@@ -20,10 +20,15 @@ import { CordSocket } from '#lib/ui/cord_socket.svelte.ts';
 import { create_cord_rpc, merge_frontend_action_handlers } from '#lib/ui/rpc.ts';
 import { create_cord_room_handlers } from '#lib/ui/cord_call_state.svelte.ts';
 import {
+	CordRosterState,
+	create_cord_room_routing_handlers
+} from '#lib/ui/cord_roster_state.svelte.ts';
+import {
 	CORD_KIND_MOUNTS_ALL,
 	type CordChatEventParams,
 	type CordChatReactionEventParams,
 	type CordChatMessageJson,
+	type CordRosterJoinOutput,
 	type CordSubscribeOutput
 } from '#lib/cord_action_specs.ts';
 
@@ -56,6 +61,16 @@ class FakeSubscriptionsRpc implements CordSubscriptionsRpc {
 
 	cord_subscribe = (cord_ids: Array<Uuid>) => this.#call('cord_subscribe', cord_ids);
 	cord_unsubscribe = (cord_ids: Array<Uuid>) => this.#call('cord_unsubscribe', cord_ids);
+	/** Each roster join sent, in order; answered at once, by `join_answer`. */
+	readonly joins: Array<Array<Uuid>> = [];
+	/** How the next roster joins answer: every cord named, unless the test says otherwise. */
+	join_answer: (cord_ids: Array<Uuid>) => CordSubscriptionsRpcResult<CordRosterJoinOutput> = (
+		cord_ids
+	) => ({ ok: true, value: { cord_ids } });
+	cord_roster_join = (cord_ids: Array<Uuid>) => {
+		this.joins.push(cord_ids);
+		return Promise.resolve(this.join_answer(cord_ids));
+	};
 
 	/** The calls as `method: ids`. */
 	shapes(): Array<string> {
@@ -458,6 +473,239 @@ describe('CordSubscriptionsState', () => {
 	});
 });
 
+describe('the roster', () => {
+	const create_with_roster = (cord_ids: Array<Uuid> = [PORCH, BARN]) => {
+		const rpc = new FakeSubscriptionsRpc();
+		const rail = { cord_ids };
+		const subscribed: Array<CordSubscribeOutput> = [];
+		const released: Array<Array<Uuid>> = [];
+		let cleared = 0;
+		const subscriptions = new CordSubscriptionsState({
+			rpc,
+			get_cord_ids: () => rail.cord_ids,
+			on_ended: (cord_id) => (rail.cord_ids = rail.cord_ids.filter((id) => id !== cord_id)),
+			on_subscribed: (output) => subscribed.push(output),
+			on_released: (ids) => released.push([...ids]),
+			on_cleared: () => cleared++,
+			timers: new FakeTimers()
+		});
+		return {
+			rpc,
+			rail,
+			subscribed,
+			released,
+			cleared: () => cleared,
+			subscriptions
+		};
+	};
+
+	test('each subscribe hands over its rosters, then joins the cords it subscribed, in one call', async () => {
+		const { rpc, subscribed, subscriptions } = create_with_roster();
+		subscriptions.sync();
+		assert.deepEqual(rpc.joins, [], 'nothing joins before the subscription');
+		const rosters = [
+			{ cord_id: PORCH, seq: 2, members: [] },
+			{ cord_id: BARN, seq: 0, members: [] }
+		];
+		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH, BARN], rosters } });
+		await settle();
+		assert.deepEqual(
+			subscribed.map((o) => o.rosters),
+			[rosters]
+		);
+		assert.deepEqual(rpc.joins, [[PORCH, BARN]]);
+	});
+
+	test('only the cords subscribed are joined, and a cord the join leaves out is left alone', async () => {
+		const { rpc, rail, subscriptions } = create_with_roster();
+		rpc.join_answer = () => ({ ok: true, value: { cord_ids: [] } });
+		subscriptions.sync();
+		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH], rosters: [] } });
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH]]);
+		subscriptions.sync();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH]], 'not asked again');
+
+		// a cord the rail gains joins with its own subscribe
+		rail.cord_ids = [PORCH, BARN, MILL];
+		subscriptions.sync();
+		await settle();
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH], [MILL]]);
+	});
+
+	test('a refused join is quiet and not retried', async () => {
+		const { rpc, subscriptions } = create_with_roster();
+		rpc.join_answer = () => ({
+			ok: false,
+			error: jsonrpc_error_messages.internal_error('nope')
+		});
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH, BARN]]);
+		assert.isNotNull(subscriptions.subscribed_since(PORCH), 'the subscription stands');
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.joins.length, 1);
+	});
+
+	test('a rate-limited join goes again after the backoff; nothing else is retried', async () => {
+		const rpc = new FakeSubscriptionsRpc();
+		const timers = new FakeTimers();
+		const rail = { cord_ids: [PORCH] };
+		const subscriptions = new CordSubscriptionsState({
+			rpc,
+			get_cord_ids: () => rail.cord_ids,
+			timers
+		});
+		const answers: Array<CordSubscriptionsRpcResult<CordRosterJoinOutput>> = [
+			{
+				ok: false,
+				error: {
+					code: JSONRPC_ERROR_CODES.rate_limited,
+					message: 'rate limited'
+				}
+			},
+			{ ok: true, value: { cord_ids: [PORCH] } }
+		];
+		rpc.join_answer = () => answers.shift()!;
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH]]);
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.joins.length, 1, 'it waits out the backoff');
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY);
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH], [PORCH]]);
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY_MAX);
+		await settle();
+		assert.strictEqual(rpc.joins.length, 2, 'joined, nothing more');
+
+		// a join that succeeds leaves the backoff grown: the next refused
+		// subscribe waits twice the first delay
+		rail.cord_ids = [PORCH, BARN];
+		subscriptions.sync();
+		await settle();
+		assert.strictEqual(rpc.last().method, 'cord_subscribe');
+		const subscribes = rpc.calls.length;
+		rpc.last().resolve({ ok: false, error: jsonrpc_error_messages.internal_error('nope') });
+		await settle();
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY);
+		await settle();
+		assert.strictEqual(rpc.calls.length, subscribes, 'not after one delay');
+		timers.advance(CORD_SUBSCRIBE_RETRY_DELAY);
+		await settle();
+		assert.strictEqual(rpc.calls.length, subscribes + 1, 'again after two');
+		assert.deepEqual(rpc.last().cord_ids, [BARN]);
+	});
+
+	test('a cord given up on is no longer held, so its late events aren’t a cord’s', async () => {
+		const { rpc, subscriptions } = create_with_roster([PORCH, BARN]);
+		subscriptions.sync();
+		assert.isTrue(subscriptions.holds(PORCH), 'wanted, its subscribe on its way');
+		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH], rosters: [] } });
+		await settle();
+		assert.isFalse(subscriptions.holds(BARN), 'left out of the answer');
+		assert.isTrue(subscriptions.holds(PORCH));
+		subscriptions.receive_watch_ended({ room_id: PORCH, reason: 'evicted' } as any);
+		assert.isFalse(subscriptions.holds(PORCH), 'its watch ended');
+	});
+
+	test('a presence push joins its cord, and only a subscribed one', async () => {
+		const { rpc, subscriptions } = create_with_roster([PORCH]);
+		subscriptions.receive_presence_changed({ cord_id: PORCH });
+		await settle();
+		assert.deepEqual(rpc.joins, [], 'not subscribed yet: its answer will join');
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH]]);
+		subscriptions.receive_presence_changed({ cord_id: PORCH });
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH], [PORCH]]);
+		subscriptions.receive_presence_changed({ cord_id: MILL });
+		await settle();
+		assert.strictEqual(rpc.joins.length, 2, 'a cord the tab doesn’t hear is ignored');
+	});
+
+	test('a lost seat joins nothing again', async () => {
+		const { rpc, subscriptions } = create_with_roster([PORCH]);
+		const roster = new CordRosterState();
+		const handlers = merge_frontend_action_handlers(
+			create_cord_subscription_handlers(subscriptions),
+			create_cord_room_routing_handlers({
+				is_cord: (room_id) => subscriptions.holds(room_id),
+				roster,
+				lines: {}
+			})
+		) as Record<string, { receive: (event: any) => unknown }>;
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH]]);
+		await handlers.room_seat_lost!.receive({
+			data: { input: { room_id: PORCH, member_id: ADA, reason: 'access_ended', moved_to: null } }
+		});
+		subscriptions.sync();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH]], 'no rejoin');
+		assert.isNotNull(subscriptions.subscribed_since(PORCH), 'and the cord stays');
+	});
+
+	test('a new connection clears, subscribes, and joins again', async () => {
+		const { rpc, cleared, subscriptions } = create_with_roster([PORCH]);
+		subscriptions.sync();
+		assert.strictEqual(cleared(), 1, 'the first connection starts clear');
+		rpc.last().answer_all();
+		await settle();
+		rpc.connection = {};
+		subscriptions.sync();
+		assert.strictEqual(cleared(), 2);
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH], [PORCH]]);
+	});
+
+	test('a join answered on a connection since gone is dropped', async () => {
+		const { rpc, subscriptions } = create_with_roster([PORCH]);
+		let answer_join: (() => void) | null = null;
+		rpc.cord_roster_join = (cord_ids) =>
+			new Promise((resolve) => {
+				rpc.joins.push(cord_ids);
+				answer_join = () => resolve({ ok: true, value: { cord_ids } });
+			});
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(rpc.joins, [[PORCH]]);
+		rpc.connection = {};
+		subscriptions.sync();
+		answer_join!();
+		await settle();
+		assert.strictEqual(rpc.last().method, 'cord_subscribe', 'the new connection subscribes');
+	});
+
+	test('an unsubscribe and a watch ending release their cords', async () => {
+		const { rpc, rail, released, subscriptions } = create_with_roster();
+		subscriptions.sync();
+		rpc.last().answer_all();
+		await settle();
+		rail.cord_ids = [BARN];
+		subscriptions.sync();
+		await settle();
+		rpc.last().answer_all();
+		await settle();
+		assert.deepEqual(released, [[PORCH]]);
+		subscriptions.receive_watch_ended({ room_id: BARN, reason: 'evicted' } as any);
+		assert.deepEqual(released, [[PORCH], [BARN]]);
+	});
+});
+
 describe('over the socket', () => {
 	let installed: SocketClients | null = null;
 	afterEach(() => {
@@ -560,5 +808,76 @@ describe('over the socket', () => {
 			'the room client heard it too, and holds no such room'
 		);
 		assert.strictEqual(rooms.rooms.size, 0);
+	});
+	test("a seat's events go by room, a cord's to the roster and a line's to the room client, and the roster joins over the socket", async () => {
+		const { socket, client } = open_socket();
+		const rooms = new RoomClient(create_room_rpc(socket));
+		const room_receive = vi.spyOn(rooms, 'receive');
+		const roster = new CordRosterState();
+		const subscriptions = new CordSubscriptionsState({
+			rpc: create_cord_subscriptions_rpc(socket),
+			get_cord_ids: () => [PORCH],
+			on_subscribed: ({ rosters }) => roster.receive_snapshots(rosters),
+			on_released: (ids) => roster.release(ids),
+			on_cleared: () => roster.clear()
+		});
+		create_cord_rpc({
+			socket,
+			mounts: CORD_KIND_MOUNTS_ALL,
+			handlers: merge_frontend_action_handlers(
+				create_cord_subscription_handlers(subscriptions),
+				create_cord_room_routing_handlers({
+					is_cord: (room_id) => subscriptions.holds(room_id),
+					roster,
+					lines: create_cord_room_handlers((method, params) => rooms.receive(method, params))
+				})
+			)
+		});
+		client.open();
+		subscriptions.sync();
+		await settle();
+		const ada_seat = { member_id: HEARTH, actor_id: ADA, state: null };
+		client.requests.at(-1)!.resolve({
+			cord_ids: [PORCH],
+			rosters: [{ cord_id: PORCH, seq: 1, members: [ada_seat] }]
+		});
+		await settle();
+		const join = client.requests.at(-1)!;
+		assert.strictEqual(join.method, 'cord_roster_join');
+		assert.deepEqual(join.params, { cord_ids: [PORCH] });
+		join.resolve({ cord_ids: [PORCH] });
+		await settle();
+		assert.deepEqual(roster.online(PORCH), [ADA]);
+
+		client.push({
+			jsonrpc: '2.0',
+			method: 'room_member_left',
+			params: { room_id: PORCH, seq: 2, member_id: HEARTH, reason: 'left' }
+		});
+		client.push({
+			jsonrpc: '2.0',
+			method: 'room_member_joined',
+			params: { room_id: YARD, seq: 1, member: { member_id: BARN, actor_id: ADA, state: null } }
+		});
+		await settle();
+		assert.deepEqual(roster.online(PORCH), [], 'the cord’s leave reached the roster');
+		assert.deepEqual(
+			room_receive.mock.calls.map(([method, params]) => [
+				method,
+				(params as { room_id: string }).room_id
+			]),
+			[['room_member_joined', YARD]],
+			'the room client heard only the line’s'
+		);
+
+		client.push({
+			jsonrpc: '2.0',
+			method: 'cord_presence_changed',
+			params: { cord_id: PORCH }
+		});
+		await settle();
+		const again = client.requests.at(-1)!;
+		assert.strictEqual(again.method, 'cord_roster_join', 'the push joins');
+		assert.deepEqual(again.params, { cord_ids: [PORCH] });
 	});
 });

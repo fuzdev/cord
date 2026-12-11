@@ -50,6 +50,12 @@
 	 * means anything by its shape alone; the rail loads each such space's
 	 * list to name them.
 	 *
+	 * Under the cord you're on, after its spaces, the rail lists who's online
+	 * there (`CordNavRoster`, from `CordRosterState`): the members who chose
+	 * to be seen, you among them while you're shown, each with a ring under
+	 * the words "online here", which name the list. A ring, not the unread
+	 * dot, so the two differ by shape. Nobody online says nothing.
+	 *
 	 * @module
 	 */
 
@@ -77,6 +83,7 @@
 	import { prevent_double_click_selection } from './double_click.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import CordAudienceGlyph from './CordAudienceGlyph.svelte';
+	import CordNavRoster from './CordNavRoster.svelte';
 	import { to_cord_isolated } from './cord_names.ts';
 
 	const site = site_context.get();
@@ -370,6 +377,11 @@
 								{/each}
 							</ul>
 						{/if}
+						<CordNavRoster
+							cord_id={cord.id}
+							cord_name={cord.name}
+							self_actor_id={auth_state.actor?.id ?? null}
+						/>
 					{/if}
 				</li>
 			{:else}

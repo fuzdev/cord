@@ -46,6 +46,27 @@
  * state's room client, which holds only lines, keyed by their own ids, so
  * each ignores the other's.
  *
+ * **The roster.** Each subscribe's answer carries the cords' online
+ * rosters, handed to `on_subscribed` (the root's `CordRosterState`), and
+ * then this tab joins the roster of every cord it subscribed
+ * (`cord_roster_join`, one call per answered batch, through the same
+ * runner, so it goes on the connection the subscription lives on). The
+ * server decides where the member is shown, so the client never filters by
+ * its own copy of the setting: a cord left out of the answer, or a join
+ * refused, is simply not joined, and nothing is shown. A join refused as
+ * `rate_limited` alone goes again on the subscribes' backoff; any other
+ * refusal (a full room, a hide's eviction racing the join) leaves the tab
+ * unjoined until the next push or connection. When a
+ * set turns the member shown in a cord, the server tells their subscribed
+ * sockets `cord_presence_changed`, this tab's own included, and that cord
+ * is joined (`receive_presence_changed`); a set made here waits for that
+ * push rather than joining on its answer, so the join goes once. A seat
+ * that ends (`room_seat_lost`, a hide or a removal) is never joined again
+ * on its own: only the next connection's subscribe, or the next push,
+ * joins. A cord let go of, by an unsubscribe or its watch ending, goes to
+ * `on_released`, and every cord, when the connection or account changes,
+ * to `on_cleared`, so the roster forgets what belonged to the old one.
+ *
  * **Waiting on a subscription.** `subscribed_since(cord_id)` is a token, a
  * number that only grows, given each time the cord's subscription is
  * answered, or `null` while it isn't subscribed on the current connection.
@@ -78,6 +99,7 @@ import { to_error_message } from '@fuzdev/fuz_util/error.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { JsonrpcErrorObject } from '@fuzdev/fuz_app/http/jsonrpc.ts';
 import {
+	JSONRPC_ERROR_CODES,
 	jsonrpc_error_messages,
 	to_thrown_jsonrpc_error
 } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
@@ -91,12 +113,15 @@ import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import {
 	CORD_SUBSCRIBE_CORD_IDS_MAX,
+	CordRosterJoinOutput,
 	CordSubscribeOutput,
 	CordUnsubscribeOutput,
+	cord_roster_join_action_spec,
 	cord_subscribe_action_spec,
 	cord_unsubscribe_action_spec,
 	type CordChatEventParams,
 	type CordChatReactionEventParams,
+	type CordPresenceChangedParams,
 	type CordSpacesChangedParams
 } from '../cord_action_specs.ts';
 import type { FrontendActionHandlers } from '../frontend_action_types.ts';
@@ -129,10 +154,13 @@ export interface CordSubscriptionsRpc {
 	cord_unsubscribe: (
 		cord_ids: Array<Uuid>
 	) => Promise<CordSubscriptionsRpcResult<CordUnsubscribeOutput>>;
+	cord_roster_join: (
+		cord_ids: Array<Uuid>
+	) => Promise<CordSubscriptionsRpcResult<CordRosterJoinOutput>>;
 }
 
 /**
- * The subscription verbs straight over the socket's `request`, unqueued: a
+ * The subscription and roster-join verbs straight over the socket's `request`, unqueued: a
  * request made while the socket is down fails at once rather than going out
  * on a later connection, where it would mean nothing. Answers are parsed
  * forward-compatibly, as fuz_app's `create_room_rpc` parses the room verbs'.
@@ -173,6 +201,10 @@ export const create_cord_subscriptions_rpc = (socket: RoomRpcSocket): CordSubscr
 			cord_unsubscribe_action_spec.method,
 			CordUnsubscribeOutput
 		),
+		cord_roster_join: call<CordRosterJoinOutput>(
+			cord_roster_join_action_spec.method,
+			CordRosterJoinOutput
+		),
 		get connection() {
 			return socket.connected ? socket.ws : null;
 		}
@@ -200,6 +232,12 @@ export interface CordSubscriptionsStateOptions {
 	on_chat_event?: (params: CordChatEventParams) => void;
 	/** Called with every cord whose spaces, or who sees them, changed (`cord_spaces_changed`). */
 	on_spaces_changed?: (params: CordSpacesChangedParams) => void;
+	/** Called with each subscribe's answer on the current connection, its rosters included. */
+	on_subscribed?: (output: CordSubscribeOutput) => void;
+	/** Called with the cords let go of: unsubscribed, or their watch ended. */
+	on_released?: (cord_ids: ReadonlyArray<Uuid>) => void;
+	/** Called when every subscription is gone: the connection changed, or a reset. */
+	on_cleared?: () => void;
 	timers?: CordSubscriptionsTimers;
 	/** Where a runner failure goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
@@ -224,6 +262,9 @@ export class CordSubscriptionsState {
 	readonly #on_ended: ((cord_id: Uuid) => void) | null;
 	readonly #on_chat_event: ((params: CordChatEventParams) => void) | null;
 	readonly #on_spaces_changed: ((params: CordSpacesChangedParams) => void) | null;
+	readonly #on_subscribed: ((output: CordSubscribeOutput) => void) | null;
+	readonly #on_released: ((cord_ids: ReadonlyArray<Uuid>) => void) | null;
+	readonly #on_cleared: (() => void) | null;
 	readonly #timers: CordSubscriptionsTimers;
 	readonly #log: Logger | null;
 
@@ -231,6 +272,8 @@ export class CordSubscriptionsState {
 	#wanted: ReadonlySet<Uuid> = new Set();
 	/** Cords a subscribe on this connection left out, ended, or gave up on: not asked again on it. */
 	readonly #denied: Set<Uuid> = new Set();
+	/** Subscribed cords whose roster this connection is to join, once the runner gets to it. */
+	readonly #roster_owed: Set<Uuid> = new Set();
 	/** The connection the subscriptions live on, `undefined` before the first sync and after a reset. */
 	#connection: object | null | undefined = undefined;
 	/** Bumped on each connection change and reset, so an answer for an earlier one is dropped. */
@@ -249,6 +292,9 @@ export class CordSubscriptionsState {
 		this.#on_ended = options.on_ended ?? null;
 		this.#on_chat_event = options.on_chat_event ?? null;
 		this.#on_spaces_changed = options.on_spaces_changed ?? null;
+		this.#on_subscribed = options.on_subscribed ?? null;
+		this.#on_released = options.on_released ?? null;
+		this.#on_cleared = options.on_cleared ?? null;
 		this.#timers = options.timers ?? default_timers;
 		this.#log = options.log ?? null;
 		// follows the connection and the rail; on the server the compiler makes
@@ -264,6 +310,20 @@ export class CordSubscriptionsState {
 	 */
 	subscribed_since(cord_id: Uuid): number | null {
 		return this.subscribed.get(cord_id) ?? null;
+	}
+
+	/**
+	 * Whether the tab holds `cord_id`: subscribed on the current connection,
+	 * or wanted by the rail and not given up on there (a cord a subscribe
+	 * left out, whose watch ended, or past the cap), so a late event for a
+	 * cord let go of is no cord's. Untracked.
+	 */
+	holds(cord_id: string): boolean {
+		return untrack(
+			() =>
+				this.subscribed.has(cord_id as Uuid) ||
+				(this.#wanted.has(cord_id as Uuid) && !this.#denied.has(cord_id as Uuid))
+		);
 	}
 
 	/**
@@ -308,11 +368,13 @@ export class CordSubscriptionsState {
 			const cord_id = params.room_id as Uuid;
 			if (!this.subscribed.has(cord_id) && !this.#wanted.has(cord_id)) return;
 			this.#denied.add(cord_id);
+			this.#roster_owed.delete(cord_id);
 			if (this.subscribed.has(cord_id)) {
 				const subscribed = new Map(this.subscribed);
 				subscribed.delete(cord_id);
 				this.subscribed = subscribed;
 			}
+			this.#release([cord_id]);
 			this.#on_ended?.(cord_id);
 		});
 	}
@@ -340,15 +402,26 @@ export class CordSubscriptionsState {
 	 * the rail holds; it never touches the cord's subscription.
 	 */
 	receive_spaces_changed(params: CordSpacesChangedParams): void {
-		const held = untrack(
-			() => this.subscribed.has(params.cord_id) || this.#wanted.has(params.cord_id)
-		);
-		if (!held) return;
+		if (!this.holds(params.cord_id)) return;
 		try {
 			this.#on_spaces_changed?.(params);
 		} catch (error) {
 			this.#log?.error('[cord_subscriptions] spaces changed handler failed:', error);
 		}
+	}
+
+	/**
+	 * Take `cord_presence_changed`: the member is now shown in the cord, so
+	 * this tab joins its roster, when the cord is subscribed on the current
+	 * connection. One still being subscribed joins with its answer anyway.
+	 */
+	receive_presence_changed(params: CordPresenceChangedParams): void {
+		untrack(() => {
+			const cord_id = params.cord_id;
+			if (!this.subscribed.has(cord_id)) return;
+			this.#roster_owed.add(cord_id);
+			this.#kick();
+		});
 	}
 
 	/**
@@ -396,9 +469,34 @@ export class CordSubscriptionsState {
 		this.#generation++;
 		this.subscribed = new Map();
 		this.#denied.clear();
+		this.#roster_owed.clear();
+		try {
+			this.#on_cleared?.();
+		} catch (error) {
+			this.#log?.error('[cord_subscriptions] cleared handler failed:', error);
+		}
 		if (this.#retry_timer !== null) this.#timers.clear_timeout(this.#retry_timer);
 		this.#retry_timer = null;
 		this.#retry_delay = CORD_SUBSCRIBE_RETRY_DELAY;
+	}
+
+	#release(cord_ids: ReadonlyArray<Uuid>): void {
+		try {
+			this.#on_released?.(cord_ids);
+		} catch (error) {
+			this.#log?.error('[cord_subscriptions] released handler failed:', error);
+		}
+	}
+
+	/** Wait the current backoff, doubling it for the next, then run again. */
+	#back_off(generation: number): void {
+		const delay = this.#retry_delay;
+		this.#retry_delay = Math.min(delay * 2, CORD_SUBSCRIBE_RETRY_DELAY_MAX);
+		this.#retry_timer = this.#timers.set_timeout(() => {
+			if (generation !== this.#generation) return;
+			this.#retry_timer = null;
+			this.#kick();
+		}, delay);
 	}
 
 	#kick(): void {
@@ -426,7 +524,7 @@ export class CordSubscriptionsState {
 
 	/**
 	 * Send the one request that most closes the gap, if any: what the rail
-	 * let go of first, then what it gained.
+	 * let go of first, then the rosters owed, then what it gained.
 	 *
 	 * @returns whether one was sent
 	 */
@@ -441,11 +539,35 @@ export class CordSubscriptionsState {
 			if (!result.ok) this.#log?.warn('[cord_subscriptions] unsubscribe refused:', result.error);
 			// refused or not, it's forgotten: the worst left is a cord heard and not shown
 			const subscribed = new Map(this.subscribed);
-			for (const id of batch) subscribed.delete(id);
+			for (const id of batch) {
+				subscribed.delete(id);
+				this.#roster_owed.delete(id);
+			}
 			this.subscribed = subscribed;
+			this.#release(batch);
 			return true;
 		}
 		if (this.#retry_timer !== null) return false;
+		const owed = [...this.#roster_owed].filter((id) => this.subscribed.has(id));
+		this.#roster_owed.clear();
+		if (owed.length) {
+			const batch = owed.slice(0, CORD_SUBSCRIBE_CORD_IDS_MAX);
+			for (const id of owed.slice(CORD_SUBSCRIBE_CORD_IDS_MAX)) this.#roster_owed.add(id);
+			const result = await this.#rpc.cord_roster_join(batch);
+			if (generation !== this.#generation) return true;
+			if (!result.ok && result.error.code === JSONRPC_ERROR_CODES.rate_limited) {
+				// over the budget: the same cords go again after the backoff
+				this.#log?.debug('[cord_subscriptions] roster join rate limited');
+				for (const id of batch) this.#roster_owed.add(id);
+				this.#back_off(generation);
+				return false;
+			}
+			// the server decides where the member is shown: a cord it left out,
+			// or a join refused otherwise, stays unjoined until the next push or
+			// connection
+			if (!result.ok) this.#log?.debug('[cord_subscriptions] roster join refused:', result.error);
+			return true;
+		}
 		const missing = [...this.#wanted].filter(
 			(id) => !this.subscribed.has(id) && !this.#denied.has(id)
 		);
@@ -463,13 +585,7 @@ export class CordSubscriptionsState {
 				return true;
 			}
 			this.#log?.warn('[cord_subscriptions] subscribe refused:', result.error);
-			const delay = this.#retry_delay;
-			this.#retry_delay = Math.min(delay * 2, CORD_SUBSCRIBE_RETRY_DELAY_MAX);
-			this.#retry_timer = this.#timers.set_timeout(() => {
-				if (generation !== this.#generation) return;
-				this.#retry_timer = null;
-				this.#kick();
-			}, delay);
+			this.#back_off(generation);
 			return false;
 		}
 		this.#retry_delay = CORD_SUBSCRIBE_RETRY_DELAY;
@@ -477,10 +593,19 @@ export class CordSubscriptionsState {
 		const answered = new Set(result.value.cord_ids);
 		const subscribed = new Map(this.subscribed);
 		for (const id of batch) {
-			if (answered.has(id)) subscribed.set(id, token);
-			else this.#denied.add(id);
+			if (answered.has(id)) {
+				subscribed.set(id, token);
+				this.#roster_owed.add(id);
+			} else {
+				this.#denied.add(id);
+			}
 		}
 		this.subscribed = subscribed;
+		try {
+			this.#on_subscribed?.(result.value);
+		} catch (error) {
+			this.#log?.error('[cord_subscriptions] subscribed handler failed:', error);
+		}
 		return true;
 	}
 }
@@ -502,8 +627,8 @@ const listen = <T>(
 
 /**
  * The `receive` handlers the subscriptions take, for `create_cord_rpc`:
- * `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`, and
- * `room_watch_ended`. The
+ * `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`,
+ * `cord_presence_changed`, and `room_watch_ended`. The
  * root layout merges them with the call state's room handlers
  * (`merge_frontend_action_handlers`), since both hear `room_watch_ended`.
  */
@@ -516,6 +641,9 @@ export const create_cord_subscription_handlers = (
 	},
 	cord_spaces_changed: {
 		receive: ({ data }) => subscriptions.receive_spaces_changed(data.input)
+	},
+	cord_presence_changed: {
+		receive: ({ data }) => subscriptions.receive_presence_changed(data.input)
 	},
 	room_watch_ended: { receive: ({ data }) => subscriptions.receive_watch_ended(data.input) }
 });

@@ -22,8 +22,12 @@
  * `FrontendActionHandlers` map; a listed notification with no handler is
  * parsed and dropped. The server pushes the room notifications to a socket
  * seated on or watching a line, which the root layout hands to the call
- * state's room client (`create_cord_room_handlers`); `cord_chat_event`,
- * `cord_chat_reaction_event`, and `room_watch_ended` to a socket subscribed
+ * state's room client (`create_cord_room_handlers`); a seat coming, going,
+ * or lost in a cord's roster to a socket subscribed to or seated on it,
+ * which goes to the roster instead (`create_cord_room_routing_handlers`
+ * routes those three by room); `cord_chat_event`,
+ * `cord_chat_reaction_event`, `cord_spaces_changed`,
+ * `cord_presence_changed`, and `room_watch_ended` to a socket subscribed
  * to a cord, which it hands to the
  * subscriptions (`create_cord_subscription_handlers`, merged with the room
  * handlers by `merge_frontend_action_handlers`, since both hear

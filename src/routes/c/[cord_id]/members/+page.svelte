@@ -11,12 +11,15 @@
 	import CordMembers from '#lib/ui/CordMembers.svelte';
 	import CordFormerMembers from '#lib/ui/CordFormerMembers.svelte';
 	import CordBans from '#lib/ui/CordBans.svelte';
+	import { cord_roster_state_context } from '#lib/ui/cord_roster_state.svelte.ts';
 
 	// the layout mounts this page only for a loaded cord and the viewer's role in it
 	const cord_page = cord_page_state_context.get();
 	const { members_state } = cord_page;
 	const cords_state = cords_state_context.get();
 	const { api } = cord_rpc_context.get();
+	// who's online here, from the cord's roster
+	const roster_state = cord_roster_state_context.get();
 	// the bans list, for the cord's owners and stewards
 	const bans_state = new CordBansState({ api });
 	// the former members, banned from here, for the cord's owners and stewards
@@ -59,6 +62,7 @@
 				if (cord_page.can_manage) void former_members_state.fetch(cord_id);
 			}}
 			onbanned={() => void bans_state.fetch(cord_id)}
+			is_online={(actor_id) => roster_state.is_online(cord_id, actor_id)}
 		/>
 		{#if cord_page.can_manage && former_members_state.cord_id === cord_id}
 			<CordFormerMembers

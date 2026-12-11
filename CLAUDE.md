@@ -15,7 +15,8 @@ relayed and never stored; in a chat, persisted messages arriving live, read
 state and unread counts, edit and delete (moderated by the member tiers),
 `@username` mentions with a picker, reactions, and files (images inline,
 anything else a download; a deleted message's bytes stay on disk, since
-no sweep removes them yet). The README's "What's here
+no sweep removes them yet); and an opt-in online roster, per cord, in the
+rail and on the members tab. The README's "What's here
 today" is the user-facing list. Don't describe planned features as working.
 
 ## Vocabulary and voice
@@ -73,8 +74,13 @@ Skill(fuz-stack).
   chat space's messages, sending, editing and deleting, the pushed ones
   merged in, and what its reader has seen),
   `cord_subscriptions_state.svelte.ts` (the cords the tab hears live, the
-  rail's, on the socket's current connection, and the routing of their
-  pushes), `cord_chat_read_state.svelte.ts` (the reader's place in each
+  rail's, on the socket's current connection, the routing of their
+  pushes, and joining their rosters), `cord_roster_state.svelte.ts` (who's
+  online in each cord the tab hears, its seats grouped by person, and the
+  routing of a seat's events between a cord's roster and a line),
+  `cord_presence_state.svelte.ts` (the member's roster setting: the flag
+  and each cord's override), `cord_online.ts` (who's online, named and
+  ordered), `cord_chat_read_state.svelte.ts` (the reader's place in each
   chat space of the rail's cords, and what's left to read there),
   `cord_page_visibility.svelte.ts` (whether the page is visible),
   `cord_names.ts` (a member's name as shown, and `to_cord_isolated`, the
@@ -104,6 +110,10 @@ Skill(fuz-stack).
   and the components (`CordNav`, the rail; `Tabs` and `Tab`, the route
   tabs, a cord's space tabs among them, which `CordSpaceTabStrip`
   renders; `CordNameForm`, for cord and space names;
+  `CordNavRoster`, who's online under the rail's cord, and
+  `CordOnlineMark`, the ring beside someone online; `CordPresenceSetting`,
+  the account's roster setting, and `CordPresenceCordForm`, a cord's
+  override on its overview;
   `CordSpaceAudience`, a space's "Seen by …" line and its full list,
   `CordSpaceAudienceForm`, changing who sees it, `CordMemberPicker`, the
   boxes it and the add form share, and `CordAudienceGlyph`, the figure a
@@ -1179,13 +1189,16 @@ navigation: `cord_rpc_context` (`ui/rpc.ts`: the throwing `api`, and the
 `auth_state_context`), `cords_state_context` (`CordsState`, fetched on sign-in,
 reset on sign-out), and, reset with it, `cord_spaces_state_context`
 (`CordSpacesState`), `cord_space_tabs_context` (`CordSpaceTabs`), the one
-`CordSubscriptionsState`, `cord_page_visibility_context`, and, by the build's
+`CordSubscriptionsState`, `cord_roster_state_context` (`CordRosterState`),
+`cord_presence_state_context` (`CordPresenceState`, fetched on sign-in),
+`cord_page_visibility_context`, and, by the build's
 mounts, `cord_call_state_context` (`CordCallState`, with lines) and
 `cord_chat_read_state_context` (`CordChatReadState`, with chat). It names the
 build's kinds (`CORD_KIND_MOUNTS_ALL`) for `create_cord_rpc` and
 `CordSpacesState` (§Invariants, kinds mount at runtime), merges the room
 client's and the subscriptions' `receive` handlers
-(`merge_frontend_action_handlers`), drives the `CordSocket` from the same
+(`merge_frontend_action_handlers`, with a seat's events routed by room
+through `create_cord_room_routing_handlers`), drives the `CordSocket` from the same
 account id as its reset effect, and checks the session on mount.
 
 **Transport.** Signed in, every request goes over the account's WebSocket on
@@ -1232,8 +1245,30 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   is open, a drop of files outside its form does nothing.
 - **Live pushes** — `ui/cord_subscriptions_state.svelte.ts`: subscribes every
   cord in the rail on each connection, then the difference; routes
-  `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`, and
-  `room_watch_ended`.
+  `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`,
+  `cord_presence_changed`, and `room_watch_ended`.
+- **The roster** — `ui/cord_roster_state.svelte.ts`: each cord's seats from
+  its subscribe answer's snapshot, the room events past its `seq` (those
+  before the snapshot waiting for it), grouped by `actor_id` so a person is
+  online while any tab is, a lost seat dropped at once, and every roster
+  forgotten with its subscription or connection. A seat's events
+  (`room_member_joined`, `room_member_left`, `room_seat_lost`) go by room
+  (`create_cord_room_routing_handlers`): a cord's to the roster, a line's to
+  the call's room client, so neither sees the other's; a leave is read by
+  the event alone, never its `reason`. Joining is the subscriptions': one
+  `cord_roster_join` per answered subscribe, on its connection, and one per
+  `cord_presence_changed` (which reaches the tab that made the set too, so
+  a set joins nothing on its answer); the server decides where the member
+  is shown, so a cord left out is quiet. A join refused as `rate_limited`
+  goes again on the subscribes' backoff; any other refusal (a full room, a
+  hide racing the join) leaves the tab unjoined until the next connection or
+  the next push, and nothing joins again after `room_seat_lost`. A cord
+  the subscriptions gave up on (left out, ended, past the cap) is no cord
+  to the routing, so a late event for it never waits in the roster. The setting is
+  `ui/cord_presence_state.svelte.ts` (`/account` sets the flag through
+  `CordPresenceSetting`, a cord's overview its override through
+  `CordPresenceCordForm`: follow the account's setting, show me here, or
+  hide me here). The members tab marks who's online (`CordOnlineMark`).
 - **Unread counts** — `ui/cord_chat_read_state.svelte.ts`: per chat space of
   the rail's cords, loaded on each subscription and when the page comes back
   into view, counted up from pushes, marks sent forward only.
@@ -1250,7 +1285,12 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   a/v check, about, log out; signed out, log in, sign up, a/v check, about,
   and the claim link while the instance has no accounts. The call bar sits
   under home while you're on a line. A restricted space carries
-  `CordAudienceGlyph`, its link named with who sees it.
+  `CordAudienceGlyph`, its link named with who sees it. Under the cord
+  you're on, after its spaces, "online here" lists who's online
+  (`CordNavRoster`): you first while you're shown, then the members by
+  name, each with a ring (not the unread dot), the list named by the
+  heading, the rest counted past a few; nobody online says
+  nothing.
 - **Who sees a space** — `ui/cord_space_audience.ts` (the words) and
   `ui/cord_space_audience_state.svelte.ts` (the lists, in the root's
   context beside `CordSpacesState`): the space's page names its audience
@@ -1295,9 +1335,11 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   named in one: a member's name isolated, "you" and the stand-ins as they
   are). A page's `<title>` stays plain.
 - **Owed, not yet done:** a real screen-reader, bidi, input-method, and
-  touch pass over the chat log, its controls, the mention picker, and a
+  touch pass over the chat log, its controls, the mention picker, a
   chat form's files (the picker, its drop and paste, the chips, a message's
-  images and downloads). Don't describe these as verified.
+  images and downloads), and the roster (the rail's list, the members
+  tab's marks, and the two settings forms). Don't describe these as
+  verified.
 - The invites and settings tabs, and a space's settings page, show only to
   owners and stewards, and their pages guard themselves too, fetching
   nothing for anyone else.
