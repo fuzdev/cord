@@ -39,9 +39,11 @@
 //! [`invite`], over cord's own `cord_invite` and `cord_invite_redemption`
 //! tables ([`migrations`]); bans, in [`cord_ban_queries`] over `cord_ban`,
 //! with their verbs in [`cord_member_actions`]; the space kinds a binary
-//! mounts, in [`cord_kinds`]; each cord's push room, its subscriptions, and
-//! the guard that keeps a removed member from hearing what's written after,
-//! in [`cord_rooms`]; a cord's lines as the spine's rooms, in
+//! mounts, in [`cord_kinds`]; each cord's push room, its subscriptions, its
+//! online roster's seats, and the guard that keeps a removed member from
+//! hearing what's written after, in [`cord_rooms`], with whether a member
+//! shows on that roster in [`cord_presence_queries`] and
+//! [`cord_presence_actions`]; a cord's lines as the spine's rooms, in
 //! [`cord_lines`]; its chat spaces' messages, in [`cord_chat_queries`] and
 //! [`cord_chat_actions`], over the `cord_chat` tables, with the rules for
 //! text a member writes in [`cord_text`], and the files they carry in
@@ -63,6 +65,8 @@ pub mod cord_kinds;
 pub mod cord_lines;
 pub mod cord_member_actions;
 pub mod cord_member_queries;
+pub mod cord_presence_actions;
+pub mod cord_presence_queries;
 pub mod cord_queries;
 pub mod cord_read_marker_queries;
 pub mod cord_rooms;

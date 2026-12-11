@@ -88,7 +88,7 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4161);
 
 /// cord's own tables — its invite links, their redemptions, its bans, the
-/// read markers, and the spaces' lists —
+/// read markers, the spaces' lists, and the roster settings —
 /// which `_testing_reset`'s `reset_state` hook empties with the cell tables
 /// (cords live there), the fact tables (chat's files, whose bytes on disk
 /// stay, content-addressed), and the mounted kinds' own (`kind_tables`).
@@ -104,6 +104,8 @@ const CORD_TABLES: &[&str] = &[
     "cord_invite_redemption",
     "cord_read_marker",
     "cord_space_member",
+    "cord_presence",
+    "cord_presence_cord",
 ];
 
 /// The mounted kinds' own tables, emptied with the rest: each kind's

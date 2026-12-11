@@ -1,0 +1,295 @@
+import { assert, describe, test } from 'vitest';
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
+import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
+import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
+import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
+import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
+import { is_notification } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
+import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
+import {
+	RoomMemberJoinedParams,
+	RoomMemberLeftParams,
+	RoomSeatLostParams
+} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+
+import {
+	CordInviteAcceptOutput,
+	CordPresenceChangedParams,
+	CordPresenceGetOutput,
+	CordPresenceSetOutput,
+	CordRosterJoinOutput,
+	CordRosterLeaveOutput,
+	CordSubscribeOutput
+} from '#lib/cord_action_specs.ts';
+import {
+	assert_refused,
+	call,
+	create_cord,
+	mint,
+	setup_test,
+	type Fixture
+} from './cord_cross_helpers.ts';
+
+/**
+ * A cord's online roster end to end against a spawned `testing_cordd`:
+ * nobody is shown until they turn it on, so a join seats nothing and a
+ * subscribe answers an empty roster; turning it on tells the member's own
+ * subscribed sockets `cord_presence_changed` and no one else's, a join then
+ * seats the socket, every socket subscribed to the cord sees the seat come
+ * (`room_member_joined`, its state `null`), and a later subscribe answers it
+ * in the roster; an override off hides the member in that cord alone,
+ * ending the seat (`room_seat_lost`, `access_ended`) while the socket keeps
+ * hearing the cord; a set naming a cord the caller isn't in is masked as
+ * missing; a leave ends the socket's own seat; and a removal ends the seat
+ * with the subscription. Each test starts from a fresh keeper and no cords
+ * (`_testing_reset`, which drops every seat and subscription too).
+ */
+
+const handle = inject_backend_handle();
+const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
+
+/** Every wait a broken case could otherwise turn into a hang. */
+const WAIT_MS = 5000;
+
+let next_id = 0;
+
+/** Bring `account` into the cord through a fresh link. */
+const join_cord = async (
+	fixture: Fixture,
+	cord_id: string,
+	account: TestAccount
+): Promise<void> => {
+	const { token } = await mint(fixture, fixture, cord_id);
+	expect_output(
+		await call(fixture, account, 'cord_invite_accept', { token }),
+		CordInviteAcceptOutput
+	);
+};
+
+/** Open `account`'s session socket, admitted, so pushes reach it. */
+const open = (account: Fixture | TestAccount): Promise<WsTransportClient> =>
+	open_session_ws(target, account, { admitted: true, default_timeout_ms: WAIT_MS });
+
+/** Subscribe `socket` to `cord_ids`, answering the whole output. */
+const subscribe = async (
+	socket: WsTransportClient,
+	cord_ids: Array<string>
+): Promise<CordSubscribeOutput> =>
+	parse_or_throw(
+		CordSubscribeOutput,
+		await socket.request(`subscribe_${++next_id}`, 'cord_subscribe', { cord_ids }, WAIT_MS)
+	);
+
+/** Seat `socket` on `cord_ids`' rosters, answering the cords seated. */
+const roster_join = async (
+	socket: WsTransportClient,
+	cord_ids: Array<string>
+): Promise<Array<string>> =>
+	parse_or_throw(
+		CordRosterJoinOutput,
+		await socket.request(`join_${++next_id}`, 'cord_roster_join', { cord_ids }, WAIT_MS)
+	).cord_ids;
+
+/** Leave `cord_ids`' rosters on `socket`, answering the cords left. */
+const roster_leave = async (
+	socket: WsTransportClient,
+	cord_ids: Array<string>
+): Promise<Array<string>> =>
+	parse_or_throw(
+		CordRosterLeaveOutput,
+		await socket.request(`leave_${++next_id}`, 'cord_roster_leave', { cord_ids }, WAIT_MS)
+	).cord_ids;
+
+/** Set `caller`'s presence, answering the setting. */
+const presence_set = async (
+	fixture: Fixture,
+	caller: Fixture | TestAccount,
+	params: unknown
+): Promise<CordPresenceSetOutput> =>
+	expect_output(await call(fixture, caller, 'cord_presence_set', params), CordPresenceSetOutput);
+
+/**
+ * A round trip on `socket` (a leave of a cord it never named), so every
+ * frame the server queued for it before is in its `messages` when this
+ * returns: a socket's frames arrive in order.
+ */
+const settle = async (socket: WsTransportClient): Promise<void> => {
+	await roster_leave(socket, [crypto.randomUUID()]);
+};
+
+/** The params of each frame `socket` has heard with `method`. */
+const heard = (socket: WsTransportClient, method: string): Array<unknown> =>
+	socket.messages
+		.filter(is_notification(method))
+		.map((frame) => (frame as { params: unknown }).params);
+
+/** Close every socket, ignoring the ones already closed. */
+const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
+	await Promise.all(sockets.map((socket) => socket.close()));
+};
+
+describe("a cord's online roster over the WebSocket", () => {
+	test('nobody is shown until they turn it on', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		assert.deepEqual(
+			expect_output(await call(fixture, ada, 'cord_presence_get', {}), CordPresenceGetOutput),
+			{ visible: false, cords: [] }
+		);
+		const socket = await open(ada);
+		try {
+			const subscribed = await subscribe(socket, [cord.id]);
+			assert.deepEqual(subscribed.cord_ids, [cord.id]);
+			assert.strictEqual(subscribed.rosters.length, 1);
+			assert.deepEqual(subscribed.rosters[0]!.members, []);
+			assert.deepEqual(await roster_join(socket, [cord.id]), []);
+		} finally {
+			await socket.close();
+		}
+	});
+
+	test('turning it on tells only the member, whose seat everyone subscribed then sees come and go', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const sockets = [await open(ada), await open(bea)];
+		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
+		try {
+			await subscribe(ada_socket, [cord.id]);
+			await subscribe(bea_socket, [cord.id]);
+
+			assert.deepEqual(await presence_set(fixture, ada, { visible: true }), {
+				visible: true,
+				cords: []
+			});
+			await settle(ada_socket);
+			await settle(bea_socket);
+			assert.deepEqual(
+				heard(ada_socket, 'cord_presence_changed').map((p) =>
+					parse_or_throw(CordPresenceChangedParams, p)
+				),
+				[{ cord_id: cord.id }]
+			);
+			assert.deepEqual(heard(bea_socket, 'cord_presence_changed'), [], 'only the member hears it');
+
+			assert.deepEqual(await roster_join(ada_socket, [cord.id, crypto.randomUUID()]), [cord.id]);
+			await settle(bea_socket);
+			const joined = heard(bea_socket, 'room_member_joined').map((p) =>
+				parse_or_throw(RoomMemberJoinedParams, p)
+			);
+			assert.strictEqual(joined.length, 1);
+			assert.strictEqual(joined[0]!.room_id, cord.id);
+			assert.strictEqual(joined[0]!.member.actor_id, ada.actor.id);
+			assert.isNull(joined[0]!.member.state, 'a seat carries nothing but online');
+
+			// a socket subscribing later has the roster from the start
+			const late = await open(bea);
+			sockets.push(late);
+			const { rosters } = await subscribe(late, [cord.id]);
+			assert.deepEqual(
+				rosters[0]!.members.map((m) => m.actor_id),
+				[ada.actor.id]
+			);
+
+			// an override off hides ada here alone: the seat ends, the stream stays
+			assert.deepEqual(
+				await presence_set(fixture, ada, { cords: [{ cord_id: cord.id, visible: false }] }),
+				{ visible: true, cords: [{ cord_id: cord.id, visible: false }] }
+			);
+			await settle(ada_socket);
+			await settle(bea_socket);
+			const lost = heard(ada_socket, 'room_seat_lost').map((p) =>
+				parse_or_throw(RoomSeatLostParams, p)
+			);
+			assert.deepEqual(
+				lost.map((p) => p.reason),
+				['access_ended']
+			);
+			assert.deepEqual(heard(ada_socket, 'room_watch_ended'), [], 'the subscription stays');
+			const left = heard(bea_socket, 'room_member_left').map((p) =>
+				parse_or_throw(RoomMemberLeftParams, p)
+			);
+			assert.deepEqual(
+				left.map((p) => p.reason),
+				['access_ended']
+			);
+			assert.deepEqual(await roster_join(ada_socket, [cord.id]), [], 'hidden now');
+			// the cord still reaches ada's socket
+			await call(fixture, fixture, 'cord_space_create', {
+				cord_id: cord.id,
+				kind: 'chat',
+				name: 'the table'
+			});
+			await settle(ada_socket);
+			assert.strictEqual(heard(ada_socket, 'cord_spaces_changed').length, 1);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test("a set naming a cord the caller isn't in is masked, writing nothing", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		assert_refused(
+			await call(fixture, ada, 'cord_presence_set', {
+				visible: true,
+				cords: [{ cord_id: cord.id, visible: true }]
+			}),
+			'cord_not_found'
+		);
+		assert.deepEqual(
+			expect_output(await call(fixture, ada, 'cord_presence_get', {}), CordPresenceGetOutput),
+			{ visible: false, cords: [] }
+		);
+	});
+
+	test("a leave ends the socket's own seat, and a removal ends the seat with the subscription", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		await presence_set(fixture, ada, { visible: true });
+		const sockets = [await open(ada), await open(ada), await open(fixture)];
+		const [first, second, keeper] = sockets as [
+			WsTransportClient,
+			WsTransportClient,
+			WsTransportClient
+		];
+		try {
+			await subscribe(keeper, [cord.id]);
+			assert.deepEqual(await roster_join(first, [cord.id]), [cord.id]);
+			assert.deepEqual(await roster_join(second, [cord.id]), [cord.id]);
+			assert.deepEqual(await roster_leave(first, [cord.id]), [cord.id]);
+			assert.deepEqual(await roster_leave(first, [cord.id]), [], 'nothing left to end');
+			const { rosters } = await subscribe(keeper, [cord.id]);
+			assert.deepEqual(
+				rosters[0]!.members.map((m) => m.actor_id),
+				[ada.actor.id],
+				"the other tab's seat stays"
+			);
+
+			await call(fixture, fixture, 'cord_member_remove', {
+				cord_id: cord.id,
+				actor_id: ada.actor.id
+			});
+			await settle(second);
+			const lost = heard(second, 'room_seat_lost').map((p) =>
+				parse_or_throw(RoomSeatLostParams, p)
+			);
+			assert.deepEqual(
+				lost.map((p) => p.reason),
+				['evicted']
+			);
+			const after = await subscribe(keeper, [cord.id]);
+			assert.deepEqual(after.rosters[0]!.members, []);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+});

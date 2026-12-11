@@ -23,7 +23,8 @@ import {
 	CORD_KIND_MOUNTS_ALL,
 	type CordChatEventParams,
 	type CordChatReactionEventParams,
-	type CordChatMessageJson
+	type CordChatMessageJson,
+	type CordSubscribeOutput
 } from '#lib/cord_action_specs.ts';
 
 import { FakeTimers } from './fake_timers.ts';
@@ -43,7 +44,7 @@ const YARD = '10000000-0000-4000-8000-000000000002' as Uuid;
 interface SubscriptionCall {
 	method: 'cord_subscribe' | 'cord_unsubscribe';
 	cord_ids: Array<Uuid>;
-	resolve: (result: CordSubscriptionsRpcResult<{ cord_ids: Array<Uuid> }>) => void;
+	resolve: (result: CordSubscriptionsRpcResult<CordSubscribeOutput>) => void;
 	/** Answer with every cord named, as the server does for a member of them all. */
 	answer_all: () => void;
 }
@@ -70,13 +71,13 @@ class FakeSubscriptionsRpc implements CordSubscriptionsRpc {
 	#call(
 		method: SubscriptionCall['method'],
 		cord_ids: Array<Uuid>
-	): Promise<CordSubscriptionsRpcResult<{ cord_ids: Array<Uuid> }>> {
+	): Promise<CordSubscriptionsRpcResult<CordSubscribeOutput>> {
 		return new Promise((resolve) =>
 			this.calls.push({
 				method,
 				cord_ids,
 				resolve,
-				answer_all: () => resolve({ ok: true, value: { cord_ids } })
+				answer_all: () => resolve({ ok: true, value: { cord_ids, rosters: [] } })
 			})
 		);
 	}
@@ -227,7 +228,7 @@ describe('CordSubscriptionsState', () => {
 	test('a cord the answer leaves out isn’t subscribed or asked again, and stays in the rail', async () => {
 		const { rpc, ended, subscriptions } = create();
 		subscriptions.sync();
-		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH] } });
+		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH], rosters: [] } });
 		await settle();
 		assert.isNotNull(subscriptions.subscribed_since(PORCH));
 		assert.isNull(subscriptions.subscribed_since(BARN));
@@ -331,7 +332,7 @@ describe('CordSubscriptionsState', () => {
 			on_ended: () => {}
 		});
 		subscriptions.sync();
-		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH] } });
+		rpc.last().resolve({ ok: true, value: { cord_ids: [PORCH], rosters: [] } });
 		await settle();
 		subscriptions.receive_watch_ended({ room_id: PORCH, reason: 'evicted' } as any);
 		subscriptions.sync();
@@ -490,10 +491,14 @@ describe('over the socket', () => {
 		const request = client.requests.at(-1)!;
 		assert.strictEqual(request.method, 'cord_subscribe');
 		assert.deepEqual(request.params, { cord_ids: [PORCH, BARN] });
-		request.resolve({ cord_ids: [PORCH], added_later: true });
+		request.resolve({ cord_ids: [PORCH], rosters: [], added_later: true });
 		const answer = await subscribed;
 		assert.ok(answer.ok);
-		assert.deepEqual(answer.value, { cord_ids: [PORCH] }, 'a newer server’s keys are dropped');
+		assert.deepEqual(
+			answer.value,
+			{ cord_ids: [PORCH], rosters: [] },
+			'a newer server’s keys are dropped'
+		);
 	});
 
 	test('a push reaches the subscriptions, and room_watch_ended both them and the room client', async () => {
@@ -519,7 +524,7 @@ describe('over the socket', () => {
 		client.open();
 		subscriptions.sync();
 		await settle();
-		client.requests.at(-1)!.resolve({ cord_ids: [PORCH] });
+		client.requests.at(-1)!.resolve({ cord_ids: [PORCH], rosters: [] });
 		await settle();
 		assert.isNotNull(subscriptions.subscribed_since(PORCH));
 

@@ -94,8 +94,9 @@
 //! account's: another actor of the same account on that socket hears what
 //! the filter lets through, so visibility is per person in effect, as bans
 //! treat an account's actors. A space's visibility change never ends a cord
-//! subscription (`access_ended` is a line's word alone): the client reads any
-//! end of a cord's watch as removal from the cord. A nameless
+//! subscription (`access_ended` ends a line's seat or watch, or a roster
+//! seat, never a cord's watch): the client reads any end of a cord's watch
+//! as removal from the cord. A nameless
 //! `cord_spaces_changed` (`{cord_id}`) goes to the whole room after any change
 //! to the cord's spaces or to who sees them, so a client refetches its spaces
 //! and unread counts.
@@ -108,10 +109,62 @@
 //! memory, one per process, as the rooms are: a restart empties both. A
 //! change to who sees a space needs no guard: its exactness is the counter's
 //! (§Restricted spaces).
+//!
+//! **The roster.** A cord's room also holds its online roster: a member who
+//! chose to be seen there (`crate::cord_presence_queries`: a per-cord
+//! override, else a global flag, hidden by default) is seated in the room,
+//! one seat per tab (connection and actor), so every seat and watch in it
+//! hears `room_member_joined` and `room_member_left`, and the client groups
+//! the seats by actor. A seat carries no state: online or not, never where
+//! or how, so it can't leak a restricted line to the cord. `cord_roster_join`
+//! (`{cord_ids}`, WebSocket-only, a cookie session only, since it shows the
+//! member to the cord) runs the spine's two-phase join over many rooms: it
+//! reserves a seat per cord, reads in one query which of them the caller is
+//! a live member of and shown in ([`query_cord_roster_cord_ids`], inside the
+//! reserve window), admits those under the cord's scope, and drops the rest;
+//! it answers the cords seated, any other simply absent (the IDOR mask), as
+//! is one a room already full ([`CORD_ROSTER_SEAT_MAX`] seats) or an
+//! eviction reached in flight. A cord the connection already sits in as
+//! that actor is answered seated with no new seat and no read: `CordRooms`
+//! remembers the seats it admitted, each by its member id, and counts one
+//! only while the room's occupancy still holds it (an entry outliving its
+//! seat is forgotten there, and a closed connection's on the next join).
+//! So a repeated join tells the room nothing, and the registry's own rule
+//! for a rejoin (the old seat leaves, `moved`, and a new one joins) is met
+//! only by two joins of one cord in flight at once on one connection. It
+//! charges the per-account budget once per call, for its read, and takes no
+//! per-connection room limiter: each seat it makes is one room event, at
+//! most once per cord the caller is shown in until the seat ends.
+//! `cord_roster_leave` ends this
+//! connection's own seats, as `cord_unsubscribe` ends its watches, any
+//! credential, no budget. `cord_subscribe` answers each cord's roster as its
+//! watch saw it (`rosters`: `{cord_id, seq, members}`), so a tab has it from
+//! the start and drops the events at or below `seq`.
+//!
+//! **Hiding is exact.** After a set, the actor holds no seat in any cord its
+//! setting hides: every `cord_presence_set` queues, after commit, one
+//! eviction of that actor's seats on every connection in each of its cords
+//! it leaves hidden, shown before or not ([`RoomEvictTarget::ActorSeatsInRoom`],
+//! `access_ended`), which also refuses its joins in flight there and leaves
+//! its watches, so the cord's stream never ends for a presence change. The
+//! set reads the actor's cords after locking the actor's `cord_presence`
+//! row, and the join's read takes that row `FOR KEY SHARE`
+//! ([`query_cord_roster_cord_ids`]). A read that takes the row first makes
+//! the set wait, so the set's read counts every cord this one saw, a cord
+//! joined by an accept meanwhile included. A read that meets the set's lock
+//! waits it out and reads the flag as the set left it, but the overrides as
+//! of its own start, which can seat the actor in a cord the racing set
+//! hides by an override; that cord is one the set leaves hidden, so its
+//! eviction reaches the join in flight or seated either way. One that turns the actor shown
+//! publishes `cord_presence_changed` (`{cord_id}`) to the actor's own
+//! subscriptions of the cord, so its tabs join. Removal, leave, and ban
+//! reach the roster seats too: they're admitted under the cord's scope,
+//! which those evictions target.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -121,8 +174,9 @@ use fuz_auth::{AuthSpec, CredentialGate, IdAccess, IdAccessGrain, RateLimitClass
 use fuz_db::ActionDb;
 use fuz_http::{InputShape, JsonrpcError, internal_error_with_source, parse_strict_params};
 use fuz_realtime::{
-    ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry,
-    RoomRegistryOptions, RoomScope,
+    ConnectionId, ConnectionRegistry, MemberId, RoomError, RoomEvictReason, RoomEvictTarget,
+    RoomId, RoomMember, RoomRegistry, RoomRegistryOptions, RoomScope, RoomSeatAdmit,
+    RoomSeatRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -131,6 +185,7 @@ use uuid::Uuid;
 
 use crate::cord_kinds::CordKinds;
 use crate::cord_member_queries::query_cord_ids_for_member;
+use crate::cord_presence_queries::query_cord_roster_cord_ids;
 
 /// The most cords one connection subscribes to at once: its cap of watches
 /// on the cord rooms. The TS twin is `CORD_SUBSCRIPTION_MAX` in
@@ -143,6 +198,18 @@ pub const CORD_SUBSCRIPTION_MAX: usize = 256;
 pub const CORD_SUBSCRIBE_CORD_IDS_MAX: usize = 256;
 
 const _: () = assert!(CORD_SUBSCRIBE_CORD_IDS_MAX <= CORD_SUBSCRIPTION_MAX);
+
+/// The most roster seats one cord's room holds: tabs, not people, since each
+/// tab of a member shown there is a seat. A join past it seats nothing in
+/// that cord. The TS twin is `CORD_ROSTER_SEAT_MAX`.
+pub const CORD_ROSTER_SEAT_MAX: usize = 512;
+
+/// The notification telling an actor's tabs to join a cord's roster.
+///
+/// A `cord_presence_set` that turns its actor shown in a cord pushes it,
+/// `{cord_id}`, to that actor's subscriptions of the cord. The TS twin is
+/// `cord_presence_changed_action_spec`.
+pub const CORD_PRESENCE_CHANGED_METHOD: &str = "cord_presence_changed";
 
 /// The room scope a cord's watches and a line's seats and watches are
 /// admitted under: the cord's id, which the membership evictions target.
@@ -193,15 +260,101 @@ pub struct CordRemovalGuard(
     #[expect(dead_code, reason = "held for its drop")] OwnedRwLockWriteGuard<()>,
 );
 
+/// The roster seats this process admitted, by connection, actor, and cord:
+/// each one's member id, so a join repeated on a connection that sits in the
+/// room already answers it seated and changes nothing (module doc §The
+/// roster).
+///
+/// An entry can outlive its seat (an eviction, a disconnect): it counts only
+/// while the room's occupancy still holds its member id, and entries of
+/// connections no longer registered are dropped on every join.
+#[derive(Debug)]
+struct RosterSeats {
+    connections: Arc<ConnectionRegistry>,
+    seats: Mutex<HashMap<(ConnectionId, Uuid, Uuid), MemberId>>,
+}
+
+impl RosterSeats {
+    fn new(connections: Arc<ConnectionRegistry>) -> Self {
+        Self {
+            connections,
+            seats: Mutex::default(),
+        }
+    }
+
+    /// Whether `connection_id` sits in `cord_id`'s room as `actor_id` now,
+    /// by a seat this process admitted; forgets a seat that's gone.
+    fn holds(
+        &self,
+        registry: &RoomRegistry,
+        connection_id: ConnectionId,
+        actor_id: Uuid,
+        cord_id: Uuid,
+    ) -> bool {
+        let mut seats = self.seats.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (connection_id, actor_id, cord_id);
+        let Some(member_id) = seats.get(&key).copied() else {
+            return false;
+        };
+        let seated = registry
+            .occupancy(&cord_room_id(cord_id))
+            .is_some_and(|room| {
+                room.members
+                    .iter()
+                    .any(|member| member.member_id == member_id && member.actor_id == actor_id)
+            });
+        if !seated {
+            seats.remove(&key);
+        }
+        seated
+    }
+
+    /// Remember an admitted seat.
+    fn insert(
+        &self,
+        connection_id: ConnectionId,
+        actor_id: Uuid,
+        cord_id: Uuid,
+        member_id: MemberId,
+    ) {
+        let mut seats = self.seats.lock().unwrap_or_else(PoisonError::into_inner);
+        seats.insert((connection_id, actor_id, cord_id), member_id);
+    }
+
+    /// Forget a seat its connection left.
+    fn remove(&self, connection_id: ConnectionId, actor_id: Uuid, cord_id: Uuid) {
+        let mut seats = self.seats.lock().unwrap_or_else(PoisonError::into_inner);
+        seats.remove(&(connection_id, actor_id, cord_id));
+    }
+
+    /// Drop the entries of connections no longer registered, so the map
+    /// holds at most the live connections' seats.
+    fn prune(&self) {
+        let mut seats = self.seats.lock().unwrap_or_else(PoisonError::into_inner);
+        seats.retain(|(connection_id, ..), _| self.connections.is_registered(*connection_id));
+    }
+
+    /// How many seats are remembered.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.seats
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
 /// The cord rooms: every cord's push room and its guard (module doc).
 ///
 /// Every field is an `Arc`, so `Clone` is cheap.
 #[derive(Clone, Debug)]
 pub struct CordRooms {
     /// Every cord's push room; non-exclusive, its watches capped at
-    /// [`CORD_SUBSCRIPTION_MAX`] per connection.
+    /// [`CORD_SUBSCRIPTION_MAX`] per connection and its roster seats at
+    /// [`CORD_ROSTER_SEAT_MAX`] per room.
     pub registry: Arc<RoomRegistry>,
     guards: Arc<CordGuards>,
+    seats: Arc<RosterSeats>,
 }
 
 impl CordRooms {
@@ -209,10 +362,13 @@ impl CordRooms {
     #[must_use]
     pub fn new(connections: Arc<ConnectionRegistry>) -> Self {
         Self {
+            seats: Arc::new(RosterSeats::new(Arc::clone(&connections))),
             registry: Arc::new(RoomRegistry::new(
                 connections,
                 RoomRegistryOptions {
                     exclusive: false,
+                    max_members_per_room: NonZeroUsize::new(CORD_ROSTER_SEAT_MAX)
+                        .unwrap_or(NonZeroUsize::MIN),
                     max_watches_per_connection: CORD_SUBSCRIPTION_MAX,
                     ..RoomRegistryOptions::default()
                 },
@@ -356,6 +512,61 @@ impl CordRooms {
         kinds.queue_members_left(effects, cord_id, actor_ids);
     }
 
+    /// Once the request's transaction commits (or its commit step fails),
+    /// end the actor `actor_id`'s roster seats in each of `cord_ids`' rooms
+    /// on every connection, and refuse its joins in flight there, keeping
+    /// its watches: every cord a `cord_presence_set` leaves it hidden in
+    /// (module doc §The roster), in one revocation. A failed commit step
+    /// that may have landed the set runs it too; the seats hear
+    /// `room_seat_lost` and the room `room_member_left`, both
+    /// `access_ended`. A cord with no seat of the actor costs a pass over
+    /// the registry's joins in flight and the room's seats, under its
+    /// lock, and tells no one anything.
+    pub fn queue_roster_hidden(
+        &self,
+        effects: &PostCommitEffects,
+        actor_id: Uuid,
+        cord_ids: &[Uuid],
+    ) {
+        if cord_ids.is_empty() {
+            return;
+        }
+        let registry = Arc::clone(&self.registry);
+        let cord_ids = cord_ids.to_vec();
+        effects.push_revocation(move || {
+            for cord_id in cord_ids {
+                registry.evict(
+                    &RoomEvictTarget::ActorSeatsInRoom {
+                        actor_id,
+                        room_id: cord_room_id(cord_id),
+                    },
+                    RoomEvictReason::AccessEnded,
+                );
+            }
+        });
+    }
+
+    /// Once the request's transaction commits, tell the actor `actor_id`'s
+    /// subscriptions of each of `cord_ids` `cord_presence_changed`
+    /// (`{cord_id}`), so its tabs join the roster there: a
+    /// `cord_presence_set` that turned it shown (module doc §The roster).
+    pub fn queue_roster_shown(
+        &self,
+        effects: &PostCommitEffects,
+        actor_id: Uuid,
+        cord_ids: &[Uuid],
+    ) {
+        for cord_id in cord_ids {
+            self.queue_publish_to(
+                effects,
+                *cord_id,
+                Some(vec![actor_id]),
+                CORD_PRESENCE_CHANGED_METHOD,
+                json!({ "cord_id": cord_id }),
+            );
+        }
+    }
+
     /// The subscription verbs over these rooms (module doc).
     #[must_use]
     pub fn action_specs(&self) -> Vec<ActionSpec> {
@@ -373,6 +584,20 @@ impl CordRooms {
                 Box::pin(async move { rooms.unsubscribe(params, &ctx) })
             })
         };
+        let roster_join = {
+            let rooms = self.clone();
+            action_handler(move |params, ctx| {
+                let rooms = rooms.clone();
+                Box::pin(async move { rooms.roster_join(params, &ctx).await })
+            })
+        };
+        let roster_leave = {
+            let rooms = self.clone();
+            action_handler(move |params, ctx| {
+                let rooms = rooms.clone();
+                Box::pin(async move { rooms.roster_leave(params, &ctx) })
+            })
+        };
         vec![
             ActionSpec::read_only(
                 "cord_subscribe",
@@ -388,6 +613,23 @@ impl CordRooms {
                 AuthSpec::authenticated(CredentialGate::Any),
                 InputShape::Object,
                 unsubscribe,
+            )
+            .with_ws_only()
+            .with_id_access(&[("cord_ids[]", IdAccess::Own(IdAccessGrain::Connection))]),
+            ActionSpec::read_only(
+                "cord_roster_join",
+                AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+                InputShape::Object,
+                roster_join,
+            )
+            .with_ws_only()
+            .with_id_access(&[("cord_ids[]", IdAccess::Member)])
+            .with_rate_limit(RateLimitClass::Account),
+            ActionSpec::read_only(
+                "cord_roster_leave",
+                AuthSpec::authenticated(CredentialGate::Any),
+                InputShape::Object,
+                roster_leave,
             )
             .with_ws_only()
             .with_id_access(&[("cord_ids[]", IdAccess::Own(IdAccessGrain::Connection))]),
@@ -409,12 +651,125 @@ impl CordRooms {
             room_ids,
         )
         .await?;
-        let subscribed: Vec<Uuid> = input
+        let (subscribed, rosters): (Vec<Uuid>, Vec<CordRoster>) = input
             .into_iter()
             .zip(watched)
-            .filter_map(|(cord_id, occupancy)| occupancy.map(|_| cord_id))
+            .filter_map(|(cord_id, occupancy)| {
+                occupancy.map(|occupancy| {
+                    (
+                        cord_id,
+                        CordRoster {
+                            cord_id,
+                            seq: occupancy.seq,
+                            members: occupancy.members,
+                        },
+                    )
+                })
+            })
+            .unzip();
+        Ok(json!({ "cord_ids": subscribed, "rosters": rosters }))
+    }
+
+    /// Seat this connection's actor on the roster of each named cord where
+    /// it's a live member shown there (module doc §The roster), answering the
+    /// cords seated.
+    async fn roster_join(
+        &self,
+        params: Value,
+        ctx: &ActionContext<'_>,
+    ) -> Result<Value, JsonrpcError> {
+        let input = parse_cord_ids_input(params)?;
+        let auth = ctx.auth.require_actor()?;
+        // the dispatcher refuses the spec over HTTP; this is defense
+        let connection_id = ctx
+            .connection_id
+            .ok_or_else(|| fuz_http::method_not_found("cord_roster_join"))?;
+        if input.is_empty() {
+            return Ok(json!({ "cord_ids": [] }));
+        }
+        let actor_id = auth.actor.id;
+        self.seats.prune();
+        // a cord this connection sits in already is answered seated, with no
+        // new seat, so a repeat join tells the room nothing
+        let (held, input): (Vec<Uuid>, Vec<Uuid>) = input.into_iter().partition(|cord_id| {
+            self.seats
+                .holds(&self.registry, connection_id, actor_id, *cord_id)
+        });
+        if input.is_empty() {
+            return Ok(json!({ "cord_ids": held }));
+        }
+        // every join in flight before the read, so a set or a removal that
+        // commits from here on reaches it through its eviction
+        let mut pending = Vec::with_capacity(input.len());
+        for cord_id in &input {
+            let seat = self
+                .registry
+                .reserve_seat(RoomSeatRequest {
+                    connection_id,
+                    actor_id: auth.actor.id,
+                    room_id: cord_room_id(*cord_id),
+                    rejoin_of: None,
+                })
+                .map_err(roster_error)?;
+            pending.push(seat);
+        }
+        let shown: HashSet<Uuid> = fuz_db::action_db_dispatch!(&ctx.db, client => {
+            query_cord_roster_cord_ids(client, &input, auth.actor.id).await
+        })
+        .map_err(|e| internal_error_with_source("cord_roster_join", &e))?
+        .into_iter()
+        .collect();
+        if ctx.signal.is_cancelled() {
+            return Err(fuz_http::request_cancelled("request cancelled"));
+        }
+        let mut seated: Vec<Uuid> = held;
+        for (cord_id, seat) in input.into_iter().zip(pending) {
+            // dropping a join withdraws it
+            if !shown.contains(&cord_id) {
+                continue;
+            }
+            match self.registry.admit_seat(
+                seat,
+                RoomSeatAdmit {
+                    scope: Some(cord_room_scope(cord_id)),
+                    max_members: None,
+                    state: None,
+                },
+            ) {
+                Ok(joined) => {
+                    self.seats
+                        .insert(connection_id, actor_id, cord_id, joined.member_id);
+                    seated.push(cord_id);
+                }
+                Err(RoomError::ConnectionClosed) => {
+                    return Err(fuz_http::request_cancelled("request cancelled"));
+                }
+                // refused in flight (hidden or removed meanwhile) or full:
+                // not seated there, as a cord the caller may not join
+                Err(_) => {}
+            }
+        }
+        Ok(json!({ "cord_ids": seated }))
+    }
+
+    /// End this connection's own roster seats in the named cords' rooms,
+    /// and its joins of them in flight, answering the cords it held one in.
+    fn roster_leave(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
+        let input = parse_cord_ids_input(params)?;
+        let auth = ctx.auth.require_actor()?;
+        // the dispatcher refuses the spec over HTTP; this is defense
+        let connection_id = ctx
+            .connection_id
+            .ok_or_else(|| fuz_http::method_not_found("cord_roster_leave"))?;
+        let left: Vec<Uuid> = input
+            .into_iter()
+            .filter(|cord_id| {
+                self.seats.remove(connection_id, auth.actor.id, *cord_id);
+                self.registry
+                    .leave(connection_id, auth.actor.id, &cord_room_id(*cord_id))
+            })
             .collect();
-        Ok(json!({ "cord_ids": subscribed }))
+        Ok(json!({ "cord_ids": left }))
     }
 
     fn unsubscribe(&self, params: Value, ctx: &ActionContext<'_>) -> Result<Value, JsonrpcError> {
@@ -469,8 +824,25 @@ impl RoomWatchAuthorize for CordRoomsAuthorize {
     }
 }
 
-/// Evict each of `actor_ids` from the cord `cord_id`'s room: the watches
-/// admitted under the cord's scope, and those in flight.
+/// A cord's roster as `cord_subscribe` answers it: the room's seats as of
+/// `seq`, each with an empty state.
+#[derive(Debug, Serialize)]
+struct CordRoster {
+    cord_id: Uuid,
+    seq: u64,
+    members: Vec<RoomMember>,
+}
+
+/// The answer for a roster join's reserve refused: the socket is closing.
+fn roster_error(error: RoomError) -> JsonrpcError {
+    match error {
+        RoomError::ConnectionClosed => fuz_http::request_cancelled("request cancelled"),
+        other => internal_error_with_source("cord_roster_join", &other),
+    }
+}
+
+/// Evict each of `actor_ids` from the cord `cord_id`'s room: the watches and
+/// roster seats admitted under the cord's scope, and those in flight.
 fn evict_from_cord(registry: &RoomRegistry, cord_id: Uuid, actor_ids: &[Uuid]) {
     for actor_id in actor_ids {
         registry.evict(
@@ -534,30 +906,44 @@ mod tests {
     fn the_specs_are_ws_only_with_their_gates() {
         let specs = CordRooms::detached().action_specs();
         let methods: Vec<&str> = specs.iter().map(|spec| spec.method).collect();
-        assert_eq!(methods, ["cord_subscribe", "cord_unsubscribe"]);
-        let [subscribe, unsubscribe] = specs.as_slice() else {
-            panic!("two specs");
+        assert_eq!(
+            methods,
+            [
+                "cord_subscribe",
+                "cord_unsubscribe",
+                "cord_roster_join",
+                "cord_roster_leave"
+            ]
+        );
+        let [subscribe, unsubscribe, join, leave] = specs.as_slice() else {
+            panic!("four specs");
         };
-        assert!(subscribe.ws_only && unsubscribe.ws_only);
-        assert!(!subscribe.side_effects && !unsubscribe.side_effects);
-        assert_eq!(
-            subscribe.auth,
-            AuthSpec::authenticated(CredentialGate::SESSION_ONLY)
-        );
-        assert_eq!(
-            unsubscribe.auth,
-            AuthSpec::authenticated(CredentialGate::Any)
-        );
-        assert_eq!(subscribe.rate_limit, Some(RateLimitClass::Account));
-        assert_eq!(unsubscribe.rate_limit, None);
+        for spec in [subscribe, unsubscribe, join, leave] {
+            assert!(spec.ws_only, "{}", spec.method);
+            assert!(!spec.side_effects, "{}", spec.method);
+        }
+        // the verbs that admit take a cookie session and the account budget
+        for spec in [subscribe, join] {
+            assert_eq!(
+                spec.auth,
+                AuthSpec::authenticated(CredentialGate::SESSION_ONLY)
+            );
+            assert_eq!(spec.rate_limit, Some(RateLimitClass::Account));
+        }
+        // the ones that end only this connection's own take anything, free
+        for spec in [unsubscribe, leave] {
+            assert_eq!(spec.auth, AuthSpec::authenticated(CredentialGate::Any));
+            assert_eq!(spec.rate_limit, None);
+        }
     }
 
     #[test]
-    fn the_registry_is_shared_and_capped_per_connection() {
+    fn the_registry_is_shared_and_capped() {
         let rooms = CordRooms::detached();
         let options = rooms.registry.options();
         assert!(!options.exclusive);
         assert_eq!(options.max_watches_per_connection, CORD_SUBSCRIPTION_MAX);
+        assert_eq!(options.max_members_per_room.get(), CORD_ROSTER_SEAT_MAX);
     }
 
     #[test]
@@ -633,6 +1019,15 @@ mod tests {
             .admit_watch(pending, Some(cord_room_scope(cord_id)))
             .expect("watching");
         receiver
+    }
+
+    /// The frames waiting on `receiver`, parsed.
+    fn frames(receiver: &mut fuz_realtime::ConnectionReceiver) -> Vec<Value> {
+        let mut frames = Vec::new();
+        while let Ok(frame) = receiver.try_recv() {
+            frames.push(serde_json::from_str(frame.as_str()).expect("a JSON frame"));
+        }
+        frames
     }
 
     /// The frames waiting on `receiver`, by method.
@@ -760,7 +1155,7 @@ mod tests {
             connections.add_connection(sender, ConnectionIdentity::default(), SignalToken::new());
         let pending = lines
             .registry
-            .reserve_seat(fuz_realtime::RoomSeatRequest {
+            .reserve_seat(RoomSeatRequest {
                 connection_id: seat_connection.id,
                 actor_id: gone,
                 room_id: crate::cord_lines::cord_line_room_id(space_id),
@@ -771,9 +1166,9 @@ mod tests {
             .registry
             .admit_seat(
                 pending,
-                fuz_realtime::RoomSeatAdmit {
+                RoomSeatAdmit {
                     scope: Some(cord_room_scope(cord_id)),
-                    ..fuz_realtime::RoomSeatAdmit::default()
+                    ..RoomSeatAdmit::default()
                 },
             )
             .expect("seated");
@@ -793,6 +1188,113 @@ mod tests {
         assert_eq!(methods(&mut watch_rx), ["room_watch_ended"]);
         assert_eq!(methods(&mut seat_rx), ["room_seat_lost"]);
         assert!(methods(&mut stays_rx).is_empty(), "nothing published");
+    }
+
+    /// A roster seat of `actor_id` on a fresh connection in `cord_id`'s room,
+    /// admitted under the cord's scope: the connection, its member id, and
+    /// the channel its frames land on.
+    fn roster_seat(
+        rooms: &CordRooms,
+        connections: &ConnectionRegistry,
+        actor_id: Uuid,
+        cord_id: Uuid,
+    ) -> (ConnectionId, MemberId, fuz_realtime::ConnectionReceiver) {
+        let (sender, mut receiver) = connection_channel(1 << 20);
+        let connection =
+            connections.add_connection(sender, ConnectionIdentity::default(), SignalToken::new());
+        let pending = rooms
+            .registry
+            .reserve_seat(RoomSeatRequest {
+                connection_id: connection.id,
+                actor_id,
+                room_id: cord_room_id(cord_id),
+                rejoin_of: None,
+            })
+            .expect("reserved");
+        let joined = rooms
+            .registry
+            .admit_seat(
+                pending,
+                RoomSeatAdmit {
+                    scope: Some(cord_room_scope(cord_id)),
+                    ..RoomSeatAdmit::default()
+                },
+            )
+            .expect("seated");
+        methods(&mut receiver);
+        (connection.id, joined.member_id, receiver)
+    }
+
+    /// A presence set whose commit step fails may have landed: its
+    /// revocations run, so the seats in the cord it hid end, `access_ended`,
+    /// while the push for the cord it showed, an ordinary effect, never goes
+    /// out.
+    #[tokio::test]
+    async fn a_failed_commit_step_ends_the_hidden_seats_and_pushes_nothing() {
+        let connections = Arc::new(ConnectionRegistry::new());
+        let rooms = CordRooms::new(Arc::clone(&connections));
+        let (hidden, shown) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let actor = Uuid::from_u128(3);
+        let (_, _, mut seat_rx) = roster_seat(&rooms, &connections, actor, hidden);
+        let mut watch_rx = watch(&rooms, &connections, actor, shown);
+
+        let effects = PostCommitEffects::new(Arc::default());
+        rooms.queue_roster_hidden(&effects, actor, &[hidden]);
+        rooms.queue_roster_shown(&effects, actor, &[shown]);
+        assert_eq!(effects.run_revocations(), 1);
+        assert!(effects.is_empty());
+        assert!(
+            rooms
+                .registry
+                .occupancy(&cord_room_id(hidden))
+                .is_none_or(|room| room.members.is_empty()),
+            "the seat is gone"
+        );
+        let sender_frames = frames(&mut seat_rx);
+        let lost: Vec<&Value> = sender_frames
+            .iter()
+            .filter(|frame| frame["method"] == "room_seat_lost")
+            .collect();
+        assert_eq!(lost.len(), 1, "{sender_frames:?}");
+        assert_eq!(lost[0]["params"]["reason"], "access_ended");
+        assert!(
+            methods(&mut watch_rx).is_empty(),
+            "no cord_presence_changed"
+        );
+    }
+
+    /// A repeat join finds the seat its connection holds, and forgets one
+    /// that's gone; a closed connection's entries are pruned.
+    #[tokio::test]
+    async fn the_roster_seats_remember_only_live_seats() {
+        let connections = Arc::new(ConnectionRegistry::new());
+        let rooms = CordRooms::new(Arc::clone(&connections));
+        let (cord, actor, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let (connection, member_id, _rx) = roster_seat(&rooms, &connections, actor, cord);
+        rooms.seats.insert(connection, actor, cord, member_id);
+        assert!(rooms.seats.holds(&rooms.registry, connection, actor, cord));
+        // another actor on the same connection holds no seat there
+        assert!(!rooms.seats.holds(&rooms.registry, connection, other, cord));
+
+        // the seat ends: the entry no longer counts, and goes
+        rooms.registry.evict(
+            &RoomEvictTarget::ActorSeatsInRoom {
+                actor_id: actor,
+                room_id: cord_room_id(cord),
+            },
+            RoomEvictReason::AccessEnded,
+        );
+        assert!(!rooms.seats.holds(&rooms.registry, connection, actor, cord));
+        assert_eq!(rooms.seats.len(), 0);
+
+        // a closed connection's entry is pruned
+        let (connection, member_id, _rx) = roster_seat(&rooms, &connections, actor, cord);
+        rooms.seats.insert(connection, actor, cord, member_id);
+        rooms.seats.prune();
+        assert_eq!(rooms.seats.len(), 1);
+        connections.remove_connection(connection);
+        rooms.seats.prune();
+        assert_eq!(rooms.seats.len(), 0);
     }
 
     /// A publish racing a removal waits until the removal's revocation has

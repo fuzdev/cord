@@ -75,6 +75,8 @@ export const ActionMethod = one_of([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_presence_get',
+	'cord_presence_set',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
 	'cord_chat_message_update',
@@ -86,8 +88,14 @@ export const ActionMethod = one_of([
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
+	'cord_presence_changed',
 	'cord_subscribe',
 	'cord_unsubscribe',
+	'cord_roster_join',
+	'cord_roster_leave',
+	'room_member_joined',
+	'room_member_left',
+	'room_seat_lost',
 	'room_watch_ended',
 	'room_join',
 	'room_leave',
@@ -95,11 +103,8 @@ export const ActionMethod = one_of([
 	'room_state_set',
 	'room_watch',
 	'room_unwatch',
-	'room_member_joined',
-	'room_member_left',
 	'room_member_state',
-	'room_message',
-	'room_seat_lost'
+	'room_message'
 ]);
 export type ActionMethod = Infer<typeof ActionMethod>;
 
@@ -165,6 +170,8 @@ export const RequestResponseActionMethod = one_of([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_presence_get',
+	'cord_presence_set',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
 	'cord_chat_message_update',
@@ -175,6 +182,8 @@ export const RequestResponseActionMethod = one_of([
 	'cord_chat_unread_list',
 	'cord_subscribe',
 	'cord_unsubscribe',
+	'cord_roster_join',
+	'cord_roster_leave',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -198,12 +207,13 @@ export const RemoteNotificationActionMethod = one_of([
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
-	'room_watch_ended',
+	'cord_presence_changed',
 	'room_member_joined',
 	'room_member_left',
+	'room_seat_lost',
+	'room_watch_ended',
 	'room_member_state',
-	'room_message',
-	'room_seat_lost'
+	'room_message'
 ]);
 export type RemoteNotificationActionMethod = Infer<typeof RemoteNotificationActionMethod>;
 
@@ -276,6 +286,8 @@ export const FrontendActionMethod = one_of([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_presence_get',
+	'cord_presence_set',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
 	'cord_chat_message_update',
@@ -287,8 +299,14 @@ export const FrontendActionMethod = one_of([
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
+	'cord_presence_changed',
 	'cord_subscribe',
 	'cord_unsubscribe',
+	'cord_roster_join',
+	'cord_roster_leave',
+	'room_member_joined',
+	'room_member_left',
+	'room_seat_lost',
 	'room_watch_ended',
 	'room_join',
 	'room_leave',
@@ -296,11 +314,8 @@ export const FrontendActionMethod = one_of([
 	'room_state_set',
 	'room_watch',
 	'room_unwatch',
-	'room_member_joined',
-	'room_member_left',
 	'room_member_state',
-	'room_message',
-	'room_seat_lost'
+	'room_message'
 ]);
 export type FrontendActionMethod = Infer<typeof FrontendActionMethod>;
 
@@ -373,6 +388,8 @@ export const BackendActionMethod = one_of([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_presence_get',
+	'cord_presence_set',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
 	'cord_chat_message_update',
@@ -384,8 +401,14 @@ export const BackendActionMethod = one_of([
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
+	'cord_presence_changed',
 	'cord_subscribe',
 	'cord_unsubscribe',
+	'cord_roster_join',
+	'cord_roster_leave',
+	'room_member_joined',
+	'room_member_left',
+	'room_seat_lost',
 	'room_watch_ended',
 	'room_join',
 	'room_leave',
@@ -393,11 +416,8 @@ export const BackendActionMethod = one_of([
 	'room_state_set',
 	'room_watch',
 	'room_unwatch',
-	'room_member_joined',
-	'room_member_left',
 	'room_member_state',
-	'room_message',
-	'room_seat_lost'
+	'room_message'
 ]);
 export type BackendActionMethod = Infer<typeof BackendActionMethod>;
 
@@ -461,6 +481,8 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_presence_get',
+	'cord_presence_set',
 	'cord_chat_message_create',
 	'cord_chat_message_list',
 	'cord_chat_message_update',
@@ -471,6 +493,8 @@ export const BackendRequestResponseMethod = one_of([
 	'cord_chat_unread_list',
 	'cord_subscribe',
 	'cord_unsubscribe',
+	'cord_roster_join',
+	'cord_roster_leave',
 	'room_join',
 	'room_leave',
 	'room_send',
@@ -493,12 +517,13 @@ export const BroadcastActionMethod = one_of([
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
-	'room_watch_ended',
+	'cord_presence_changed',
 	'room_member_joined',
 	'room_member_left',
+	'room_seat_lost',
+	'room_watch_ended',
 	'room_member_state',
-	'room_message',
-	'room_seat_lost'
+	'room_message'
 ]);
 export type BroadcastActionMethod = Infer<typeof BroadcastActionMethod>;
 
@@ -817,6 +842,18 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_space_member_list'] }, { error: JsonrpcErrorObject }>
 	>;
+	cord_presence_get: (
+		input?: ActionCallInputs['cord_presence_get'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_presence_get'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_presence_set: (
+		input: ActionCallInputs['cord_presence_set'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_presence_set'] }, { error: JsonrpcErrorObject }>
+	>;
 	cord_chat_message_create: (
 		input: ActionCallInputs['cord_chat_message_create'],
 		options?: RpcClientCallOptions
@@ -873,6 +910,16 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_unsubscribe'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_unsubscribe'] }, { error: JsonrpcErrorObject }>>;
+	cord_roster_join: (
+		input: ActionCallInputs['cord_roster_join'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_roster_join'] }, { error: JsonrpcErrorObject }>>;
+	cord_roster_leave: (
+		input: ActionCallInputs['cord_roster_leave'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_roster_leave'] }, { error: JsonrpcErrorObject }>
+	>;
 	room_join: (
 		input: ActionCallInputs['room_join'],
 		options?: RpcClientCallOptions

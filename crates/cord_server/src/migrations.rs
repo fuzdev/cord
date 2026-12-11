@@ -54,6 +54,7 @@ use crate::cord_chat_queries::{
     CORD_CHAT_MENTION_COLUMNS, CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REACTION_COLUMNS,
     CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
 };
+use crate::cord_presence_queries::{CORD_PRESENCE_COLUMNS, CORD_PRESENCE_CORD_COLUMNS};
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::cord_space_queries::CORD_SPACE_MEMBER_COLUMNS;
 use crate::invite::queries::CORD_INVITE_COLUMNS;
@@ -239,6 +240,36 @@ CREATE TABLE IF NOT EXISTS cord_space_member (
 CREATE INDEX IF NOT EXISTS cord_space_member_actor_idx ON cord_space_member (actor_id);
 ";
 
+/// `cord_presence` and `cord_presence_cord`: whether an actor shows on the
+/// online roster of the cords they're in ([`crate::cord_presence_queries`]).
+///
+/// - `cord_presence` holds an actor's global flag, `cord_presence_cord` its
+///   override in one cord. No row is the default: hidden for the flag, and
+///   "follow the flag" for an override, so nobody appears until they turn it
+///   on.
+/// - Keyed by actor, as markers and lists are; each row goes with the actor
+///   (a purge) and an override with the cord's cell. Remove, leave, and ban
+///   keep an override, read by nothing until its actor is a member again.
+/// - Private to its actor and never audited; `updated_at` is when the value
+///   last changed.
+/// - `cord_id` is indexed for the cascade that deletes a cord's rows; the
+///   primary keys serve an actor's reads.
+const CORD_PRESENCE_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_presence (
+    actor_id UUID PRIMARY KEY REFERENCES actor(id) ON DELETE CASCADE,
+    visible BOOLEAN NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS cord_presence_cord (
+    actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    cord_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    visible BOOLEAN NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (actor_id, cord_id)
+);
+CREATE INDEX IF NOT EXISTS cord_presence_cord_cord_idx ON cord_presence_cord (cord_id);
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_invite_schema",
@@ -263,6 +294,10 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_space_member_schema",
         sql: CORD_SPACE_MEMBER_SCHEMA,
+    },
+    Migration {
+        name: "cord_presence_schema",
+        sql: CORD_PRESENCE_SCHEMA,
     },
 ];
 
@@ -295,6 +330,8 @@ pub const CORD_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_ban", &CORD_BAN_COLUMNS),
         ("cord_read_marker", &CORD_READ_MARKER_COLUMNS),
         ("cord_space_member", &CORD_SPACE_MEMBER_COLUMNS),
+        ("cord_presence", &CORD_PRESENCE_COLUMNS),
+        ("cord_presence_cord", &CORD_PRESENCE_CORD_COLUMNS),
     ],
     exempt: &[],
 };

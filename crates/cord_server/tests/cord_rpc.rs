@@ -14,9 +14,10 @@
 //! so each family's admitted call also pins its result's keys. Each family
 //! then answers a caller it admits and masks the cord from one outside it,
 //! and the instance-admin and session-only gates refuse who they should.
-//! The WebSocket-only verbs (the cord subscriptions) answer as a method no
-//! server mounts, for anyone; the socket suites drive them. Every refusal
-//! pins its HTTP status, its JSON-RPC code, and its whole `data`.
+//! The WebSocket-only verbs (the cord subscriptions and the roster seats)
+//! answer as a method no server mounts, for anyone; the socket suites drive
+//! them. Every refusal pins its HTTP status, its JSON-RPC code, and its
+//! whole `data`.
 //!
 //! One test over one database (`common::DB`, bare: the boot migrates it,
 //! every kind mounted).
@@ -493,6 +494,19 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": "not-a-uuid" }),
             None,
         ),
+        // the roster setting (`cord_presence_actions.rs`)
+        (
+            "cord_presence_get",
+            Admits::Actors,
+            json!({ "extra": 1 }),
+            None,
+        ),
+        (
+            "cord_presence_set",
+            Admits::Actors,
+            json!({ "cords": [{ "cord_id": id }] }),
+            None,
+        ),
     ];
     for (method, admits, params, reason) in &verbs {
         let refused = invalid_params(*reason);
@@ -512,7 +526,12 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     }
     // the WebSocket-only cord verbs (`cord_rooms.rs`): over HTTP, the answer
     // of a method no server mounts, ahead of auth and params, for anyone
-    let ws_only = ["cord_subscribe", "cord_unsubscribe"];
+    let ws_only = [
+        "cord_subscribe",
+        "cord_unsubscribe",
+        "cord_roster_join",
+        "cord_roster_leave",
+    ];
     for method in ws_only {
         let unmounted = Expect::Refused(StatusCode::NOT_FOUND, METHOD_NOT_FOUND, None);
         let params = json!({ "cord_ids": [id] });
@@ -961,6 +980,32 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
                 NOT_FOUND,
                 Some(json!({ "reason": ERROR_CORD_SPACE_NOT_FOUND })),
             ),
+        ),
+        // the roster setting: the get any credential, the set a session
+        // only, since it shows the caller in their name; masked outside
+        (
+            "cord_presence_get",
+            Caller::AdminToken,
+            json!({}),
+            Expect::Ok(&["cords", "visible"]),
+        ),
+        (
+            "cord_presence_set",
+            Caller::Admin,
+            json!({ "visible": true, "cords": [{ "cord_id": id, "visible": false }] }),
+            Expect::Ok(&["cords", "visible"]),
+        ),
+        (
+            "cord_presence_set",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_presence_set",
+            Caller::Outsider,
+            json!({ "cords": [{ "cord_id": id, "visible": true }] }),
+            cord_not_found(),
         ),
     ];
     for (method, caller, params, expect) in &cases {

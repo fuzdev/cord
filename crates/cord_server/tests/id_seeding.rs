@@ -307,6 +307,10 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         "cord_chat_unread_list",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
+    (
+        "cord_presence_set",
+        seed!(|w| vec![json!({"cords": [{"cord_id": w.row("cord_id"), "visible": true}]})]),
+    ),
 ];
 
 #[tokio::test]

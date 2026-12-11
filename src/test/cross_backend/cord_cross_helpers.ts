@@ -34,6 +34,7 @@ import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import {
 	CordCreateOutput,
 	CordInviteCreateOutput,
+	cord_roster_action_specs,
 	cord_subscription_action_specs,
 	type CordJson
 } from '#lib/cord_action_specs.ts';
@@ -123,15 +124,17 @@ export const audit_events = async (
 		AuditLogListOutput
 	).events.reverse();
 
-/** The WebSocket-only requests: the room verbs and the cord subscriptions. */
+/** The WebSocket-only requests: the room verbs, the cord subscriptions, and the roster seats. */
 const ws_only_methods: ReadonlySet<string> = new Set(
-	[...all_room_action_specs, ...cord_subscription_action_specs].map((spec) => spec.method)
+	[...all_room_action_specs, ...cord_subscription_action_specs, ...cord_roster_action_specs].map(
+		(spec) => spec.method
+	)
 );
 
 /**
  * Assert the requests in `specs` are exactly what the backend registers:
  * each method's input shape, auth axes, `side_effects`, rate-limit class,
- * id access, and transport (the room verbs and the subscriptions `ws`). The protocol actions are
+ * id access, and transport (the room verbs, the subscriptions, and the roster seats `ws`). The protocol actions are
  * out of both sides, and the `_testing_*` actions out of the server's: test
  * seams, not the frontend's surface.
  *

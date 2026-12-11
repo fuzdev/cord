@@ -86,6 +86,8 @@ export const ActionSpecs: ActionSpecs = {
 	cord_space_member_add: cord_specs.cord_space_member_add_action_spec,
 	cord_space_member_remove: cord_specs.cord_space_member_remove_action_spec,
 	cord_space_member_list: cord_specs.cord_space_member_list_action_spec,
+	cord_presence_get: cord_specs.cord_presence_get_action_spec,
+	cord_presence_set: cord_specs.cord_presence_set_action_spec,
 	cord_chat_message_create: cord_specs.cord_chat_message_create_action_spec,
 	cord_chat_message_list: cord_specs.cord_chat_message_list_action_spec,
 	cord_chat_message_update: cord_specs.cord_chat_message_update_action_spec,
@@ -97,8 +99,11 @@ export const ActionSpecs: ActionSpecs = {
 	cord_chat_event: cord_specs.cord_chat_event_action_spec,
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
 	cord_spaces_changed: cord_specs.cord_spaces_changed_action_spec,
+	cord_presence_changed: cord_specs.cord_presence_changed_action_spec,
 	cord_subscribe: cord_specs.cord_subscribe_action_spec,
 	cord_unsubscribe: cord_specs.cord_unsubscribe_action_spec,
+	cord_roster_join: cord_specs.cord_roster_join_action_spec,
+	cord_roster_leave: cord_specs.cord_roster_leave_action_spec,
 	room_join: cord_specs.room_join_action_spec,
 	room_watch: cord_specs.room_watch_action_spec,
 	room_leave: room_specs.room_leave_action_spec,
@@ -178,6 +183,8 @@ export type ActionSpecs = {
 	readonly cord_space_member_add: typeof cord_specs.cord_space_member_add_action_spec;
 	readonly cord_space_member_remove: typeof cord_specs.cord_space_member_remove_action_spec;
 	readonly cord_space_member_list: typeof cord_specs.cord_space_member_list_action_spec;
+	readonly cord_presence_get: typeof cord_specs.cord_presence_get_action_spec;
+	readonly cord_presence_set: typeof cord_specs.cord_presence_set_action_spec;
 	readonly cord_chat_message_create: typeof cord_specs.cord_chat_message_create_action_spec;
 	readonly cord_chat_message_list: typeof cord_specs.cord_chat_message_list_action_spec;
 	readonly cord_chat_message_update: typeof cord_specs.cord_chat_message_update_action_spec;
@@ -189,8 +196,11 @@ export type ActionSpecs = {
 	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
 	readonly cord_spaces_changed: typeof cord_specs.cord_spaces_changed_action_spec;
+	readonly cord_presence_changed: typeof cord_specs.cord_presence_changed_action_spec;
 	readonly cord_subscribe: typeof cord_specs.cord_subscribe_action_spec;
 	readonly cord_unsubscribe: typeof cord_specs.cord_unsubscribe_action_spec;
+	readonly cord_roster_join: typeof cord_specs.cord_roster_join_action_spec;
+	readonly cord_roster_leave: typeof cord_specs.cord_roster_leave_action_spec;
 	readonly room_join: typeof cord_specs.room_join_action_spec;
 	readonly room_watch: typeof cord_specs.room_watch_action_spec;
 	readonly room_leave: typeof room_specs.room_leave_action_spec;
@@ -303,6 +313,8 @@ export interface ActionInputs {
 	cord_space_member_add: Infer<typeof cord_specs.cord_space_member_add_action_spec.input>;
 	cord_space_member_remove: Infer<typeof cord_specs.cord_space_member_remove_action_spec.input>;
 	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.input>;
+	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.input>;
+	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.input>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.input>;
 	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.input>;
 	cord_chat_message_update: Infer<typeof cord_specs.cord_chat_message_update_action_spec.input>;
@@ -314,8 +326,11 @@ export interface ActionInputs {
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.input>;
+	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.input>;
 	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.input>;
 	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.input>;
+	cord_roster_join: Infer<typeof cord_specs.cord_roster_join_action_spec.input>;
+	cord_roster_leave: Infer<typeof cord_specs.cord_roster_leave_action_spec.input>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.input>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.input>;
@@ -432,6 +447,8 @@ export interface ActionCallInputs {
 		typeof cord_specs.cord_space_member_remove_action_spec.input
 	>;
 	cord_space_member_list: InferInput<typeof cord_specs.cord_space_member_list_action_spec.input>;
+	cord_presence_get: InferInput<typeof cord_specs.cord_presence_get_action_spec.input>;
+	cord_presence_set: InferInput<typeof cord_specs.cord_presence_set_action_spec.input>;
 	cord_chat_message_create: InferInput<
 		typeof cord_specs.cord_chat_message_create_action_spec.input
 	>;
@@ -453,8 +470,11 @@ export interface ActionCallInputs {
 		typeof cord_specs.cord_chat_reaction_event_action_spec.input
 	>;
 	cord_spaces_changed: InferInput<typeof cord_specs.cord_spaces_changed_action_spec.input>;
+	cord_presence_changed: InferInput<typeof cord_specs.cord_presence_changed_action_spec.input>;
 	cord_subscribe: InferInput<typeof cord_specs.cord_subscribe_action_spec.input>;
 	cord_unsubscribe: InferInput<typeof cord_specs.cord_unsubscribe_action_spec.input>;
+	cord_roster_join: InferInput<typeof cord_specs.cord_roster_join_action_spec.input>;
+	cord_roster_leave: InferInput<typeof cord_specs.cord_roster_leave_action_spec.input>;
 	room_join: InferInput<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: InferInput<typeof cord_specs.room_watch_action_spec.input>;
 	room_leave: InferInput<typeof room_specs.room_leave_action_spec.input>;
@@ -565,6 +585,8 @@ export interface ActionOutputs {
 	cord_space_member_add: Infer<typeof cord_specs.cord_space_member_add_action_spec.output>;
 	cord_space_member_remove: Infer<typeof cord_specs.cord_space_member_remove_action_spec.output>;
 	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.output>;
+	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.output>;
+	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.output>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.output>;
 	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.output>;
 	cord_chat_message_update: Infer<typeof cord_specs.cord_chat_message_update_action_spec.output>;
@@ -576,8 +598,11 @@ export interface ActionOutputs {
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.output>;
+	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.output>;
 	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.output>;
 	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.output>;
+	cord_roster_join: Infer<typeof cord_specs.cord_roster_join_action_spec.output>;
+	cord_roster_leave: Infer<typeof cord_specs.cord_roster_leave_action_spec.output>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.output>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.output>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.output>;
@@ -913,6 +938,16 @@ export interface ActionEventDatas {
 		ActionInputs['cord_space_member_list'],
 		ActionOutputs['cord_space_member_list']
 	>;
+	cord_presence_get: ActionEventRequestResponseData<
+		'cord_presence_get',
+		ActionInputs['cord_presence_get'],
+		ActionOutputs['cord_presence_get']
+	>;
+	cord_presence_set: ActionEventRequestResponseData<
+		'cord_presence_set',
+		ActionInputs['cord_presence_set'],
+		ActionOutputs['cord_presence_set']
+	>;
 	cord_chat_message_create: ActionEventRequestResponseData<
 		'cord_chat_message_create',
 		ActionInputs['cord_chat_message_create'],
@@ -965,6 +1000,10 @@ export interface ActionEventDatas {
 		'cord_spaces_changed',
 		ActionInputs['cord_spaces_changed']
 	>;
+	cord_presence_changed: ActionEventRemoteNotificationData<
+		'cord_presence_changed',
+		ActionInputs['cord_presence_changed']
+	>;
 	cord_subscribe: ActionEventRequestResponseData<
 		'cord_subscribe',
 		ActionInputs['cord_subscribe'],
@@ -974,6 +1013,16 @@ export interface ActionEventDatas {
 		'cord_unsubscribe',
 		ActionInputs['cord_unsubscribe'],
 		ActionOutputs['cord_unsubscribe']
+	>;
+	cord_roster_join: ActionEventRequestResponseData<
+		'cord_roster_join',
+		ActionInputs['cord_roster_join'],
+		ActionOutputs['cord_roster_join']
+	>;
+	cord_roster_leave: ActionEventRequestResponseData<
+		'cord_roster_leave',
+		ActionInputs['cord_roster_leave'],
+		ActionOutputs['cord_roster_leave']
 	>;
 	room_join: ActionEventRequestResponseData<
 		'room_join',

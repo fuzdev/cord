@@ -15,6 +15,8 @@ import {
 	CORD_NAME_JOIN_CHARS,
 	CORD_NAME_LENGTH_MAX,
 	CordName,
+	CordPresenceSetInput,
+	CORD_PRESENCE_CORDS_MAX,
 	is_forbidden_cord_name_char,
 	all_cord_domain_action_specs,
 	cord_admin_list_action_spec,
@@ -279,6 +281,7 @@ describe('cord action specs', () => {
 			'cord_space_delete',
 			'cord_space_member_add',
 			'cord_space_member_remove',
+			'cord_presence_set',
 			'cord_chat_message_create',
 			'cord_chat_message_update',
 			'cord_chat_message_delete',
@@ -288,12 +291,13 @@ describe('cord action specs', () => {
 		]);
 	});
 
-	test('take the verbs that confer or strip a role, mint a link, ban, change who sees a space, or speak for someone over a cookie session only', () => {
+	test('take the verbs that confer or strip a role, mint a link, ban, change who sees a space, show someone, or speak for someone over a cookie session only', () => {
 		const session_methods = new Set([
 			'cord_space_create',
 			'cord_space_update',
 			'cord_space_member_add',
 			'cord_space_member_remove',
+			'cord_presence_set',
 			'cord_chat_message_create',
 			'cord_chat_message_update',
 			'cord_chat_message_delete',
@@ -341,8 +345,9 @@ describe('cord action specs', () => {
 		// the verbs that mint a credential or change who holds a role, as the
 		// spine's role-grant and offer operations are classed, and the
 		// message and unread lists, reads a client repeats as it scrolls and
-		// moves between cords
+		// moves between cords, and the roster setting's read
 		const account_methods = new Set([
+			'cord_presence_get',
 			'cord_space_member_list',
 			'cord_chat_message_list',
 			'cord_chat_unread_list',
@@ -377,6 +382,60 @@ describe('cord action specs', () => {
 						? ['none', 'none']
 						: ['required', 'required'];
 			assert.deepEqual([spec.auth?.account, spec.auth?.actor], expected, spec.method);
+		}
+	});
+});
+
+describe('CordPresenceSetInput', () => {
+	const cord_id = '11111111-1111-4111-8111-111111111111';
+	const other_id = '22222222-2222-4222-8222-222222222222';
+	const cords = (count: number) =>
+		Array.from({ length: count }, (_, i) => ({
+			cord_id: `00000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`,
+			visible: true
+		}));
+
+	// the server's `a_set_reads_the_flag_and_the_overrides` and
+	// `a_bad_set_refuses_with_no_reason`, case for case
+	test('takes the flag, the overrides set or cleared, or both', () => {
+		for (const input of [
+			{ visible: true },
+			{
+				cords: [
+					{ cord_id, visible: false },
+					{ cord_id: other_id, visible: null }
+				]
+			},
+			{ visible: false, cords: [{ cord_id, visible: null }] },
+			{ cords: cords(CORD_PRESENCE_CORDS_MAX) }
+		]) {
+			assert.ok(is(CordPresenceSetInput, input), JSON.stringify(input).slice(0, 80));
+		}
+	});
+
+	test('refuses an empty set, a missing override value, a repeat, and too many cords', () => {
+		for (const input of [
+			{},
+			{ visible: null },
+			{ visible: 'yes' },
+			{ cords: [] },
+			{ visible: true, cords: [] },
+			{ cords: null },
+			{ cords: [{ cord_id }] },
+			{ cords: [{ cord_id: 'not-a-uuid', visible: true }] },
+			{ cords: [{ cord_id, visible: true, extra: 1 }] },
+			{
+				cords: [
+					{ cord_id, visible: true },
+					{ cord_id, visible: null }
+				]
+			},
+			{ cords: cords(CORD_PRESENCE_CORDS_MAX + 1) },
+			{ visible: true, extra: 1 },
+			{ visible: null, cords: [{ cord_id, visible: true }] },
+			{ visible: true, cords: null }
+		]) {
+			assert.ok(!is(CordPresenceSetInput, input), JSON.stringify(input).slice(0, 80));
 		}
 	});
 });
@@ -741,11 +800,14 @@ describe('to_cord_action_specs', () => {
 		}
 		const none = to_cord_action_specs({ line: false, chat: false });
 		assert.ok(none.some((spec) => spec.method === 'cord_space_list'));
-		// a cord room's watch ends as a line's does, so its end is everyone's
+		// a cord room's watch ends as a line's does, and its roster's seats
+		// come and go as a line's do, so those are everyone's
 		assert.deepEqual(
 			none.filter((spec) => spec.method.startsWith('room_')).map((spec) => spec.method),
-			['room_watch_ended']
+			['room_member_joined', 'room_member_left', 'room_seat_lost', 'room_watch_ended']
 		);
+		assert.ok(none.some((spec) => spec.method === 'cord_roster_join'));
+		assert.ok(none.some((spec) => spec.method === 'cord_presence_changed'));
 		assert.ok(!none.some((spec) => spec.method.startsWith('cord_chat_')));
 	});
 

@@ -24,6 +24,7 @@ import {
 	all_cord_domain_action_specs,
 	cord_chat_notification_action_specs,
 	cord_notification_action_specs,
+	cord_roster_action_specs,
 	cord_subscription_action_specs,
 	room_join_action_spec,
 	room_watch_action_spec
@@ -96,6 +97,7 @@ export const gen: Gen = ({ origin_path }) => {
 					...cord_chat_notification_action_specs,
 					...cord_notification_action_specs,
 					...cord_subscription_action_specs,
+					...cord_roster_action_specs,
 					...CORD_ROOM_SPECS
 				]
 			},

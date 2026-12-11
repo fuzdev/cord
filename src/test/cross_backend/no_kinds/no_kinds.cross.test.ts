@@ -1,4 +1,5 @@
 import { assert, describe, test } from 'vitest';
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import type { RequestResponseActionSpec } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import { create_db } from '@fuzdev/fuz_app/db/create_db.ts';
 import { cross_rpc_call, expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
@@ -11,6 +12,7 @@ import {
 	CordListOutput,
 	CordSpaceKind,
 	CordSpaceListOutput,
+	CordSubscribeOutput,
 	type CordKindMounts
 } from '#lib/cord_action_specs.ts';
 
@@ -28,8 +30,8 @@ import {
  * no kind mounted (`CORD_TESTING_KINDS`), as a consumer's binary would
  * leave one out. Every kind's verbs answer exactly as a method no server
  * mounts does, over HTTP and over `/api/ws`; space create refuses every kind
- * as one it doesn't know; a subscription to a cord still works, the cord
- * rooms being no kind's; the registry is the frontend's specs for no kinds
+ * as one it doesn't know; a subscription to a cord and its roster still
+ * work, the cord rooms being no kind's; the registry is the frontend's specs for no kinds
  * (`to_cord_action_specs`); `_testing_reset` still empties the instance; and
  * `/ready` passes with no kind's tables in the database.
  */
@@ -128,7 +130,7 @@ describe('a build with no space kinds', () => {
 		assert.deepEqual(spaces, []);
 	});
 
-	test('a subscription to a cord works without the kinds, and chat pushes nothing', async () => {
+	test('a subscription to a cord and its roster work without the kinds, and chat pushes nothing', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const socket = await open_session_ws(target, fixture, { admitted: true });
@@ -136,7 +138,18 @@ describe('a build with no space kinds', () => {
 			const answered = await socket.request('subscribe', 'cord_subscribe', {
 				cord_ids: [cord.id, crypto.randomUUID()]
 			});
-			assert.deepEqual(answered, { cord_ids: [cord.id] });
+			const { cord_ids, rosters } = parse_or_throw(CordSubscribeOutput, answered);
+			assert.deepEqual(cord_ids, [cord.id]);
+			assert.deepEqual(
+				rosters.map((roster) => [roster.cord_id, roster.members]),
+				[[cord.id, []]]
+			);
+			// the roster mounts whatever the kinds
+			await socket.request('presence', 'cord_presence_set', { visible: true });
+			const joined = await socket.request('roster_join', 'cord_roster_join', {
+				cord_ids: [cord.id]
+			});
+			assert.deepEqual(joined, { cord_ids: [cord.id] });
 		} finally {
 			await socket.close();
 		}
@@ -144,6 +157,10 @@ describe('a build with no space kinds', () => {
 		assert.notInclude(pushes, 'cord_chat_event');
 		assert.notInclude(pushes, 'cord_chat_reaction_event');
 		assert.include(pushes, 'room_watch_ended', "a cord room's watch ends whatever the kinds");
+		for (const method of ['room_member_joined', 'room_member_left', 'room_seat_lost']) {
+			assert.include(pushes, method, "a cord room's roster seats come and go whatever the kinds");
+		}
+		assert.include(pushes, 'cord_presence_changed');
 	});
 
 	test("registers the frontend's specs for no kinds", async () => {

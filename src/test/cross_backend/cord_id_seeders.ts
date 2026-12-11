@@ -205,5 +205,6 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		emoji: CORD_CHAT_REACTION_EMOJIS[0]
 	})),
 	cord_chat_read_set: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, seq: 1 })),
-	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id }))
+	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_presence_set: seed((r) => ({ cords: [{ cord_id: r.cord_id, visible: true }] }))
 };

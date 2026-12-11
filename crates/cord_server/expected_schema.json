@@ -154,6 +154,17 @@
     "signup_invite_id",
     "username"
   ],
+  "cord_presence": [
+    "actor_id",
+    "updated_at",
+    "visible"
+  ],
+  "cord_presence_cord": [
+    "actor_id",
+    "cord_id",
+    "updated_at",
+    "visible"
+  ],
   "cord_read_marker": [
     "actor_id",
     "seq",
