@@ -14,8 +14,8 @@ over WebRTC (a full mesh, over the operator's STUN and TURN servers), text
 relayed and never stored; in a chat, persisted messages arriving live, read
 state and unread counts, edit and delete (moderated by the member tiers),
 `@username` mentions with a picker, reactions, and files (images inline,
-anything else a download; a deleted message's bytes stay on disk, since
-no sweep removes them yet); and an opt-in online roster, per cord, in the
+anything else a download; a deleted message's bytes are erased by a
+scheduled sweep once no message carries them); and an opt-in online roster, per cord, in the
 rail and on the members tab. The README's "What's here
 today" is the user-facing list. Don't describe planned features as working.
 
