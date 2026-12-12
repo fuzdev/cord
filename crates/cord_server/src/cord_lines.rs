@@ -20,18 +20,18 @@
 //! never from the request's role grants.
 //!
 //! **Credentials.** Join and watch take a cookie session only
-//! ([`CredentialGate::SESSION_ONLY`], the spine's `admit_credentials` gate
-//! on its room verbs): a seat hears the line live and a watch sees who is on
-//! it, which a leaked API token mustn't reach, though a token can open
-//! `/api/ws`. A token gets the spine's `credential_type_required`. Leave,
-//! send, state set, and unwatch take any credential, as the spine builds
-//! them: each acts only on a seat or watch its own connection holds, which
-//! only join and watch grant.
+//! ([`fuz_auth::CredentialGate::SESSION_ONLY`], the spine's default
+//! `admit_credentials` gate on its room verbs): a seat hears the line live and
+//! a watch sees who is on it, which a leaked API token mustn't reach, though a
+//! token can open `/api/ws`. A token gets the spine's
+//! `credential_type_required`. Leave, send, state set, and unwatch take any
+//! credential, as the spine builds them: each acts only on a seat or watch its
+//! own connection holds, which only join and watch grant.
 //!
 //! A member sits on one line across the instance, as the spine's rooms seat
 //! an actor once, the newest join winning (the seat it displaces is told
 //! where the member went), and a line seats at most [`CORD_LINE_MEMBER_MAX`],
-//! the full mesh's voice size. The per-connection room limiter stays at the
+//! the full mesh's voice size. The per-connection room limit stays at the
 //! spine's default.
 //!
 //! **Eviction.** Each verb that ends someone's place in a line queues the
@@ -67,12 +67,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use fuz_actions::room::{
-    DEFAULT_ROOM_RATE_LIMIT, IceEnv, RoomAuthorize, RoomAuthorizeInput, RoomJoinExtra,
-    RoomRateLimiter, RoomSpecSetError, RoomSpecSetOptions, RoomVerdict, build_room_spec_set,
-    queue_room_evict,
+    IceEnv, RoomAuthorize, RoomAuthorizeInput, RoomJoinExtra, RoomSpecSetError, RoomSpecSetOptions,
+    RoomVerdict, build_room_spec_set, queue_room_evict,
 };
 use fuz_actions::{ActionSpec, PostCommitEffects};
-use fuz_auth::CredentialGate;
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, internal_error_with_source};
 use fuz_realtime::{
@@ -86,7 +84,7 @@ use crate::cord_space_queries::query_cord_line_cord_for_member;
 /// The most members a line seats: the full mesh's voice size, where every
 /// member holds a peer connection to every other. The TS twin is
 /// `CORD_LINE_MEMBER_MAX` in `cord_action_specs.ts`.
-pub const CORD_LINE_MEMBER_MAX: usize = 8;
+pub const CORD_LINE_MEMBER_MAX: NonZeroUsize = NonZeroUsize::new(8).unwrap();
 
 /// The room key of the line `space_id`: the space's id as the wire writes
 /// it.
@@ -106,8 +104,6 @@ pub struct CordLines {
     /// Every line's seats and watches, at most
     /// [`CORD_LINE_MEMBER_MAX`] a line.
     pub registry: Arc<RoomRegistry>,
-    /// The per-connection room limiter, at the spine's default.
-    limiter: Arc<RoomRateLimiter>,
     /// What each admitted join answers as its `extra`: the ICE servers
     /// (module doc).
     join_extra: RoomJoinExtra,
@@ -117,7 +113,6 @@ impl std::fmt::Debug for CordLines {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CordLines")
             .field("registry", &self.registry)
-            .field("limiter", &self.limiter)
             .finish_non_exhaustive()
     }
 }
@@ -131,12 +126,10 @@ impl CordLines {
             registry: Arc::new(RoomRegistry::new(
                 connections,
                 RoomRegistryOptions {
-                    max_members_per_room: NonZeroUsize::new(CORD_LINE_MEMBER_MAX)
-                        .unwrap_or(NonZeroUsize::MIN),
+                    max_members_per_room: CORD_LINE_MEMBER_MAX,
                     ..RoomRegistryOptions::default()
                 },
             )),
-            limiter: Arc::new(RoomRateLimiter::new(DEFAULT_ROOM_RATE_LIMIT)),
             join_extra: ice.join_extra(),
         }
     }
@@ -150,19 +143,17 @@ impl CordLines {
 
     /// The spine's room verbs over these lines, decided by
     /// [`CordLineAuthorize`], each join answering the ICE servers as its
-    /// `extra`, join and watch taking a cookie session only (module doc).
+    /// `extra`, join and watch taking a cookie session only and the
+    /// per-connection limit at the spine's defaults (module doc).
     ///
     /// # Errors
     ///
-    /// [`RoomSpecSetError`] when the limiter can't cover a request the
+    /// [`RoomSpecSetError`] when the limit can't cover a request the
     /// registry's bounds admit (a build defect).
     pub fn action_specs(&self) -> Result<Vec<ActionSpec>, RoomSpecSetError> {
         build_room_spec_set(RoomSpecSetOptions {
-            registry: Arc::clone(&self.registry),
-            authorizer: Arc::new(CordLineAuthorize),
-            limiter: Some(Arc::clone(&self.limiter)),
             join_extra: Some(Arc::clone(&self.join_extra)),
-            admit_credentials: CredentialGate::SESSION_ONLY,
+            ..RoomSpecSetOptions::new(Arc::clone(&self.registry), Arc::new(CordLineAuthorize))
         })
     }
 }
@@ -263,7 +254,7 @@ impl RoomAuthorize for CordLineAuthorize {
 
 #[cfg(test)]
 mod tests {
-    use fuz_auth::AuthSpec;
+    use fuz_auth::{AuthSpec, CredentialGate};
 
     use super::*;
 
@@ -289,7 +280,7 @@ mod tests {
     fn the_registry_seats_a_voice_mesh() {
         let lines = CordLines::detached();
         let options = lines.registry.options();
-        assert_eq!(options.max_members_per_room.get(), CORD_LINE_MEMBER_MAX);
+        assert_eq!(options.max_members_per_room, CORD_LINE_MEMBER_MAX);
         let specs = lines.action_specs().expect("the room verbs build");
         let methods: Vec<&str> = specs.iter().map(|spec| spec.method).collect();
         assert_eq!(

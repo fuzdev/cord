@@ -29,89 +29,66 @@
 //! drops the events at or below it.
 //!
 //! **Credentials and budgets.** Watch and hold take a cookie session only
-//! ([`CredentialGate::SESSION_ONLY`]): a watch hears every chat message
-//! written in the cord, and a hold shows the member to the cord in their own
-//! name, which a leaked API token mustn't reach, though a token can open
-//! `/api/ws`. Each charges the per-account budget once per call however many
-//! cords it names, for its one read. Unwatch and release take any credential
-//! and no budget: they act only on what the connection's own watch or hold
-//! granted. A call names at most [`CORD_SUBSCRIBE_CORD_IDS_MAX`] cords,
-//! repeats included (`presence_set_ids_too_many` past it), and a connection
-//! holds at most [`CORD_SUBSCRIPTION_MAX`] watches and as many holds. A batch
-//! the connection's watches or holds can't all take is refused whole
+//! ([`fuz_auth::CredentialGate::SESSION_ONLY`], the spine's default): a
+//! watch hears every chat message written in the cord, and a hold shows the
+//! member to the cord in their own name, which a leaked API token mustn't
+//! reach, though a token can open `/api/ws`. Each charges the per-account
+//! budget once per call however many cords it names, for its one read.
+//! Unwatch and release take any credential and no budget: they act only on
+//! what the connection's own watch or hold granted. A call names at most the
+//! spine's [`fuz_actions::presence::PRESENCE_SET_IDS_MAX`] cords, repeats
+//! included (a plain `invalid_params` past it), and a connection holds at most
+//! [`CORD_SUBSCRIPTION_MAX`] watches and as many holds. A batch the
+//! connection's watches or holds can't all take is refused whole
 //! (`presence_watch_limit`, `presence_hold_limit`), a cord it already watches
 //! or holds counting nothing.
 //!
-//! **Exact audience after a removal.** The registry orders a publish against
-//! an eviction *call*, not against the commits behind them: a message that
-//! commits after a removal, but publishes before that removal's post-commit
-//! eviction runs, would still reach the removed member. So each cord has an
-//! in-process read-write lock here, the **cord guard**. Every verb that takes
-//! someone out of a cord (remove, leave, ban) acquires the cord's guard for
-//! writing inside its transaction, after every database lock it takes, and
-//! moves it into its post-commit effect, which evicts the members it took out
-//! from the cord's scope and only then drops it
-//! (`CordSets::queue_members_left`; the spine's `queue_presence_evict`
-//! can't carry the guard, so the effect is cord's own). The effect is a
-//! revocation ([`PostCommitEffects::push_revocation`]): a commit step that
-//! fails runs it too, since that commit may have landed the removal, so the
-//! eviction runs and the guard drops either way; a rollback drops the effect
-//! and the guard with it, evicting nothing. Evicting for a removal that
-//! didn't land ends the member's subscription as a removal would: the client
-//! drops the cord from the rail and doesn't resubscribe, and the cord comes
-//! back on reload or on the home page, the membership read afresh. That is
-//! rare and recoverable, where missing one that landed would leak the cord's
-//! messages. Every publish takes the cord's guard for reading around the
-//! publish call alone (`CordSets::queue_publish`), after its own commit. A
-//! message whose commit follows the removal's commit therefore publishes
-//! after the eviction, never reaching the removed member: the removal held
-//! the guard before it committed. A message that committed before the
-//! removal and publishes after the eviction reaches everyone still in the
-//! cord.
-//!
-//! No holder waits on anyone waiting for the same cord's guard. A remover
-//! acquires it last in its handler, after every lock its own work takes;
-//! the only database work left is the dispatcher's: the role reconfirm
-//! (`fuz_auth::confirm_role_grants_active`, which locks the caller's own
-//! role grants for share) and the commit. Neither can wait on anyone
-//! waiting for this cord's guard: another removal of the same cord waits
-//! for the guard only after taking the cord's row lock, which this one
-//! keeps until it commits, so it queues behind that lock, not behind the
-//! guard; and a publish waits for the guard only in a post-commit effect,
-//! whose request has already handed its database client back
-//! (`dispatch_in_tx` releases it before settling the effects). A publisher
-//! holds the guard only across the registry's non-blocking publish, with no
-//! database client in hand.
+//! **Exact audience after a removal.** Every verb that takes someone out of a
+//! cord (remove, leave, ban) fences the cord's set through the spine's
+//! [`queue_presence_evict`], last in its transaction, after every database
+//! lock it takes, and every push to the cord goes out behind that fence
+//! ([`queue_presence_publish`]), so a write that commits after a removal never
+//! reaches the removed member. The spine's `presence_registry` module doc,
+//! "The publish fence", holds the rule and its lock-order argument; the lock
+//! two of cord's removals share before fencing is the cord's row, which each
+//! takes right after the cord's scope lock, held shared
+//! ([`crate::cord_member_queries::query_cord_lock`]), so a second removal of
+//! the same cord queues on that row, not on the fence. Evicting for a removal
+//! whose commit step failed but didn't land ends the member's subscription as
+//! a removal would: the client drops the cord from the rail and doesn't
+//! resubscribe, and the cord comes back on reload or on the home page, the
+//! membership read afresh. That is rare and recoverable, where missing one
+//! that landed would leak the cord's messages.
 //!
 //! **Restricted spaces.** One presence set per cord stays the audience for
 //! every space, and a push about a restricted space narrows it: a chat write
 //! in one reads its viewers in its own transaction, under the space's counter
 //! lock (`crate::cord_space_queries::query_cord_space_audience`), and its
 //! publish reaches only the watches admitted as those actors
-//! ([`CordSets::publish_to`], over the registry's `publish_to_actors`). A
-//! change to who sees the space takes that counter `FOR UPDATE` before it
-//! writes (`crate::cord_kinds::CordKinds::lock_space_audience`), so a message
+//! ([`queue_presence_publish`] with an audience, over the registry's
+//! `publish_to_actors`). A change to who sees the space takes that counter
+//! `FOR UPDATE` before it writes
+//! (`crate::cord_kinds::CordKinds::lock_space_audience`), so a message
 //! committed after the change reads the audience after it: someone the change
 //! closed the space to hears nothing written there after it, while their
 //! subscription to the cord, and everything else it carries, stays. A message
 //! committed before the change may publish after it, to the audience it read,
 //! which saw it legitimately. The filter is by actor, and a connection is one
-//! account's: another actor of the same account on that socket hears what
-//! the filter lets through, so visibility is per person in effect, as bans
-//! treat an account's actors. A space's visibility change never ends a cord
+//! account's: another actor of the same account on that socket hears what the
+//! filter lets through, so visibility is per person in effect, as bans treat
+//! an account's actors. A space's visibility change never ends a cord
 //! subscription (`access_ended` ends a line's seat or watch, never a cord's
 //! watch): the client reads any end of a cord's watch as removal from the
 //! cord. A nameless `cord_spaces_changed` (`{cord_id}`) goes to the whole set
 //! after any change to the cord's spaces or to who sees them, so a client
 //! refetches its spaces and unread counts.
 //!
-//! **What the guard covers.** It orders cord's own removal verbs against the
-//! publishes, and nothing else. An account soft-delete or purge (the spine's)
-//! closes the account's sockets after its commit, without the guard, so a
-//! message that commits between the two can still reach them. That is
-//! residual, as it is for a line's seats and watches. The guard is in
-//! memory, one per process, as the sets are: a restart empties both. A
-//! change to who sees a space needs no guard: its exactness is the counter's
+//! **What the fence covers.** It orders cord's own removal verbs against
+//! cord's publishes, and nothing else (the spine's doc). An account
+//! soft-delete or purge (the spine's) closes the account's sockets after its
+//! commit, unfenced, so a message that commits between the two can still
+//! reach them. That is residual, as it is for a line's seats and watches. A
+//! change to who sees a space needs no fence: its exactness is the counter's
 //! (§Restricted spaces).
 //!
 //! **The roster.** A cord's set also says who's online there: a member who
@@ -153,27 +130,24 @@
 //! ban reach the holds too: they're admitted under the cord's scope, which
 //! those evictions target.
 
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use fuz_actions::presence::{
-    PresenceAccess, PresenceAuthorize, PresenceAuthorizeInput, PresenceSpecSetOptions,
-    PresenceVerdict, build_presence_spec_set, queue_presence_withdraw,
+    PRESENCE_SET_IDS_MAX, PresenceAccess, PresenceAuthorize, PresenceAuthorizeInput,
+    PresenceEviction, PresenceSpecSetOptions, PresenceVerdict, build_presence_spec_set,
+    queue_presence_evict, queue_presence_publish, queue_presence_withdraw,
 };
 use fuz_actions::{ActionSpec, PostCommitEffects};
-use fuz_auth::CredentialGate;
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, internal_error_with_source};
 use fuz_realtime::{
-    ConnectionRegistry, EvictReason, PresenceEvictTarget, PresencePublishError, PresenceRegistry,
+    ConnectionRegistry, EvictReason, PresenceEvictTarget, PresenceRegistry,
     PresenceRegistryOptions, PresenceSetId, RealtimeScope,
 };
-use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 use uuid::Uuid;
 
 use crate::cord_kinds::CordKinds;
@@ -185,19 +159,15 @@ use crate::cord_presence_queries::query_cord_roster_cord_ids;
 /// twin is `CORD_SUBSCRIPTION_MAX` in `cord_action_specs.ts`.
 pub const CORD_SUBSCRIPTION_MAX: usize = 256;
 
-/// The most cords one presence verb names, repeats included, at most
-/// [`CORD_SUBSCRIPTION_MAX`], so a tab's whole rail fits one call. The TS
-/// twin is `CORD_SUBSCRIBE_CORD_IDS_MAX`.
-pub const CORD_SUBSCRIBE_CORD_IDS_MAX: usize = 256;
-
-const _: () = assert!(CORD_SUBSCRIBE_CORD_IDS_MAX <= CORD_SUBSCRIPTION_MAX);
+// a tab's whole rail fits one presence call
+const _: () = assert!(PRESENCE_SET_IDS_MAX >= CORD_SUBSCRIPTION_MAX);
 
 /// The most people present in one cord's set at once.
 ///
 /// Actors, not tabs, since a member's tabs are one presence. A hold that
 /// would add one more holds nothing in that cord; a further tab of someone
 /// present is never refused by it. The TS twin is `CORD_ROSTER_MEMBER_MAX`.
-pub const CORD_ROSTER_MEMBER_MAX: usize = 512;
+pub const CORD_ROSTER_MEMBER_MAX: NonZeroUsize = NonZeroUsize::new(512).unwrap();
 
 /// The notification telling an actor's tabs to hold a cord's set.
 ///
@@ -220,51 +190,15 @@ pub fn cord_presence_set_id(cord_id: Uuid) -> PresenceSetId {
     PresenceSetId::from_uuid(cord_id)
 }
 
-/// The cord guards (module doc), one lock per cord while anyone holds or
-/// awaits it; a cord's entry is dropped once nobody does.
-#[derive(Debug, Default)]
-struct CordGuards(Mutex<HashMap<Uuid, Arc<RwLock<()>>>>);
-
-impl CordGuards {
-    /// The guard of `cord_id`, made when nobody holds it.
-    fn of(&self, cord_id: Uuid) -> Arc<RwLock<()>> {
-        let mut guards = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // an entry only the map holds is idle: nobody holds or awaits it, and
-        // each holder takes its clone under this mutex, so it's safe to drop
-        guards.retain(|_, guard| Arc::strong_count(guard) > 1);
-        match guards.entry(cord_id) {
-            Entry::Occupied(entry) => Arc::clone(entry.get()),
-            Entry::Vacant(entry) => Arc::clone(entry.insert(Arc::default())),
-        }
-    }
-
-    /// How many cords have a guard held or awaited.
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        let mut guards = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        guards.retain(|_, guard| Arc::strong_count(guard) > 1);
-        guards.len()
-    }
-}
-
-/// A cord's guard held for writing by a verb that takes someone out of the
-/// cord, from inside its transaction until its post-commit eviction has run
-/// (module doc).
-#[derive(Debug)]
-pub struct CordRemovalGuard(
-    #[expect(dead_code, reason = "held for its drop")] OwnedRwLockWriteGuard<()>,
-);
-
-/// The cords' presence sets and their guards (module doc).
+/// The cords' presence sets (module doc).
 ///
-/// Every field is an `Arc`, so `Clone` is cheap.
+/// Its one field is an `Arc`, so `Clone` is cheap.
 #[derive(Clone, Debug)]
 pub struct CordSets {
     /// Every cord's presence set; its watches and holds capped at
     /// [`CORD_SUBSCRIPTION_MAX`] per connection and its people present at
     /// [`CORD_ROSTER_MEMBER_MAX`] per cord.
     pub registry: Arc<PresenceRegistry>,
-    guards: Arc<CordGuards>,
 }
 
 impl CordSets {
@@ -275,94 +209,28 @@ impl CordSets {
             registry: Arc::new(PresenceRegistry::new(
                 connections,
                 PresenceRegistryOptions {
-                    max_present_per_set: NonZeroUsize::new(CORD_ROSTER_MEMBER_MAX)
-                        .unwrap_or(NonZeroUsize::MIN),
+                    max_present_per_set: CORD_ROSTER_MEMBER_MAX,
                     max_watches_per_connection: CORD_SUBSCRIPTION_MAX,
                     max_holds_per_connection: CORD_SUBSCRIPTION_MAX,
                 },
             )),
-            guards: Arc::default(),
         }
     }
 
     /// The cords' sets over a registry no socket serves: for tests that need
-    /// only the specs or the guard.
+    /// only the specs or the registry.
     #[must_use]
     pub fn detached() -> Self {
         Self::new(Arc::new(ConnectionRegistry::new()))
     }
 
-    /// Acquire the cord `cord_id`'s guard for writing, waiting out its
-    /// publishes and any other removal's hold (module doc). A removal calls
-    /// it last in its transaction, after every database lock it takes.
-    pub async fn hold_for_removal(&self, cord_id: Uuid) -> CordRemovalGuard {
-        CordRemovalGuard(self.guards.of(cord_id).write_owned().await)
-    }
-
-    /// Publish `method` with `params` to the cord `cord_id`'s set, under the
-    /// cord's guard held for reading: once a removal holds it, this waits for
-    /// that removal's eviction (module doc). Answers how many connections
-    /// took the frame.
-    ///
-    /// # Errors
-    ///
-    /// [`PresencePublishError`] when `method` takes one of the spine's
-    /// reserved prefixes or `params` don't serialize (build defects).
-    pub async fn publish(
-        &self,
-        cord_id: Uuid,
-        method: &str,
-        params: &(impl Serialize + Sync),
-    ) -> Result<usize, PresencePublishError> {
-        self.publish_to(cord_id, None, method, params).await
-    }
-
-    /// [`Self::publish`] narrowed to `audience`, when given: only the
-    /// watches admitted as one of those actors hear it (the registry's
-    /// `publish_to_actors`), so a push about a restricted space reaches its
-    /// viewers alone (module doc §Restricted spaces). `None` is the whole
-    /// set.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::publish`].
-    pub async fn publish_to(
-        &self,
-        cord_id: Uuid,
-        audience: Option<&HashSet<Uuid>>,
-        method: &str,
-        params: &(impl Serialize + Sync),
-    ) -> Result<usize, PresencePublishError> {
-        let guard = self.guards.of(cord_id);
-        let _read = guard.read().await;
-        let set_id = cord_presence_set_id(cord_id);
-        audience.map_or_else(
-            || self.registry.publish(&set_id, method, params),
-            |actor_ids| {
-                self.registry
-                    .publish_to_actors(&set_id, actor_ids, method, params)
-            },
-        )
-    }
-
     /// Once the request's transaction commits, publish `method` with
-    /// `params` to the cord `cord_id`'s set ([`Self::publish`]); a rollback
-    /// publishes nothing. A failed publish is logged: the write it announces
-    /// has committed.
+    /// `params` to the cord `cord_id`'s set, behind its publish fence
+    /// ([`queue_presence_publish`]), narrowed to `audience` when given: only
+    /// the watches admitted as one of those actors hear it, so a push about a
+    /// restricted space reaches its viewers alone (module doc §Restricted
+    /// spaces). A rollback publishes nothing; a failed publish is logged.
     pub(crate) fn queue_publish(
-        &self,
-        effects: &PostCommitEffects,
-        cord_id: Uuid,
-        method: &'static str,
-        params: Value,
-    ) {
-        self.queue_publish_to(effects, cord_id, None, method, params);
-    }
-
-    /// [`Self::queue_publish`] narrowed to `audience`, when given
-    /// ([`Self::publish_to`]): the audience its write read in its
-    /// transaction.
-    pub(crate) fn queue_publish_to(
         &self,
         effects: &PostCommitEffects,
         cord_id: Uuid,
@@ -370,79 +238,83 @@ impl CordSets {
         method: &'static str,
         params: Value,
     ) {
-        let sets = self.clone();
-        let audience: Option<HashSet<Uuid>> = audience.map(|ids| ids.into_iter().collect());
-        effects.push_fn(move || async move {
-            if let Err(e) = sets
-                .publish_to(cord_id, audience.as_ref(), method, &params)
-                .await
-            {
-                tracing::error!(
-                    error = %fuz_sys::cli::format_error_chain(&e),
-                    method,
-                    %cord_id,
-                    "cord publish failed"
-                );
-            }
-        });
+        queue_presence_publish(
+            effects,
+            &self.registry,
+            cord_presence_set_id(cord_id),
+            audience,
+            method,
+            params,
+        );
     }
 
     /// Tell everything that holds a member of the cord `cord_id` in memory
-    /// that `actor_ids` left it: hold the cord's guard
-    /// ([`Self::hold_for_removal`]), then, once the request's transaction
-    /// commits or its commit step fails, evict each actor's watches and holds
-    /// from the cord's set and only then drop the guard, a revocation a
-    /// rollback drops, guard and all; and the mounted kinds' own evictions
+    /// that `actor_ids` left it: fence the cord's set, then, once the
+    /// request's transaction commits or its commit step fails, evict each
+    /// actor's watches and holds admitted under the cord's scope and only
+    /// then drop the fence ([`queue_presence_evict`]), a revocation a
+    /// rollback drops, fence and all; and the mounted kinds' own evictions
     /// (`CordKinds::queue_members_left`: a line's seats and watches).
     ///
     /// Call it last in the transaction, after every database lock the verb
-    /// takes (module doc). With no actors it holds nothing.
+    /// takes, the cord's row among them (module doc). With no actors it
+    /// fences nothing.
+    ///
+    /// # Errors
+    ///
+    /// The spine's `internal_error` when this request already fences the
+    /// cord's set: one removal per cord per request.
     pub(crate) async fn queue_members_left(
         &self,
         effects: &PostCommitEffects,
         kinds: &CordKinds,
         cord_id: Uuid,
         actor_ids: &[Uuid],
-    ) {
+    ) -> Result<(), JsonrpcError> {
         if actor_ids.is_empty() {
-            return;
+            return Ok(());
         }
-        let guard = self.hold_for_removal(cord_id).await;
-        let registry = Arc::clone(&self.registry);
-        let actors = actor_ids.to_vec();
-        effects.push_revocation(move || {
-            // evict, then drop: on a multi-threaded runtime a publish waiting for
-            // the guard runs the moment it drops, and must find the member gone.
-            // No test can see this order inside one sync call; keep it.
-            evict_from_cord(&registry, cord_id, &actors);
-            drop(guard);
-        });
+        queue_presence_evict(
+            effects,
+            &self.registry,
+            PresenceEviction {
+                fence: vec![cord_presence_set_id(cord_id)],
+                targets: actor_ids
+                    .iter()
+                    .map(|actor_id| PresenceEvictTarget::ActorInScope {
+                        actor_id: *actor_id,
+                        scope: cord_scope(cord_id),
+                    })
+                    .collect(),
+                reason: EvictReason::Removed,
+            },
+        )
+        .await?;
         kinds.queue_members_left(effects, cord_id, actor_ids);
+        Ok(())
     }
 
     /// Once the request's transaction commits (or its commit step fails),
     /// withdraw the actor `actor_id`'s holds of each of `cord_ids`' sets on
     /// every connection, and refuse its holds in flight there, keeping its
     /// watches: every cord a `cord_presence_set` leaves it hidden in (module
-    /// doc §The roster), one revocation per cord. A failed commit step that
-    /// may have landed the set runs them too; each connection that lost a
-    /// hold hears `presence_hold_lost` (`withdrawn`), and the set one
-    /// `presence_left`. A cord with no hold of the actor tells no one
-    /// anything.
+    /// doc §The roster), one revocation over them all
+    /// ([`queue_presence_withdraw`]). A failed commit step that may have
+    /// landed the set runs it too; each connection that lost a hold hears
+    /// `presence_hold_lost` (`withdrawn`), and the set one `presence_left`. A
+    /// cord with no hold of the actor tells no one anything.
     pub fn queue_roster_hidden(
         &self,
         effects: &PostCommitEffects,
         actor_id: Uuid,
         cord_ids: &[Uuid],
     ) {
-        for cord_id in cord_ids {
-            queue_presence_withdraw(
-                effects,
-                &self.registry,
-                actor_id,
-                cord_presence_set_id(*cord_id),
-            );
-        }
+        queue_presence_withdraw(
+            effects,
+            &self.registry,
+            actor_id,
+            cord_ids.iter().copied().map(cord_presence_set_id),
+        );
     }
 
     /// Once the request's transaction commits, tell the actor `actor_id`'s
@@ -456,7 +328,7 @@ impl CordSets {
         cord_ids: &[Uuid],
     ) {
         for cord_id in cord_ids {
-            self.queue_publish_to(
+            self.queue_publish(
                 effects,
                 *cord_id,
                 Some(vec![actor_id]),
@@ -468,16 +340,13 @@ impl CordSets {
 
     /// The spine's presence verbs over these sets, decided by
     /// [`CordPresenceAuthorize`], watch and hold taking a cookie session only
-    /// (module doc).
+    /// (the spine's default; module doc).
     #[must_use]
     pub fn action_specs(&self) -> Vec<ActionSpec> {
-        build_presence_spec_set(PresenceSpecSetOptions {
-            registry: Arc::clone(&self.registry),
-            authorizer: Arc::new(CordPresenceAuthorize),
-            admit_credentials: CredentialGate::SESSION_ONLY,
-            max_set_ids_per_request: NonZeroUsize::new(CORD_SUBSCRIBE_CORD_IDS_MAX)
-                .unwrap_or(NonZeroUsize::MIN),
-        })
+        build_presence_spec_set(PresenceSpecSetOptions::new(
+            Arc::clone(&self.registry),
+            Arc::new(CordPresenceAuthorize),
+        ))
     }
 }
 
@@ -528,25 +397,11 @@ impl PresenceAuthorize for CordPresenceAuthorize {
     }
 }
 
-/// Evict each of `actor_ids` from the cord `cord_id`'s set: the watches and
-/// holds admitted under the cord's scope, and those in flight.
-fn evict_from_cord(registry: &PresenceRegistry, cord_id: Uuid, actor_ids: &[Uuid]) {
-    for actor_id in actor_ids {
-        registry.evict(
-            &PresenceEvictTarget::ActorInScope {
-                actor_id: *actor_id,
-                scope: cord_scope(cord_id),
-            },
-            EvictReason::Removed,
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use fuz_auth::{AuthSpec, RateLimitClass};
+    use fuz_auth::{AuthSpec, CredentialGate, RateLimitClass};
     use fuz_realtime::{ConnectionIdentity, SignalToken, connection_channel};
 
     use super::*;
@@ -592,7 +447,7 @@ mod tests {
         let options = sets.registry.options();
         assert_eq!(options.max_watches_per_connection, CORD_SUBSCRIPTION_MAX);
         assert_eq!(options.max_holds_per_connection, CORD_SUBSCRIPTION_MAX);
-        assert_eq!(options.max_present_per_set.get(), CORD_ROSTER_MEMBER_MAX);
+        assert_eq!(options.max_present_per_set, CORD_ROSTER_MEMBER_MAX);
     }
 
     #[test]
@@ -703,108 +558,67 @@ mod tests {
             .collect()
     }
 
-    /// The ordering the guard exists for: a publish that starts while a
-    /// removal holds the cord's guard waits until the removal's eviction has
-    /// run and the guard is dropped, so the removed member never hears it,
-    /// while the member who stays does.
-    #[tokio::test]
-    async fn a_publish_waits_out_a_removal_holding_the_guard() {
-        let connections = Arc::new(ConnectionRegistry::new());
-        let sets = CordSets::new(Arc::clone(&connections));
-        let cord_id = Uuid::from_u128(1);
-        let (gone, stays) = (Uuid::from_u128(2), Uuid::from_u128(3));
-        let mut gone_rx = watch(&sets, &connections, gone, cord_id);
-        let mut stays_rx = watch(&sets, &connections, stays, cord_id);
-
-        let guard = sets.hold_for_removal(cord_id).await;
-        let publishing = tokio::spawn({
-            let sets = sets.clone();
-            async move { sets.publish(cord_id, "cord_test_event", &json!({})).await }
-        });
-        // the publish can't take the guard while the removal holds it
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!publishing.is_finished());
-        assert!(methods(&mut gone_rx).is_empty());
-
-        evict_from_cord(&sets.registry, cord_id, &[gone]);
-        drop(guard);
-        let sent = publishing.await.expect("joined").expect("published");
-        assert_eq!(sent, 1);
-        assert_eq!(methods(&mut gone_rx), ["presence_watch_ended"]);
-        assert_eq!(methods(&mut stays_rx), ["cord_test_event"]);
-    }
-
-    #[tokio::test]
-    async fn a_guard_is_per_cord_and_dropped_once_idle() {
-        let sets = CordSets::detached();
-        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let held = sets.hold_for_removal(a).await;
-        // another cord's publish doesn't wait on it
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            sets.publish(b, "cord_test_event", &json!({})),
-        )
-        .await
-        .expect("not blocked")
-        .expect("published");
-        assert_eq!(sets.guards.len(), 1);
-        drop(held);
-        assert_eq!(sets.guards.len(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_rolled_back_removal_drops_its_guard_unevicted() {
-        let connections = Arc::new(ConnectionRegistry::new());
-        let sets = CordSets::new(Arc::clone(&connections));
-        let kinds = CordKinds::new(
-            crate::cord_space_queries::CordKindMounts {
-                line: false,
-                chat: false,
-            },
-            Arc::clone(&connections),
+    /// The test cords' kinds, a line mounted or not.
+    fn kinds(sets: &CordSets, connections: &Arc<ConnectionRegistry>, line: bool) -> CordKinds {
+        CordKinds::new(
+            crate::cord_space_queries::CordKindMounts { line, chat: false },
+            Arc::clone(connections),
             fuz_actions::room::IceEnv::default(),
-            &sets,
-        );
+            sets,
+        )
+    }
+
+    /// A publish to `cord_id`'s set, as a chat write's post-commit effect
+    /// sends it.
+    async fn publish(sets: &CordSets, cord_id: Uuid) -> usize {
+        sets.registry
+            .publish(
+                &cord_presence_set_id(cord_id),
+                "cord_test_event",
+                &json!({}),
+            )
+            .await
+            .expect("published")
+    }
+
+    /// A rolled-back removal drops its fence unevicted, so a publish goes
+    /// out to the member; a committed one evicts.
+    #[tokio::test]
+    async fn a_rolled_back_removal_drops_its_fence_unevicted() {
+        let connections = Arc::new(ConnectionRegistry::new());
+        let sets = CordSets::new(Arc::clone(&connections));
+        let kinds = kinds(&sets, &connections, false);
         let cord_id = Uuid::from_u128(1);
         let actor = Uuid::from_u128(2);
         let mut rx = watch(&sets, &connections, actor, cord_id);
         let effects = PostCommitEffects::new(Arc::default());
         sets.queue_members_left(&effects, &kinds, cord_id, &[actor])
-            .await;
-        assert_eq!(sets.guards.len(), 1);
-        effects.clear();
-        assert_eq!(sets.guards.len(), 0);
-        sets.publish(cord_id, "cord_test_event", &json!({}))
             .await
-            .expect("published");
+            .expect("fenced");
+        effects.clear();
+        tokio::time::timeout(Duration::from_secs(5), publish(&sets, cord_id))
+            .await
+            .expect("the fence dropped with the rollback");
         assert_eq!(methods(&mut rx), ["cord_test_event"]);
 
-        // committed, the eviction runs and the guard goes
+        // committed, the eviction runs and the fence goes
         sets.queue_members_left(&effects, &kinds, cord_id, &[actor])
-            .await;
+            .await
+            .expect("fenced");
         effects.drain_all().await;
-        assert_eq!(sets.guards.len(), 0);
         assert_eq!(methods(&mut rx), ["presence_watch_ended"]);
+        assert_eq!(publish(&sets, cord_id).await, 0);
     }
 
     /// A removal whose commit step fails may have landed: its revocations
     /// run (`PostCommitEffects::run_revocations`), so the member's watch and
-    /// hold of the cord's set and their seat on its line all end, the guard
-    /// held until the set's eviction has run and dropped after, while a
-    /// publish queued beside them never goes out.
+    /// hold of the cord's set and their seat on its line all end, while a publish
+    /// queued beside them never goes out.
     #[tokio::test]
-    async fn a_failed_commit_step_evicts_and_drops_the_guard() {
+    async fn a_failed_commit_step_evicts() {
         let connections = Arc::new(ConnectionRegistry::new());
         let sets = CordSets::new(Arc::clone(&connections));
-        let kinds = CordKinds::new(
-            crate::cord_space_queries::CordKindMounts {
-                line: true,
-                chat: false,
-            },
-            Arc::clone(&connections),
-            fuz_actions::room::IceEnv::default(),
-            &sets,
-        );
+        let kinds = kinds(&sets, &connections, true);
         let lines = kinds.line.as_ref().expect("lines mounted");
         let (cord_id, space_id) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let (gone, stays) = (Uuid::from_u128(3), Uuid::from_u128(4));
@@ -838,13 +652,12 @@ mod tests {
 
         let effects = PostCommitEffects::new(Arc::default());
         sets.queue_members_left(&effects, &kinds, cord_id, &[gone])
-            .await;
-        sets.queue_publish(&effects, cord_id, "cord_test_event", json!({}));
-        assert_eq!(sets.guards.len(), 1);
+            .await
+            .expect("fenced");
+        sets.queue_publish(&effects, cord_id, None, "cord_test_event", json!({}));
         // the cord set's revocation and the line's, never the publish
         assert_eq!(effects.run_revocations(), 2);
         assert!(effects.is_empty());
-        assert_eq!(sets.guards.len(), 0, "the guard dropped");
         assert_eq!(methods(&mut watch_rx), ["presence_watch_ended"]);
         assert_eq!(methods(&mut hold_rx), ["presence_hold_lost"]);
         assert_eq!(methods(&mut seat_rx), ["room_seat_lost"]);
@@ -889,37 +702,34 @@ mod tests {
         );
     }
 
-    /// A publish racing a removal waits until the removal's revocation has
-    /// run on a failed commit step, so the removed member never hears it.
+    /// Cord's removal fences the cord's set: a publish racing it waits
+    /// until its revocation has run, here on a failed commit step, so the
+    /// removed member never hears it, and another cord's publish waits on
+    /// nothing.
     #[tokio::test]
-    async fn the_guard_outlives_the_eviction_on_a_failed_commit_step() {
+    async fn a_removal_fences_the_cords_set_until_its_eviction() {
         let connections = Arc::new(ConnectionRegistry::new());
         let sets = CordSets::new(Arc::clone(&connections));
-        let kinds = CordKinds::new(
-            crate::cord_space_queries::CordKindMounts {
-                line: false,
-                chat: false,
-            },
-            Arc::clone(&connections),
-            fuz_actions::room::IceEnv::default(),
-            &sets,
-        );
-        let cord_id = Uuid::from_u128(1);
+        let kinds = kinds(&sets, &connections, false);
+        let (cord_id, other_cord) = (Uuid::from_u128(1), Uuid::from_u128(5));
         let (gone, stays) = (Uuid::from_u128(2), Uuid::from_u128(3));
         let mut gone_rx = watch(&sets, &connections, gone, cord_id);
         let mut stays_rx = watch(&sets, &connections, stays, cord_id);
         let effects = PostCommitEffects::new(Arc::default());
         sets.queue_members_left(&effects, &kinds, cord_id, &[gone])
-            .await;
+            .await
+            .expect("fenced");
+        tokio::time::timeout(Duration::from_secs(5), publish(&sets, other_cord))
+            .await
+            .expect("another cord's publish is not fenced");
         let publishing = tokio::spawn({
             let sets = sets.clone();
-            async move { sets.publish(cord_id, "cord_test_event", &json!({})).await }
+            async move { publish(&sets, cord_id).await }
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!publishing.is_finished(), "the removal holds the guard");
+        assert!(!publishing.is_finished(), "the removal holds the fence");
         assert_eq!(effects.run_revocations(), 1);
-        let sent = publishing.await.expect("joined").expect("published");
-        assert_eq!(sent, 1);
+        assert_eq!(publishing.await.expect("joined"), 1);
         assert_eq!(methods(&mut gone_rx), ["presence_watch_ended"]);
         assert_eq!(methods(&mut stays_rx), ["cord_test_event"]);
     }

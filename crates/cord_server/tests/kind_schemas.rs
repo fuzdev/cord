@@ -73,16 +73,13 @@ struct Booted {
 /// The env a boot on `db` reads.
 fn env_for(db: &TestDb) -> fuz_http::BaseServerEnv {
     let url = db.url().to_owned();
-    fuz_http::BaseServerEnv::from_vars(
-        &|k| match k {
-            "DATABASE_URL" => Some(url.clone()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-            "CORD_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        },
-        cord_server::runtime::ENV_OPTIONS,
-    )
+    fuz_http::BaseServerEnv::from_vars(&|k| match k {
+        "DATABASE_URL" => Some(url.clone()),
+        "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
+        "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
+        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+        _ => None,
+    })
     .expect("the env reads")
 }
 

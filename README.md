@@ -234,7 +234,7 @@ cargo run -p cord_server                       # cordd, on 127.0.0.1:4061
 | `FUZ_DB_CHECKOUT_TIMEOUT_MS`       | a request's pool checkout bound in ms (default 5000); failing it is 503  |
 | `FUZ_DB_AUDIT_CHECKOUT_TIMEOUT_MS` | an audit write's pool checkout bound in ms (default 30000)               |
 | `HOST`, `PORT`                     | bind address, default `127.0.0.1:4061`                                   |
-| `CORD_TRUSTED_PROXIES`             | required: proxy IPs/CIDRs trusted for `X-Forwarded-For`; `,` for none    |
+| `FUZ_TRUSTED_PROXIES`              | required: proxy IPs/CIDRs trusted for `X-Forwarded-For`; `,` for none    |
 | `NO_COLOR`                         | set, logs are plain text (production sets it for journald)               |
 | `FUZ_ICE_URLS`                     | comma-separated `stun:`/`turn:`/`turns:` URLs a call's browsers use      |
 | `SECRET_FUZ_TURN_SECRET`           | required when a TURN URL is listed: the relay's shared secret, 32+ bytes |

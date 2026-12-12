@@ -18,7 +18,7 @@ use fuz_actions::server::{
 };
 use fuz_auth::AuditEmitter;
 use fuz_db::Pool;
-use fuz_http::{BaseServerEnv, EnvLookup, ServerEnvError, ServerEnvOptions};
+use fuz_http::{BaseServerEnv, EnvLookup, ServerEnvError};
 
 use crate::cord_chat_attachment_sweep::{
     CordChatAttachmentSweepSchedule, spawn_cord_chat_attachment_sweep,
@@ -44,14 +44,12 @@ pub const SERVER_NAME: &str = "cordd";
 pub const DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4061);
 
-/// The env cord reads: the spine's base vars, its trusted proxies under
-/// `CORD_TRUSTED_PROXIES` — required, `,` to trust none.
-pub const ENV_OPTIONS: ServerEnvOptions = ServerEnvOptions {
-    trusted_proxies_var: "CORD_TRUSTED_PROXIES",
-};
-
-/// Read cord's env through `get`: the spine's base vars ([`ENV_OPTIONS`]) and
-/// the ICE servers the lines' joins answer ([`IceEnv::from_vars`]).
+/// Read cord's env through `get`: the spine's base vars and the ICE servers
+/// the lines' joins answer.
+///
+/// The base vars are [`BaseServerEnv::from_vars`]'s, the trusted proxies
+/// among them under `FUZ_TRUSTED_PROXIES` (required, `,` to trust none); the
+/// ICE servers are [`IceEnv::from_vars`]'s.
 ///
 /// The ICE vars are read in every mode, boot-only included, though only a
 /// database mounts the lines: as with `FUZ_ALLOWED_ORIGINS`, a malformed
@@ -64,10 +62,7 @@ pub const ENV_OPTIONS: ServerEnvOptions = ServerEnvOptions {
 pub fn read_env(
     get: &impl Fn(&str) -> Option<String>,
 ) -> Result<(BaseServerEnv, IceEnv), ServerEnvError> {
-    Ok((
-        BaseServerEnv::from_vars(get, ENV_OPTIONS)?,
-        IceEnv::from_vars(get)?,
-    ))
+    Ok((BaseServerEnv::from_vars(get)?, IceEnv::from_vars(get)?))
 }
 
 /// The hint printed under a start failure: for a configuration error, where
@@ -292,7 +287,7 @@ mod tests {
     }
 
     fn read(pairs: &[(&str, &str)]) -> Result<BaseServerEnv, ServerEnvError> {
-        BaseServerEnv::from_vars(&vars(pairs), ENV_OPTIONS)
+        BaseServerEnv::from_vars(&vars(pairs))
     }
 
     fn read_all(pairs: &[(&str, &str)]) -> Result<(BaseServerEnv, IceEnv), ServerEnvError> {
@@ -300,33 +295,7 @@ mod tests {
     }
 
     const ORIGINS: (&str, &str) = ("FUZ_ALLOWED_ORIGINS", "http://localhost");
-    const PROXIES: (&str, &str) = ("CORD_TRUSTED_PROXIES", "127.0.0.1");
-
-    /// The proxy list has no default, so an unset one refuses the boot; `,`
-    /// opts out.
-    #[test]
-    fn trusted_proxies_are_required_under_cords_var() {
-        let error = read(&[ORIGINS]).expect_err("unset");
-        assert!(
-            error.0.starts_with("CORD_TRUSTED_PROXIES: required"),
-            "{error}"
-        );
-        assert_eq!(
-            read(&[ORIGINS, PROXIES])
-                .expect("reads")
-                .trusted_proxies
-                .len(),
-            1
-        );
-        assert!(
-            read(&[ORIGINS, ("CORD_TRUSTED_PROXIES", ",")])
-                .expect("reads")
-                .trusted_proxies
-                .is_empty()
-        );
-        let error = read(&[ORIGINS, ("CORD_TRUSTED_PROXIES", "not-an-ip")]).expect_err("malformed");
-        assert!(error.0.starts_with("CORD_TRUSTED_PROXIES: "), "{error}");
-    }
+    const PROXIES: (&str, &str) = ("FUZ_TRUSTED_PROXIES", "127.0.0.1");
 
     /// A blank `PORT` is refused rather than defaulted: a deploy template that
     /// rendered it empty is a bug.

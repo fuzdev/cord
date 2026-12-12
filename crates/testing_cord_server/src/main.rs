@@ -35,30 +35,22 @@
 //!
 //! Its `_testing_reset` also drops every line's seats and watches and every
 //! cord's presence set, its watches and holds, telling no one, so none
-//! outlives its test. It mounts none of the spine's room or presence
-//! backdoors (`_testing_room_evict`, `_testing_room_gate`, and the
-//! `_testing_presence_*` ones): the spine's rooms and presence suites, the
-//! ones that drive them, run over the spine's test authorizers and their
-//! gates, where `testing_cordd` mounts cord's own; cord's suites publish,
-//! evict, and withdraw through cord's own verbs.
+//! outlives its test. It mounts none of the spine's room, presence, or gate
+//! backdoors (`_testing_room_evict`, `_testing_gate`, and the
+//! `_testing_presence_*` ones): those drive the spine's reference authorizers,
+//! where `testing_cordd` mounts cord's own; cord's suites publish, evict, and
+//! withdraw through cord's own verbs.
 //!
-//! Beside the spine's `_testing_reset` it registers `_testing_drain_effects`,
-//! the barrier that awaits in-flight fire-and-forget audit writes (a
-//! signup's, or a failure audit from an RPC verb), `_testing_db_invariants`,
-//! the read the cross-process setup checks the auth schema's invariants
-//! through after each test, `_testing_shorten_credential_expiry`, which pulls
-//! an account's session and token expiries close so a test can watch its open socket and audit stream
-//! close when they lapse, the conformance backdoors the spine's cross suites drive
-//! (`_testing_credential_read` and `_testing_origin_check`, the credential and
-//! origin readers over their shared tables, and `_testing_flood_notifications`,
-//! the outbound-overflow burst), and cord's own test seams
-//! ([`cord_testing_actions`]), all under the same daemon-token gate. Last,
-//! through the `final_action_specs_factory` seam, it mounts
+//! Its backdoors are the spine kit's standard set
+//! ([`fuz_testing::testing_standard_specs`]: `_testing_reset`,
+//! `_testing_drain_effects`, `_testing_db_invariants`, and the conformance
+//! backdoors the spine's cross suites drive), then cord's own test seams
+//! ([`cord_testing_actions`]), all under the same daemon-token gate, and
+//! last, through the `final_action_specs_factory` seam,
 //! `_testing_action_manifest`
-//! ([`fuz_testing::create_testing_action_manifest_action_spec`]) over the
-//! assembled spec list, so the manifest reports every method `cordd` mounts
-//! but the protocol actions, plus the test-only ones. The drain is a real
-//! barrier because every spine audit emitter tracks its in-flight writes.
+//! ([`fuz_testing::testing_action_manifest_factory`]) over the assembled spec
+//! list, so the manifest reports every method `cordd` mounts but the protocol
+//! actions, plus the test-only ones.
 
 mod cord_testing_actions;
 
@@ -74,11 +66,10 @@ use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{
     CordFactsDir, ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint,
 };
-use fuz_actions::FinalActionSpecsFactory;
-use fuz_actions::server::{ServerInvocation, SpineRunOptions, StartCommand, server_invocation};
+use fuz_actions::server::{ServerInvocation, StartCommand, server_invocation};
 use fuz_testing::{
-    ResetStateFn, require_daemon_token_from_env, testing_backend_options, testing_reset_specs,
-    truncate_reset_state,
+    ResetStateFn, require_daemon_token_from_env, testing_action_manifest_factory,
+    testing_spine_run_options, testing_standard_specs, truncate_reset_state,
 };
 
 /// The env var naming the directory the daemon token is written under
@@ -250,43 +241,18 @@ async fn main() -> ExitCode {
             cord_sets.clear();
             truncate(db)
         });
-        let mut specs = testing_reset_specs(&runtime, Some(reset_state))?;
-        specs.extend([
-            fuz_testing::create_testing_shorten_credential_expiry_action_spec(),
-            fuz_testing::create_testing_credential_read_action_spec(
-                Arc::clone(&runtime.keyring),
-                runtime.session_cookie_name,
-            ),
-            fuz_testing::create_testing_origin_check_action_spec(),
-            fuz_testing::create_testing_flood_notifications_action_spec(),
-        ]);
+        let mut specs = testing_standard_specs(&runtime, Some(reset_state))?;
         specs.push(cord_testing_actions::create_testing_cord_invite_expire_action_spec());
         Ok(specs)
     });
 
-    // `_testing_action_manifest`, built over the assembled list so it reports
-    // every method mounted above it, plus its own entry; the cross suite holds
-    // it to the frontend's specs
-    let final_action_specs_factory: FinalActionSpecsFactory = Box::new(|mounted| {
-        vec![fuz_testing::create_testing_action_manifest_action_spec(
-            mounted,
-        )]
-    });
-
     match run_app(RunAppOptions {
-        spine: SpineRunOptions {
-            backend: testing_backend_options(
-                daemon_token_state,
-                fuz_auth::AuthCleanupSchedule::Every {
-                    interval: fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
-                    audit_retention: fuz_auth::DEFAULT_AUDIT_RETENTION,
-                },
-            ),
-            default_addr: TESTING_DEFAULT_ADDR,
-            drain_timeout: fuz_http::DEFAULT_DRAIN_TIMEOUT,
-        },
+        spine: testing_spine_run_options(daemon_token_state, TESTING_DEFAULT_ADDR),
         extra_action_specs_factory: Some(extra_action_specs_factory),
-        final_action_specs_factory: Some(final_action_specs_factory),
+        // `_testing_action_manifest`, built over the assembled list so it
+        // reports every method mounted before it, plus its own entry; the
+        // cross suite holds it to the frontend's specs
+        final_action_specs_factory: Some(testing_action_manifest_factory()),
         // no pass writes beside the suites; the database suites drive the
         // passes directly
         invite_sweep: CordInviteSweepSchedule::Off,

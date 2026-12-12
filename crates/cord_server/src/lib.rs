@@ -40,8 +40,9 @@
 //! tables ([`migrations`]); bans, in [`cord_ban_queries`] over `cord_ban`,
 //! with their verbs in [`cord_member_actions`]; the space kinds a binary
 //! mounts, in [`cord_kinds`]; each cord's presence set, its subscriptions,
-//! its online roster's holds, and the guard that keeps a removed member from
-//! hearing what's written after, in [`cord_sets`], with whether a member
+//! its online roster's holds, and the removals' eviction behind the spine's
+//! publish fence, which keeps a removed member from hearing what's written
+//! after, in [`cord_sets`], with whether a member
 //! shows on that roster in [`cord_presence_queries`] and
 //! [`cord_presence_actions`]; a cord's lines as the spine's rooms, in
 //! [`cord_lines`]; its chat spaces' messages, in [`cord_chat_queries`] and

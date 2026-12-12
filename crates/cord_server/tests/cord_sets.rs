@@ -6,7 +6,7 @@
 //! cords the caller is a live member of, a cord outside it, missing, or named
 //! in any but its canonical form simply absent, refuses an API token, and
 //! refuses a batch the connection's watches can't all take, admitting none
-//! of it; a watch or a hold naming more ids than the cords' cap, repeats
+//! of it; a watch or a hold naming more ids than the spine's cap, repeats
 //! counted, is refused at params; a chat message reaches every subscribed
 //! connection of the cord, its author's included, once, and a repeat of its
 //! nonce publishes nothing; an edit and a delete reach every subscriber as
@@ -16,7 +16,7 @@
 //! remove, leave, and ban (every actor of the
 //! account) end the removed member's subscriptions as they answer, so nothing
 //! written after reaches them, while the members who stay hear it; a message's
-//! publish waits while a removal holds the cord's guard; an unsubscribe ends
+//! publish waits while a removal fences the cord's set; an unsubscribe ends
 //! the stream; and two removals and a message on one cord at once all answer.
 //! A restricted space's pushes (a message, its edit, its delete, a reaction)
 //! reach its viewers alone; someone taken off its list, or a steward demoted
@@ -51,11 +51,12 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use common::{account_of, add_member, create_cord, full_chain_db, seed_actor};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_sets::{CORD_SUBSCRIBE_CORD_IDS_MAX, CORD_SUBSCRIPTION_MAX, CordSets};
+use cord_server::cord_sets::{CORD_SUBSCRIPTION_MAX, CordSets, cord_presence_set_id};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
+use fuz_actions::presence::PRESENCE_SET_IDS_MAX;
 use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_http::{JsonrpcError, JsonrpcErrorCode};
@@ -232,12 +233,12 @@ async fn perform_on(
     .await
 }
 
-/// A watch and a hold each take at most `CORD_SUBSCRIBE_CORD_IDS_MAX` set
-/// ids, repeats counted before they're deduplicated: one copy past it is
-/// refused at params, with its reason; exactly that many copies of one cord
-/// answer it once.
+/// A watch and a hold each take at most the spine's `PRESENCE_SET_IDS_MAX`
+/// set ids, repeats counted before they're deduplicated: one copy past it is
+/// refused at params, a plain `invalid_params`; exactly that many copies of
+/// one cord answer it once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_batch_of_set_ids_is_bounded_by_the_cords_cap() {
+async fn a_batch_of_set_ids_is_bounded_by_the_spines_cap() {
     let db = full_chain_db().await;
     let world = World::new(db.pool().clone());
     let pool = &world.pool;
@@ -259,15 +260,18 @@ async fn a_batch_of_set_ids_is_bounded_by_the_cords_cap() {
                 CredentialType::Session,
                 Some(connection),
                 method,
-                json!({ "set_ids": copies(CORD_SUBSCRIBE_CORD_IDS_MAX + 1) }),
+                json!({ "set_ids": copies(PRESENCE_SET_IDS_MAX + 1) }),
             )
             .await
             .expect_err("one past the cap is refused");
         assert_eq!(refused.code, JsonrpcErrorCode::InvalidParams, "{method}");
-        assert_eq!(
-            refused.data,
-            Some(json!({ "reason": "presence_set_ids_too_many" })),
-            "{method}"
+        assert!(
+            refused
+                .data
+                .as_ref()
+                .is_none_or(|data| data.get("reason").is_none()),
+            "{method}: no reason, {:?}",
+            refused.data
         );
 
         let answered = assert_rpc_ok(
@@ -277,7 +281,7 @@ async fn a_batch_of_set_ids_is_bounded_by_the_cords_cap() {
                     CredentialType::Session,
                     Some(connection),
                     method,
-                    json!({ "set_ids": copies(CORD_SUBSCRIBE_CORD_IDS_MAX) }),
+                    json!({ "set_ids": copies(PRESENCE_SET_IDS_MAX) }),
                 )
                 .await,
         );
@@ -322,15 +326,15 @@ async fn the_cord_sets_push_to_members_only() {
     add_member(pool, cord, member, CordRole::Member).await;
     let table = world.chat(owner, cord, "the table").await;
 
-    // A test-wide bound, so a leaked or re-entrant guard hold fails the
-    // test rather than hanging it.
+    // A test-wide bound, so a leaked or re-entrant fence fails the test
+    // rather than hanging it.
     let scenarios = async {
         scenario_a_subscribe_answers_the_callers_cords(&world, cord, owner, member).await;
         scenario_a_subscribe_past_the_cap_admits_none(&world, cord, owner).await;
         scenario_a_message_reaches_every_subscriber_once(&world, cord, table, owner, member).await;
         scenario_edits_and_deletes_reach_every_subscriber(&world, cord, table, owner, member).await;
         scenario_reactions_reach_every_subscriber(&world, cord, table, owner, member).await;
-        scenario_a_publish_waits_out_a_removal_holding_the_guard(&world, cord, table, owner).await;
+        scenario_a_publish_waits_out_a_removal_holding_the_fence(&world, cord, table, owner).await;
         scenario_a_removed_member_hears_nothing_after(&world, cord, table, owner).await;
         scenario_leave_and_ban_end_subscriptions_too(&world, cord, table, owner).await;
         scenario_an_unsubscribe_ends_the_stream(&world, cord, table, owner, member).await;
@@ -340,7 +344,7 @@ async fn the_cord_sets_push_to_members_only() {
         tokio::time::timeout(Duration::from_secs(120), scenarios)
             .await
             .is_ok(),
-        "the scenarios hung: a guard hold leaked or was taken twice"
+        "the scenarios hung: a fence leaked or was taken twice"
     );
 }
 
@@ -652,10 +656,10 @@ async fn scenario_reactions_reach_every_subscriber(
     assert!(frames(&mut members).is_empty());
 }
 
-/// While a removal holds the cord's guard, a message commits but its
-/// publish waits; it goes out once the guard drops, after the eviction the
+/// While a removal holds the cord's set's fence, a message commits but its
+/// publish waits; it goes out once the fence drops, after the eviction the
 /// removal ran under it, so the evicted connection never hears it.
-async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
+async fn scenario_a_publish_waits_out_a_removal_holding_the_fence(
     world: &World,
     cord: Uuid,
     table: Uuid,
@@ -666,7 +670,8 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
     let (_, mut owners) = world.subscribed(owner, cord).await;
     let (_, mut leavers) = world.subscribed(leaving, cord).await;
 
-    let guard = world.sets.hold_for_removal(cord).await;
+    // the fence a removal holds (`queue_presence_evict`), taken bare
+    let fence = world.sets.registry.fence(&cord_presence_set_id(cord)).await;
     let sending = tokio::spawn({
         let options = Arc::clone(&world.options);
         let pool = world.pool.clone();
@@ -678,7 +683,7 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
                 CredentialType::Session,
                 None,
                 "cord_chat_message_create",
-                json!({ "cord_id": cord, "space_id": table, "body": "behind the guard", "nonce": "g-1" }),
+                json!({ "cord_id": cord, "space_id": table, "body": "behind the fence", "nonce": "g-1" }),
             )
             .await
         }
@@ -706,7 +711,7 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
     }
     assert!(committed, "the message commits");
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(!sending.is_finished(), "the publish waits on the guard");
+    assert!(!sending.is_finished(), "the publish waits on the fence");
     assert!(frames(&mut owners).is_empty());
 
     // the removal's eviction, as its post-commit effect runs it, then the drop
@@ -717,7 +722,7 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
         },
         fuz_realtime::EvictReason::Removed,
     );
-    drop(guard);
+    drop(fence);
     let sent = assert_rpc_ok(sending.await.expect("the send task"));
     assert_eq!(
         chat_events(&frames(&mut owners)),
@@ -815,10 +820,10 @@ async fn scenario_leave_and_ban_end_subscriptions_too(
 /// all three answer, and each removed member's last frame is its
 /// subscription's end. A smoke test of the shape as built, not a lock-order
 /// guard: a second removal waits at the cord's row lock before it reaches
-/// the guard, so even a hold moved earlier would serialize and answer. The
-/// guard's ordering is pinned by
-/// `scenario_a_publish_waits_out_a_removal_holding_the_guard` and the unit
-/// tests; the test-wide timeout turns a leaked or re-entrant hold into a
+/// the fence, so even a fence moved earlier would serialize and answer. The
+/// fence's ordering is pinned by
+/// `scenario_a_publish_waits_out_a_removal_holding_the_fence` and the unit
+/// tests; the test-wide timeout turns a leaked or re-entrant fence into a
 /// failure rather than a hang.
 async fn scenario_concurrent_removals_and_a_message_all_answer(
     world: &World,

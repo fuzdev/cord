@@ -603,7 +603,7 @@ async fn handle_cord_member_remove<C: GenericClient + ?Sized>(
         input.cord_id,
         &[change.member.actor_id],
     )
-    .await;
+    .await?;
     Ok(json!({ "ok": true }))
 }
 
@@ -640,7 +640,7 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
         input.cord_id,
         &[change.member.actor_id],
     )
-    .await;
+    .await?;
     Ok(json!({ "ok": true }))
 }
 
@@ -740,7 +740,7 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
         .chain(banned.dormant.iter().map(|dormant| dormant.actor_id))
         .collect();
     sets.queue_members_left(ctx.post_commit_effects, kinds, input.cord_id, &left)
-        .await;
+        .await?;
     Ok(json!({ "ban": to_cord_ban_json(&banned.ban) }))
 }
 

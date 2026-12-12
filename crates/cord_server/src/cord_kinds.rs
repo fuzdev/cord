@@ -281,7 +281,7 @@ impl CordKinds {
 /// Why a mounted kind's verbs didn't build.
 #[derive(Debug, thiserror::Error)]
 pub enum CordKindSpecsError {
-    /// The lines' room verbs: the spine refused the registry and limiter.
+    /// The lines' room verbs: the spine refused their rate limit.
     #[error(transparent)]
     Line(#[from] RoomSpecSetError),
 }

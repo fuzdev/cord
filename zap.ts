@@ -96,13 +96,12 @@ const CURRENT_LINK = `${APP_DIR}/current`;
 //
 
 // The host's env file: the shared fuz_app base, then cord's own lines.
-// `CORD_TRUSTED_PROXIES` is written by hand because zap's trusted-proxies
-// recipe only emits `FUZ_<infix>_TRUSTED_PROXIES`, a name `cordd` doesn't read.
 const ENV_BASE = {
 	user: DEPLOY_USER,
 	service: DATABASE_NAME,
 	config_dir: CONFIG_DIR
 };
+// TODO: switch to fuz_app_trusted_proxies() once @fuzdev/zap is upgraded past 0.4.0
 const ENV_EXTRA = `
 # Security - allowed origins for API requests
 FUZ_ALLOWED_ORIGINS=https://{{domain}}
@@ -112,7 +111,7 @@ FUZ_ALLOWED_ORIGINS=https://{{domain}}
 # with the client's address). Without it every request is attributed to
 # 127.0.0.1: the per-IP rate limits, invite redemption's included, collapse
 # into one shared bucket, and the audit log's IPs are useless.
-CORD_TRUSTED_PROXIES=127.0.0.1
+FUZ_TRUSTED_PROXIES=127.0.0.1
 
 # Plain-text logs for journald (cordd colors its logs unless NO_COLOR is set)
 NO_COLOR=1

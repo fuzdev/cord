@@ -450,19 +450,16 @@ mod tests {
 
     /// The env a test router runs on; `database_url` `None` is boot-only.
     fn test_env(database_url: Option<&str>) -> BaseServerEnv {
-        BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => database_url.map(str::to_owned),
-                "FUZ_ALLOWED_ORIGINS" => Some("http://localhost:*".to_owned()),
-                "SECRET_FUZ_COOKIE_KEYS" => {
-                    Some("a-cookie-signing-key-that-is-long-enough-to-pass".to_owned())
-                }
-                // no trusted proxies: the test peer is the client
-                "CORD_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            crate::runtime::ENV_OPTIONS,
-        )
+        BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => database_url.map(str::to_owned),
+            "FUZ_ALLOWED_ORIGINS" => Some("http://localhost:*".to_owned()),
+            "SECRET_FUZ_COOKIE_KEYS" => {
+                Some("a-cookie-signing-key-that-is-long-enough-to-pass".to_owned())
+            }
+            // no trusted proxies: the test peer is the client
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("env parses")
     }
 

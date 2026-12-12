@@ -548,7 +548,8 @@ async fn scenario_hiding_withdraws_every_hold_and_keeps_the_stream(
     // the stream stays: what the cord publishes still reaches both tabs
     let sent = world
         .sets
-        .publish(cord, "cord_test_event", &json!({}))
+        .registry
+        .publish(&cord_presence_set_id(cord), "cord_test_event", &json!({}))
         .await
         .expect("published");
     assert_eq!(sent, 3);

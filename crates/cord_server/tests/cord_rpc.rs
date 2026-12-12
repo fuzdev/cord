@@ -196,18 +196,15 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     })
     .await;
     let url = db.url().to_owned();
-    let env = fuz_http::BaseServerEnv::from_vars(
-        &|k| match k {
-            "DATABASE_URL" => Some(url.clone()),
-            // the fixture key `testing_keyring` signs with
-            "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-            "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
-            // no trusted proxies: the test peer is the client
-            "CORD_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        },
-        cord_server::runtime::ENV_OPTIONS,
-    )
+    let env = fuz_http::BaseServerEnv::from_vars(&|k| match k {
+        "DATABASE_URL" => Some(url.clone()),
+        // the fixture key `testing_keyring` signs with
+        "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
+        "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
+        // no trusted proxies: the test peer is the client
+        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+        _ => None,
+    })
     .expect("the env reads");
     let options = SpineBackendOptions {
         // so no limiter, redeem's own included, answers in a gate's place

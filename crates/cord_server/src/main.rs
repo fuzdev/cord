@@ -15,10 +15,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use fuz_actions::server::{ServerInvocation, SpineRunOptions, StartCommand, server_invocation};
-use fuz_auth::{
-    Argon2idHasher, AuthCleanupSchedule, DEFAULT_AUDIT_RETENTION, DEFAULT_AUTH_CLEANUP_INTERVAL,
-    PasswordHasher,
-};
+use fuz_auth::{Argon2idHasher, AuthCleanupSchedule, PasswordHasher};
 
 use cord_server::cord_chat_attachment_sweep::{
     CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL, CordChatAttachmentSweepSchedule,
@@ -53,10 +50,7 @@ async fn main() -> ExitCode {
     match run_app(RunAppOptions {
         spine: SpineRunOptions::production(
             password_hasher,
-            AuthCleanupSchedule::Every {
-                interval: DEFAULT_AUTH_CLEANUP_INTERVAL,
-                audit_retention: DEFAULT_AUDIT_RETENTION,
-            },
+            AuthCleanupSchedule::DEFAULT,
             DEFAULT_ADDR,
         ),
         extra_action_specs_factory: None,

@@ -2,10 +2,11 @@
 //! query and its path params only through the spine's strict readers —
 //! `fuz_http::read_query_pairs` over axum's `RawQuery`, and
 //! `fuz_http::RouteParams`. The checks are the spine's shared
-//! request-reads census in `fuz_testing` (its `assert_*` checks; what each
-//! pins, and what it cannot see, is its crate doc § The request-reads
-//! census); this file holds this workspace's inputs — its [`SUPPRESSIONS`]
-//! and its positive controls.
+//! request-reads census in `fuz_testing`, expanded here by its
+//! `request_reads_census!` macro (what each check pins, and what it cannot
+//! see, is its crate doc § The request-reads census); this file holds this
+//! workspace's input, its positive controls, which the macro lists as this
+//! file's suppressions. No other file here suppresses the disallows.
 //!
 //! The positive controls below use each disallowed axum type under an
 //! `#[expect]`, so a path that stops resolving under this workspace's
@@ -13,13 +14,6 @@
 //! — an error under `-D warnings`. The two disallowed methods live in `url` and
 //! its `form_urlencoded`, which no crate here depends on directly, so they have
 //! no control in this workspace; the spine's `fuz_storage` holds theirs.
-
-use std::path::PathBuf;
-
-use fuz_testing::{
-    Suppression, assert_clippy_configs_disallow_lenient_readers,
-    assert_no_lints_table_allows_disallows, assert_suppressions_listed,
-};
 
 // Positive controls: each uses one disallowed type, so the `#[expect]` is
 // fulfilled only while clippy resolves that entry. One item per type — a
@@ -53,31 +47,4 @@ const fn query_control(_: &axum::extract::Query<Vec<(String, String)>>) {}
 )]
 const fn form_control(_: &axum::extract::Form<Vec<(String, String)>>) {}
 
-/// Every source file that suppresses the disallow lints, each with its reason.
-/// Every other file names none.
-const SUPPRESSIONS: &[Suppression] = &[Suppression {
-    file: "cord_server/tests/request_reads_census.rs",
-    sites: 4,
-    reason: "the positive controls of the axum type disallows",
-}];
-
-fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
-
-#[test]
-fn every_clippy_config_disallows_the_lenient_readers() {
-    assert_clippy_configs_disallow_lenient_readers(&workspace_root());
-}
-
-#[test]
-fn every_suppression_of_the_disallows_is_listed() {
-    assert_suppressions_listed(&workspace_root(), SUPPRESSIONS);
-}
-
-#[test]
-fn no_lints_table_allows_the_disallows() {
-    assert_no_lints_table_allows_disallows(&workspace_root());
-}
+fuz_testing::request_reads_census!(control_sites: 4);

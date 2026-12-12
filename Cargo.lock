@@ -1865,7 +1865,6 @@ version = "0.0.1"
 dependencies = [
  "cord_server",
  "fuz_actions",
- "fuz_auth",
  "fuz_cell",
  "fuz_db",
  "fuz_fact",

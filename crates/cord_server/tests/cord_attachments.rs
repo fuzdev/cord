@@ -134,16 +134,13 @@ impl World {
         })
         .await;
         let url = db.url().to_owned();
-        let env = fuz_http::BaseServerEnv::from_vars(
-            &|k| match k {
-                "DATABASE_URL" => Some(url.clone()),
-                "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-                "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
-                "CORD_TRUSTED_PROXIES" => Some(",".to_owned()),
-                _ => None,
-            },
-            cord_server::runtime::ENV_OPTIONS,
-        )
+        let env = fuz_http::BaseServerEnv::from_vars(&|k| match k {
+            "DATABASE_URL" => Some(url.clone()),
+            "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
+            "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
+            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+            _ => None,
+        })
         .expect("the env reads");
         let options = SpineBackendOptions {
             rate_limiters,
@@ -1529,16 +1526,13 @@ async fn the_sweep_keeps_attached_files_with_chat_unmounted() {
 
     // the same database and facts, booted with no kinds
     let url = w.db.url().to_owned();
-    let env = fuz_http::BaseServerEnv::from_vars(
-        &|k| match k {
-            "DATABASE_URL" => Some(url.clone()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-            "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
-            "CORD_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        },
-        cord_server::runtime::ENV_OPTIONS,
-    )
+    let env = fuz_http::BaseServerEnv::from_vars(&|k| match k {
+        "DATABASE_URL" => Some(url.clone()),
+        "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
+        "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
+        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
+        _ => None,
+    })
     .expect("the env reads");
     let built = build_router(
         &env,
