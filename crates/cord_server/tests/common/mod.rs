@@ -24,7 +24,7 @@ use std::sync::Arc;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_queries::{CordRow, query_cord_create};
-use cord_server::cord_rooms::CordRooms;
+use cord_server::cord_sets::CordSets;
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::queries::{
     CordInviteAccepted, CordInviteError, CordInviteStatus, generate_cord_invite_token,
@@ -101,22 +101,22 @@ macro_rules! assert_refused {
 )]
 pub(crate) use assert_refused;
 
-/// Every kind mounted and the cord rooms, over a registry no socket serves,
+/// Every kind mounted and the cord sets, over a registry no socket serves,
 /// the lines answering no ICE servers: for a suite that needs only the
 /// specs or the registries.
-pub fn detached() -> (CordKinds, CordRooms) {
+pub fn detached() -> (CordKinds, CordSets) {
     kinds_over(CordKindMounts::ALL, Arc::new(ConnectionRegistry::new()))
 }
 
-/// The kinds in `mounts` and the cord rooms over `connections`, the lines
+/// The kinds in `mounts` and the cord sets over `connections`, the lines
 /// answering no ICE servers.
 pub fn kinds_over(
     mounts: CordKindMounts,
     connections: Arc<ConnectionRegistry>,
-) -> (CordKinds, CordRooms) {
-    let rooms = CordRooms::new(Arc::clone(&connections));
-    let kinds = CordKinds::new(mounts, connections, IceEnv::default(), &rooms);
-    (kinds, rooms)
+) -> (CordKinds, CordSets) {
+    let sets = CordSets::new(Arc::clone(&connections));
+    let kinds = CordKinds::new(mounts, connections, IceEnv::default(), &sets);
+    (kinds, sets)
 }
 
 /// Create a cord owned by `owner`.

@@ -186,7 +186,7 @@ export class CordRosterState {
 /**
  * The `receive` handlers the roster takes, for `create_cord_rpc`:
  * `presence_joined` and `presence_left`, every one a cord's set's. An event
- * for a cord the tab doesn't hear (`hears`, the subscriptions' `holds`: a
+ * for a cord the tab doesn't hear (`hears`: a
  * cord subscribed, or wanted and not given up on, never one a watch left
  * out, ended, or passed the cap on) is dropped, so a late one never waits in
  * the roster for a snapshot of a set since gone, whose `seq` starts again.

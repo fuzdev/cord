@@ -68,7 +68,7 @@ use crate::cord_chat_attachment_routes::{
     cord_chat_attachments_group,
 };
 use crate::cord_kinds::CordKinds;
-use crate::cord_rooms::CordRooms;
+use crate::cord_sets::CordSets;
 use crate::cord_space_queries::CordKindMounts;
 use crate::migrations::CordKindSchema;
 use crate::runtime::{CordFactsDir, ExtraActionSpecsFactory, SERVER_NAME};
@@ -327,8 +327,8 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 /// The spine's protocol actions, its account, instance-admin, and
 /// role-grant-offer actions over cord's role registry and cord's offer gate,
 /// then cord's own actions over the mounted `kinds` and the cords' presence
-/// sets (`rooms`: the spine's presence verbs among them, WebSocket-only,
-/// [`crate::cord_rooms`]), then each mounted kind's own verbs
+/// sets (`sets`: the spine's presence verbs among them, WebSocket-only,
+/// [`crate::cord_sets`]), then each mounted kind's own verbs
 /// ([`crate::cord_kinds`]): the room verbs when lines are
 /// mounted (WebSocket-only, [`crate::cord_lines`]), and the chat verbs when
 /// chat is ([`crate::cord_chat_actions`]).
@@ -348,7 +348,7 @@ pub fn cord_server_action_specs(
     connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
     login_account_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
     kinds: &CordKinds,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Vec<fuz_actions::ActionSpec>, StartupError> {
     let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
     specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
@@ -358,7 +358,7 @@ pub fn cord_server_action_specs(
         Arc::clone(crate::roles::cord_role_registry()),
         login_account_rate_limiter,
     ));
-    specs.extend(crate::cord_actions::cord_action_specs(kinds, rooms));
+    specs.extend(crate::cord_actions::cord_action_specs(kinds, sets));
     specs.extend(
         kinds
             .action_specs()
@@ -384,7 +384,7 @@ fn build_action_registry(
         app.backend.connection_closer(),
         app.backend.login_account_rate_limiter.clone(),
         &app.kinds,
-        &app.rooms,
+        &app.sets,
     )?;
     assemble_action_registry(
         specs,
@@ -977,7 +977,7 @@ mod tests {
             assert!(registry.get(method).is_some(), "missing action {method}");
         }
         // every cord spec, however the list grows
-        for spec in crate::cord_actions::cord_action_specs(&app.kinds, &app.rooms) {
+        for spec in crate::cord_actions::cord_action_specs(&app.kinds, &app.sets) {
             assert!(
                 registry.get(spec.method).is_some(),
                 "missing action {}",

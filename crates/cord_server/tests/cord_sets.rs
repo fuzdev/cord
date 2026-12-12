@@ -1,4 +1,4 @@
-//! Database tests for the cords' presence sets (`cord_server::cord_rooms`):
+//! Database tests for the cords' presence sets (`cord_server::cord_sets`):
 //! the subscriptions, the chat messages published to them, and the evictions
 //! that keep a removed member from hearing what's written after.
 //!
@@ -51,7 +51,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use common::{account_of, add_member, create_cord, full_chain_db, seed_actor};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_rooms::{CORD_SUBSCRIBE_CORD_IDS_MAX, CORD_SUBSCRIPTION_MAX, CordRooms};
+use cord_server::cord_sets::{CORD_SUBSCRIBE_CORD_IDS_MAX, CORD_SUBSCRIPTION_MAX, CordSets};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
@@ -72,14 +72,14 @@ use uuid::Uuid;
 struct World {
     pool: Pool,
     connections: Arc<ConnectionRegistry>,
-    rooms: CordRooms,
+    sets: CordSets,
     options: Arc<PerformActionOptions>,
 }
 
 impl World {
     fn new(pool: Pool) -> Self {
         let connections = Arc::new(ConnectionRegistry::new());
-        let (kinds, rooms) = common::kinds_over(CordKindMounts::ALL, Arc::clone(&connections));
+        let (kinds, sets) = common::kinds_over(CordKindMounts::ALL, Arc::clone(&connections));
         let options = dispatch_options(
             &pool,
             cord_server_action_specs(
@@ -87,14 +87,14 @@ impl World {
                 Arc::new(fuz_auth::NoopConnectionCloser),
                 None,
                 &kinds,
-                &rooms,
+                &sets,
             )
             .expect("the specs build"),
         );
         Self {
             pool,
             connections,
-            rooms,
+            sets,
             options: Arc::new(options),
         }
     }
@@ -311,7 +311,7 @@ fn chat_events(frames: &[Value]) -> Vec<&Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_cord_rooms_push_to_members_only() {
+async fn the_cord_sets_push_to_members_only() {
     let db = full_chain_db().await;
     let world = World::new(db.pool().clone());
     let pool = &world.pool;
@@ -422,12 +422,12 @@ async fn scenario_a_subscribe_past_the_cap_admits_none(world: &World, cord: Uuid
         .map(|i| PresenceSetId::parse(&format!("filler-{i}")).expect("a set id"))
         .collect();
     let pending = world
-        .rooms
+        .sets
         .registry
         .reserve_watches(connection, owner, fillers)
         .expect("reserved");
     world
-        .rooms
+        .sets
         .registry
         .admit_watches(pending.into_iter().map(|watch| (watch, None)).collect())
         .expect("watching");
@@ -666,7 +666,7 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
     let (_, mut owners) = world.subscribed(owner, cord).await;
     let (_, mut leavers) = world.subscribed(leaving, cord).await;
 
-    let guard = world.rooms.hold_for_removal(cord).await;
+    let guard = world.sets.hold_for_removal(cord).await;
     let sending = tokio::spawn({
         let options = Arc::clone(&world.options);
         let pool = world.pool.clone();
@@ -710,10 +710,10 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
     assert!(frames(&mut owners).is_empty());
 
     // the removal's eviction, as its post-commit effect runs it, then the drop
-    world.rooms.registry.evict(
+    world.sets.registry.evict(
         &fuz_realtime::PresenceEvictTarget::ActorInScope {
             actor_id: leaving,
-            scope: cord_server::cord_rooms::cord_room_scope(cord),
+            scope: cord_server::cord_sets::cord_scope(cord),
         },
         fuz_realtime::EvictReason::Removed,
     );
@@ -789,7 +789,7 @@ async fn scenario_leave_and_ban_end_subscriptions_too(
     let (banned_account, banned) =
         fuz_testing::seed_account_actor(&world.pool, "rooms_banned").await;
     let other =
-        fuz_testing::seed_extra_actor(&world.pool, banned_account, "rooms banned other").await;
+        fuz_testing::seed_extra_actor(&world.pool, banned_account, "sets banned other").await;
     add_member(&world.pool, cord, banned, CordRole::Member).await;
     add_member(&world.pool, cord, other, CordRole::Member).await;
     let (_, mut banneds) = world.subscribed(banned, cord).await;

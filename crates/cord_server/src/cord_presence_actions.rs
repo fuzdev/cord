@@ -2,7 +2,7 @@
 //! of the cords they're in.
 //!
 //! [`crate::cord_presence_queries`] holds the setting and its locks,
-//! [`crate::cord_rooms`] §The roster the holds.
+//! [`crate::cord_sets`] §The roster the holds.
 //!
 //! - `cord_presence_get`: any actor, any credential. Answers `{visible,
 //!   cords}`: the caller's global flag (`false` until set) and its overrides,
@@ -41,7 +41,7 @@ use crate::cord_presence_queries::{
     CORD_PRESENCE_CORDS_MAX, CordPresence, CordPresenceChange, CordPresenceError,
     query_cord_presence_get, query_cord_presence_set,
 };
-use crate::cord_rooms::CordRooms;
+use crate::cord_sets::CordSets;
 
 // -- Wire inputs --------------------------------------------------------------
 
@@ -145,7 +145,7 @@ async fn handle_cord_presence_set<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     change: &CordPresenceChange,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     // the snapshot's mask first; the query reads membership afresh
     for (cord_id, _) in &change.cords {
@@ -157,18 +157,18 @@ async fn handle_cord_presence_set<C: GenericClient + ?Sized>(
             CordPresenceError::CordNotFound => cord_not_found(),
             CordPresenceError::Cell(e) => internal_error_with_source("cord_presence_set", &e),
         })?;
-    rooms.queue_roster_hidden(ctx.post_commit_effects, auth.actor.id, &set.hidden);
-    rooms.queue_roster_shown(ctx.post_commit_effects, auth.actor.id, &set.shown);
+    sets.queue_roster_hidden(ctx.post_commit_effects, auth.actor.id, &set.hidden);
+    sets.queue_roster_shown(ctx.post_commit_effects, auth.actor.id, &set.shown);
     Ok(to_cord_presence_json(&set.presence))
 }
 
 // -- Specs --------------------------------------------------------------------
 
-/// The roster setting's verbs, the set telling `rooms` whom it hid and
+/// The roster setting's verbs, the set telling `sets` whom it hid and
 /// showed.
 #[must_use]
-pub fn cord_presence_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
-    let rooms = rooms.clone();
+pub fn cord_presence_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
+    let sets = sets.clone();
     vec![
         ActionSpec::read_only(
             "cord_presence_get",
@@ -188,14 +188,11 @@ pub fn cord_presence_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             action_handler(move |params, ctx| {
-                let rooms = rooms.clone();
+                let sets = sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let change = parse_cord_presence_set_params(params)?;
-                    fuz_db::action_db_call_ctx!(
-                        ctx,
-                        handle_cord_presence_set(auth, &change, &rooms)
-                    )
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_presence_set(auth, &change, &sets))
                 })
             }),
         )
@@ -215,7 +212,7 @@ mod tests {
 
     #[test]
     fn the_specs_have_their_gates() {
-        let specs = cord_presence_action_specs(&CordRooms::detached());
+        let specs = cord_presence_action_specs(&CordSets::detached());
         let [get, set] = specs.as_slice() else {
             panic!("two specs");
         };

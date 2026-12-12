@@ -22,7 +22,7 @@
 //!   behind the chat gate ([`cord_chat_attachment_routes`])
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
-//! `fuz_actions::server::AppBackend`, the cord rooms (every cord's presence
+//! `fuz_actions::server::AppBackend`, the cord sets (every cord's presence
 //! set, whatever the kinds), and the mounted space kinds' state (the
 //! lines' room registry, and chat); [`router`] carves narrow route states
 //! out of it; [`runtime::run_app`] owns the process lifecycle, over the
@@ -41,7 +41,7 @@
 //! with their verbs in [`cord_member_actions`]; the space kinds a binary
 //! mounts, in [`cord_kinds`]; each cord's presence set, its subscriptions,
 //! its online roster's holds, and the guard that keeps a removed member from
-//! hearing what's written after, in [`cord_rooms`], with whether a member
+//! hearing what's written after, in [`cord_sets`], with whether a member
 //! shows on that roster in [`cord_presence_queries`] and
 //! [`cord_presence_actions`]; a cord's lines as the spine's rooms, in
 //! [`cord_lines`]; its chat spaces' messages, in [`cord_chat_queries`] and
@@ -69,7 +69,7 @@ pub mod cord_presence_actions;
 pub mod cord_presence_queries;
 pub mod cord_queries;
 pub mod cord_read_marker_queries;
-pub mod cord_rooms;
+pub mod cord_sets;
 pub mod cord_space_actions;
 pub mod cord_space_queries;
 pub mod cord_text;

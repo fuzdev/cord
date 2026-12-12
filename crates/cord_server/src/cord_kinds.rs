@@ -23,13 +23,13 @@
 //! it commits, `CordKinds::queue_space_viewers_lost` tells
 //! the space's kind whom it closed the space to (a line evicts them).
 //! Remove, leave, and
-//! ban tell the cord rooms whom they took out of a cord
-//! (`crate::cord_rooms::CordRooms::queue_members_left`), which pass it on
+//! ban tell the cord sets whom they took out of a cord
+//! (`crate::cord_sets::CordSets::queue_members_left`), which pass it on
 //! to `CordKinds::queue_members_left`, and a space delete
 //! tells `CordKinds::queue_space_deleted` which space went; each dispatches,
 //! once the change commits, to the mounted kinds it concerns. The cords'
 //! presence sets are no kind's: they mount whatever the kinds
-//! ([`crate::cord_rooms`]), and chat publishes its messages to them.
+//! ([`crate::cord_sets`]), and chat publishes its messages to them.
 //! The space verbs read and write through the mounts, so a space
 //! of an unmounted kind reads as no space ([`CordKindMounts`] holds the
 //! rule).
@@ -55,7 +55,7 @@ use crate::cord_chat_queries::{
 use crate::cord_lines::{
     CordLines, queue_cord_line_access_ended, queue_cord_line_close, queue_cord_line_evictions,
 };
-use crate::cord_rooms::CordRooms;
+use crate::cord_sets::CordSets;
 use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
 
 /// Each mounted kind's state, held by [`crate::app::CordApp`]; a kind left
@@ -73,17 +73,17 @@ pub struct CordKinds {
 impl CordKinds {
     /// The kinds in `mounts`, the lines' rooms over `connections`, the
     /// registry `/api/ws` serves, their joins answering `ice`'s servers, and
-    /// chat publishing to `rooms`, the cord rooms over the same registry.
+    /// chat publishing to `sets`, the cord sets over the same registry.
     #[must_use]
     pub fn new(
         mounts: CordKindMounts,
         connections: Arc<ConnectionRegistry>,
         ice: IceEnv,
-        rooms: &CordRooms,
+        sets: &CordSets,
     ) -> Self {
         Self {
             line: mounts.line.then(|| CordLines::new(connections, ice)),
-            chat: mounts.chat.then(|| CordChat::new(rooms.clone())),
+            chat: mounts.chat.then(|| CordChat::new(sets.clone())),
         }
     }
 
@@ -226,8 +226,8 @@ impl CordKinds {
     /// the mounted kinds that `actor_ids` left the cord `cord_id`: the lines
     /// evict their seats, joins in flight, and watches under the cord. Chat
     /// holds nothing of a member beyond the database, whose reads check
-    /// membership afresh, and the cord rooms it publishes to, which evict on
-    /// their own (`CordRooms::queue_members_left`, the one caller).
+    /// membership afresh, and the cord sets it publishes to, which evict on
+    /// their own (`CordSets::queue_members_left`, the one caller).
     pub(crate) fn queue_members_left(
         &self,
         effects: &PostCommitEffects,
@@ -309,7 +309,7 @@ mod tests {
             mounts,
             Arc::new(ConnectionRegistry::new()),
             IceEnv::default(),
-            &CordRooms::detached(),
+            &CordSets::detached(),
         )
     }
 

@@ -46,7 +46,7 @@ use crate::cord_queries::{
     CordAdminRow, CordCreated, CordNameError, CordRow, query_cord_admin_list, query_cord_create,
     query_cord_get, query_cord_rename, query_cords_by_ids, validate_cord_name,
 };
-use crate::cord_rooms::CordRooms;
+use crate::cord_sets::CordSets;
 use crate::roles::CORD_SCOPE_KIND;
 
 /// Error reason: no such cord, or the caller isn't in it.
@@ -428,22 +428,22 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 /// mounts, invite accept tells them whom it brought in, and the member and
 /// space verbs tell them what they changed after they commit
 /// ([`crate::cord_kinds`]), the member verbs through the cord
-/// `rooms` ([`crate::cord_rooms`]). Then the spine's presence verbs over
+/// `sets` ([`crate::cord_sets`]). Then the spine's presence verbs over
 /// the cords' sets, which mount whatever the kinds. A kind's own verbs aren't
 /// here ([`crate::cord_kinds::CordKinds::action_specs`]).
 #[must_use]
-pub fn cord_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> Vec<ActionSpec> {
+pub fn cord_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<ActionSpec> {
     let mut specs = cord_domain_action_specs();
     specs.extend(crate::invite::actions::cord_invite_action_specs(kinds));
     specs.extend(crate::cord_member_actions::cord_member_action_specs(
-        kinds, rooms,
+        kinds, sets,
     ));
     specs.extend(crate::cord_space_actions::cord_space_action_specs(
-        kinds, rooms,
+        kinds, sets,
     ));
-    specs.extend(rooms.action_specs());
+    specs.extend(sets.action_specs());
     specs.extend(crate::cord_presence_actions::cord_presence_action_specs(
-        rooms,
+        sets,
     ));
     specs
 }

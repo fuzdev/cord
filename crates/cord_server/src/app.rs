@@ -14,7 +14,7 @@ use fuz_actions::server::AppBackend;
 use fuz_fact::{FactStore, PgFactStore};
 
 use crate::cord_kinds::CordKinds;
-use crate::cord_rooms::CordRooms;
+use crate::cord_sets::CordSets;
 use crate::cord_space_queries::CordKindMounts;
 
 /// Long-lived state composed once at startup.
@@ -30,15 +30,15 @@ pub struct CordApp {
     /// `GET /api/admin/audit/stream`. Its [`AppBackend::connection_closer`]
     /// closes both.
     pub backend: AppBackend,
-    /// Every cord's presence set and its guard ([`crate::cord_rooms`]), over
+    /// Every cord's presence set and its guard ([`crate::cord_sets`]), over
     /// the backend's WebSocket registry, whatever kinds are mounted: what
     /// the presence verbs watch and hold, chat publishes to, and the member
     /// verbs evict from.
-    pub rooms: CordRooms,
+    pub sets: CordSets,
     /// The mounted space kinds' state ([`crate::cord_kinds`]): the lines'
     /// rooms over the backend's WebSocket registry, when lines are mounted,
     /// which the room verbs run on and the member and space verbs evict
-    /// from; and chat, publishing to [`Self::rooms`].
+    /// from; and chat, publishing to [`Self::sets`].
     pub kinds: CordKinds,
     /// The fact store chat's files live in
     /// ([`crate::cord_chat_attachment_queries`]).
@@ -85,12 +85,12 @@ impl CordApp {
         ice: IceEnv,
         facts_dir: PathBuf,
     ) -> Self {
-        let rooms = CordRooms::new(Arc::clone(&backend.realtime));
-        let kinds = CordKinds::new(mounts, Arc::clone(&backend.realtime), ice, &rooms);
+        let sets = CordSets::new(Arc::clone(&backend.realtime));
+        let kinds = CordKinds::new(mounts, Arc::clone(&backend.realtime), ice, &sets);
         let facts = CordFacts::new(&backend, facts_dir);
         Self {
             backend,
-            rooms,
+            sets,
             kinds,
             facts,
         }

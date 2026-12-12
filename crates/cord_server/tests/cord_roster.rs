@@ -1,7 +1,7 @@
 //! Database tests for the online roster: the setting
 //! (`cord_server::cord_presence_queries`, its verbs in
 //! `cord_server::cord_presence_actions`) and the holds in a cord's presence
-//! set (`cord_server::cord_rooms` §The roster).
+//! set (`cord_server::cord_sets` §The roster).
 //!
 //! What only the database can show: nobody is shown until they turn it on;
 //! `cord_presence_get` and `cord_presence_set` read and write the flag and
@@ -44,7 +44,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use common::{Remover, account_of, add_member, create_cord, full_chain_db, seed_actor};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_rooms::{CordRooms, cord_presence_set_id, cord_room_scope};
+use cord_server::cord_sets::{CordSets, cord_presence_set_id, cord_scope};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
@@ -65,14 +65,14 @@ use uuid::Uuid;
 struct World {
     pool: Pool,
     connections: Arc<ConnectionRegistry>,
-    rooms: CordRooms,
+    sets: CordSets,
     options: Arc<PerformActionOptions>,
 }
 
 impl World {
     fn new(pool: Pool) -> Self {
         let connections = Arc::new(ConnectionRegistry::new());
-        let (kinds, rooms) = common::kinds_over(CordKindMounts::ALL, Arc::clone(&connections));
+        let (kinds, sets) = common::kinds_over(CordKindMounts::ALL, Arc::clone(&connections));
         let options = dispatch_options(
             &pool,
             cord_server_action_specs(
@@ -80,14 +80,14 @@ impl World {
                 Arc::new(fuz_auth::NoopConnectionCloser),
                 None,
                 &kinds,
-                &rooms,
+                &sets,
             )
             .expect("the specs build"),
         );
         Self {
             pool,
             connections,
-            rooms,
+            sets,
             options: Arc::new(options),
         }
     }
@@ -225,7 +225,7 @@ fn present(world: &World, cord: Uuid) -> Vec<Uuid> {
 
 /// `cord`'s set as it stands, if anyone holds or watches it.
 fn snapshot(world: &World, cord: Uuid) -> Option<PresenceSnapshot> {
-    world.rooms.registry.snapshot(&cord_presence_set_id(cord))
+    world.sets.registry.snapshot(&cord_presence_set_id(cord))
 }
 
 /// A hold of `cord` by `actor` on `connection`, reserved as `presence_hold`
@@ -237,7 +237,7 @@ fn reserve_hold(
     cord: Uuid,
 ) -> PendingPresenceHold {
     world
-        .rooms
+        .sets
         .registry
         .reserve_holds(connection, actor, vec![cord_presence_set_id(cord)])
         .expect("reserved")
@@ -249,12 +249,12 @@ fn reserve_hold(
 /// its read allowed.
 fn admit_hold(world: &World, pending: PendingPresenceHold, cord: Uuid) -> Option<PresenceHeld> {
     world
-        .rooms
+        .sets
         .registry
         .admit_holds(vec![(
             pending,
             PresenceHoldAdmit {
-                scope: Some(cord_room_scope(cord)),
+                scope: Some(cord_scope(cord)),
                 max_present: None,
             },
         )])
@@ -547,7 +547,7 @@ async fn scenario_hiding_withdraws_every_hold_and_keeps_the_stream(
 
     // the stream stays: what the cord publishes still reaches both tabs
     let sent = world
-        .rooms
+        .sets
         .publish(cord, "cord_test_event", &json!({}))
         .await
         .expect("published");
@@ -675,8 +675,8 @@ async fn scenario_a_release_ends_only_this_connections_hold(
         [cord]
     );
     let set_id = cord_presence_set_id(cord);
-    assert!(!world.rooms.registry.holds(first, owner, &set_id));
-    assert!(world.rooms.registry.holds(second, owner, &set_id));
+    assert!(!world.sets.registry.holds(first, owner, &set_id));
+    assert!(world.sets.registry.holds(second, owner, &set_id));
     assert_eq!(present(world, cord), [owner]);
     assert!(
         ids(&world.on(owner, first, "presence_release", &[cord]).await).is_empty(),
@@ -906,7 +906,7 @@ async fn a_hold_racing_a_flag_on_override_off_set_is_withdrawn() {
     assert_eq!(present(&world, cord), [member]);
     let effects = fuz_actions::PostCommitEffects::new(Arc::default());
     world
-        .rooms
+        .sets
         .queue_roster_hidden(&effects, member, &set.hidden);
     effects.drain_all().await;
     assert!(

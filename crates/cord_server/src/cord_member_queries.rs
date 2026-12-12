@@ -358,7 +358,7 @@ pub async fn query_cord_member_role<C: GenericClient + ?Sized>(
 /// a cord the actor isn't in, is simply absent.
 ///
 /// A plain read with no lock, the watch's read in the cords' presence
-/// authorizer ([`crate::cord_rooms`]): it runs inside the presence
+/// authorizer ([`crate::cord_sets`]): it runs inside the presence
 /// registry's reserve window, under READ COMMITTED, so a removal that
 /// commits before it is seen, and one that commits after it evicts the
 /// watch in flight.

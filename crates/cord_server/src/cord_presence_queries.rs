@@ -339,7 +339,7 @@ pub async fn query_cord_presence_set<C: GenericClient + ?Sized>(
 /// read for the whole list, in no promised order; any other id is simply
 /// absent.
 ///
-/// The hold's read in the cords' presence authorizer (`crate::cord_rooms`),
+/// The hold's read in the cords' presence authorizer (`crate::cord_sets`),
 /// run inside the presence registry's reserve window under READ COMMITTED,
 /// as one statement on the request's client, holding nothing past it. Its
 /// first relation is the actor's `cord_presence` row, taken `FOR KEY SHARE`,

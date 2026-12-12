@@ -195,7 +195,7 @@ const create_tab = (socket: WsTransportClient, cord_ids: Array<string>) => {
 	// the RPC client's routing, as the root layout merges it
 	const handlers = merge_frontend_action_handlers(
 		create_cord_subscription_handlers(subscriptions),
-		create_cord_roster_handlers(roster, (cord_id) => subscriptions.holds(cord_id))
+		create_cord_roster_handlers(roster, (cord_id) => subscriptions.hears(cord_id))
 	) as Record<string, { receive?: (event: unknown) => unknown } | undefined>;
 	let pumped = 0;
 	/** Hand every push heard since the last pump to its handler. */

@@ -2,12 +2,12 @@
 //! chat message written, edited, or deleted, a reaction, its spaces changed)
 //! and who's online there, whatever kinds are mounted.
 //!
-//! [`CordRooms`] sits on [`crate::app::CordApp`] beside the kinds
+//! [`CordSets`] sits on [`crate::app::CordApp`] beside the kinds
 //! ([`crate::cord_kinds`]): one [`PresenceRegistry`] over the backend's
 //! WebSocket registry, a set per cord. A cord's set key is its id in the
 //! wire's lowercase hyphenated form ([`cord_presence_set_id`]), and each watch
 //! and hold in it is admitted under the cord as its scope
-//! ([`cord_room_scope`]), the scope a line's seats and watches take too, so an
+//! ([`cord_scope`]), the scope a line's seats and watches take too, so an
 //! eviction from the cord's scope reaches both registries alike.
 //!
 //! **Subscriptions are watches.** A tab hears a cord through the spine's
@@ -51,7 +51,7 @@
 //! writing inside its transaction, after every database lock it takes, and
 //! moves it into its post-commit effect, which evicts the members it took out
 //! from the cord's scope and only then drops it
-//! (`CordRooms::queue_members_left`; the spine's `queue_presence_evict`
+//! (`CordSets::queue_members_left`; the spine's `queue_presence_evict`
 //! can't carry the guard, so the effect is cord's own). The effect is a
 //! revocation ([`PostCommitEffects::push_revocation`]): a commit step that
 //! fails runs it too, since that commit may have landed the removal, so the
@@ -62,7 +62,7 @@
 //! back on reload or on the home page, the membership read afresh. That is
 //! rare and recoverable, where missing one that landed would leak the cord's
 //! messages. Every publish takes the cord's guard for reading around the
-//! publish call alone (`CordRooms::queue_publish`), after its own commit. A
+//! publish call alone (`CordSets::queue_publish`), after its own commit. A
 //! message whose commit follows the removal's commit therefore publishes
 //! after the eviction, never reaching the removed member: the removal held
 //! the guard before it committed. A message that committed before the
@@ -88,7 +88,7 @@
 //! in one reads its viewers in its own transaction, under the space's counter
 //! lock (`crate::cord_space_queries::query_cord_space_audience`), and its
 //! publish reaches only the watches admitted as those actors
-//! ([`CordRooms::publish_to`], over the registry's `publish_to_actors`). A
+//! ([`CordSets::publish_to`], over the registry's `publish_to_actors`). A
 //! change to who sees the space takes that counter `FOR UPDATE` before it
 //! writes (`crate::cord_kinds::CordKinds::lock_space_audience`), so a message
 //! committed after the change reads the audience after it: someone the change
@@ -209,7 +209,7 @@ pub const CORD_PRESENCE_CHANGED_METHOD: &str = "cord_presence_changed";
 /// The scope a cord's watches and holds, and a line's seats and watches,
 /// are admitted under: the cord's id, which the membership evictions target.
 #[must_use]
-pub fn cord_room_scope(cord_id: Uuid) -> RealtimeScope {
+pub fn cord_scope(cord_id: Uuid) -> RealtimeScope {
     RealtimeScope::new(cord_id.to_string())
 }
 
@@ -259,7 +259,7 @@ pub struct CordRemovalGuard(
 ///
 /// Every field is an `Arc`, so `Clone` is cheap.
 #[derive(Clone, Debug)]
-pub struct CordRooms {
+pub struct CordSets {
     /// Every cord's presence set; its watches and holds capped at
     /// [`CORD_SUBSCRIPTION_MAX`] per connection and its people present at
     /// [`CORD_ROSTER_MEMBER_MAX`] per cord.
@@ -267,7 +267,7 @@ pub struct CordRooms {
     guards: Arc<CordGuards>,
 }
 
-impl CordRooms {
+impl CordSets {
     /// The cords' sets over `connections`, the registry `/api/ws` serves.
     #[must_use]
     pub fn new(connections: Arc<ConnectionRegistry>) -> Self {
@@ -370,10 +370,10 @@ impl CordRooms {
         method: &'static str,
         params: Value,
     ) {
-        let rooms = self.clone();
+        let sets = self.clone();
         let audience: Option<HashSet<Uuid>> = audience.map(|ids| ids.into_iter().collect());
         effects.push_fn(move || async move {
-            if let Err(e) = rooms
+            if let Err(e) = sets
                 .publish_to(cord_id, audience.as_ref(), method, &params)
                 .await
             {
@@ -517,7 +517,7 @@ impl PresenceAuthorize for CordPresenceAuthorize {
                 .into_iter()
                 .map(|cord_id| match cord_id {
                     Some(cord_id) if allowed.contains(&cord_id) => PresenceVerdict::Allow {
-                        scope: Some(cord_room_scope(cord_id)),
+                        scope: Some(cord_scope(cord_id)),
                         // the registry's cap, CORD_ROSTER_MEMBER_MAX
                         max_present: None,
                     },
@@ -535,7 +535,7 @@ fn evict_from_cord(registry: &PresenceRegistry, cord_id: Uuid, actor_ids: &[Uuid
         registry.evict(
             &PresenceEvictTarget::ActorInScope {
                 actor_id: *actor_id,
-                scope: cord_room_scope(cord_id),
+                scope: cord_scope(cord_id),
             },
             EvictReason::Removed,
         );
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn the_specs_are_the_spines_presence_verbs_with_cords_gates() {
-        let specs = CordRooms::detached().action_specs();
+        let specs = CordSets::detached().action_specs();
         let methods: Vec<&str> = specs.iter().map(|spec| spec.method).collect();
         assert_eq!(
             methods,
@@ -588,8 +588,8 @@ mod tests {
 
     #[test]
     fn the_registry_is_capped() {
-        let rooms = CordRooms::detached();
-        let options = rooms.registry.options();
+        let sets = CordSets::detached();
+        let options = sets.registry.options();
         assert_eq!(options.max_watches_per_connection, CORD_SUBSCRIPTION_MAX);
         assert_eq!(options.max_holds_per_connection, CORD_SUBSCRIPTION_MAX);
         assert_eq!(options.max_present_per_set.get(), CORD_ROSTER_MEMBER_MAX);
@@ -601,7 +601,7 @@ mod tests {
         let set_id = cord_presence_set_id(cord_id);
         assert_eq!(set_id.as_str(), "01234567-89ab-4cde-8f01-23456789abcd");
         assert_eq!(set_id.to_uuid(), Some(cord_id));
-        assert_eq!(cord_room_scope(cord_id).as_str(), set_id.as_str());
+        assert_eq!(cord_scope(cord_id).as_str(), set_id.as_str());
         // the authorizer reads a cord only from the canonical form
         for other in [
             "01234567-89AB-4CDE-8F01-23456789ABCD",
@@ -629,22 +629,22 @@ mod tests {
     /// A watcher of the cord's set over a fresh connection, admitted under
     /// the cord's scope, and the channel its frames land on.
     fn watch(
-        rooms: &CordRooms,
+        sets: &CordSets,
         connections: &ConnectionRegistry,
         actor_id: Uuid,
         cord_id: Uuid,
     ) -> fuz_realtime::ConnectionReceiver {
         let (connection_id, receiver) = connect(connections);
-        let pending = rooms
+        let pending = sets
             .registry
             .reserve_watches(connection_id, actor_id, vec![cord_presence_set_id(cord_id)])
             .expect("reserved");
-        let admitted = rooms
+        let admitted = sets
             .registry
             .admit_watches(
                 pending
                     .into_iter()
-                    .map(|watch| (watch, Some(cord_room_scope(cord_id))))
+                    .map(|watch| (watch, Some(cord_scope(cord_id))))
                     .collect(),
             )
             .expect("watching");
@@ -655,17 +655,17 @@ mod tests {
     /// A hold of `actor_id` on a fresh connection in `cord_id`'s set,
     /// admitted under the cord's scope, and the channel its frames land on.
     fn hold(
-        rooms: &CordRooms,
+        sets: &CordSets,
         connections: &ConnectionRegistry,
         actor_id: Uuid,
         cord_id: Uuid,
     ) -> fuz_realtime::ConnectionReceiver {
         let (connection_id, receiver) = connect(connections);
-        let pending = rooms
+        let pending = sets
             .registry
             .reserve_holds(connection_id, actor_id, vec![cord_presence_set_id(cord_id)])
             .expect("reserved");
-        let admitted = rooms
+        let admitted = sets
             .registry
             .admit_holds(
                 pending
@@ -674,7 +674,7 @@ mod tests {
                         (
                             hold,
                             fuz_realtime::PresenceHoldAdmit {
-                                scope: Some(cord_room_scope(cord_id)),
+                                scope: Some(cord_scope(cord_id)),
                                 max_present: None,
                             },
                         )
@@ -710,23 +710,23 @@ mod tests {
     #[tokio::test]
     async fn a_publish_waits_out_a_removal_holding_the_guard() {
         let connections = Arc::new(ConnectionRegistry::new());
-        let rooms = CordRooms::new(Arc::clone(&connections));
+        let sets = CordSets::new(Arc::clone(&connections));
         let cord_id = Uuid::from_u128(1);
         let (gone, stays) = (Uuid::from_u128(2), Uuid::from_u128(3));
-        let mut gone_rx = watch(&rooms, &connections, gone, cord_id);
-        let mut stays_rx = watch(&rooms, &connections, stays, cord_id);
+        let mut gone_rx = watch(&sets, &connections, gone, cord_id);
+        let mut stays_rx = watch(&sets, &connections, stays, cord_id);
 
-        let guard = rooms.hold_for_removal(cord_id).await;
+        let guard = sets.hold_for_removal(cord_id).await;
         let publishing = tokio::spawn({
-            let rooms = rooms.clone();
-            async move { rooms.publish(cord_id, "cord_test_event", &json!({})).await }
+            let sets = sets.clone();
+            async move { sets.publish(cord_id, "cord_test_event", &json!({})).await }
         });
         // the publish can't take the guard while the removal holds it
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!publishing.is_finished());
         assert!(methods(&mut gone_rx).is_empty());
 
-        evict_from_cord(&rooms.registry, cord_id, &[gone]);
+        evict_from_cord(&sets.registry, cord_id, &[gone]);
         drop(guard);
         let sent = publishing.await.expect("joined").expect("published");
         assert_eq!(sent, 1);
@@ -736,26 +736,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_guard_is_per_cord_and_dropped_once_idle() {
-        let rooms = CordRooms::detached();
+        let sets = CordSets::detached();
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let held = rooms.hold_for_removal(a).await;
+        let held = sets.hold_for_removal(a).await;
         // another cord's publish doesn't wait on it
         tokio::time::timeout(
             Duration::from_secs(5),
-            rooms.publish(b, "cord_test_event", &json!({})),
+            sets.publish(b, "cord_test_event", &json!({})),
         )
         .await
         .expect("not blocked")
         .expect("published");
-        assert_eq!(rooms.guards.len(), 1);
+        assert_eq!(sets.guards.len(), 1);
         drop(held);
-        assert_eq!(rooms.guards.len(), 0);
+        assert_eq!(sets.guards.len(), 0);
     }
 
     #[tokio::test]
     async fn a_rolled_back_removal_drops_its_guard_unevicted() {
         let connections = Arc::new(ConnectionRegistry::new());
-        let rooms = CordRooms::new(Arc::clone(&connections));
+        let sets = CordSets::new(Arc::clone(&connections));
         let kinds = CordKinds::new(
             crate::cord_space_queries::CordKindMounts {
                 line: false,
@@ -763,30 +763,27 @@ mod tests {
             },
             Arc::clone(&connections),
             fuz_actions::room::IceEnv::default(),
-            &rooms,
+            &sets,
         );
         let cord_id = Uuid::from_u128(1);
         let actor = Uuid::from_u128(2);
-        let mut rx = watch(&rooms, &connections, actor, cord_id);
+        let mut rx = watch(&sets, &connections, actor, cord_id);
         let effects = PostCommitEffects::new(Arc::default());
-        rooms
-            .queue_members_left(&effects, &kinds, cord_id, &[actor])
+        sets.queue_members_left(&effects, &kinds, cord_id, &[actor])
             .await;
-        assert_eq!(rooms.guards.len(), 1);
+        assert_eq!(sets.guards.len(), 1);
         effects.clear();
-        assert_eq!(rooms.guards.len(), 0);
-        rooms
-            .publish(cord_id, "cord_test_event", &json!({}))
+        assert_eq!(sets.guards.len(), 0);
+        sets.publish(cord_id, "cord_test_event", &json!({}))
             .await
             .expect("published");
         assert_eq!(methods(&mut rx), ["cord_test_event"]);
 
         // committed, the eviction runs and the guard goes
-        rooms
-            .queue_members_left(&effects, &kinds, cord_id, &[actor])
+        sets.queue_members_left(&effects, &kinds, cord_id, &[actor])
             .await;
         effects.drain_all().await;
-        assert_eq!(rooms.guards.len(), 0);
+        assert_eq!(sets.guards.len(), 0);
         assert_eq!(methods(&mut rx), ["presence_watch_ended"]);
     }
 
@@ -798,7 +795,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_commit_step_evicts_and_drops_the_guard() {
         let connections = Arc::new(ConnectionRegistry::new());
-        let rooms = CordRooms::new(Arc::clone(&connections));
+        let sets = CordSets::new(Arc::clone(&connections));
         let kinds = CordKinds::new(
             crate::cord_space_queries::CordKindMounts {
                 line: true,
@@ -806,14 +803,14 @@ mod tests {
             },
             Arc::clone(&connections),
             fuz_actions::room::IceEnv::default(),
-            &rooms,
+            &sets,
         );
         let lines = kinds.line.as_ref().expect("lines mounted");
         let (cord_id, space_id) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let (gone, stays) = (Uuid::from_u128(3), Uuid::from_u128(4));
-        let mut watch_rx = watch(&rooms, &connections, gone, cord_id);
-        let mut hold_rx = hold(&rooms, &connections, gone, cord_id);
-        let mut stays_rx = watch(&rooms, &connections, stays, cord_id);
+        let mut watch_rx = watch(&sets, &connections, gone, cord_id);
+        let mut hold_rx = hold(&sets, &connections, gone, cord_id);
+        let mut stays_rx = watch(&sets, &connections, stays, cord_id);
         let (seat_connection, mut seat_rx) = connect(&connections);
         let pending = lines
             .registry
@@ -829,7 +826,7 @@ mod tests {
             .admit_seat(
                 pending,
                 fuz_realtime::RoomSeatAdmit {
-                    scope: Some(cord_room_scope(cord_id)),
+                    scope: Some(cord_scope(cord_id)),
                     ..fuz_realtime::RoomSeatAdmit::default()
                 },
             )
@@ -840,15 +837,14 @@ mod tests {
         methods(&mut stays_rx);
 
         let effects = PostCommitEffects::new(Arc::default());
-        rooms
-            .queue_members_left(&effects, &kinds, cord_id, &[gone])
+        sets.queue_members_left(&effects, &kinds, cord_id, &[gone])
             .await;
-        rooms.queue_publish(&effects, cord_id, "cord_test_event", json!({}));
-        assert_eq!(rooms.guards.len(), 1);
+        sets.queue_publish(&effects, cord_id, "cord_test_event", json!({}));
+        assert_eq!(sets.guards.len(), 1);
         // the cord set's revocation and the line's, never the publish
         assert_eq!(effects.run_revocations(), 2);
         assert!(effects.is_empty());
-        assert_eq!(rooms.guards.len(), 0, "the guard dropped");
+        assert_eq!(sets.guards.len(), 0, "the guard dropped");
         assert_eq!(methods(&mut watch_rx), ["presence_watch_ended"]);
         assert_eq!(methods(&mut hold_rx), ["presence_hold_lost"]);
         assert_eq!(methods(&mut seat_rx), ["room_seat_lost"]);
@@ -863,21 +859,20 @@ mod tests {
     #[tokio::test]
     async fn a_failed_commit_step_withdraws_the_hidden_holds_and_pushes_nothing() {
         let connections = Arc::new(ConnectionRegistry::new());
-        let rooms = CordRooms::new(Arc::clone(&connections));
+        let sets = CordSets::new(Arc::clone(&connections));
         let (hidden, shown) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let actor = Uuid::from_u128(3);
-        let mut hold_rx = hold(&rooms, &connections, actor, hidden);
-        let mut hidden_rx = watch(&rooms, &connections, actor, hidden);
-        let mut watch_rx = watch(&rooms, &connections, actor, shown);
+        let mut hold_rx = hold(&sets, &connections, actor, hidden);
+        let mut hidden_rx = watch(&sets, &connections, actor, hidden);
+        let mut watch_rx = watch(&sets, &connections, actor, shown);
 
         let effects = PostCommitEffects::new(Arc::default());
-        rooms.queue_roster_hidden(&effects, actor, &[hidden]);
-        rooms.queue_roster_shown(&effects, actor, &[shown]);
+        sets.queue_roster_hidden(&effects, actor, &[hidden]);
+        sets.queue_roster_shown(&effects, actor, &[shown]);
         assert_eq!(effects.run_revocations(), 1);
         assert!(effects.is_empty());
         assert!(
-            rooms
-                .registry
+            sets.registry
                 .snapshot(&cord_presence_set_id(hidden))
                 .is_none_or(|set| set.members.is_empty()),
             "the hold is gone"
@@ -899,7 +894,7 @@ mod tests {
     #[tokio::test]
     async fn the_guard_outlives_the_eviction_on_a_failed_commit_step() {
         let connections = Arc::new(ConnectionRegistry::new());
-        let rooms = CordRooms::new(Arc::clone(&connections));
+        let sets = CordSets::new(Arc::clone(&connections));
         let kinds = CordKinds::new(
             crate::cord_space_queries::CordKindMounts {
                 line: false,
@@ -907,19 +902,18 @@ mod tests {
             },
             Arc::clone(&connections),
             fuz_actions::room::IceEnv::default(),
-            &rooms,
+            &sets,
         );
         let cord_id = Uuid::from_u128(1);
         let (gone, stays) = (Uuid::from_u128(2), Uuid::from_u128(3));
-        let mut gone_rx = watch(&rooms, &connections, gone, cord_id);
-        let mut stays_rx = watch(&rooms, &connections, stays, cord_id);
+        let mut gone_rx = watch(&sets, &connections, gone, cord_id);
+        let mut stays_rx = watch(&sets, &connections, stays, cord_id);
         let effects = PostCommitEffects::new(Arc::default());
-        rooms
-            .queue_members_left(&effects, &kinds, cord_id, &[gone])
+        sets.queue_members_left(&effects, &kinds, cord_id, &[gone])
             .await;
         let publishing = tokio::spawn({
-            let rooms = rooms.clone();
-            async move { rooms.publish(cord_id, "cord_test_event", &json!({})).await }
+            let sets = sets.clone();
+            async move { sets.publish(cord_id, "cord_test_event", &json!({})).await }
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!publishing.is_finished(), "the removal holds the guard");

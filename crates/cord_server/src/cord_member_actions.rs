@@ -55,8 +55,8 @@
 //! locks ([`crate::cord_member_queries`]); the request's role-grant snapshot
 //! only answers `cord_not_found` early to anyone outside the cord.
 //!
-//! Remove, leave, and ban also tell the cord rooms whom they took out of the
-//! cord ([`crate::cord_rooms`]), last in their transaction: they hold the
+//! Remove, leave, and ban also tell the cord sets whom they took out of the
+//! cord ([`crate::cord_sets`]), last in their transaction: they hold the
 //! cord's guard from there until, once the change commits (or its commit
 //! step fails, since it may have landed), the cord's presence set has
 //! evicted each actor's watches and holds, so no message committed after the
@@ -129,7 +129,7 @@ use crate::cord_member_queries::{
     query_cord_member_remove, query_cord_member_role, query_cord_member_role_set,
     query_cord_members,
 };
-use crate::cord_rooms::CordRooms;
+use crate::cord_sets::CordSets;
 use crate::cord_space_actions::queue_cord_spaces_changed;
 use crate::cord_space_queries::{
     query_cord_has_restricted_space, query_cord_spaces_hidden_lock,
@@ -456,7 +456,7 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: &CordMemberRoleSetInput,
     kinds: &CordKinds,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     const METHOD: &str = "cord_member_role_set";
     require_member(auth, input.cord_id)?;
@@ -536,7 +536,7 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
                 kinds.queue_space_viewers_lost(ctx.post_commit_effects, space, &[input.actor_id]);
             }
             if !hidden.is_empty() {
-                queue_cord_spaces_changed(ctx.post_commit_effects, rooms, input.cord_id);
+                queue_cord_spaces_changed(ctx.post_commit_effects, sets, input.cord_id);
             }
         } else {
             // a promotion opens every restricted space to the member, who
@@ -552,7 +552,7 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
                 .await
                 .map_err(|e| internal_error_with_source(METHOD, &e))?
             {
-                queue_cord_spaces_changed(ctx.post_commit_effects, rooms, input.cord_id);
+                queue_cord_spaces_changed(ctx.post_commit_effects, sets, input.cord_id);
             }
         }
     }
@@ -575,7 +575,7 @@ async fn handle_cord_member_remove<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: &CordMemberRemoveInput,
     kinds: &CordKinds,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let change = query_cord_member_remove(
@@ -597,14 +597,13 @@ async fn handle_cord_member_remove<C: GenericClient + ?Sized>(
         CORD_INVITE_END_REASON_MINTER_REMOVED,
     )
     .await?;
-    rooms
-        .queue_members_left(
-            ctx.post_commit_effects,
-            kinds,
-            input.cord_id,
-            &[change.member.actor_id],
-        )
-        .await;
+    sets.queue_members_left(
+        ctx.post_commit_effects,
+        kinds,
+        input.cord_id,
+        &[change.member.actor_id],
+    )
+    .await;
     Ok(json!({ "ok": true }))
 }
 
@@ -614,7 +613,7 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: &CordLeaveInput,
     kinds: &CordKinds,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let change = query_cord_leave(
@@ -635,14 +634,13 @@ async fn handle_cord_leave<C: GenericClient + ?Sized>(
         CORD_INVITE_END_REASON_MINTER_LEFT,
     )
     .await?;
-    rooms
-        .queue_members_left(
-            ctx.post_commit_effects,
-            kinds,
-            input.cord_id,
-            &[change.member.actor_id],
-        )
-        .await;
+    sets.queue_members_left(
+        ctx.post_commit_effects,
+        kinds,
+        input.cord_id,
+        &[change.member.actor_id],
+    )
+    .await;
     Ok(json!({ "ok": true }))
 }
 
@@ -652,7 +650,7 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
     auth: &RequestActorContext,
     input: &CordBanTargetInput,
     kinds: &CordKinds,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let banned = query_cord_member_ban(
@@ -741,8 +739,7 @@ async fn handle_cord_member_ban<C: GenericClient + ?Sized>(
         .map(|change| change.member.actor_id)
         .chain(banned.dormant.iter().map(|dormant| dormant.actor_id))
         .collect();
-    rooms
-        .queue_members_left(ctx.post_commit_effects, kinds, input.cord_id, &left)
+    sets.queue_members_left(ctx.post_commit_effects, kinds, input.cord_id, &left)
         .await;
     Ok(json!({ "ban": to_cord_ban_json(&banned.ban) }))
 }
@@ -811,24 +808,24 @@ async fn handle_cord_ban_delete<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
-/// An action handler that takes the kinds and the cord rooms beside its
+/// An action handler that takes the kinds and the cord sets beside its
 /// params and context, for the verbs that take someone out of a cord or
 /// change what they see in it. Each call gets its own clones, which are
 /// cheap.
-fn members_left_handler<F>(kinds: &CordKinds, rooms: &CordRooms, handle: F) -> ActionHandler
+fn members_left_handler<F>(kinds: &CordKinds, sets: &CordSets, handle: F) -> ActionHandler
 where
-    F: for<'a> Fn(Value, ActionContext<'a>, CordKinds, CordRooms) -> ActionHandlerFuture<'a>
+    F: for<'a> Fn(Value, ActionContext<'a>, CordKinds, CordSets) -> ActionHandlerFuture<'a>
         + Send
         + Sync
         + 'static,
 {
-    let (kinds, rooms) = (kinds.clone(), rooms.clone());
-    action_handler(move |params, ctx| handle(params, ctx, kinds.clone(), rooms.clone()))
+    let (kinds, sets) = (kinds.clone(), sets.clone());
+    action_handler(move |params, ctx| handle(params, ctx, kinds.clone(), sets.clone()))
 }
 
-/// The member action specs; remove, leave, and ban tell `rooms` and `kinds`
-/// whom they took out of the cord ([`CordRooms::queue_members_left`]).
-pub(crate) fn cord_member_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> Vec<ActionSpec> {
+/// The member action specs; remove, leave, and ban tell `sets` and `kinds`
+/// whom they took out of the cord ([`CordSets::queue_members_left`]).
+pub(crate) fn cord_member_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<ActionSpec> {
     vec![
         ActionSpec::read_only(
             "cord_member_list",
@@ -847,13 +844,13 @@ pub(crate) fn cord_member_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> 
             "cord_member_role_set",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            members_left_handler(kinds, rooms, |params, ctx, kinds, rooms| {
+            members_left_handler(kinds, sets, |params, ctx, kinds, sets| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordMemberRoleSetInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_member_role_set(auth, &input, &kinds, &rooms)
+                        handle_cord_member_role_set(auth, &input, &kinds, &sets)
                     )
                 })
             }),
@@ -867,13 +864,13 @@ pub(crate) fn cord_member_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> 
             "cord_member_remove",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            members_left_handler(kinds, rooms, |params, ctx, kinds, rooms| {
+            members_left_handler(kinds, sets, |params, ctx, kinds, sets| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordMemberRemoveInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_member_remove(auth, &input, &kinds, &rooms)
+                        handle_cord_member_remove(auth, &input, &kinds, &sets)
                     )
                 })
             }),
@@ -887,14 +884,11 @@ pub(crate) fn cord_member_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> 
             "cord_leave",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            members_left_handler(kinds, rooms, |params, ctx, kinds, rooms| {
+            members_left_handler(kinds, sets, |params, ctx, kinds, sets| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordLeaveInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call_ctx!(
-                        ctx,
-                        handle_cord_leave(auth, &input, &kinds, &rooms)
-                    )
+                    fuz_db::action_db_call_ctx!(ctx, handle_cord_leave(auth, &input, &kinds, &sets))
                 })
             }),
         )
@@ -904,13 +898,13 @@ pub(crate) fn cord_member_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> 
             "cord_member_ban",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            members_left_handler(kinds, rooms, |params, ctx, kinds, rooms| {
+            members_left_handler(kinds, sets, |params, ctx, kinds, sets| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordBanTargetInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_member_ban(auth, &input, &kinds, &rooms)
+                        handle_cord_member_ban(auth, &input, &kinds, &sets)
                     )
                 })
             }),
@@ -971,14 +965,14 @@ mod tests {
     use super::*;
 
     fn test_specs() -> Vec<ActionSpec> {
-        let rooms = CordRooms::detached();
+        let sets = CordSets::detached();
         let kinds = CordKinds::new(
             crate::cord_space_queries::CordKindMounts::ALL,
             std::sync::Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_actions::room::IceEnv::default(),
-            &rooms,
+            &sets,
         );
-        cord_member_action_specs(&kinds, &rooms)
+        cord_member_action_specs(&kinds, &sets)
     }
 
     #[test]

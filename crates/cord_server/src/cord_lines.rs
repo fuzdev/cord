@@ -12,7 +12,7 @@
 //! live member of a live cord into a live line of that cord they may see
 //! (`crate::cord_space_queries` §Who sees a space), to join or to watch,
 //! under the cord as the room scope
-//! ([`crate::cord_rooms::cord_room_scope`], the cords' presence sets' too);
+//! ([`crate::cord_sets::cord_scope`], the cords' presence sets' too);
 //! anyone else, and any key that isn't a canonical space id, is denied,
 //! which the verbs answer `room_not_found`, as for a room that doesn't
 //! exist (the IDOR mask). It reads that authority from the database inside the registry's
@@ -80,7 +80,7 @@ use fuz_realtime::{
 };
 use uuid::Uuid;
 
-use crate::cord_rooms::cord_room_scope;
+use crate::cord_sets::cord_scope;
 use crate::cord_space_queries::query_cord_line_cord_for_member;
 
 /// The most members a line seats: the full mesh's voice size, where every
@@ -182,7 +182,7 @@ pub(crate) fn queue_cord_line_evictions(
             registry,
             RoomEvictTarget::ActorInScope {
                 actor_id: *actor_id,
-                scope: cord_room_scope(cord_id),
+                scope: cord_scope(cord_id),
             },
             EvictReason::Removed,
         );
@@ -252,7 +252,7 @@ impl RoomAuthorize for CordLineAuthorize {
             .map_err(|e| internal_error_with_source("cord line authorizer", &e))?;
             Ok(
                 cord_id.map_or(RoomVerdict::Deny, |cord_id| RoomVerdict::Allow {
-                    scope: Some(cord_room_scope(cord_id)),
+                    scope: Some(cord_scope(cord_id)),
                     // the registry's cap, CORD_LINE_MEMBER_MAX
                     max_members: None,
                 }),

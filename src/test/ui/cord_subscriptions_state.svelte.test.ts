@@ -622,13 +622,13 @@ describe('the roster', () => {
 	test('a cord given up on is no longer held, so its late events aren’t a cord’s', async () => {
 		const { rpc, subscriptions } = create_with_roster([PORCH, BARN]);
 		subscriptions.sync();
-		assert.isTrue(subscriptions.holds(PORCH), 'wanted, its subscribe on its way');
+		assert.isTrue(subscriptions.hears(PORCH), 'wanted, its subscribe on its way');
 		rpc.last().resolve({ ok: true, value: watched([PORCH]) });
 		await settle();
-		assert.isFalse(subscriptions.holds(BARN), 'left out of the answer');
-		assert.isTrue(subscriptions.holds(PORCH));
+		assert.isFalse(subscriptions.hears(BARN), 'left out of the answer');
+		assert.isTrue(subscriptions.hears(PORCH));
 		subscriptions.receive_watch_ended({ set_id: PORCH, reason: 'removed' });
-		assert.isFalse(subscriptions.holds(PORCH), 'its watch ended');
+		assert.isFalse(subscriptions.hears(PORCH), 'its watch ended');
 	});
 
 	test('a presence push joins its cord, and only a subscribed one', async () => {
@@ -653,7 +653,7 @@ describe('the roster', () => {
 		const roster = new CordRosterState();
 		const handlers = merge_frontend_action_handlers(
 			create_cord_subscription_handlers(subscriptions),
-			create_cord_roster_handlers(roster, (cord_id) => subscriptions.holds(cord_id))
+			create_cord_roster_handlers(roster, (cord_id) => subscriptions.hears(cord_id))
 		) as Record<string, { receive: (event: any) => unknown }>;
 		subscriptions.sync();
 		rpc.last().answer_all();
@@ -828,7 +828,7 @@ describe('over the socket', () => {
 			mounts: CORD_KIND_MOUNTS_ALL,
 			handlers: merge_frontend_action_handlers(
 				create_cord_subscription_handlers(subscriptions),
-				create_cord_roster_handlers(roster, (cord_id) => subscriptions.holds(cord_id)),
+				create_cord_roster_handlers(roster, (cord_id) => subscriptions.hears(cord_id)),
 				create_cord_room_handlers((method, params) => rooms.receive(method, params))
 			)
 		});

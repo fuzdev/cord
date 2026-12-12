@@ -314,12 +314,12 @@ export class CordSubscriptionsState {
 	}
 
 	/**
-	 * Whether the tab holds `cord_id`: subscribed on the current connection,
+	 * Whether the tab hears `cord_id`: subscribed on the current connection,
 	 * or wanted by the rail and not given up on there (a cord a watch
 	 * left out, whose watch ended, or past the cap), so a late event for a
 	 * cord let go of is no cord's. Untracked.
 	 */
-	holds(cord_id: string): boolean {
+	hears(cord_id: string): boolean {
 		return untrack(
 			() =>
 				this.subscribed.has(cord_id as Uuid) ||
@@ -403,7 +403,7 @@ export class CordSubscriptionsState {
 	 * the rail holds; it never touches the cord's subscription.
 	 */
 	receive_spaces_changed(params: CordSpacesChangedParams): void {
-		if (!this.holds(params.cord_id)) return;
+		if (!this.hears(params.cord_id)) return;
 		try {
 			this.#on_spaces_changed?.(params);
 		} catch (error) {

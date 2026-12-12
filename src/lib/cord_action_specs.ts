@@ -2087,7 +2087,7 @@ export const cord_presence_changed_action_spec = {
 
 /**
  * The credentials the presence verbs that admit take over the cords' sets: a
- * cookie session only, as `cord_rooms.rs` sets the spine's gate.
+ * cookie session only, as `cord_sets.rs` sets the spine's gate.
  */
 const CORD_PRESENCE_ADMIT_OPTIONS: PresenceActionSpecsOptions = {
 	admit_credential_types: ['session']

@@ -242,7 +242,7 @@ async fn main() -> ExitCode {
             .line
             .as_ref()
             .map(|lines| Arc::clone(&lines.registry));
-        let cord_sets = Arc::clone(&app.rooms.registry);
+        let cord_sets = Arc::clone(&app.sets.registry);
         let reset_state: ResetStateFn = Arc::new(move |db| {
             if let Some(lines) = &lines {
                 lines.clear();

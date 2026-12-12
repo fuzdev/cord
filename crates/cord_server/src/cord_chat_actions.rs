@@ -7,7 +7,7 @@
 //!   publishes it to the cord's presence set as [`CORD_CHAT_EVENT_METHOD`]
 //!   (`{cord_id, space_id, message}`, the message as the list answers it),
 //!   so every tab subscribed to the cord hears it, the author's included
-//!   ([`crate::cord_rooms`]). It takes the client's `nonce`: a create
+//!   ([`crate::cord_sets`]). It takes the client's `nonce`: a create
 //!   repeating a nonce its author already used in the space answers that
 //!   message and publishes nothing. The body's `@username`s are resolved
 //!   against the cord's members as it's written and answered as the
@@ -133,7 +133,7 @@ use crate::cord_chat_queries::{
     query_cord_chat_unread_list, validate_cord_chat_message_body,
 };
 use crate::cord_member_actions::require_member;
-use crate::cord_rooms::CordRooms;
+use crate::cord_sets::CordSets;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 
 /// Error reason: the message body is missing, not a string, too long, or
@@ -188,23 +188,23 @@ pub const CORD_CHAT_REACTION_EVENT_METHOD: &str = "cord_chat_reaction_event";
 /// Its tables are the database's, and its verbs ([`Self::action_specs`])
 /// mount with it.
 ///
-/// `Clone` is cheap ([`CordRooms`]).
+/// `Clone` is cheap ([`CordSets`]).
 #[derive(Clone, Debug)]
 pub struct CordChat {
-    rooms: CordRooms,
+    sets: CordSets,
 }
 
 impl CordChat {
-    /// Chat, publishing to `rooms`.
+    /// Chat, publishing to `sets`.
     #[must_use]
-    pub const fn new(rooms: CordRooms) -> Self {
-        Self { rooms }
+    pub const fn new(sets: CordSets) -> Self {
+        Self { sets }
     }
 
     /// The chat verbs.
     #[must_use]
     pub fn action_specs(&self) -> Vec<ActionSpec> {
-        cord_chat_action_specs(&self.rooms)
+        cord_chat_action_specs(&self.sets)
     }
 }
 
@@ -656,7 +656,7 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordChatMessageCreateInput,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let created = query_cord_chat_message_create(
@@ -675,7 +675,7 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
     .map_err(|e| chat_error("cord_chat_message_create", e))?;
     // a repeat was published when it was written
     if created.created {
-        rooms.queue_publish_to(
+        sets.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
             created.audience,
@@ -691,7 +691,7 @@ async fn handle_cord_chat_message_update<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordChatMessageUpdateInput,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let updated = query_cord_chat_message_update(
@@ -708,7 +708,7 @@ async fn handle_cord_chat_message_update<C: GenericClient + ?Sized>(
     .await
     .map_err(|e| chat_error("cord_chat_message_update", e))?;
     if updated.changed {
-        rooms.queue_publish_to(
+        sets.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
             updated.audience,
@@ -724,7 +724,7 @@ async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordChatMessageDeleteInput,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let deleted = query_cord_chat_message_delete(
@@ -757,7 +757,7 @@ async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
             )
             .await?;
         }
-        rooms.queue_publish_to(
+        sets.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
             deleted.deleted.audience.clone(),
@@ -775,7 +775,7 @@ async fn handle_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     input: &CordChatReactionInput,
     emoji: &'static str,
     add: bool,
-    rooms: &CordRooms,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     let method = if add {
         "cord_chat_reaction_add"
@@ -798,7 +798,7 @@ async fn handle_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     .await
     .map_err(|e| chat_error(method, e))?;
     if set.changed {
-        rooms.queue_publish_to(
+        sets.queue_publish_to(
             ctx.post_commit_effects,
             input.cord_id,
             set.audience.clone(),
@@ -863,13 +863,13 @@ async fn handle_cord_chat_unread_list<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
-/// The chat action specs, the create publishing to `rooms`.
-fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
-    let update_rooms = rooms.clone();
-    let delete_rooms = rooms.clone();
-    let reaction_add_rooms = rooms.clone();
-    let reaction_remove_rooms = rooms.clone();
-    let rooms = rooms.clone();
+/// The chat action specs, the create publishing to `sets`.
+fn cord_chat_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
+    let update_sets = sets.clone();
+    let delete_sets = sets.clone();
+    let reaction_add_sets = sets.clone();
+    let reaction_remove_sets = sets.clone();
+    let sets = sets.clone();
     let space_access: &[(&str, IdAccess)] = &[
         ("cord_id", IdAccess::Member),
         ("space_id", IdAccess::Bound { to: "cord_id" }),
@@ -885,13 +885,13 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             action_handler(move |params, ctx| {
-                let rooms = rooms.clone();
+                let sets = sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_chat_message_create_params(&params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_chat_message_create(auth, &input, &rooms)
+                        handle_cord_chat_message_create(auth, &input, &sets)
                     )
                 })
             }),
@@ -921,13 +921,13 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             action_handler(move |params, ctx| {
-                let rooms = update_rooms.clone();
+                let sets = update_sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_chat_message_update_params(&params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_chat_message_update(auth, &input, &rooms)
+                        handle_cord_chat_message_update(auth, &input, &sets)
                     )
                 })
             }),
@@ -939,13 +939,13 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             action_handler(move |params, ctx| {
-                let rooms = delete_rooms.clone();
+                let sets = delete_sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordChatMessageDeleteInput = parse_strict_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_chat_message_delete(auth, &input, &rooms)
+                        handle_cord_chat_message_delete(auth, &input, &sets)
                     )
                 })
             }),
@@ -957,13 +957,13 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             action_handler(move |params, ctx| {
-                let rooms = reaction_add_rooms.clone();
+                let sets = reaction_add_sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let (input, emoji) = parse_cord_chat_reaction_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_chat_reaction_set(auth, &input, emoji, true, &rooms)
+                        handle_cord_chat_reaction_set(auth, &input, emoji, true, &sets)
                     )
                 })
             }),
@@ -975,13 +975,13 @@ fn cord_chat_action_specs(rooms: &CordRooms) -> Vec<ActionSpec> {
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             action_handler(move |params, ctx| {
-                let rooms = reaction_remove_rooms.clone();
+                let sets = reaction_remove_sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let (input, emoji) = parse_cord_chat_reaction_params(params)?;
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_chat_reaction_set(auth, &input, emoji, false, &rooms)
+                        handle_cord_chat_reaction_set(auth, &input, emoji, false, &sets)
                     )
                 })
             }),
@@ -1032,7 +1032,7 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_effects_and_budgets() {
-        let specs = CordChat::new(CordRooms::detached()).action_specs();
+        let specs = CordChat::new(CordSets::detached()).action_specs();
         let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
         assert_eq!(
             methods,

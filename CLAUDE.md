@@ -205,7 +205,7 @@ Skill(fuz-stack).
 - `cord_kinds.rs` — `CordKinds`, the mounted kinds' state on `CordApp`,
   their own verbs, and the hooks the member and space verbs call after
   commit
-- `cord_rooms.rs` — `CordRooms` on `CordApp`, every cord's presence set
+- `cord_sets.rs` — `CordSets` on `CordApp`, every cord's presence set
   whatever the kinds: the registry, the spine's presence verbs over cord's
   authorizer, the publish, the hide's withdrawal, and the cord guard the
   removals hold through their eviction
@@ -310,7 +310,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   they changed any), and the flag is in `cord_space_create`'s and
   `cord_space_update`'s events. Who sees a space also bounds what reaches
   them live: a chat write in a restricted space pushes to its viewers alone
-  (§Invariants, the cord rooms), a mention reaches only someone who may see
+  (§Invariants, the cord sets), a mention reaches only someone who may see
   the space (§Invariants, chat spaces), and someone a change closes a line
   to loses their seat and watch on it, told `access_ended` (§Invariants,
   lines are rooms). A demotion from owner or steward to member closes every
@@ -429,7 +429,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   published, once it commits, to its cord's presence set as `cord_chat_event`
   (`{cord_id, space_id, message}`, the message as the list answers it),
   reaching every subscribed socket of the cord, its author's included
-  (§Invariants, the cord rooms). The chat verbs and the event mount with the
+  (§Invariants, the cord sets). The chat verbs and the event mount with the
   kind. A space delete drops a chat space's counter in its transaction
   (`CordKinds::delete_space_rows`), so a deleted chat space keeps its messages
   but loses its counter, and no message commits into it, or changes in it,
@@ -531,11 +531,11 @@ The load-bearing rules. Each module named holds the full reasoning.
   mounted. (`cord_chat_queries.rs`, `cord_chat_actions.rs`,
   `cord_read_marker_queries.rs`, `cord_text.rs`,
   `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs`)
-- **The cord rooms.** Every binary mounts `CordRooms` on `CordApp`, beside
+- **The cord sets.** Every binary mounts `CordSets` on `CordApp`, beside
   the kinds: one presence registry (the spine's `PresenceRegistry`), a
   presence set per cord, keyed by the cord's id in the wire's lowercase
   hyphenated form, each watch and hold admitted under the cord as its scope
-  (`cord_room_scope`, the lines' scope too, so a scope eviction reaches
+  (`cord_scope`, the lines' scope too, so a scope eviction reaches
   both). Cord mounts the spine's presence verbs (`fuz_actions::presence`,
   WebSocket-only) over its own authorizer (`CordPresenceAuthorize`). A
   socket subscribes to a cord with `presence_watch` (`{set_ids}`, at most
@@ -558,7 +558,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   orders a publish against an eviction call, not against commits, so each
   cord has an in-process read-write lock. A removal acquires the cord's for
   writing last in its transaction, after every database lock it takes
-  (`CordRooms::queue_members_left`, the one hook the member verbs call,
+  (`CordSets::queue_members_left`, the one hook the member verbs call,
   which also calls the kinds'), and moves it into its post-commit effect,
   which evicts and only then drops it (cord's own revocation: the spine's
   `queue_presence_evict` can't carry the guard). The effect is a revocation
@@ -591,7 +591,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   is by actor, and a socket is one account's: another actor of that account
   on it hears what the filter lets through, so visibility is per person in
   effect, as a ban treats an account's actors.
-  (`cord_rooms.rs`, `cord_member_actions.rs`, `cord_chat_actions.rs`)
+  (`cord_sets.rs`, `cord_member_actions.rs`, `cord_chat_actions.rs`)
 - **The roster.** Who's online in a cord, cord-wide: every subscription of
   the cord sees it. It's opt-in and **hidden by default**: each actor has a
   global flag (`cord_presence`, absent reading as off) and, per cord, an
@@ -645,7 +645,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   holds until its sockets close, as it keeps its cord watches. A hold of a
   cord the connection already holds as that actor answers it held and
   changes nothing (the registry's `holds`, read before the authorizer).
-  (`cord_rooms.rs`, `cord_presence_queries.rs`, `cord_presence_actions.rs`)
+  (`cord_sets.rs`, `cord_presence_queries.rs`, `cord_presence_actions.rs`)
 - **Lines are rooms.** A binary that mounts lines mounts the spine's room
   verbs (`fuz_actions::room`, WebSocket-only) over one room registry: a
   member sits on one line across the instance, the newest join winning
@@ -655,8 +655,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   and no other, so a space is one room. A line's membership is checked at
   join and watch: the authorizer admits a live member (a live grant on a
   live actor and account) of a live cord into a live line of that cord
-  they may see (§Invariants, per-space visibility), under the cord as the
-  room scope, reading the database inside the
+  they may see (§Invariants, per-space visibility), under the cord as its
+  scope (`cord_scope`), reading the database inside the
   registry's reserve window, never the request's grants; anything else is
   `room_not_found`, as a missing room is (the IDOR mask). It checks the
   cord's own liveness, which the space verbs don't. Join and watch take a
@@ -840,7 +840,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   else of the other. No edge is added. A membership change that commits after a
   create's gate read doesn't stop its message; the two serialize as the
   message first, and the cord guard then holds its publish until the
-  change's eviction has run. The cord guard (§The cord rooms) comes after
+  change's eviction has run. The cord guard (§The cord sets) comes after
   every lock a verb's own work takes: remove, leave, and ban acquire it
   last in their handler, and the only database work after it is the
   dispatcher's role reconfirm (`confirm_role_grants_active`, a share lock
@@ -1066,7 +1066,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
 - the spine's presence verbs, over `/api/ws` only, mounted whatever the
-  kinds over cord's authorizer (`cord_rooms.rs`): `presence_watch`,
+  kinds over cord's authorizer (`cord_sets.rs`): `presence_watch`,
   `presence_unwatch`, `presence_hold`, `presence_release` (each
   `{set_ids}`, a cord's id each, at most `CORD_SUBSCRIBE_CORD_IDS_MAX`,
   repeats included, each set once); a watch answers `{snapshots}`, each
@@ -1105,7 +1105,7 @@ or opens it, `cord_space_member_add`, `cord_space_member_remove`),
 everyone in the space), `cord_chat_message_delete` (a moderator's takes down
 another member's words), `presence_watch` (it hears every message written in
 the cord), `cord_presence_set` and `presence_hold` (they show the member
-to the cord in their own name; `cord_rooms.rs` sets the spine's
+to the cord in their own name; `cord_sets.rs` sets the spine's
 `admit_credentials` gate on the presence verbs, and `cord_action_specs.ts`
 restates its twin), and the room verbs that seat or watch (`room_join`, `room_watch`: a
 seat hears a line live and a watch sees who is on it, and a token can open
@@ -1631,7 +1631,7 @@ naming a PostgreSQL server and a role with `CREATEDB`, a database created and
 dropped there per test. Rust unit tests live in `#[cfg(test)]` modules; the
 suites in `crates/cord_server/tests/` are one per module family (`cords.rs`,
 `cord_members.rs`, `cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`,
-`cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_rooms.rs`,
+`cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_sets.rs`,
 `cord_roster.rs`, the roster's setting and holds, `cord_attachments.rs`,
 the files' routes through `build_router` and the attachment sweep), plus
 `cord_rpc.rs` (every verb through `build_router`'s assembled router),

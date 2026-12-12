@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use cord_server::cord_kinds::CordKinds;
-use cord_server::cord_rooms::CordRooms;
+use cord_server::cord_sets::CordSets;
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::roles::{CORD_OWNER, CORD_STEWARD};
 use cord_server::router::{cord_backend_spec, cord_server_action_specs};
@@ -328,19 +328,19 @@ async fn cord_passes_id_seeding() {
     fuz_testing::assert_id_seeding(
         &backend,
         |backend| {
-            let rooms = CordRooms::new(Arc::clone(&backend.realtime));
+            let sets = CordSets::new(Arc::clone(&backend.realtime));
             let kinds = CordKinds::new(
                 CordKindMounts::ALL,
                 Arc::clone(&backend.realtime),
                 fuz_actions::room::IceEnv::default(),
-                &rooms,
+                &sets,
             );
             cord_server_action_specs(
                 Arc::clone(&backend.audit_emitter),
                 backend.connection_closer(),
                 None,
                 &kinds,
-                &rooms,
+                &sets,
             )
             .expect("the specs build")
         },

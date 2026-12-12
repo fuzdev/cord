@@ -952,7 +952,7 @@ mod tests {
             crate::cord_space_queries::CordKindMounts::ALL,
             std::sync::Arc::new(fuz_realtime::ConnectionRegistry::new()),
             fuz_actions::room::IceEnv::default(),
-            &crate::cord_rooms::CordRooms::detached(),
+            &crate::cord_sets::CordSets::detached(),
         )
     }
 

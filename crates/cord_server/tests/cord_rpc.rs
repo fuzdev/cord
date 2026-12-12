@@ -524,7 +524,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             failures.extend(check(&router, &credentials, case).await);
         }
     }
-    // the spine's presence verbs over the cords' sets (`cord_rooms.rs`),
+    // the spine's presence verbs over the cords' sets (`cord_sets.rs`),
     // WebSocket-only: over HTTP, the answer of a method no server mounts,
     // ahead of auth and params, for anyone
     let ws_only = [

@@ -165,7 +165,7 @@
 		handlers,
 		merge_frontend_action_handlers(
 			create_cord_subscription_handlers(subscriptions),
-			create_cord_roster_handlers(roster_state, (cord_id) => subscriptions.holds(cord_id)),
+			create_cord_roster_handlers(roster_state, (cord_id) => subscriptions.hears(cord_id)),
 			call_state
 				? create_cord_room_handlers((method, params) => call_state.rooms.receive(method, params))
 				: {}
