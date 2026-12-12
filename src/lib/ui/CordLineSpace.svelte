@@ -59,7 +59,7 @@
 	const watch_note = $derived(
 		!line_room || line_room.watching || line_room.want_watch
 			? null
-			: to_cord_watch_ended_message(line_room.watch_ended, line_room.error, get_texts())
+			: to_cord_watch_ended_message(line_room.watch_ended, line_room.watch_error, get_texts())
 	);
 	const other_call = $derived(!on_line ? call_state.call : null);
 	const full = $derived(call_state.is_full(line_id, cord_page.self_actor_id));

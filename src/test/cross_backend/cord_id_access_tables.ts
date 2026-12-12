@@ -38,3 +38,22 @@ export const CORD_LINE_ID_ACCESS_OVERRIDES: Readonly<Record<string, IdAccessOver
 			"cord's line authorizer admits a live member of the line's live cord who may see the line"
 	}
 };
+
+/**
+ * The kinds cord's presence authorizer gives the presence verbs' `delegated`
+ * set ids: a set id is a cord's id, and the authorizer admits a live member
+ * of the live cord (a hold, one shown there too). The presence verbs are
+ * WebSocket-only, off the RPC surface the cross call's census reads, so only
+ * the in-process census (`id_access_census.test.ts`) takes these.
+ */
+export const CORD_PRESENCE_ID_ACCESS_OVERRIDES: Readonly<Record<string, IdAccessOverride>> = {
+	'presence_watch.set_ids[]': {
+		access: { kind: 'member' },
+		reason: "cord's presence authorizer admits a live member of the live cord the set id names"
+	},
+	'presence_hold.set_ids[]': {
+		access: { kind: 'member' },
+		reason:
+			"cord's presence authorizer admits a live member of the live cord the set id names, shown there"
+	}
+};

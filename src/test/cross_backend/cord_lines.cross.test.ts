@@ -24,6 +24,7 @@ import {
 	type RoomSeatLostParams,
 	type RoomWatchEndedParams
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import type { PresenceWatchEndedParams } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 
 import {
 	CORD_LINE_MEMBER_MAX,
@@ -353,7 +354,7 @@ describe('a cord line over the WebSocket', () => {
 				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line.id),
 				WAIT_MS
 			);
-			assert.strictEqual(lost.params.reason, 'evicted');
+			assert.strictEqual(lost.params.reason, 'removed');
 			assert.strictEqual(lost.params.member_id, seat.member_id);
 			const ended = await ada_watch.wait_for(
 				is_notification_with<RoomWatchEndedParams>(
@@ -362,7 +363,7 @@ describe('a cord line over the WebSocket', () => {
 				),
 				WAIT_MS
 			);
-			assert.strictEqual(ended.params.reason, 'evicted');
+			assert.strictEqual(ended.params.reason, 'removed');
 			const left = await owner_socket.wait_for(
 				is_notification_with<RoomMemberLeftParams>(
 					'room_member_left',
@@ -370,7 +371,7 @@ describe('a cord line over the WebSocket', () => {
 				),
 				WAIT_MS
 			);
-			assert.strictEqual(left.params.reason, 'evicted');
+			assert.notProperty(left.params, 'reason', 'the room hears who left, never why');
 			// and the line is closed to them now
 			await assert_room_refused(ada_seat, 'room_join', { room_id: line.id }, ERROR_ROOM_NOT_FOUND);
 		} finally {
@@ -410,18 +411,21 @@ describe('a cord line over the WebSocket', () => {
 		const settle = (socket: WsTransportClient) =>
 			socket.request(
 				`settle_${++next_id}`,
-				'cord_unsubscribe',
-				{ cord_ids: [crypto.randomUUID()] },
+				'presence_unwatch',
+				{ set_ids: [crypto.randomUUID()] },
 				WAIT_MS
 			);
 		try {
 			const subscribed = await ada_seat.request(
 				`subscribe_${++next_id}`,
-				'cord_subscribe',
-				{ cord_ids: [cord.id] },
+				'presence_watch',
+				{ set_ids: [cord.id] },
 				WAIT_MS
 			);
-			assert.deepEqual((subscribed as { cord_ids: Array<string> }).cord_ids, [cord.id]);
+			assert.deepEqual(
+				(subscribed as { snapshots: Array<{ set_id: string }> }).snapshots.map((s) => s.set_id),
+				[cord.id]
+			);
 			const seat = await join(ada_seat, line.id);
 			await ada_watch.request('watch', 'room_watch', { room_id: line.id }, WAIT_MS);
 			await join(owner_socket, line.id);
@@ -447,7 +451,7 @@ describe('a cord line over the WebSocket', () => {
 				WAIT_MS
 			);
 			assert.strictEqual(ended.params.reason, 'access_ended');
-			// the others see them leave, the reason told as it is
+			// the others see them leave, and never why
 			const left = await owner_socket.wait_for(
 				is_notification_with<RoomMemberLeftParams>(
 					'room_member_left',
@@ -455,7 +459,7 @@ describe('a cord line over the WebSocket', () => {
 				),
 				WAIT_MS
 			);
-			assert.strictEqual(left.params.reason, 'access_ended');
+			assert.notProperty(left.params, 'reason');
 			// the line is closed to them now
 			await assert_room_refused(ada_seat, 'room_join', { room_id: line.id }, ERROR_ROOM_NOT_FOUND);
 
@@ -468,9 +472,9 @@ describe('a cord line over the WebSocket', () => {
 			assert.strictEqual(spaces_changed(ada_seat), heard + 1, 'the next change');
 			assert.isFalse(
 				ada_seat.messages.some(
-					is_notification_with<RoomWatchEndedParams>(
-						'room_watch_ended',
-						(p) => p.room_id === cord.id
+					is_notification_with<PresenceWatchEndedParams>(
+						'presence_watch_ended',
+						(p) => p.set_id === cord.id
 					)
 				)
 			);

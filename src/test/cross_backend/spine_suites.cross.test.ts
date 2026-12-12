@@ -47,6 +47,8 @@ const NO_FACT_ROUTES =
 	"cord serves a chat message's files through its own routes, never the spine's fact routes (fact_serving, fact_serving_admin_hash)";
 const ROOMS_OVER_CORDS_AUTHORIZER =
 	'cord mounts the room verbs over its own line authorizer, not the test room authorizer the rooms suite drives (rooms); cord_lines covers them';
+const PRESENCE_OVER_CORDS_AUTHORIZER =
+	"cord mounts the presence verbs over its own cords' authorizer, not the test presence authorizer and gate the presence suite drives (presence); cord_subscriptions and cord_roster cover them";
 const NO_ROLE_GATED_WS =
 	'testing_cordd mounts no role-gated WS endpoint beside /api/ws (ws_role_gated)';
 const CONFERRAL_IS_ADMIN =
@@ -84,6 +86,7 @@ describe_spine_cross_suites(handle, {
 		fact_serving: NO_FACT_ROUTES,
 		fact_serving_admin_hash: NO_FACT_ROUTES,
 		rooms: ROOMS_OVER_CORDS_AUTHORIZER,
+		presence: PRESENCE_OVER_CORDS_AUTHORIZER,
 		ws_role_gated: NO_ROLE_GATED_WS
 	},
 	expected_skips: {

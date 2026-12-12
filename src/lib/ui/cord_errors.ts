@@ -47,8 +47,8 @@ import {
 	ERROR_ROOM_SEAT_MOVED,
 	ERROR_ROOM_STATE_TOO_LARGE,
 	ERROR_ROOM_WATCH_LIMIT,
-	type RoomEvictReason,
-	type RoomSeatLostReason
+	type RoomSeatLostReason,
+	type RoomWatchEndedReason
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
@@ -421,7 +421,7 @@ export const to_cord_call_ended_message = (
 				? `You joined ${to_cord_isolated(name)} from another tab or device, so you've left this line here.`
 				: "You joined another line from another tab or device, so you've left this one here.";
 		}
-		case 'evicted':
+		case 'removed':
 			return "You're not in this cord anymore, so the call ended.";
 		case 'access_ended':
 			return "This line isn't open to you anymore, so the call ended.";
@@ -468,16 +468,16 @@ export const to_cord_space_not_found_message = (line_ended: RoomSeatLostReason |
  * its refusal, else `null` (no word yet, or none to give).
  *
  * @param watch_ended - why the server ended the watch, if it did
- * @param error - the room's last refusal
+ * @param error - the room's last refusal of a watch
  * @param texts - fuz_app's texts, for a refusal cord has no words for
  */
 export const to_cord_watch_ended_message = (
-	watch_ended: RoomEvictReason | null,
+	watch_ended: RoomWatchEndedReason | null,
 	error: unknown,
 	texts: FuzAppTexts
 ): string | null => {
 	switch (watch_ended) {
-		case 'evicted':
+		case 'removed':
 			return "You're not in this cord anymore.";
 		case 'access_ended':
 			return CORD_LINE_ACCESS_ENDED_MESSAGE;

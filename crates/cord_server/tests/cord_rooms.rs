@@ -1,11 +1,13 @@
-//! Database tests for the cord rooms (`cord_server::cord_rooms`): the
-//! subscriptions, the chat messages published to them, and the evictions
+//! Database tests for the cords' presence sets (`cord_server::cord_rooms`):
+//! the subscriptions, the chat messages published to them, and the evictions
 //! that keep a removed member from hearing what's written after.
 //!
-//! What only the database can show: `cord_subscribe` answers exactly the cords
-//! the caller is a live member of, a cord outside it or missing simply absent,
-//! refuses an API token, and refuses a batch the connection's watches can't
-//! all take, admitting none of it; a chat message reaches every subscribed
+//! What only the database can show: `presence_watch` answers exactly the
+//! cords the caller is a live member of, a cord outside it, missing, or named
+//! in any but its canonical form simply absent, refuses an API token, and
+//! refuses a batch the connection's watches can't all take, admitting none
+//! of it; a watch or a hold naming more ids than the cords' cap, repeats
+//! counted, is refused at params; a chat message reaches every subscribed
 //! connection of the cord, its author's included, once, and a repeat of its
 //! nonce publishes nothing; an edit and a delete reach every subscriber as
 //! the message they leave, a reaction added or removed reaches every
@@ -49,17 +51,17 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use common::{account_of, add_member, create_cord, full_chain_db, seed_actor};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_rooms::{CORD_SUBSCRIPTION_MAX, CordRooms};
+use cord_server::cord_rooms::{CORD_SUBSCRIBE_CORD_IDS_MAX, CORD_SUBSCRIPTION_MAX, CordRooms};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_auth::CredentialType;
 use fuz_db::Pool;
-use fuz_http::JsonrpcError;
+use fuz_http::{JsonrpcError, JsonrpcErrorCode};
 use fuz_realtime::{
-    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, RoomId, SignalToken,
-    connection_channel,
+    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, PresenceSetId,
+    SignalToken, connection_channel,
 };
 use fuz_testing::{assert_rpc_ok, dispatch_options, resolve_test_credential, rpc_refusal};
 use serde_json::{Value, json};
@@ -138,8 +140,8 @@ impl World {
         )
     }
 
-    /// Subscribe `connection` to `cord_ids` as `actor`, answering the cords
-    /// subscribed.
+    /// Subscribe `connection` to `cord_ids` as `actor` (`presence_watch`),
+    /// answering the cords subscribed.
     async fn subscribe(
         &self,
         actor: Uuid,
@@ -151,13 +153,20 @@ impl World {
                 actor,
                 CredentialType::Session,
                 Some(connection),
-                "cord_subscribe",
+                "presence_watch",
                 // named, since an account may hold several actors
-                json!({ "cord_ids": cord_ids, "acting": actor }),
+                json!({ "set_ids": cord_ids, "acting": actor }),
             )
             .await,
         );
-        serde_json::from_value(answered["cord_ids"].clone()).expect("cord ids")
+        answered["snapshots"]
+            .as_array()
+            .expect("snapshots")
+            .iter()
+            .map(|snapshot| {
+                serde_json::from_value(snapshot["set_id"].clone()).expect("a cord's set id")
+            })
+            .collect()
     }
 
     /// A connection of `actor`'s subscribed to `cord`, drained of nothing.
@@ -221,6 +230,66 @@ async fn perform_on(
         options,
     )
     .await
+}
+
+/// A watch and a hold each take at most `CORD_SUBSCRIBE_CORD_IDS_MAX` set
+/// ids, repeats counted before they're deduplicated: one copy past it is
+/// refused at params, with its reason; exactly that many copies of one cord
+/// answer it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_of_set_ids_is_bounded_by_the_cords_cap() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+    let owner = seed_actor(pool, "batch_owner").await;
+    let member = seed_actor(pool, "batch_member").await;
+    let cord = create_cord(pool, "the shed", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+    // shown in the cord, so a hold admits it
+    world
+        .call(member, "cord_presence_set", json!({ "visible": true }))
+        .await;
+
+    let copies = |count: usize| vec![cord; count];
+    for method in ["presence_watch", "presence_hold"] {
+        let (connection, _receiver) = world.connect();
+        let refused = world
+            .perform(
+                member,
+                CredentialType::Session,
+                Some(connection),
+                method,
+                json!({ "set_ids": copies(CORD_SUBSCRIBE_CORD_IDS_MAX + 1) }),
+            )
+            .await
+            .expect_err("one past the cap is refused");
+        assert_eq!(refused.code, JsonrpcErrorCode::InvalidParams, "{method}");
+        assert_eq!(
+            refused.data,
+            Some(json!({ "reason": "presence_set_ids_too_many" })),
+            "{method}"
+        );
+
+        let answered = assert_rpc_ok(
+            world
+                .perform(
+                    member,
+                    CredentialType::Session,
+                    Some(connection),
+                    method,
+                    json!({ "set_ids": copies(CORD_SUBSCRIBE_CORD_IDS_MAX) }),
+                )
+                .await,
+        );
+        if method == "presence_watch" {
+            let snapshots = answered["snapshots"].as_array().expect("snapshots");
+            assert_eq!(snapshots.len(), 1, "one snapshot: {answered}");
+            assert_eq!(snapshots[0]["set_id"], json!(cord));
+        } else {
+            assert_eq!(answered, json!({ "set_ids": [cord] }));
+        }
+        world.connections.remove_connection(connection);
+    }
 }
 
 /// Every frame queued on `receiver` so far, parsed.
@@ -293,6 +362,24 @@ async fn scenario_a_subscribe_answers_the_callers_cords(
             .await,
         [cord]
     );
+    // a cord's id in any form but the canonical one names no set the caller
+    // may watch, so a cord is one set
+    let watched = assert_rpc_ok(
+        world
+            .perform(
+                member,
+                CredentialType::Session,
+                Some(world.connect().0),
+                "presence_watch",
+                json!({ "set_ids": [
+                    cord.to_string().to_uppercase(),
+                    cord.simple().to_string(),
+                    format!("{{{cord}}}"),
+                ] }),
+            )
+            .await,
+    );
+    assert_eq!(watched, json!({ "snapshots": [] }));
     assert_eq!(
         world.subscribe(owner, world.connect().0, &[]).await,
         Vec::<Uuid>::new()
@@ -305,8 +392,8 @@ async fn scenario_a_subscribe_answers_the_callers_cords(
             member,
             CredentialType::ApiToken,
             Some(world.connect().0),
-            "cord_subscribe",
-            json!({ "cord_ids": [cord] }),
+            "presence_watch",
+            json!({ "set_ids": [cord] }),
         )
         .await;
     assert_eq!(
@@ -318,44 +405,44 @@ async fn scenario_a_subscribe_answers_the_callers_cords(
             member,
             CredentialType::Session,
             None,
-            "cord_subscribe",
-            json!({ "cord_ids": [cord] }),
+            "presence_watch",
+            json!({ "set_ids": [cord] }),
         )
         .await;
     assert_eq!(rpc_refusal(&over_http), (StatusCode::NOT_FOUND, None));
 }
 
 /// A connection one watch short of its cap: a subscribe of two cords
-/// doesn't fit, so it answers `room_watch_limit` and admits neither; one
+/// doesn't fit, so it answers `presence_watch_limit` and admits neither; one
 /// cord fits, and a cord it already watches counts nothing.
 async fn scenario_a_subscribe_past_the_cap_admits_none(world: &World, cord: Uuid, owner: Uuid) {
     let other = create_cord(&world.pool, "the porch", owner).await.id;
     let (connection, _receiver) = world.connect();
-    for i in 0..CORD_SUBSCRIPTION_MAX - 1 {
-        let room_id = RoomId::parse(&format!("filler-{i}")).expect("a room id");
-        let pending = world
-            .rooms
-            .registry
-            .reserve_watch(connection, owner, room_id)
-            .expect("reserved");
-        world
-            .rooms
-            .registry
-            .admit_watch(pending, None)
-            .expect("watching");
-    }
+    let fillers: Vec<PresenceSetId> = (0..CORD_SUBSCRIPTION_MAX - 1)
+        .map(|i| PresenceSetId::parse(&format!("filler-{i}")).expect("a set id"))
+        .collect();
+    let pending = world
+        .rooms
+        .registry
+        .reserve_watches(connection, owner, fillers)
+        .expect("reserved");
+    world
+        .rooms
+        .registry
+        .admit_watches(pending.into_iter().map(|watch| (watch, None)).collect())
+        .expect("watching");
     let refused = world
         .perform(
             owner,
             CredentialType::Session,
             Some(connection),
-            "cord_subscribe",
-            json!({ "cord_ids": [cord, other], "acting": owner }),
+            "presence_watch",
+            json!({ "set_ids": [cord, other], "acting": owner }),
         )
         .await;
     assert_eq!(
         rpc_refusal(&refused),
-        (StatusCode::CONFLICT, Some("room_watch_limit"))
+        (StatusCode::CONFLICT, Some("presence_watch_limit"))
     );
     // nothing admitted: neither cord is there to unsubscribe
     let unsubscribed = world
@@ -363,11 +450,11 @@ async fn scenario_a_subscribe_past_the_cap_admits_none(world: &World, cord: Uuid
             owner,
             CredentialType::Session,
             Some(connection),
-            "cord_unsubscribe",
-            json!({ "cord_ids": [cord, other], "acting": owner }),
+            "presence_unwatch",
+            json!({ "set_ids": [cord, other], "acting": owner }),
         )
         .await;
-    assert_eq!(assert_rpc_ok(unsubscribed), json!({ "cord_ids": [] }));
+    assert_eq!(assert_rpc_ok(unsubscribed), json!({ "set_ids": [] }));
     assert_eq!(world.subscribe(owner, connection, &[cord]).await, [cord]);
     assert_eq!(world.subscribe(owner, connection, &[cord]).await, [cord]);
     let refused = world
@@ -375,13 +462,13 @@ async fn scenario_a_subscribe_past_the_cap_admits_none(world: &World, cord: Uuid
             owner,
             CredentialType::Session,
             Some(connection),
-            "cord_subscribe",
-            json!({ "cord_ids": [cord, other], "acting": owner }),
+            "presence_watch",
+            json!({ "set_ids": [cord, other], "acting": owner }),
         )
         .await;
     assert_eq!(
         rpc_refusal(&refused),
-        (StatusCode::CONFLICT, Some("room_watch_limit"))
+        (StatusCode::CONFLICT, Some("presence_watch_limit"))
     );
     world.connections.remove_connection(connection);
 }
@@ -624,11 +711,11 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
 
     // the removal's eviction, as its post-commit effect runs it, then the drop
     world.rooms.registry.evict(
-        &fuz_realtime::RoomEvictTarget::ActorInScope {
+        &fuz_realtime::PresenceEvictTarget::ActorInScope {
             actor_id: leaving,
             scope: cord_server::cord_rooms::cord_room_scope(cord),
         },
-        fuz_realtime::RoomEvictReason::Evicted,
+        fuz_realtime::EvictReason::Removed,
     );
     drop(guard);
     let sent = assert_rpc_ok(sending.await.expect("the send task"));
@@ -638,11 +725,11 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_guard(
     );
     let leavers = frames(&mut leavers);
     assert!(chat_events(&leavers).is_empty(), "{leavers:?}");
-    assert_eq!(leavers[0]["method"], "room_watch_ended");
+    assert_eq!(leavers[0]["method"], "presence_watch_ended");
 }
 
 /// A remove answers with the removed member's subscriptions ended (told
-/// `room_watch_ended`), so a message written after reaches the members who
+/// `presence_watch_ended`), so a message written after reaches the members who
 /// stay and not them, and they can't subscribe again.
 async fn scenario_a_removed_member_hears_nothing_after(
     world: &World,
@@ -664,9 +751,9 @@ async fn scenario_a_removed_member_hears_nothing_after(
         .await;
     let ended = frames(&mut removeds);
     assert_eq!(ended.len(), 1, "{ended:?}");
-    assert_eq!(ended[0]["method"], "room_watch_ended");
-    assert_eq!(ended[0]["params"]["room_id"], json!(cord));
-    assert_eq!(ended[0]["params"]["reason"], "evicted");
+    assert_eq!(ended[0]["method"], "presence_watch_ended");
+    assert_eq!(ended[0]["params"]["set_id"], json!(cord));
+    assert_eq!(ended[0]["params"]["reason"], "removed");
 
     world
         .send(owner, cord, table, "after they left", "r-1")
@@ -695,7 +782,7 @@ async fn scenario_leave_and_ban_end_subscriptions_too(
     world
         .call(leaver, "cord_leave", json!({ "cord_id": cord }))
         .await;
-    assert_eq!(frames(&mut leavers)[0]["method"], "room_watch_ended");
+    assert_eq!(frames(&mut leavers)[0]["method"], "presence_watch_ended");
 
     // two actors of one account, each in the cord on a socket of its own:
     // banning one reaches both
@@ -715,7 +802,7 @@ async fn scenario_leave_and_ban_end_subscriptions_too(
         )
         .await;
     for receiver in [&mut banneds, &mut others] {
-        assert_eq!(frames(receiver)[0]["method"], "room_watch_ended");
+        assert_eq!(frames(receiver)[0]["method"], "presence_watch_ended");
     }
 
     world.send(owner, cord, table, "quiet now", "lb-1").await;
@@ -788,7 +875,7 @@ async fn scenario_concurrent_removals_and_a_message_all_answer(
         let frames = frames(receiver);
         assert_eq!(
             frames.last().map(|frame| &frame["method"]),
-            Some(&json!("room_watch_ended")),
+            Some(&json!("presence_watch_ended")),
             "{frames:?}"
         );
     }
@@ -820,11 +907,11 @@ async fn scenario_an_unsubscribe_ends_the_stream(
             member,
             CredentialType::Session,
             Some(connection),
-            "cord_unsubscribe",
-            json!({ "cord_ids": [cord, Uuid::new_v4()] }),
+            "presence_unwatch",
+            json!({ "set_ids": [cord, Uuid::new_v4()] }),
         )
         .await;
-    assert_eq!(assert_rpc_ok(unsubscribed), json!({ "cord_ids": [cord] }));
+    assert_eq!(assert_rpc_ok(unsubscribed), json!({ "set_ids": [cord] }));
     world.send(owner, cord, table, "anyone?", "u-1").await;
     assert!(frames(&mut members).is_empty());
 }
@@ -928,7 +1015,7 @@ async fn a_restricted_space_pushes_to_its_viewers_alone() {
         .await;
     let after_removal = frames(&mut listeds);
     assert_eq!(count_of(&after_removal, "cord_spaces_changed"), 1);
-    assert_eq!(count_of(&after_removal, "room_watch_ended"), 0);
+    assert_eq!(count_of(&after_removal, "presence_watch_ended"), 0);
     for others in [&mut owners, &mut stewards, &mut unlisteds] {
         assert_eq!(count_of(&frames(others), "cord_spaces_changed"), 1);
     }

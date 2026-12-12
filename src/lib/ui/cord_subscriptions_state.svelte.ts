@@ -1,7 +1,7 @@
 /**
- * The cords this tab hears live: a subscription (`cord_subscribe`) to each
- * cord in the rail, on the account's current socket, and the routing of what
- * the cords push to the views that show it.
+ * The cords this tab hears live: a watch (`presence_watch`) of each cord's
+ * presence set in the rail, on the account's current socket, and the routing
+ * of what the cords push to the views that show it.
  *
  * One `CordSubscriptionsState` lives in the root layout's context, beside
  * the cord list, and follows two things on its own: the socket's connection
@@ -12,60 +12,60 @@
  * subscription belongs to one connection: when the connection changes, every
  * subscription is gone with the old one, and the whole rail is subscribed
  * again on the new one in one call; after that, only the difference goes as
- * the rail changes, subscribing the cords it gained and unsubscribing the
- * ones it lost.
+ * the rail changes, watching the cords it gained and unwatching the ones it
+ * lost.
  *
  * **One request at a time.** The server dispatches a socket's requests
- * concurrently, so an unsubscribe sent right after a subscribe of the same
- * cord could reach the registry first and leave the cord subscribed. Every
- * request goes through one runner, which sends whatever closes the gap
- * between what the rail wants and what the connection holds, one request at
- * a time, until they agree. While the socket is down nothing is sent; the
- * next connection subscribes the rail as it is then. Requests go straight
- * over the socket, never queued for a later connection
- * (`create_cord_subscriptions_rpc`), since a subscription only means
- * anything on the connection it was made on.
+ * concurrently, so an unwatch sent right after a watch of the same cord
+ * could reach the registry first and leave the cord watched. Every request
+ * goes through one runner, which sends whatever closes the gap between what
+ * the rail wants and what the connection holds, one request at a time,
+ * until they agree. While the socket is down nothing is sent; the next
+ * connection subscribes the rail as it is then. Requests go straight over
+ * the socket, never queued for a later connection
+ * (`create_cord_subscriptions_rpc`), since a watch only means anything on
+ * the connection it was made on.
  *
- * **What the answer says.** A subscribe answers the cords it subscribed;
- * one it leaves out is one the caller isn't in (or that doesn't exist, the
- * server's mask). It isn't marked subscribed, and isn't asked again on this
- * connection; the rail is left alone, since the cord's own page finds it
- * missing and drops it (the cord layout's not-found drop). A subscribe
- * refused outright is retried on a backoff
+ * **What the answer says.** A watch answers a snapshot for each cord it
+ * watches; one it leaves out is one the caller isn't in (or that doesn't
+ * exist, the server's mask). It isn't marked subscribed, and isn't asked
+ * again on this connection; the rail is left alone, since the cord's own
+ * page finds it missing and drops it (the cord layout's not-found drop). A
+ * watch refused outright is retried on a backoff
  * (`CORD_SUBSCRIBE_RETRY_DELAY` up to `CORD_SUBSCRIBE_RETRY_DELAY_MAX`),
- * except past the socket's cap (`room_watch_limit`), which isn't: its
+ * except past the socket's cap (`presence_watch_limit`), which isn't: its
  * cords are marked denied until the next connection. The server refuses a
  * batch the connection's watches can't all take and admits none of it, so
- * nothing of a refused call is subscribed server-side. An unsubscribe
- * refused is forgotten: the worst it leaves is a cord heard and not shown.
+ * nothing of a refused call is subscribed server-side. An unwatch refused is
+ * forgotten: the worst it leaves is a cord heard and not shown.
  *
  * **Taken out of a cord.** A member removed from a cord, banned from it, or
- * leaving it from another tab is told `room_watch_ended` with the cord's id
- * as the room's. That ends the subscription, and the cord leaves the rail
- * (`on_ended`, as leaving does). The same notification reaches the call
- * state's room client, which holds only lines, keyed by their own ids, so
- * each ignores the other's.
+ * leaving it from another tab is told `presence_watch_ended` with the cord's
+ * id as the set's. That ends the subscription, and the cord leaves the rail
+ * (`on_ended`, as leaving does). A line's watch ends with its own
+ * notification, `room_watch_ended`, which only the call state hears.
  *
- * **The roster.** Each subscribe's answer carries the cords' online
- * rosters, handed to `on_subscribed` (the root's `CordRosterState`), and
- * then this tab joins the roster of every cord it subscribed
- * (`cord_roster_join`, one call per answered batch, through the same
- * runner, so it goes on the connection the subscription lives on). The
- * server decides where the member is shown, so the client never filters by
- * its own copy of the setting: a cord left out of the answer, or a join
- * refused, is simply not joined, and nothing is shown. A join refused as
- * `rate_limited` alone goes again on the subscribes' backoff; any other
- * refusal (a full room, a hide's eviction racing the join) leaves the tab
- * unjoined until the next push or connection. When a
- * set turns the member shown in a cord, the server tells their subscribed
- * sockets `cord_presence_changed`, this tab's own included, and that cord
- * is joined (`receive_presence_changed`); a set made here waits for that
- * push rather than joining on its answer, so the join goes once. A seat
- * that ends (`room_seat_lost`, a hide or a removal) is never joined again
- * on its own: only the next connection's subscribe, or the next push,
- * joins. A cord let go of, by an unsubscribe or its watch ending, goes to
- * `on_released`, and every cord, when the connection or account changes,
- * to `on_cleared`, so the roster forgets what belonged to the old one.
+ * **The roster.** Each watch's answer carries the cords' snapshots, handed
+ * to `on_subscribed` (the root's `CordRosterState`), and then this tab holds
+ * the set of every cord it subscribed (`presence_hold`, one call per
+ * answered batch, through the same runner, so it goes on the connection the
+ * subscription lives on). The server
+ * decides where the member is shown, so the client never filters by its own
+ * copy of the setting: a cord left out of the answer, or a hold refused, is
+ * simply not held, and nothing is shown. A hold refused as `rate_limited`
+ * alone goes again on the subscriptions' backoff; any other refusal (the
+ * holds cap, a hide's withdrawal racing the hold) leaves the tab unheld
+ * until the next push or connection. When a set turns the member shown in a
+ * cord, the server tells their subscribed sockets `cord_presence_changed`,
+ * this tab's own included, and that cord is held
+ * (`receive_presence_changed`); a set made here waits for that push rather
+ * than holding on its answer, so the hold goes once. A hold that ends
+ * (`presence_hold_lost`, a hide or a removal, which nothing here hears:
+ * the set's `presence_left` tells the roster) is never held again on its
+ * own: only the next connection's watch, or the next push, holds. A cord
+ * let go of, by an unwatch or its watch ending, goes to `on_released`, and
+ * every cord, when the connection or account changes, to
+ * `on_cleared`, so the roster forgets what belonged to the old one.
  *
  * **Waiting on a subscription.** `subscribed_since(cord_id)` is a token, a
  * number that only grows, given each time the cord's subscription is
@@ -84,7 +84,7 @@
  * `on_spaces_changed` (the root's, which loads the cord's spaces, unread
  * counts, and space lists again). A change to who sees a space never ends
  * the cord's subscription: the server keeps the watch and filters what it
- * pushes, and only `room_watch_ended` takes a cord out of the rail.
+ * pushes, and only `presence_watch_ended` takes a cord out of the rail.
  *
  * Every method reads nothing trackably but `sync`, which the state's own
  * effect calls, so a component may call them from an `$effect`.
@@ -105,20 +105,19 @@ import {
 } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { safe_parse_dropping_unknown_keys } from '@fuzdev/fuz_app/http/schema_helpers.ts';
 import {
-	ERROR_ROOM_WATCH_LIMIT,
-	type RoomWatchEndedParams
-} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+	ERROR_PRESENCE_WATCH_LIMIT,
+	PresenceSetIdsOutput,
+	PresenceWatchOutput,
+	presence_unwatch_action_spec,
+	type PresenceWatchEndedParams
+} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 import type { RoomRpcSocket } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import {
 	CORD_SUBSCRIBE_CORD_IDS_MAX,
-	CordRosterJoinOutput,
-	CordSubscribeOutput,
-	CordUnsubscribeOutput,
-	cord_roster_join_action_spec,
-	cord_subscribe_action_spec,
-	cord_unsubscribe_action_spec,
+	presence_hold_action_spec,
+	presence_watch_action_spec,
 	type CordChatEventParams,
 	type CordChatReactionEventParams,
 	type CordPresenceChangedParams,
@@ -132,12 +131,13 @@ export const CORD_SUBSCRIBE_RETRY_DELAY = 2_000;
 /** The longest wait between tries of a subscribe that keeps being refused, in milliseconds. */
 export const CORD_SUBSCRIBE_RETRY_DELAY_MAX = 60_000;
 
-/** A subscription verb's answer: its output, or the JSON-RPC error it failed with. */
+/** A presence verb's answer: its output, or the JSON-RPC error it failed with. */
 export type CordSubscriptionsRpcResult<T> = Result<{ value: T }, { error: JsonrpcErrorObject }>;
 
 /**
- * The subscription verbs over one socket, and the socket's identity: what
- * `CordSubscriptionsState` needs of the connection.
+ * The presence verbs over one socket, each naming cords by their sets, and
+ * the socket's identity: what `CordSubscriptionsState` needs of the
+ * connection.
  * `create_cord_subscriptions_rpc` builds it over the account's socket; a
  * test passes a fake.
  */
@@ -148,21 +148,22 @@ export interface CordSubscriptionsRpc {
 	 * state's effect reruns on a change.
 	 */
 	readonly connection: object | null;
-	cord_subscribe: (
+	presence_watch: (
 		cord_ids: Array<Uuid>
-	) => Promise<CordSubscriptionsRpcResult<CordSubscribeOutput>>;
-	cord_unsubscribe: (
+	) => Promise<CordSubscriptionsRpcResult<PresenceWatchOutput>>;
+	presence_unwatch: (
 		cord_ids: Array<Uuid>
-	) => Promise<CordSubscriptionsRpcResult<CordUnsubscribeOutput>>;
-	cord_roster_join: (
+	) => Promise<CordSubscriptionsRpcResult<PresenceSetIdsOutput>>;
+	presence_hold: (
 		cord_ids: Array<Uuid>
-	) => Promise<CordSubscriptionsRpcResult<CordRosterJoinOutput>>;
+	) => Promise<CordSubscriptionsRpcResult<PresenceSetIdsOutput>>;
 }
 
 /**
- * The subscription and roster-join verbs straight over the socket's `request`, unqueued: a
+ * The presence verbs straight over the socket's `request`, unqueued: a
  * request made while the socket is down fails at once rather than going out
- * on a later connection, where it would mean nothing. Answers are parsed
+ * on a later connection, where it would mean nothing. A cord's set is its
+ * id, so the cords go as `set_ids` as they are. Answers are parsed
  * forward-compatibly, as fuz_app's `create_room_rpc` parses the room verbs'.
  *
  * @param socket - the account's socket
@@ -174,7 +175,7 @@ export const create_cord_subscriptions_rpc = (socket: RoomRpcSocket): CordSubscr
 		async (cord_ids: Array<Uuid>): Promise<CordSubscriptionsRpcResult<T>> => {
 			let result: unknown;
 			try {
-				result = await socket.request(method, { cord_ids }, { queue: false });
+				result = await socket.request(method, { set_ids: cord_ids }, { queue: false });
 			} catch (error) {
 				return {
 					ok: false,
@@ -193,17 +194,17 @@ export const create_cord_subscriptions_rpc = (socket: RoomRpcSocket): CordSubscr
 			return { ok: true, value: parsed.value as T };
 		};
 	return {
-		cord_subscribe: call<CordSubscribeOutput>(
-			cord_subscribe_action_spec.method,
-			CordSubscribeOutput
+		presence_watch: call<PresenceWatchOutput>(
+			presence_watch_action_spec.method,
+			PresenceWatchOutput
 		),
-		cord_unsubscribe: call<CordUnsubscribeOutput>(
-			cord_unsubscribe_action_spec.method,
-			CordUnsubscribeOutput
+		presence_unwatch: call<PresenceSetIdsOutput>(
+			presence_unwatch_action_spec.method,
+			PresenceSetIdsOutput
 		),
-		cord_roster_join: call<CordRosterJoinOutput>(
-			cord_roster_join_action_spec.method,
-			CordRosterJoinOutput
+		presence_hold: call<PresenceSetIdsOutput>(
+			presence_hold_action_spec.method,
+			PresenceSetIdsOutput
 		),
 		get connection() {
 			return socket.connected ? socket.ws : null;
@@ -211,7 +212,7 @@ export const create_cord_subscriptions_rpc = (socket: RoomRpcSocket): CordSubscr
 	};
 };
 
-/** The timers a refused subscribe waits on. */
+/** The timers a refused watch or hold waits on. */
 export interface CordSubscriptionsTimers {
 	set_timeout: (callback: () => void, ms: number) => unknown;
 	clear_timeout: (handle: unknown) => void;
@@ -226,14 +227,14 @@ export interface CordSubscriptionsStateOptions {
 	rpc: CordSubscriptionsRpc;
 	/** The cords to hear: the rail's. Read in the state's effect, so reactive. */
 	get_cord_ids: () => ReadonlyArray<Uuid>;
-	/** Called with a cord the server took this account out of (`room_watch_ended`). */
+	/** Called with a cord the server took this account out of (`presence_watch_ended`). */
 	on_ended?: (cord_id: Uuid) => void;
 	/** Called with every pushed chat message, before the views listening on its space. */
 	on_chat_event?: (params: CordChatEventParams) => void;
 	/** Called with every cord whose spaces, or who sees them, changed (`cord_spaces_changed`). */
 	on_spaces_changed?: (params: CordSpacesChangedParams) => void;
-	/** Called with each subscribe's answer on the current connection, its rosters included. */
-	on_subscribed?: (output: CordSubscribeOutput) => void;
+	/** Called with each watch's answer on the current connection: the cords' snapshots. */
+	on_subscribed?: (output: PresenceWatchOutput) => void;
 	/** Called with the cords let go of: unsubscribed, or their watch ended. */
 	on_released?: (cord_ids: ReadonlyArray<Uuid>) => void;
 	/** Called when every subscription is gone: the connection changed, or a reset. */
@@ -262,7 +263,7 @@ export class CordSubscriptionsState {
 	readonly #on_ended: ((cord_id: Uuid) => void) | null;
 	readonly #on_chat_event: ((params: CordChatEventParams) => void) | null;
 	readonly #on_spaces_changed: ((params: CordSpacesChangedParams) => void) | null;
-	readonly #on_subscribed: ((output: CordSubscribeOutput) => void) | null;
+	readonly #on_subscribed: ((output: PresenceWatchOutput) => void) | null;
 	readonly #on_released: ((cord_ids: ReadonlyArray<Uuid>) => void) | null;
 	readonly #on_cleared: (() => void) | null;
 	readonly #timers: CordSubscriptionsTimers;
@@ -270,9 +271,9 @@ export class CordSubscriptionsState {
 
 	/** The cords the rail holds. */
 	#wanted: ReadonlySet<Uuid> = new Set();
-	/** Cords a subscribe on this connection left out, ended, or gave up on: not asked again on it. */
+	/** Cords a watch on this connection left out, ended, or gave up on: not asked again on it. */
 	readonly #denied: Set<Uuid> = new Set();
-	/** Subscribed cords whose roster this connection is to join, once the runner gets to it. */
+	/** Subscribed cords whose set this connection is to hold, once the runner gets to it. */
 	readonly #roster_owed: Set<Uuid> = new Set();
 	/** The connection the subscriptions live on, `undefined` before the first sync and after a reset. */
 	#connection: object | null | undefined = undefined;
@@ -314,7 +315,7 @@ export class CordSubscriptionsState {
 
 	/**
 	 * Whether the tab holds `cord_id`: subscribed on the current connection,
-	 * or wanted by the rail and not given up on there (a cord a subscribe
+	 * or wanted by the rail and not given up on there (a cord a watch
 	 * left out, whose watch ended, or past the cap), so a late event for a
 	 * cord let go of is no cord's. Untracked.
 	 */
@@ -359,13 +360,13 @@ export class CordSubscriptionsState {
 	}
 
 	/**
-	 * Take `room_watch_ended`: for a cord this tab subscribed to or wants,
-	 * the server took the account out of it, so its subscription ends and
-	 * the cord leaves the rail. Any other room's (a line's) is ignored.
+	 * Take `presence_watch_ended`: for a cord this tab subscribed to or
+	 * wants, the server took the account out of it, so its subscription ends
+	 * and the cord leaves the rail. Any other set is ignored.
 	 */
-	receive_watch_ended(params: RoomWatchEndedParams): void {
+	receive_watch_ended(params: PresenceWatchEndedParams): void {
 		untrack(() => {
-			const cord_id = params.room_id as Uuid;
+			const cord_id = params.set_id as Uuid;
 			if (!this.subscribed.has(cord_id) && !this.#wanted.has(cord_id)) return;
 			this.#denied.add(cord_id);
 			this.#roster_owed.delete(cord_id);
@@ -412,8 +413,8 @@ export class CordSubscriptionsState {
 
 	/**
 	 * Take `cord_presence_changed`: the member is now shown in the cord, so
-	 * this tab joins its roster, when the cord is subscribed on the current
-	 * connection. One still being subscribed joins with its answer anyway.
+	 * this tab holds its set, when the cord is subscribed on the current
+	 * connection. One still being subscribed is held with its answer anyway.
 	 */
 	receive_presence_changed(params: CordPresenceChangedParams): void {
 		untrack(() => {
@@ -524,7 +525,7 @@ export class CordSubscriptionsState {
 
 	/**
 	 * Send the one request that most closes the gap, if any: what the rail
-	 * let go of first, then the rosters owed, then what it gained.
+	 * let go of first, then the holds owed, then what it gained.
 	 *
 	 * @returns whether one was sent
 	 */
@@ -534,9 +535,9 @@ export class CordSubscriptionsState {
 		const unwanted = [...this.subscribed.keys()].filter((id) => !this.#wanted.has(id));
 		if (unwanted.length) {
 			const batch = unwanted.slice(0, CORD_SUBSCRIBE_CORD_IDS_MAX);
-			const result = await this.#rpc.cord_unsubscribe(batch);
+			const result = await this.#rpc.presence_unwatch(batch);
 			if (generation !== this.#generation) return true;
-			if (!result.ok) this.#log?.warn('[cord_subscriptions] unsubscribe refused:', result.error);
+			if (!result.ok) this.#log?.warn('[cord_subscriptions] unwatch refused:', result.error);
 			// refused or not, it's forgotten: the worst left is a cord heard and not shown
 			const subscribed = new Map(this.subscribed);
 			for (const id of batch) {
@@ -553,19 +554,19 @@ export class CordSubscriptionsState {
 		if (owed.length) {
 			const batch = owed.slice(0, CORD_SUBSCRIBE_CORD_IDS_MAX);
 			for (const id of owed.slice(CORD_SUBSCRIBE_CORD_IDS_MAX)) this.#roster_owed.add(id);
-			const result = await this.#rpc.cord_roster_join(batch);
+			const result = await this.#rpc.presence_hold(batch);
 			if (generation !== this.#generation) return true;
 			if (!result.ok && result.error.code === JSONRPC_ERROR_CODES.rate_limited) {
 				// over the budget: the same cords go again after the backoff
-				this.#log?.debug('[cord_subscriptions] roster join rate limited');
+				this.#log?.debug('[cord_subscriptions] hold rate limited');
 				for (const id of batch) this.#roster_owed.add(id);
 				this.#back_off(generation);
 				return false;
 			}
 			// the server decides where the member is shown: a cord it left out,
-			// or a join refused otherwise, stays unjoined until the next push or
+			// or a hold refused otherwise, stays unheld until the next push or
 			// connection
-			if (!result.ok) this.#log?.debug('[cord_subscriptions] roster join refused:', result.error);
+			if (!result.ok) this.#log?.debug('[cord_subscriptions] hold refused:', result.error);
 			return true;
 		}
 		const missing = [...this.#wanted].filter(
@@ -573,24 +574,25 @@ export class CordSubscriptionsState {
 		);
 		if (!missing.length) return false;
 		const batch = missing.slice(0, CORD_SUBSCRIBE_CORD_IDS_MAX);
-		const result = await this.#rpc.cord_subscribe(batch);
+		const result = await this.#rpc.presence_watch(batch);
 		if (generation !== this.#generation) return true;
 		if (!result.ok) {
 			if (
-				(result.error.data as { reason?: unknown } | undefined)?.reason === ERROR_ROOM_WATCH_LIMIT
+				(result.error.data as { reason?: unknown } | undefined)?.reason ===
+				ERROR_PRESENCE_WATCH_LIMIT
 			) {
 				// the socket holds all it can; these wait for the next connection
 				this.#log?.warn('[cord_subscriptions] at the subscription cap');
 				for (const id of batch) this.#denied.add(id);
 				return true;
 			}
-			this.#log?.warn('[cord_subscriptions] subscribe refused:', result.error);
+			this.#log?.warn('[cord_subscriptions] watch refused:', result.error);
 			this.#back_off(generation);
 			return false;
 		}
 		this.#retry_delay = CORD_SUBSCRIBE_RETRY_DELAY;
 		const token = ++this.#tokens;
-		const answered = new Set(result.value.cord_ids);
+		const answered = new Set(result.value.snapshots.map((snapshot) => snapshot.set_id));
 		const subscribed = new Map(this.subscribed);
 		for (const id of batch) {
 			if (answered.has(id)) {
@@ -628,9 +630,9 @@ const listen = <T>(
 /**
  * The `receive` handlers the subscriptions take, for `create_cord_rpc`:
  * `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`,
- * `cord_presence_changed`, and `room_watch_ended`. The
- * root layout merges them with the call state's room handlers
- * (`merge_frontend_action_handlers`), since both hear `room_watch_ended`.
+ * `cord_presence_changed`, and `presence_watch_ended`. The root layout
+ * merges them with the roster's and the call state's room handlers
+ * (`merge_frontend_action_handlers`).
  */
 export const create_cord_subscription_handlers = (
 	subscriptions: CordSubscriptionsState
@@ -645,7 +647,7 @@ export const create_cord_subscription_handlers = (
 	cord_presence_changed: {
 		receive: ({ data }) => subscriptions.receive_presence_changed(data.input)
 	},
-	room_watch_ended: { receive: ({ data }) => subscriptions.receive_watch_ended(data.input) }
+	presence_watch_ended: { receive: ({ data }) => subscriptions.receive_watch_ended(data.input) }
 });
 
 /** Svelte context for the one `CordSubscriptionsState`, which the root layout provides. */

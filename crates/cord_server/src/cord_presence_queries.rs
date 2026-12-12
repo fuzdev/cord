@@ -20,8 +20,8 @@
 //! **A set.** [`query_cord_presence_set`] writes the flag, the overrides, or
 //! both, and answers which of the actor's cords it turned shown, and every
 //! one of its cords it leaves hidden, so the verb can tell the actor's tabs
-//! or seat-evict after commit (`crate::cord_presence_actions`): after a set,
-//! the actor holds no seat in any cord its setting hides. Its locks:
+//! or withdraw its holds after commit (`crate::cord_presence_actions`): after
+//! a set, the actor holds no cord's presence set its setting hides. Its locks:
 //!
 //! 1. the actor's account `FOR KEY SHARE`, so a purge of it is waited out
 //!    (or waits for the set), never met midway through the inserts, which
@@ -315,10 +315,10 @@ pub async fn query_cord_presence_set<C: GenericClient + ?Sized>(
     let shown_after = shown_cords(visible_after, &after);
     let mut shown: Vec<Uuid> = shown_after.difference(&shown_before).copied().collect();
     shown.sort_unstable();
-    // every cord the set leaves hidden, shown before or not: a roster join
-    // racing the set can read its new flag beside the overrides as of its
-    // own start, and seat the actor where the set hides it
-    // (`query_cord_roster_cord_ids`), so the eviction reaches that seat too
+    // every cord the set leaves hidden, shown before or not: a hold racing
+    // the set can read its new flag beside the overrides as of its own
+    // start, and hold the actor where the set hides it
+    // (`query_cord_roster_cord_ids`), so the withdrawal reaches that hold too
     let hidden: Vec<Uuid> = after
         .iter()
         .map(|(cord_id, _)| *cord_id)
@@ -331,35 +331,36 @@ pub async fn query_cord_presence_set<C: GenericClient + ?Sized>(
     })
 }
 
-/// Which of the cords `cord_ids` the actor `actor_id` may be seated on the
-/// roster of now.
+/// Which of the cords `cord_ids` the actor `actor_id` may hold the presence
+/// set of now, to show on its roster.
 ///
 /// A live cord it's a live member of ([`query_cord_ids_for_member`]'s rule)
 /// where it's shown (its override there, else its flag, else hidden). One
 /// read for the whole list, in no promised order; any other id is simply
 /// absent.
 ///
-/// The roster's authorizer (`crate::cord_rooms`), run inside the room
-/// registry's reserve window under READ COMMITTED, as one statement on the
-/// request's client, holding nothing past it. Its first relation is the
-/// actor's `cord_presence` row, taken `FOR KEY SHARE`, which meets only a
-/// set's `FOR UPDATE` on it; with no row, no set ever committed and nothing
-/// is shown (an override is only ever written beside the row). So:
+/// The hold's read in the cords' presence authorizer (`crate::cord_rooms`),
+/// run inside the presence registry's reserve window under READ COMMITTED,
+/// as one statement on the request's client, holding nothing past it. Its
+/// first relation is the actor's `cord_presence` row, taken `FOR KEY SHARE`,
+/// which meets only a set's `FOR UPDATE` on it; with no row, no set ever
+/// committed and nothing is shown (an override is only ever written beside
+/// the row). So:
 ///
 /// - a read that reaches the row while a set holds it waits the set out, and
 ///   reads the flag as the set left it but the overrides (and membership) as
-///   of the statement's start, which can seat the actor in a cord the racing
-///   set hides by an override; every set therefore evicts the actor's seats
-///   in each of its cords it leaves hidden, so none outlives the set's
+///   of the statement's start, which can hold the actor in a cord the racing
+///   set hides by an override; every set therefore withdraws the actor's
+///   holds in each of its cords it leaves hidden, so none outlives the set's
 ///   effects;
 /// - a read that takes the row first makes a set wait for it, so the set's
 ///   read of the actor's cords comes after it and counts every cord this
 ///   read saw the actor in, accepts that committed meanwhile included: a
-///   cord the set hides is one its eviction reaches, the join in flight or
-///   seated.
+///   cord the set hides is one its withdrawal reaches, the hold in flight or
+///   admitted.
 ///
 /// A removal that commits before the read is seen, and one after it reaches
-/// the join in flight through its eviction.
+/// the hold in flight through its eviction.
 ///
 /// # Errors
 ///

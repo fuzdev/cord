@@ -47,7 +47,7 @@
 	import {
 		CordRosterState,
 		cord_roster_state_context,
-		create_cord_room_routing_handlers
+		create_cord_roster_handlers
 	} from '#lib/ui/cord_roster_state.svelte.ts';
 	import {
 		CordPresenceState,
@@ -113,23 +113,23 @@
 	// the signed-in account's cords, shared by the rail and the home page:
 	// forgotten whenever the account changes, then loaded for whoever signed in
 	const cords_state = cords_state_context.set(new CordsState({ api }));
-	// who's online in each cord the tab hears, from each subscribe's answer
-	// and the room events after it, forgotten with the subscription
+	// who's online in each cord the tab hears, from each watch's answer and
+	// the presence events after it, forgotten with the subscription
 	const roster_state = cord_roster_state_context.set(new CordRosterState());
 	// whether the members of your cords see you online, loaded on sign-in
 	const presence_state = cord_presence_state_context.set(new CordPresenceState({ api }));
 	// the cords this tab hears live, every cord in the rail, on the socket's
 	// current connection, whatever kinds the build mounts; a cord the server
 	// took this account out of leaves the rail, as leaving does. Each
-	// subscribe's answer carries the cords' rosters, and the subscriptions
-	// join this tab to them on the same connection
+	// watch's answer carries the cords' rosters, and the subscriptions hold
+	// this tab's place in them on the same connection
 	const subscriptions = cord_subscriptions_state_context.set(
 		new CordSubscriptionsState({
 			rpc: create_cord_subscriptions_rpc(socket),
 			get_cord_ids: () => cords_state.cords.map((c) => c.id),
 			on_ended: (cord_id) => cords_state.remove_cord(cord_id),
 			on_chat_event: (params) => read_state?.receive_chat_event(params),
-			on_subscribed: ({ rosters }) => roster_state.receive_snapshots(rosters),
+			on_subscribed: ({ snapshots }) => roster_state.receive_snapshots(snapshots),
 			on_released: (cord_ids) => roster_state.release(cord_ids),
 			on_cleared: () => roster_state.clear(),
 			// a cord's spaces, or who sees them, changed: everything showing
@@ -159,21 +159,16 @@
 				})
 			)
 		: null;
-	// both hear `room_watch_ended`: the room client for a line, the
-	// subscriptions for a cord, each ignoring the other's. A seat coming,
-	// going, or lost goes by its room: a cord's to the roster, any other to
-	// the line's room client
+	// a cord's set's pushes go to the subscriptions and the roster, a line's
+	// room events to the call state's room client
 	Object.assign(
 		handlers,
 		merge_frontend_action_handlers(
 			create_cord_subscription_handlers(subscriptions),
-			create_cord_room_routing_handlers({
-				is_cord: (room_id) => subscriptions.holds(room_id),
-				roster: roster_state,
-				lines: call_state
-					? create_cord_room_handlers((method, params) => call_state.rooms.receive(method, params))
-					: {}
-			})
+			create_cord_roster_handlers(roster_state, (cord_id) => subscriptions.holds(cord_id)),
+			call_state
+				? create_cord_room_handlers((method, params) => call_state.rooms.receive(method, params))
+				: {}
 		)
 	);
 	// the spaces of the cord you're on, and its space tabs, live here rather

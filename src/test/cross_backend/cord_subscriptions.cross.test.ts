@@ -14,7 +14,11 @@ import {
 	create_admitted_ws_transport,
 	type WsTransportClient
 } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
-import type { RoomWatchEndedParams } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import {
+	PresenceSetIdsOutput,
+	PresenceWatchOutput,
+	type PresenceWatchEndedParams
+} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
@@ -29,10 +33,7 @@ import {
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	CordSpacesChangedParams,
-	CORD_KIND_MOUNTS_ALL,
-	CordSubscribeOutput,
-	CordRosterJoinOutput,
-	CordUnsubscribeOutput
+	CORD_KIND_MOUNTS_ALL
 } from '#lib/cord_action_specs.ts';
 import {
 	call,
@@ -52,11 +53,12 @@ import {
 } from '#lib/ui/cord_subscriptions_state.svelte.ts';
 
 /**
- * A cord's push room end to end against a spawned `testing_cordd`: a socket
- * subscribed to a cord (`cord_subscribe`) hears each chat message written
+ * A cord's presence set end to end against a spawned `testing_cordd`: a
+ * socket watching a cord (`presence_watch`) hears each chat message written
  * there as `cord_chat_event`, its author's own included, once; a cord the
- * caller isn't in is left out of the answer; an API token can't subscribe; a
- * member removed from the cord is told `room_watch_ended` and hears nothing
+ * caller isn't in, or named in any but its canonical form, is left out of
+ * the answer; an API token can't watch; a member removed from the cord is
+ * told `presence_watch_ended` and hears nothing
  * written after; a send repeating its nonce answers the same message and
  * pushes nothing more; an edit and a delete reach every subscriber as the
  * message they left, a higher revision each, and an edit to the body it has
@@ -65,7 +67,7 @@ import {
  * nothing; a restricted space's messages reach its viewers alone, someone
  * taken off its list hearing nothing written there after while keeping the
  * cord, and every change to who sees it tells every subscriber
- * `cord_spaces_changed`; an unsubscribe stops the stream; and the client's own
+ * `cord_spaces_changed`; an unwatch stops the stream; and the client's own
  * states over a socket (`CordSubscriptionsState` subscribing, `CordChatState`
  * catching up and taking pushes) show another member's message as it's
  * written, and the latest of an edit and a delete whatever order their pushes
@@ -121,26 +123,26 @@ const send = async (
 const open = (account: Fixture | TestAccount): Promise<WsTransportClient> =>
 	open_session_ws(target, account, { admitted: true, default_timeout_ms: WAIT_MS });
 
-/** Subscribe `socket` to `cord_ids`, answering the cords subscribed. */
+/** Subscribe `socket` to `cord_ids` (`presence_watch`), answering the cords subscribed. */
 const subscribe = async (
 	socket: WsTransportClient,
 	cord_ids: Array<string>
 ): Promise<Array<string>> =>
 	parse_or_throw(
-		CordSubscribeOutput,
-		await socket.request(`subscribe_${++next_id}`, 'cord_subscribe', { cord_ids }, WAIT_MS)
-	).cord_ids;
+		PresenceWatchOutput,
+		await socket.request(`watch_${++next_id}`, 'presence_watch', { set_ids: cord_ids }, WAIT_MS)
+	).snapshots.map((snapshot) => snapshot.set_id);
 
 /**
- * A round trip on `socket` (an unsubscribe of a cord it never named), so
- * every frame the server queued for it before is in its `messages` when
- * this returns: a socket's frames arrive in order.
+ * A round trip on `socket` (an unwatch of a cord it never named), so every
+ * frame the server queued for it before is in its `messages` when this
+ * returns: a socket's frames arrive in order.
  */
 const settle = async (socket: WsTransportClient): Promise<void> => {
 	await socket.request(
 		`settle_${++next_id}`,
-		'cord_unsubscribe',
-		{ cord_ids: [crypto.randomUUID()] },
+		'presence_unwatch',
+		{ set_ids: [crypto.randomUUID()] },
 		WAIT_MS
 	);
 };
@@ -168,31 +170,26 @@ const until = async (done: () => boolean, what: string): Promise<void> => {
 	}
 };
 
-/** The subscription verbs over `socket`, for `CordSubscriptionsState`; its connection never changes. */
-const socket_subscriptions_rpc = (socket: WsTransportClient): CordSubscriptionsRpc => ({
-	connection: socket,
-	cord_subscribe: async (cord_ids) => ({
-		ok: true,
-		value: parse_or_throw(
-			CordSubscribeOutput,
-			await socket.request(`subscribe_${++next_id}`, 'cord_subscribe', { cord_ids }, WAIT_MS)
-		)
-	}),
-	cord_unsubscribe: async (cord_ids) => ({
-		ok: true,
-		value: parse_or_throw(
-			CordUnsubscribeOutput,
-			await socket.request(`unsubscribe_${++next_id}`, 'cord_unsubscribe', { cord_ids }, WAIT_MS)
-		)
-	}),
-	cord_roster_join: async (cord_ids) => ({
-		ok: true,
-		value: parse_or_throw(
-			CordRosterJoinOutput,
-			await socket.request(`roster_join_${++next_id}`, 'cord_roster_join', { cord_ids }, WAIT_MS)
-		)
-	})
-});
+/** The presence verbs over `socket`, for `CordSubscriptionsState`; its connection never changes. */
+const socket_subscriptions_rpc = (socket: WsTransportClient): CordSubscriptionsRpc => {
+	const call_presence = async (method: string, cord_ids: Array<string>): Promise<unknown> =>
+		socket.request(`${method}_${++next_id}`, method, { set_ids: cord_ids }, WAIT_MS);
+	return {
+		connection: socket,
+		presence_watch: async (cord_ids) => ({
+			ok: true,
+			value: parse_or_throw(PresenceWatchOutput, await call_presence('presence_watch', cord_ids))
+		}),
+		presence_unwatch: async (cord_ids) => ({
+			ok: true,
+			value: parse_or_throw(PresenceSetIdsOutput, await call_presence('presence_unwatch', cord_ids))
+		}),
+		presence_hold: async (cord_ids) => ({
+			ok: true,
+			value: parse_or_throw(PresenceSetIdsOutput, await call_presence('presence_hold', cord_ids))
+		})
+	};
+};
 
 /** The chat verbs `CordChatState` calls, over `socket`, as the RPC client sends them. */
 const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActionsApi> =>
@@ -242,7 +239,7 @@ const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
 	await Promise.all(sockets.map((socket) => socket.close()));
 };
 
-describe("a cord's push room over the WebSocket", () => {
+describe("a cord's presence set over the WebSocket", () => {
 	test("a message reaches every subscribed member's socket, its author's included, once", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
@@ -388,7 +385,7 @@ describe("a cord's push room over the WebSocket", () => {
 		}
 	});
 
-	test("a cord you're not in, or that doesn't exist, is left out", async () => {
+	test("a cord you're not in, that doesn't exist, or named in another form, is left out", async () => {
 		const fixture = await setup_test();
 		const ours = await create_cord(fixture, 'ours');
 		const theirs = await create_cord(fixture, 'theirs');
@@ -399,6 +396,11 @@ describe("a cord's push room over the WebSocket", () => {
 			assert.deepEqual(await subscribe(socket, [theirs.id, ours.id, crypto.randomUUID()]), [
 				ours.id
 			]);
+			// a cord is one set: its id in any but the canonical form names none
+			assert.deepEqual(
+				await subscribe(socket, [ours.id.toUpperCase(), ours.id.replaceAll('-', '')]),
+				[]
+			);
 			// nobody hears what's written in the cord left out
 			const den = await create_chat(fixture, theirs.id, 'the den');
 			await send(fixture, fixture, theirs.id, den, 'in here');
@@ -429,8 +431,8 @@ describe("a cord's push room over the WebSocket", () => {
 			await socket.send({
 				jsonrpc: '2.0',
 				id: 'token',
-				method: 'cord_subscribe',
-				params: { cord_ids: [cord.id] }
+				method: 'presence_watch',
+				params: { set_ids: [cord.id] }
 			});
 			assert.strictEqual((await response).error?.data?.reason, ERROR_CREDENTIAL_TYPE_REQUIRED);
 		} finally {
@@ -457,13 +459,13 @@ describe("a cord's push room over the WebSocket", () => {
 				actor_id: bea.actor.id
 			});
 			const ended = await bea_socket.wait_for(
-				is_notification_with<RoomWatchEndedParams>(
-					'room_watch_ended',
-					(p) => p.room_id === cord.id
+				is_notification_with<PresenceWatchEndedParams>(
+					'presence_watch_ended',
+					(p) => p.set_id === cord.id
 				),
 				WAIT_MS
 			);
-			assert.strictEqual(ended.params.reason, 'evicted');
+			assert.strictEqual(ended.params.reason, 'removed');
 
 			const after = await send(fixture, ada, cord.id, table, 'after bea left');
 			await ada_socket.wait_for(
@@ -540,7 +542,7 @@ describe("a cord's push room over the WebSocket", () => {
 				chat_events(ada_socket).map((e) => e.message.id),
 				[message.id]
 			);
-			assert.isFalse(ada_socket.messages.some(is_notification('room_watch_ended')));
+			assert.isFalse(ada_socket.messages.some(is_notification('presence_watch_ended')));
 			assert.strictEqual(spaces_changed(ada_socket).length, 2);
 			assert.notStrictEqual(after.id, message.id);
 		} finally {
@@ -548,7 +550,7 @@ describe("a cord's push room over the WebSocket", () => {
 		}
 	});
 
-	test('an unsubscribe stops the stream', async () => {
+	test('an unwatch stops the stream', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const table = await create_chat(fixture, cord.id, 'the table');
@@ -556,10 +558,10 @@ describe("a cord's push room over the WebSocket", () => {
 		try {
 			await subscribe(socket, [cord.id]);
 			const stopped = parse_or_throw(
-				CordUnsubscribeOutput,
-				await socket.request('stop', 'cord_unsubscribe', { cord_ids: [cord.id] }, WAIT_MS)
+				PresenceSetIdsOutput,
+				await socket.request('stop', 'presence_unwatch', { set_ids: [cord.id] }, WAIT_MS)
 			);
-			assert.deepEqual(stopped.cord_ids, [cord.id]);
+			assert.deepEqual(stopped.set_ids, [cord.id]);
 			await send(fixture, fixture, cord.id, table, 'anyone?');
 			await settle(socket);
 			assert.deepEqual(chat_events(socket), []);
@@ -915,7 +917,7 @@ describe("a cord's push room over the WebSocket", () => {
 			await until(() => read.get(snug) === undefined, 'the counts reload');
 			assert.isDefined(read.get(table));
 			assert.strictEqual(subscriptions.subscribed_since(cord.id), since, 'the cord stays');
-			assert.isFalse(socket.messages.some(is_notification('room_watch_ended')));
+			assert.isFalse(socket.messages.some(is_notification('presence_watch_ended')));
 
 			// a reconnect's catch-up for the open snug is refused, and stops
 			chat.set_subscribed((since ?? 0) + 1);

@@ -82,7 +82,8 @@ interface CordBackendOptions {
  * Every mount flag is stated against `crates/cord_server/src/router.rs`: one
  * action registry (protocol + `build_auth_spec_set` + cord's verbs) on both
  * `/api/rpc` and `/api/ws`, the room verbs on `/api/ws` alone (over cord's
- * line authorizer), the admin audit SSE stream, and `/ready`. Cords
+ * line authorizer), the presence verbs on `/api/ws` alone (over cord's
+ * cords' authorizer), the admin audit SSE stream, and `/ready`. Cords
  * are cells, but cord mounts its own verbs over them, not the cell verbs; and
  * a chat message's files sit in the spine's fact store, served by cord's own
  * `/api/attachments` routes, never the spine's fact routes.
@@ -116,6 +117,9 @@ const cord_backend_config = (database_url: string, options: CordBackendOptions):
 			// the room verbs are mounted (WS-only), but over cord's own line
 			// authorizer, not the test policy this flag declares
 			rooms: false,
+			// the presence verbs are mounted (WS-only), but over cord's own
+			// authorizer, not the test policy and gate this flag declares
+			presence: false,
 			// the spine backdoors `testing_cordd` mounts; cord's own
 			// `_testing_cord_invite_expire` is the spine suites' `extra_methods`
 			testing_backdoors: [

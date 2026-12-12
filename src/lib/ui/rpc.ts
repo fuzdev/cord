@@ -22,17 +22,17 @@
  * `FrontendActionHandlers` map; a listed notification with no handler is
  * parsed and dropped. The server pushes the room notifications to a socket
  * seated on or watching a line, which the root layout hands to the call
- * state's room client (`create_cord_room_handlers`); a seat coming, going,
- * or lost in a cord's roster to a socket subscribed to or seated on it,
- * which goes to the roster instead (`create_cord_room_routing_handlers`
- * routes those three by room); `cord_chat_event`,
+ * state's room client (`create_cord_room_handlers`); `presence_joined`
+ * and `presence_left` to a socket watching a cord's presence set, which go
+ * to the roster (`create_cord_roster_handlers`), and `presence_hold_lost`
+ * to one holding it, which cord lists but doesn't handle (the set's
+ * `presence_left` tells the roster); `cord_chat_event`,
  * `cord_chat_reaction_event`, `cord_spaces_changed`,
- * `cord_presence_changed`, and `room_watch_ended` to a socket subscribed
- * to a cord, which it hands to the
- * subscriptions (`create_cord_subscription_handlers`, merged with the room
- * handlers by `merge_frontend_action_handlers`, since both hear
- * `room_watch_ended`); and the spine's role-grant and offer notifications,
- * which cord lists but doesn't handle.
+ * `cord_presence_changed`, and `presence_watch_ended` to a socket
+ * subscribed to a cord, which it hands to the subscriptions
+ * (`create_cord_subscription_handlers`; the three maps merged by
+ * `merge_frontend_action_handlers`); and the spine's role-grant and offer
+ * notifications, which cord lists but doesn't handle.
  * The room verbs don't go through `api`: the call state's room client sends
  * them straight over the socket (fuz_app's `create_room_rpc`).
  *
@@ -119,8 +119,7 @@ const lookup_handler = (
 /**
  * Merge handler maps: where several handle the same method and phase, each
  * runs, in the order given, even when one before it throws, so two views of
- * one notification (the call state's room client and the subscriptions, for
- * `room_watch_ended`) both hear it.
+ * one notification both hear it.
  *
  * @param handler_maps - the maps to merge
  * @returns one map with every handler

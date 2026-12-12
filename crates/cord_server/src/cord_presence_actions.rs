@@ -2,7 +2,7 @@
 //! of the cords they're in.
 //!
 //! [`crate::cord_presence_queries`] holds the setting and its locks,
-//! [`crate::cord_rooms`] §The roster the seats.
+//! [`crate::cord_rooms`] §The roster the holds.
 //!
 //! - `cord_presence_get`: any actor, any credential. Answers `{visible,
 //!   cords}`: the caller's global flag (`false` until set) and its overrides,
@@ -15,11 +15,11 @@
 //!   [`CORD_PRESENCE_CORDS_MAX`] cords, each once. A cord the caller isn't a
 //!   live member of is `cord_not_found` (the IDOR mask), and the set writes
 //!   nothing then. It answers the get's shape. Once it commits, each of the
-//!   caller's cords it leaves hidden, shown before or not, ends the caller's
-//!   roster seats there on every connection, keeping its watches, so no seat
-//!   outlives the set where the setting hides it; and each cord it turned
-//!   shown tells the caller's own subscriptions of the cord
-//!   `cord_presence_changed`, so its tabs join.
+//!   caller's cords it leaves hidden, shown before or not, withdraws the
+//!   caller's holds of the cord's presence set on every connection, keeping
+//!   its watches, so no hold outlives the set where the setting hides it;
+//!   and each cord it turned shown tells the caller's own subscriptions of
+//!   the cord `cord_presence_changed`, so its tabs hold it.
 //!
 //! Neither is audited: the setting is its actor's alone, and no other member
 //! ever reads it. The get charges the per-account budget, the set the

@@ -8,6 +8,7 @@ import * as admin_specs from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import * as role_grant_offer_specs from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
 import * as role_grant_notifications from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
 import * as cord_specs from './cord_action_specs.ts';
+import * as presence_specs from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 import * as room_specs from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import type { ActionSpecUnion } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import type { Infer, InferInput } from '@fuzdev/fuz_schema/schema.ts';
@@ -100,12 +101,16 @@ export const ActionSpecs: ActionSpecs = {
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
 	cord_spaces_changed: cord_specs.cord_spaces_changed_action_spec,
 	cord_presence_changed: cord_specs.cord_presence_changed_action_spec,
-	cord_subscribe: cord_specs.cord_subscribe_action_spec,
-	cord_unsubscribe: cord_specs.cord_unsubscribe_action_spec,
-	cord_roster_join: cord_specs.cord_roster_join_action_spec,
-	cord_roster_leave: cord_specs.cord_roster_leave_action_spec,
+	presence_watch: cord_specs.presence_watch_action_spec,
+	presence_hold: cord_specs.presence_hold_action_spec,
 	room_join: cord_specs.room_join_action_spec,
 	room_watch: cord_specs.room_watch_action_spec,
+	presence_unwatch: presence_specs.presence_unwatch_action_spec,
+	presence_release: presence_specs.presence_release_action_spec,
+	presence_joined: presence_specs.presence_joined_action_spec,
+	presence_left: presence_specs.presence_left_action_spec,
+	presence_watch_ended: presence_specs.presence_watch_ended_action_spec,
+	presence_hold_lost: presence_specs.presence_hold_lost_action_spec,
 	room_leave: room_specs.room_leave_action_spec,
 	room_send: room_specs.room_send_action_spec,
 	room_state_set: room_specs.room_state_set_action_spec,
@@ -197,12 +202,16 @@ export type ActionSpecs = {
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
 	readonly cord_spaces_changed: typeof cord_specs.cord_spaces_changed_action_spec;
 	readonly cord_presence_changed: typeof cord_specs.cord_presence_changed_action_spec;
-	readonly cord_subscribe: typeof cord_specs.cord_subscribe_action_spec;
-	readonly cord_unsubscribe: typeof cord_specs.cord_unsubscribe_action_spec;
-	readonly cord_roster_join: typeof cord_specs.cord_roster_join_action_spec;
-	readonly cord_roster_leave: typeof cord_specs.cord_roster_leave_action_spec;
+	readonly presence_watch: typeof cord_specs.presence_watch_action_spec;
+	readonly presence_hold: typeof cord_specs.presence_hold_action_spec;
 	readonly room_join: typeof cord_specs.room_join_action_spec;
 	readonly room_watch: typeof cord_specs.room_watch_action_spec;
+	readonly presence_unwatch: typeof presence_specs.presence_unwatch_action_spec;
+	readonly presence_release: typeof presence_specs.presence_release_action_spec;
+	readonly presence_joined: typeof presence_specs.presence_joined_action_spec;
+	readonly presence_left: typeof presence_specs.presence_left_action_spec;
+	readonly presence_watch_ended: typeof presence_specs.presence_watch_ended_action_spec;
+	readonly presence_hold_lost: typeof presence_specs.presence_hold_lost_action_spec;
 	readonly room_leave: typeof room_specs.room_leave_action_spec;
 	readonly room_send: typeof room_specs.room_send_action_spec;
 	readonly room_state_set: typeof room_specs.room_state_set_action_spec;
@@ -327,12 +336,16 @@ export interface ActionInputs {
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.input>;
-	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.input>;
-	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.input>;
-	cord_roster_join: Infer<typeof cord_specs.cord_roster_join_action_spec.input>;
-	cord_roster_leave: Infer<typeof cord_specs.cord_roster_leave_action_spec.input>;
+	presence_watch: Infer<typeof cord_specs.presence_watch_action_spec.input>;
+	presence_hold: Infer<typeof cord_specs.presence_hold_action_spec.input>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.input>;
+	presence_unwatch: Infer<typeof presence_specs.presence_unwatch_action_spec.input>;
+	presence_release: Infer<typeof presence_specs.presence_release_action_spec.input>;
+	presence_joined: Infer<typeof presence_specs.presence_joined_action_spec.input>;
+	presence_left: Infer<typeof presence_specs.presence_left_action_spec.input>;
+	presence_watch_ended: Infer<typeof presence_specs.presence_watch_ended_action_spec.input>;
+	presence_hold_lost: Infer<typeof presence_specs.presence_hold_lost_action_spec.input>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.input>;
 	room_send: Infer<typeof room_specs.room_send_action_spec.input>;
 	room_state_set: Infer<typeof room_specs.room_state_set_action_spec.input>;
@@ -471,12 +484,16 @@ export interface ActionCallInputs {
 	>;
 	cord_spaces_changed: InferInput<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_presence_changed: InferInput<typeof cord_specs.cord_presence_changed_action_spec.input>;
-	cord_subscribe: InferInput<typeof cord_specs.cord_subscribe_action_spec.input>;
-	cord_unsubscribe: InferInput<typeof cord_specs.cord_unsubscribe_action_spec.input>;
-	cord_roster_join: InferInput<typeof cord_specs.cord_roster_join_action_spec.input>;
-	cord_roster_leave: InferInput<typeof cord_specs.cord_roster_leave_action_spec.input>;
+	presence_watch: InferInput<typeof cord_specs.presence_watch_action_spec.input>;
+	presence_hold: InferInput<typeof cord_specs.presence_hold_action_spec.input>;
 	room_join: InferInput<typeof cord_specs.room_join_action_spec.input>;
 	room_watch: InferInput<typeof cord_specs.room_watch_action_spec.input>;
+	presence_unwatch: InferInput<typeof presence_specs.presence_unwatch_action_spec.input>;
+	presence_release: InferInput<typeof presence_specs.presence_release_action_spec.input>;
+	presence_joined: InferInput<typeof presence_specs.presence_joined_action_spec.input>;
+	presence_left: InferInput<typeof presence_specs.presence_left_action_spec.input>;
+	presence_watch_ended: InferInput<typeof presence_specs.presence_watch_ended_action_spec.input>;
+	presence_hold_lost: InferInput<typeof presence_specs.presence_hold_lost_action_spec.input>;
 	room_leave: InferInput<typeof room_specs.room_leave_action_spec.input>;
 	room_send: InferInput<typeof room_specs.room_send_action_spec.input>;
 	room_state_set: InferInput<typeof room_specs.room_state_set_action_spec.input>;
@@ -599,12 +616,16 @@ export interface ActionOutputs {
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.output>;
 	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.output>;
-	cord_subscribe: Infer<typeof cord_specs.cord_subscribe_action_spec.output>;
-	cord_unsubscribe: Infer<typeof cord_specs.cord_unsubscribe_action_spec.output>;
-	cord_roster_join: Infer<typeof cord_specs.cord_roster_join_action_spec.output>;
-	cord_roster_leave: Infer<typeof cord_specs.cord_roster_leave_action_spec.output>;
+	presence_watch: Infer<typeof cord_specs.presence_watch_action_spec.output>;
+	presence_hold: Infer<typeof cord_specs.presence_hold_action_spec.output>;
 	room_join: Infer<typeof cord_specs.room_join_action_spec.output>;
 	room_watch: Infer<typeof cord_specs.room_watch_action_spec.output>;
+	presence_unwatch: Infer<typeof presence_specs.presence_unwatch_action_spec.output>;
+	presence_release: Infer<typeof presence_specs.presence_release_action_spec.output>;
+	presence_joined: Infer<typeof presence_specs.presence_joined_action_spec.output>;
+	presence_left: Infer<typeof presence_specs.presence_left_action_spec.output>;
+	presence_watch_ended: Infer<typeof presence_specs.presence_watch_ended_action_spec.output>;
+	presence_hold_lost: Infer<typeof presence_specs.presence_hold_lost_action_spec.output>;
 	room_leave: Infer<typeof room_specs.room_leave_action_spec.output>;
 	room_send: Infer<typeof room_specs.room_send_action_spec.output>;
 	room_state_set: Infer<typeof room_specs.room_state_set_action_spec.output>;
@@ -1004,25 +1025,15 @@ export interface ActionEventDatas {
 		'cord_presence_changed',
 		ActionInputs['cord_presence_changed']
 	>;
-	cord_subscribe: ActionEventRequestResponseData<
-		'cord_subscribe',
-		ActionInputs['cord_subscribe'],
-		ActionOutputs['cord_subscribe']
+	presence_watch: ActionEventRequestResponseData<
+		'presence_watch',
+		ActionInputs['presence_watch'],
+		ActionOutputs['presence_watch']
 	>;
-	cord_unsubscribe: ActionEventRequestResponseData<
-		'cord_unsubscribe',
-		ActionInputs['cord_unsubscribe'],
-		ActionOutputs['cord_unsubscribe']
-	>;
-	cord_roster_join: ActionEventRequestResponseData<
-		'cord_roster_join',
-		ActionInputs['cord_roster_join'],
-		ActionOutputs['cord_roster_join']
-	>;
-	cord_roster_leave: ActionEventRequestResponseData<
-		'cord_roster_leave',
-		ActionInputs['cord_roster_leave'],
-		ActionOutputs['cord_roster_leave']
+	presence_hold: ActionEventRequestResponseData<
+		'presence_hold',
+		ActionInputs['presence_hold'],
+		ActionOutputs['presence_hold']
 	>;
 	room_join: ActionEventRequestResponseData<
 		'room_join',
@@ -1033,6 +1044,29 @@ export interface ActionEventDatas {
 		'room_watch',
 		ActionInputs['room_watch'],
 		ActionOutputs['room_watch']
+	>;
+	presence_unwatch: ActionEventRequestResponseData<
+		'presence_unwatch',
+		ActionInputs['presence_unwatch'],
+		ActionOutputs['presence_unwatch']
+	>;
+	presence_release: ActionEventRequestResponseData<
+		'presence_release',
+		ActionInputs['presence_release'],
+		ActionOutputs['presence_release']
+	>;
+	presence_joined: ActionEventRemoteNotificationData<
+		'presence_joined',
+		ActionInputs['presence_joined']
+	>;
+	presence_left: ActionEventRemoteNotificationData<'presence_left', ActionInputs['presence_left']>;
+	presence_watch_ended: ActionEventRemoteNotificationData<
+		'presence_watch_ended',
+		ActionInputs['presence_watch_ended']
+	>;
+	presence_hold_lost: ActionEventRemoteNotificationData<
+		'presence_hold_lost',
+		ActionInputs['presence_hold_lost']
 	>;
 	room_leave: ActionEventRequestResponseData<
 		'room_leave',

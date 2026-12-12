@@ -147,7 +147,7 @@ describe('to_cord_call_ended_message', () => {
 
 	test('an eviction, a line closed to you, and a deleted line', () => {
 		assert.strictEqual(
-			to_cord_call_ended_message(ended('evicted'), no_names, FUZ_APP_TEXTS_EN),
+			to_cord_call_ended_message(ended('removed'), no_names, FUZ_APP_TEXTS_EN),
 			"You're not in this cord anymore, so the call ended."
 		);
 		assert.strictEqual(
@@ -175,7 +175,7 @@ describe('to_cord_call_ended_message', () => {
 describe('to_cord_watch_ended_message', () => {
 	test('why the server ended a watch comes before any refusal', () => {
 		assert.strictEqual(
-			to_cord_watch_ended_message('evicted', FULL, FUZ_APP_TEXTS_EN),
+			to_cord_watch_ended_message('removed', FULL, FUZ_APP_TEXTS_EN),
 			"You're not in this cord anymore."
 		);
 		assert.strictEqual(
@@ -210,7 +210,7 @@ describe('to_cord_space_not_found_message', () => {
 		// pages the cord layout's own not-found view replaces), says nothing
 		// of this space
 		assert.strictEqual(to_cord_space_not_found_message('moved'), CORD_SPACE_NOT_FOUND_MESSAGE);
-		assert.strictEqual(to_cord_space_not_found_message('evicted'), CORD_SPACE_NOT_FOUND_MESSAGE);
+		assert.strictEqual(to_cord_space_not_found_message('removed'), CORD_SPACE_NOT_FOUND_MESSAGE);
 	});
 });
 

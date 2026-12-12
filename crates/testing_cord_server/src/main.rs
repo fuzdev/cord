@@ -34,11 +34,13 @@
 //! `cordd` names its kinds in code.
 //!
 //! Its `_testing_reset` also drops every line's seats and watches and every
-//! cord room's subscriptions, telling no one, so none outlives its test. It
-//! mounts no `_testing_room_evict` and no `_testing_room_publish`: the
-//! spine's rooms suite, the one that drives them, runs over the spine's test
-//! room authorizer, and `testing_cordd` mounts cord's own; cord's suites
-//! publish through cord's own verbs.
+//! cord's presence set, its watches and holds, telling no one, so none
+//! outlives its test. It mounts none of the spine's room or presence
+//! backdoors (`_testing_room_evict`, `_testing_room_gate`, and the
+//! `_testing_presence_*` ones): the spine's rooms and presence suites, the
+//! ones that drive them, run over the spine's test authorizers and their
+//! gates, where `testing_cordd` mounts cord's own; cord's suites publish,
+//! evict, and withdraw through cord's own verbs.
 //!
 //! Beside the spine's `_testing_reset` it registers `_testing_drain_effects`,
 //! the barrier that awaits in-flight fire-and-forget audit writes (a
@@ -225,8 +227,8 @@ async fn main() -> ExitCode {
     );
 
     let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, runtime| {
-        // the reset drops every line's seats and watches and every cord
-        // room's subscriptions too, telling no one, so none outlives its test
+        // the reset drops every line's seats and watches and every cord's
+        // presence set too, telling no one, so none outlives its test
         let mut tables = [
             fuz_cell::CELL_DROP_TABLES,
             fuz_fact::FACT_DROP_TABLES,
@@ -240,12 +242,12 @@ async fn main() -> ExitCode {
             .line
             .as_ref()
             .map(|lines| Arc::clone(&lines.registry));
-        let cord_rooms = Arc::clone(&app.rooms.registry);
+        let cord_sets = Arc::clone(&app.rooms.registry);
         let reset_state: ResetStateFn = Arc::new(move |db| {
             if let Some(lines) = &lines {
                 lines.clear();
             }
-            cord_rooms.clear();
+            cord_sets.clear();
             truncate(db)
         });
         let mut specs = testing_reset_specs(&runtime, Some(reset_state))?;

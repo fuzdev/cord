@@ -326,8 +326,8 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 ///
 /// The spine's protocol actions, its account, instance-admin, and
 /// role-grant-offer actions over cord's role registry and cord's offer gate,
-/// then cord's own actions over the mounted `kinds` and the cord `rooms`
-/// (the subscription verbs among them, WebSocket-only,
+/// then cord's own actions over the mounted `kinds` and the cords' presence
+/// sets (`rooms`: the spine's presence verbs among them, WebSocket-only,
 /// [`crate::cord_rooms`]), then each mounted kind's own verbs
 /// ([`crate::cord_kinds`]): the room verbs when lines are
 /// mounted (WebSocket-only, [`crate::cord_lines`]), and the chat verbs when

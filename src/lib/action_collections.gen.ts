@@ -16,6 +16,10 @@ import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
 import { role_grant_offer_notification_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
 import {
+	all_presence_action_specs,
+	presence_notification_action_specs
+} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import {
 	all_room_action_specs,
 	room_notification_action_specs
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
@@ -24,8 +28,8 @@ import {
 	all_cord_domain_action_specs,
 	cord_chat_notification_action_specs,
 	cord_notification_action_specs,
-	cord_roster_action_specs,
-	cord_subscription_action_specs,
+	presence_hold_action_spec,
+	presence_watch_action_spec,
 	room_join_action_spec,
 	room_watch_action_spec
 } from './cord_action_specs.ts';
@@ -36,6 +40,19 @@ const CORD_ROOM_SPECS: ReadonlyArray<ActionSpecUnion> = [
 	room_watch_action_spec
 ];
 
+/** The presence verbs cord restates, from `cord_action_specs.ts`. */
+const CORD_PRESENCE_SPECS: ReadonlyArray<ActionSpecUnion> = [
+	presence_watch_action_spec,
+	presence_hold_action_spec
+];
+
+/** `specs` less the ones `restated` replaces, by method. */
+const unrestated = (
+	specs: ReadonlyArray<ActionSpecUnion>,
+	restated: ReadonlyArray<ActionSpecUnion>
+): Array<ActionSpecUnion> =>
+	specs.filter((spec) => !restated.some((cord_spec) => cord_spec.method === spec.method));
+
 /**
  * Generates `action_collections.ts`: the spec record, input/output types, and
  * event data types for every action in `all_cord_action_specs`.
@@ -44,7 +61,8 @@ const CORD_ROOM_SPECS: ReadonlyArray<ActionSpecUnion> = [
  * identifier resolves from the module that defines it. The protocol specs are
  * one source per module because fuz_app's `actions/protocol.ts` exports them
  * only bundled. `include_protocol_actions: true` keeps them in the typed maps.
- * The room notifications share their verbs' module and namespace. Add a row
+ * The room and presence notifications share their verbs' module and
+ * namespace. Add a row
  * when the server mounts a new spec group.
  *
  * @nodocs
@@ -91,23 +109,29 @@ export const gen: Gen = ({ origin_path }) => {
 			{
 				ns: 'cord_specs',
 				module: './cord_action_specs.ts',
-				// cord restates join and watch to take a cookie session only
+				// cord restates the room verbs' join and watch, and the presence
+				// verbs' watch and hold, to take a cookie session only
 				specs: [
 					...all_cord_domain_action_specs,
 					...cord_chat_notification_action_specs,
 					...cord_notification_action_specs,
-					...cord_subscription_action_specs,
-					...cord_roster_action_specs,
+					...CORD_PRESENCE_SPECS,
 					...CORD_ROOM_SPECS
+				]
+			},
+			{
+				ns: 'presence_specs',
+				module: '@fuzdev/fuz_app/actions/presence_action_specs.ts',
+				specs: [
+					...unrestated(all_presence_action_specs, CORD_PRESENCE_SPECS),
+					...presence_notification_action_specs
 				]
 			},
 			{
 				ns: 'room_specs',
 				module: '@fuzdev/fuz_app/actions/room_action_specs.ts',
 				specs: [
-					...all_room_action_specs.filter(
-						(spec) => !CORD_ROOM_SPECS.some((cord_spec) => cord_spec.method === spec.method)
-					),
+					...unrestated(all_room_action_specs, CORD_ROOM_SPECS),
 					...room_notification_action_specs
 				]
 			}

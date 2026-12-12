@@ -4,7 +4,7 @@
 //! - `cord_chat_message_create`: any member of the cord, over a cookie
 //!   session only. Writes a message to a chat space, numbered next in the
 //!   space ([`crate::cord_chat_queries`]), and answers it; once it commits,
-//!   publishes it to the cord's push room as [`CORD_CHAT_EVENT_METHOD`]
+//!   publishes it to the cord's presence set as [`CORD_CHAT_EVENT_METHOD`]
 //!   (`{cord_id, space_id, message}`, the message as the list answers it),
 //!   so every tab subscribed to the cord hears it, the author's included
 //!   ([`crate::cord_rooms`]). It takes the client's `nonce`: a create
@@ -168,13 +168,13 @@ pub const ERROR_CORD_CHAT_MESSAGE_FORBIDDEN: &str = "cord_chat_message_forbidden
 /// create isn't.
 pub const CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT: &str = "cord_chat_message_delete";
 
-/// The notification a chat message's create publishes to its cord's push
-/// room: `{cord_id, space_id, message}`. The TS twin is
+/// The notification a chat message's create publishes to its cord's
+/// presence set: `{cord_id, space_id, message}`. The TS twin is
 /// `cord_chat_event_action_spec` in `cord_action_specs.ts`.
 pub const CORD_CHAT_EVENT_METHOD: &str = "cord_chat_event";
 
 /// The notification a reaction added or removed publishes to its cord's
-/// push room.
+/// presence set.
 ///
 /// Its params are `{cord_id, space_id, message_id, seq, reaction_revision,
 /// reactions}`, the message's whole set of reactions as it now stands. The
@@ -183,7 +183,7 @@ pub const CORD_CHAT_EVENT_METHOD: &str = "cord_chat_event";
 pub const CORD_CHAT_REACTION_EVENT_METHOD: &str = "cord_chat_reaction_event";
 
 /// The chat kind's state on [`crate::cord_kinds::CordKinds`], present when
-/// chat is mounted: the cord rooms its messages publish to.
+/// chat is mounted: the cords' presence sets its messages publish to.
 ///
 /// Its tables are the database's, and its verbs ([`Self::action_specs`])
 /// mount with it.

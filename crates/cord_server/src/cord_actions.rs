@@ -428,8 +428,8 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 /// mounts, invite accept tells them whom it brought in, and the member and
 /// space verbs tell them what they changed after they commit
 /// ([`crate::cord_kinds`]), the member verbs through the cord
-/// `rooms` ([`crate::cord_rooms`]). Then the subscription verbs over the
-/// cord rooms, which mount whatever the kinds. A kind's own verbs aren't
+/// `rooms` ([`crate::cord_rooms`]). Then the spine's presence verbs over
+/// the cords' sets, which mount whatever the kinds. A kind's own verbs aren't
 /// here ([`crate::cord_kinds::CordKinds::action_specs`]).
 #[must_use]
 pub fn cord_action_specs(kinds: &CordKinds, rooms: &CordRooms) -> Vec<ActionSpec> {

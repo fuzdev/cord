@@ -63,18 +63,15 @@ import {
 	CordChatEventParams,
 	CORD_CHAT_MESSAGE_MENTION_MAX,
 	CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX,
-	CORD_SUBSCRIBE_CORD_IDS_MAX,
-	CordSubscribeInput,
-	CordUnsubscribeInput,
 	cord_chat_event_action_spec,
 	cord_chat_reaction_event_action_spec,
 	CORD_CHAT_REACTION_EMOJIS,
 	CordChatReactionEventParams,
 	CordChatReactionInput,
 	CordChatReactionOutput,
-	cord_subscribe_action_spec,
-	cord_subscription_action_specs,
-	cord_unsubscribe_action_spec,
+	cord_presence_verb_action_specs,
+	presence_hold_action_spec,
+	presence_watch_action_spec,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_CHAT_ATTACHMENT_INVALID,
 	CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX,
@@ -735,11 +732,13 @@ describe('the nonce', () => {
 	});
 });
 
-describe('the subscriptions', () => {
-	const id = '11111111-1111-4111-8111-111111111111';
-
-	test('are WebSocket-only verbs beside the domain verbs, mounted whatever the kinds', () => {
-		for (const spec of cord_subscription_action_specs) {
+describe('the presence verbs', () => {
+	test('are the spine’s WebSocket-only verbs beside the domain verbs, mounted whatever the kinds', () => {
+		assert.deepEqual(
+			cord_presence_verb_action_specs.map((spec) => spec.method),
+			['presence_watch', 'presence_unwatch', 'presence_hold', 'presence_release']
+		);
+		for (const spec of cord_presence_verb_action_specs) {
 			assert.notInclude(all_cord_domain_action_specs, spec, spec.method);
 			assert.include(all_cord_action_specs, spec, spec.method);
 			assert.include(to_cord_action_specs({ line: false, chat: false }), spec, spec.method);
@@ -747,31 +746,26 @@ describe('the subscriptions', () => {
 		}
 	});
 
-	test('subscribe takes a cookie session and the account budget; unsubscribe takes any credential and none', () => {
-		assert.deepEqual(cord_subscribe_action_spec.auth.credential_types, ['session']);
-		assert.strictEqual(cord_subscribe_action_spec.rate_limit, 'account');
-		assert.isUndefined(
-			(cord_unsubscribe_action_spec.auth as { credential_types?: unknown }).credential_types
-		);
-		assert.isUndefined((cord_unsubscribe_action_spec as { rate_limit?: unknown }).rate_limit);
-	});
-
-	test('name at most the bound of cords', () => {
-		const ids = (count: number) =>
-			Array.from(
-				{ length: count },
-				(_, i) => `00000000-0000-4000-8000-${i.toString(16).padStart(12, '0')}`
+	test('watch and hold take a cookie session and the account budget; unwatch and release take any credential and none', () => {
+		for (const spec of [presence_watch_action_spec, presence_hold_action_spec]) {
+			assert.include(cord_presence_verb_action_specs, spec, spec.method);
+			assert.deepEqual(
+				(spec.auth as { credential_types?: unknown }).credential_types,
+				['session'],
+				spec.method
 			);
-		for (const schema of [CordSubscribeInput, CordUnsubscribeInput]) {
-			assert.ok(is(schema, { cord_ids: [] }));
-			assert.ok(is(schema, { cord_ids: [id, id] }), 'a repeat, which the server drops');
-			assert.ok(is(schema, { cord_ids: ids(CORD_SUBSCRIBE_CORD_IDS_MAX) }));
-			assert.ok(!is(schema, { cord_ids: ids(CORD_SUBSCRIBE_CORD_IDS_MAX + 1) }));
-			assert.ok(!is(schema, { cord_ids: ['x'] }));
-			assert.ok(!is(schema, {}));
+			assert.strictEqual(spec.rate_limit, 'account', spec.method);
+		}
+		for (const spec of cord_presence_verb_action_specs.filter(
+			(spec) => spec.method === 'presence_unwatch' || spec.method === 'presence_release'
+		)) {
+			assert.isUndefined(
+				(spec.auth as { credential_types?: unknown } | null)?.credential_types,
+				spec.method
+			);
+			assert.isUndefined((spec as { rate_limit?: unknown }).rate_limit, spec.method);
 		}
 	});
-
 	test('a chat event and a reaction event are pushes of the chat kind', () => {
 		for (const spec of [cord_chat_event_action_spec, cord_chat_reaction_event_action_spec]) {
 			assert.strictEqual(spec.initiator, 'backend', spec.method);
@@ -800,13 +794,22 @@ describe('to_cord_action_specs', () => {
 		}
 		const none = to_cord_action_specs({ line: false, chat: false });
 		assert.ok(none.some((spec) => spec.method === 'cord_space_list'));
-		// a cord room's watch ends as a line's does, and its roster's seats
-		// come and go as a line's do, so those are everyone's
+		// the room verbs and notifications are a line's alone, and the cords'
+		// presence sets everyone's
+		assert.ok(!none.some((spec) => spec.method.startsWith('room_')));
 		assert.deepEqual(
-			none.filter((spec) => spec.method.startsWith('room_')).map((spec) => spec.method),
-			['room_member_joined', 'room_member_left', 'room_seat_lost', 'room_watch_ended']
+			none.filter((spec) => spec.method.startsWith('presence_')).map((spec) => spec.method),
+			[
+				'presence_watch',
+				'presence_unwatch',
+				'presence_hold',
+				'presence_release',
+				'presence_joined',
+				'presence_left',
+				'presence_watch_ended',
+				'presence_hold_lost'
+			]
 		);
-		assert.ok(none.some((spec) => spec.method === 'cord_roster_join'));
 		assert.ok(none.some((spec) => spec.method === 'cord_presence_changed'));
 		assert.ok(!none.some((spec) => spec.method.startsWith('cord_chat_')));
 	});

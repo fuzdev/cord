@@ -30,10 +30,10 @@ pub struct CordApp {
     /// `GET /api/admin/audit/stream`. Its [`AppBackend::connection_closer`]
     /// closes both.
     pub backend: AppBackend,
-    /// Every cord's push room and its guard ([`crate::cord_rooms`]), over
+    /// Every cord's presence set and its guard ([`crate::cord_rooms`]), over
     /// the backend's WebSocket registry, whatever kinds are mounted: what
-    /// the subscription verbs watch, chat publishes to, and the member verbs
-    /// evict from.
+    /// the presence verbs watch and hold, chat publishes to, and the member
+    /// verbs evict from.
     pub rooms: CordRooms,
     /// The mounted space kinds' state ([`crate::cord_kinds`]): the lines'
     /// rooms over the backend's WebSocket registry, when lines are mounted,

@@ -14,10 +14,10 @@
 //! so each family's admitted call also pins its result's keys. Each family
 //! then answers a caller it admits and masks the cord from one outside it,
 //! and the instance-admin and session-only gates refuse who they should.
-//! The WebSocket-only verbs (the cord subscriptions and the roster seats)
-//! answer as a method no server mounts, for anyone; the socket suites drive
-//! them. Every refusal pins its HTTP status, its JSON-RPC code, and its
-//! whole `data`.
+//! The WebSocket-only verbs (the spine's presence verbs over the cords'
+//! sets) answer as a method no server mounts, for anyone; the socket suites
+//! drive them. Every refusal pins its HTTP status, its JSON-RPC code, and
+//! its whole `data`.
 //!
 //! One test over one database (`common::DB`, bare: the boot migrates it,
 //! every kind mounted).
@@ -524,17 +524,18 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             failures.extend(check(&router, &credentials, case).await);
         }
     }
-    // the WebSocket-only cord verbs (`cord_rooms.rs`): over HTTP, the answer
-    // of a method no server mounts, ahead of auth and params, for anyone
+    // the spine's presence verbs over the cords' sets (`cord_rooms.rs`),
+    // WebSocket-only: over HTTP, the answer of a method no server mounts,
+    // ahead of auth and params, for anyone
     let ws_only = [
-        "cord_subscribe",
-        "cord_unsubscribe",
-        "cord_roster_join",
-        "cord_roster_leave",
+        "presence_watch",
+        "presence_unwatch",
+        "presence_hold",
+        "presence_release",
     ];
     for method in ws_only {
         let unmounted = Expect::Refused(StatusCode::NOT_FOUND, METHOD_NOT_FOUND, None);
-        let params = json!({ "cord_ids": [id] });
+        let params = json!({ "set_ids": [id] });
         for caller in [Caller::Anonymous, Caller::Admin, Caller::AdminToken] {
             failures
                 .extend(check(&router, &credentials, (method, caller, &params, &unmounted)).await);

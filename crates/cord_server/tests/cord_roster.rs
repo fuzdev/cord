@@ -1,29 +1,30 @@
 //! Database tests for the online roster: the setting
 //! (`cord_server::cord_presence_queries`, its verbs in
-//! `cord_server::cord_presence_actions`) and the roster seats in a cord's
-//! room (`cord_server::cord_rooms` §The roster).
+//! `cord_server::cord_presence_actions`) and the holds in a cord's presence
+//! set (`cord_server::cord_rooms` §The roster).
 //!
 //! What only the database can show: nobody is shown until they turn it on;
 //! `cord_presence_get` and `cord_presence_set` read and write the flag and
 //! the overrides, a cord outside the caller's masked as missing and the set
-//! then writing nothing, a token refused the set; `cord_roster_join` seats a
-//! connection only where its actor is a live member shown there (an
-//! override off under the flag on, an override on under the flag off), a
-//! cord it isn't in simply absent; `cord_subscribe` answers each cord's
-//! roster, a seat's own connection subscribing later included; hiding ends
-//! the actor's seats on every connection, each told `access_ended`, while
-//! its subscriptions stay and still hear what the cord publishes; showing
-//! tells the actor's own subscriptions `cord_presence_changed` and no one
-//! else's, and a set that turns nothing pushes nothing; a removal ends the
-//! seats; a join in flight when a hide commits is refused; a purge takes the
-//! rows; `cord_roster_leave` ends only this connection's seat; and a repeat
-//! join on a seated connection answers it seated and tells the room
-//! nothing. On PostgreSQL alone, a join's read racing a hide and an accept
-//! into another cord waits at the actor's `cord_presence` row and reads the
-//! hide; and one racing a set that turns the flag on and an override off
-//! reads the new flag beside the old overrides and seats the actor, in a
-//! cord the set leaves hidden and so evicts in, the seat gone once its
-//! effects run.
+//! then writing nothing, a token refused the set; `presence_hold` holds a
+//! cord only where its actor is a live member shown there (an override off
+//! under the flag on, an override on under the flag off), a cord it isn't in,
+//! or one named in any but its canonical form, simply absent, and two tabs of
+//! one member are one person present; `presence_watch` answers each cord's
+//! snapshot, a hold's own connection watching later included; hiding
+//! withdraws the actor's holds on every connection, each told
+//! `presence_hold_lost` (`withdrawn`), the set one `presence_left`, while its
+//! watches stay and still hear what the cord publishes; showing tells the
+//! actor's own subscriptions `cord_presence_changed` and no one else's, and a
+//! set that turns nothing pushes nothing; a removal ends the holds; a hold in
+//! flight when a hide commits is refused; a purge takes the rows;
+//! `presence_release` ends only this connection's hold; and a repeat hold on a
+//! holding connection answers it held and tells the set nothing. On
+//! PostgreSQL alone, a hold's read racing a hide and an accept into another
+//! cord waits at the actor's `cord_presence` row and reads the hide; and one
+//! racing a set that turns the flag on and an override off reads the new flag
+//! beside the old overrides and holds the actor, in a cord the set leaves
+//! hidden and so withdraws in, the hold gone once its effects run.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, each socket a connection of a real connection registry
@@ -43,7 +44,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use common::{Remover, account_of, add_member, create_cord, full_chain_db, seed_actor};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_rooms::{CordRooms, cord_room_id, cord_room_scope};
+use cord_server::cord_rooms::{CordRooms, cord_presence_set_id, cord_room_scope};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
@@ -52,8 +53,8 @@ use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_http::JsonrpcError;
 use fuz_realtime::{
-    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, RoomError,
-    RoomSeatAdmit, RoomSeatRequest, SignalToken, connection_channel,
+    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, PendingPresenceHold,
+    PresenceHeld, PresenceHoldAdmit, PresenceSnapshot, SignalToken, connection_channel,
 };
 use fuz_testing::{assert_rpc_ok, dispatch_options, resolve_test_credential, rpc_refusal};
 use serde_json::{Value, json};
@@ -145,8 +146,8 @@ impl World {
         )
     }
 
-    /// `method` (a cord-ids verb) on `connection` as `actor`, answering the
-    /// whole result.
+    /// `method` (a presence verb) on `connection` as `actor`, naming
+    /// `cord_ids`' sets, answering the whole result.
     async fn on(
         &self,
         actor: Uuid,
@@ -160,25 +161,23 @@ impl World {
                 CredentialType::Session,
                 Some(connection),
                 method,
-                json!({ "cord_ids": cord_ids }),
+                json!({ "set_ids": cord_ids }),
             )
             .await,
         )
     }
 
-    /// Seat `connection` on `cord_ids`' rosters as `actor`, answering the
-    /// cords seated.
-    async fn join(&self, actor: Uuid, connection: ConnectionId, cord_ids: &[Uuid]) -> Vec<Uuid> {
-        ids(&self
-            .on(actor, connection, "cord_roster_join", cord_ids)
-            .await)
+    /// Hold `cord_ids`' sets from `connection` as `actor`
+    /// (`presence_hold`), answering the cords held.
+    async fn hold(&self, actor: Uuid, connection: ConnectionId, cord_ids: &[Uuid]) -> Vec<Uuid> {
+        ids(&self.on(actor, connection, "presence_hold", cord_ids).await)
     }
 
-    /// A connection of `actor`'s subscribed to `cord`.
+    /// A connection of `actor`'s subscribed to `cord` (`presence_watch`).
     async fn subscribed(&self, actor: Uuid, cord: Uuid) -> (ConnectionId, ConnectionReceiver) {
         let (connection, receiver) = self.connect();
-        let answered = self.on(actor, connection, "cord_subscribe", &[cord]).await;
-        assert_eq!(ids(&answered), [cord]);
+        let answered = self.on(actor, connection, "presence_watch", &[cord]).await;
+        assert_eq!(answered["snapshots"][0]["set_id"], json!(cord));
         (connection, receiver)
     }
 
@@ -188,9 +187,9 @@ impl World {
     }
 }
 
-/// The `cord_ids` a cord-ids verb answered.
+/// The cords a presence verb answered, by their sets.
 fn ids(answered: &Value) -> Vec<Uuid> {
-    serde_json::from_value(answered["cord_ids"].clone()).expect("cord ids")
+    serde_json::from_value(answered["set_ids"].clone()).expect("cords' set ids")
 }
 
 /// Every frame queued on `receiver` so far, parsed.
@@ -211,21 +210,57 @@ fn of<'f>(frames: &'f [Value], method: &str) -> Vec<&'f Value> {
         .collect()
 }
 
-/// The actors seated on `cord`'s roster now, sorted, one entry per seat.
-fn seated(world: &World, cord: Uuid) -> Vec<Uuid> {
-    let mut actors: Vec<Uuid> = world
-        .rooms
-        .registry
-        .occupancy(&cord_room_id(cord))
-        .map_or_default(|occupancy| {
-            occupancy
-                .members
-                .iter()
-                .map(|member| member.actor_id)
-                .collect()
-        });
+/// The actors present on `cord`'s roster now, sorted, one entry per person.
+fn present(world: &World, cord: Uuid) -> Vec<Uuid> {
+    let mut actors: Vec<Uuid> = snapshot(world, cord).map_or_default(|snapshot| {
+        snapshot
+            .members
+            .iter()
+            .map(|member| member.actor_id)
+            .collect()
+    });
     actors.sort_unstable();
     actors
+}
+
+/// `cord`'s set as it stands, if anyone holds or watches it.
+fn snapshot(world: &World, cord: Uuid) -> Option<PresenceSnapshot> {
+    world.rooms.registry.snapshot(&cord_presence_set_id(cord))
+}
+
+/// A hold of `cord` by `actor` on `connection`, reserved as `presence_hold`
+/// reserves it, before its read.
+fn reserve_hold(
+    world: &World,
+    connection: ConnectionId,
+    actor: Uuid,
+    cord: Uuid,
+) -> PendingPresenceHold {
+    world
+        .rooms
+        .registry
+        .reserve_holds(connection, actor, vec![cord_presence_set_id(cord)])
+        .expect("reserved")
+        .pop()
+        .expect("one hold")
+}
+
+/// Admit `pending` under `cord`'s scope, as `presence_hold` admits a hold
+/// its read allowed.
+fn admit_hold(world: &World, pending: PendingPresenceHold, cord: Uuid) -> Option<PresenceHeld> {
+    world
+        .rooms
+        .registry
+        .admit_holds(vec![(
+            pending,
+            PresenceHoldAdmit {
+                scope: Some(cord_room_scope(cord)),
+                max_present: None,
+            },
+        )])
+        .expect("admitted or absent")
+        .pop()
+        .expect("one answer")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -240,27 +275,27 @@ async fn the_roster_shows_whom_its_members_choose() {
 
     scenario_nobody_is_shown_by_default(&world, cord, member).await;
     scenario_set_and_get(&world, cord, owner, member).await;
-    scenario_a_join_seats_only_where_shown(&world, owner).await;
-    scenario_subscribe_answers_the_roster(&world, cord, owner, member).await;
-    scenario_hiding_ends_every_seat_and_keeps_the_stream(&world, cord, owner, member).await;
+    scenario_a_hold_holds_only_where_shown(&world, owner).await;
+    scenario_a_watch_answers_the_roster(&world, cord, owner, member).await;
+    scenario_hiding_withdraws_every_hold_and_keeps_the_stream(&world, cord, owner, member).await;
     scenario_showing_tells_the_actors_own_tabs(&world, cord, owner, member).await;
-    scenario_a_removal_ends_the_seats(&world, cord, owner).await;
-    scenario_a_join_in_flight_is_refused_by_a_hide(&world, cord, owner).await;
-    scenario_a_leave_ends_only_this_connections_seat(&world, cord, owner).await;
-    scenario_a_repeat_join_changes_nothing(&world, cord, owner, member).await;
+    scenario_a_removal_ends_the_holds(&world, cord, owner).await;
+    scenario_a_hold_in_flight_is_refused_by_a_hide(&world, cord, owner).await;
+    scenario_a_release_ends_only_this_connections_hold(&world, cord, owner).await;
+    scenario_a_repeat_hold_changes_nothing(&world, cord, owner, member).await;
     scenario_a_purge_takes_the_rows(&world, cord).await;
 }
 
 /// No row is hidden: the get answers the flag off and no overrides, and a
-/// join seats nothing.
+/// hold holds nothing.
 async fn scenario_nobody_is_shown_by_default(world: &World, cord: Uuid, member: Uuid) {
     assert_eq!(
         world.call(member, "cord_presence_get", json!({})).await,
         json!({ "visible": false, "cords": [] })
     );
     let (connection, _receiver) = world.connect();
-    assert!(world.join(member, connection, &[cord]).await.is_empty());
-    assert!(seated(world, cord).is_empty());
+    assert!(world.hold(member, connection, &[cord]).await.is_empty());
+    assert!(present(world, cord).is_empty());
 }
 
 /// The flag and the overrides, set and cleared; a cord the caller isn't in
@@ -354,29 +389,30 @@ async fn scenario_set_and_get(world: &World, cord: Uuid, owner: Uuid, member: Uu
             owner,
             CredentialType::Session,
             None,
-            "cord_roster_join",
-            json!({ "cord_ids": [cord] }),
+            "presence_hold",
+            json!({ "set_ids": [cord] }),
         )
         .await;
     assert_eq!(rpc_refusal(&over_http), (StatusCode::NOT_FOUND, None));
-    let token_join = world
+    let token_hold = world
         .perform(
             owner,
             CredentialType::ApiToken,
             Some(world.connect().0),
-            "cord_roster_join",
-            json!({ "cord_ids": [cord] }),
+            "presence_hold",
+            json!({ "set_ids": [cord] }),
         )
         .await;
     assert_eq!(
-        rpc_refusal(&token_join),
+        rpc_refusal(&token_hold),
         (StatusCode::FORBIDDEN, Some("credential_type_required"))
     );
 }
 
-/// The override wins either way, and a cord the caller isn't in, or that
-/// doesn't exist, is simply absent.
-async fn scenario_a_join_seats_only_where_shown(world: &World, owner: Uuid) {
+/// The override wins either way, and a cord the caller isn't in, that
+/// doesn't exist, or named in any but its canonical form, is simply absent;
+/// two tabs of one member are one person present.
+async fn scenario_a_hold_holds_only_where_shown(world: &World, owner: Uuid) {
     let pool = &world.pool;
     let shown_off = create_cord(pool, "off here", owner).await.id;
     let follows = create_cord(pool, "follows", owner).await.id;
@@ -394,13 +430,25 @@ async fn scenario_a_join_seats_only_where_shown(world: &World, owner: Uuid) {
         )
         .await;
     let (connection, _receiver) = world.connect();
-    let mut joined = world.join(owner, connection, &all).await;
+    let mut joined = world.hold(owner, connection, &all).await;
     joined.sort_unstable();
     let mut want = vec![follows, shown_on];
     want.sort_unstable();
     assert_eq!(joined, want);
-    assert!(seated(world, shown_off).is_empty());
-    assert!(seated(world, theirs).is_empty());
+    assert!(present(world, shown_off).is_empty());
+    assert!(present(world, theirs).is_empty());
+    // a cord the caller is shown in, named in another form, names no set
+    let (other_form, _other_rx) = world.connect();
+    let held = world
+        .perform(
+            owner,
+            CredentialType::Session,
+            Some(other_form),
+            "presence_hold",
+            json!({ "set_ids": [follows.to_string().to_uppercase(), follows.simple().to_string()] }),
+        )
+        .await;
+    assert_eq!(assert_rpc_ok(held), json!({ "set_ids": [] }));
 
     // the flag off, an override on
     world
@@ -416,51 +464,42 @@ async fn scenario_a_join_seats_only_where_shown(world: &World, owner: Uuid) {
         )
         .await;
     let (connection, _receiver) = world.connect();
-    assert_eq!(world.join(owner, connection, &all).await, [shown_on]);
-    // the first connection's seat in `follows` went with the flag
-    assert!(seated(world, follows).is_empty());
-    assert_eq!(
-        seated(world, shown_on),
-        [owner, owner],
-        "two tabs, two seats"
-    );
+    assert_eq!(world.hold(owner, connection, &all).await, [shown_on]);
+    // the first connection's hold of `follows` went with the flag
+    assert!(present(world, follows).is_empty());
+    assert_eq!(present(world, shown_on), [owner], "two tabs, one person");
 }
 
-/// A subscribe answers the cord's roster: the seats of everyone shown, its
-/// own connection's included when it sits there already.
-async fn scenario_subscribe_answers_the_roster(
-    world: &World,
-    cord: Uuid,
-    owner: Uuid,
-    member: Uuid,
-) {
+/// A watch answers the cord's roster: everyone present, its own connection's
+/// actor included when it holds the set already.
+async fn scenario_a_watch_answers_the_roster(world: &World, cord: Uuid, owner: Uuid, member: Uuid) {
     world.set(member, json!({ "visible": true })).await;
-    let (seat, _seat_rx) = world.connect();
-    assert_eq!(world.join(member, seat, &[cord]).await, [cord]);
+    let (holder, _holder_rx) = world.connect();
+    assert_eq!(world.hold(member, holder, &[cord]).await, [cord]);
 
     let (connection, _receiver) = world.connect();
-    let answered = world.on(owner, connection, "cord_subscribe", &[cord]).await;
-    let rosters = answered["rosters"].as_array().expect("rosters");
-    assert_eq!(rosters.len(), 1);
-    assert_eq!(rosters[0]["cord_id"], json!(cord));
-    assert!(rosters[0]["seq"].as_u64().is_some());
-    let members = rosters[0]["members"].as_array().expect("members");
-    assert_eq!(members.len(), 1);
-    assert_eq!(members[0]["actor_id"], json!(member));
-    assert!(members[0]["member_id"].is_string());
-    assert_eq!(members[0]["state"], Value::Null, "a seat carries no state");
+    let answered = world.on(owner, connection, "presence_watch", &[cord]).await;
+    let snapshots = answered["snapshots"].as_array().expect("snapshots");
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0]["set_id"], json!(cord));
+    assert!(snapshots[0]["seq"].as_u64().is_some());
+    assert_eq!(
+        snapshots[0]["members"],
+        json!([{ "actor_id": member }]),
+        "the actor alone: no tab, no state"
+    );
 
-    // the seat's own connection subscribing later sees itself
-    let own = world.on(member, seat, "cord_subscribe", &[cord]).await;
-    assert_eq!(own["rosters"][0]["members"][0]["actor_id"], json!(member));
+    // the hold's own connection watching later sees itself
+    let own = world.on(member, holder, "presence_watch", &[cord]).await;
+    assert_eq!(own["snapshots"][0]["members"][0]["actor_id"], json!(member));
     world.set(member, json!({ "visible": false })).await;
-    assert!(seated(world, cord).is_empty());
+    assert!(present(world, cord).is_empty());
 }
 
-/// Hiding ends the actor's seats on every connection, `access_ended`; its
-/// subscriptions stay and still hear what's published, and the others in the
-/// room see it leave.
-async fn scenario_hiding_ends_every_seat_and_keeps_the_stream(
+/// Hiding withdraws the actor's holds on every connection, each told
+/// `withdrawn`; its watches stay and still hear what's published, and the
+/// others watching see the person leave once.
+async fn scenario_hiding_withdraws_every_hold_and_keeps_the_stream(
     world: &World,
     cord: Uuid,
     owner: Uuid,
@@ -470,9 +509,13 @@ async fn scenario_hiding_ends_every_seat_and_keeps_the_stream(
     let (first, mut first_rx) = world.subscribed(member, cord).await;
     let (second, mut second_rx) = world.subscribed(member, cord).await;
     let (_, mut owners) = world.subscribed(owner, cord).await;
-    assert_eq!(world.join(member, first, &[cord]).await, [cord]);
-    assert_eq!(world.join(member, second, &[cord]).await, [cord]);
-    assert_eq!(of(&frames(&mut owners), "room_member_joined").len(), 2);
+    assert_eq!(world.hold(member, first, &[cord]).await, [cord]);
+    assert_eq!(world.hold(member, second, &[cord]).await, [cord]);
+    assert_eq!(
+        of(&frames(&mut owners), "presence_joined").len(),
+        1,
+        "the second tab tells no one"
+    );
     frames(&mut first_rx);
     frames(&mut second_rx);
 
@@ -482,18 +525,25 @@ async fn scenario_hiding_ends_every_seat_and_keeps_the_stream(
             json!({ "cords": [{ "cord_id": cord, "visible": false }] }),
         )
         .await;
-    assert!(seated(world, cord).is_empty());
+    assert!(present(world, cord).is_empty());
     for receiver in [&mut first_rx, &mut second_rx] {
         let heard = frames(receiver);
-        let lost = of(&heard, "room_seat_lost");
+        let lost = of(&heard, "presence_hold_lost");
         assert_eq!(lost.len(), 1, "{heard:?}");
-        assert_eq!(lost[0]["reason"], "access_ended");
-        assert!(of(&heard, "room_watch_ended").is_empty(), "the watch stays");
+        assert_eq!(
+            lost[0],
+            &json!({ "set_id": cord, "actor_id": member, "reason": "withdrawn" })
+        );
+        assert!(
+            of(&heard, "presence_watch_ended").is_empty(),
+            "the watch stays"
+        );
     }
     let left = frames(&mut owners);
-    let left = of(&left, "room_member_left");
-    assert_eq!(left.len(), 2);
-    assert!(left.iter().all(|params| params["reason"] == "access_ended"));
+    let left = of(&left, "presence_left");
+    assert_eq!(left.len(), 1, "one person left");
+    assert_eq!(left[0]["actor_id"], json!(member));
+    assert!(left[0].get("reason").is_none(), "no one learns why");
 
     // the stream stays: what the cord publishes still reaches both tabs
     let sent = world
@@ -505,8 +555,8 @@ async fn scenario_hiding_ends_every_seat_and_keeps_the_stream(
     for receiver in [&mut first_rx, &mut second_rx] {
         assert_eq!(of(&frames(receiver), "cord_test_event").len(), 1);
     }
-    // and a join reads them hidden
-    assert!(world.join(member, first, &[cord]).await.is_empty());
+    // and a hold reads them hidden
+    assert!(world.hold(member, first, &[cord]).await.is_empty());
 }
 
 /// Showing tells the actor's own subscriptions, and no one else's; a set
@@ -558,13 +608,13 @@ async fn scenario_showing_tells_the_actors_own_tabs(
         .await;
 }
 
-/// A removal ends the removed member's roster seats with their watch.
-async fn scenario_a_removal_ends_the_seats(world: &World, cord: Uuid, owner: Uuid) {
+/// A removal ends the removed member's holds with their watch.
+async fn scenario_a_removal_ends_the_holds(world: &World, cord: Uuid, owner: Uuid) {
     let removed = seed_actor(&world.pool, "roster_removed").await;
     add_member(&world.pool, cord, removed, CordRole::Member).await;
     world.set(removed, json!({ "visible": true })).await;
     let (connection, mut receiver) = world.subscribed(removed, cord).await;
-    assert_eq!(world.join(removed, connection, &[cord]).await, [cord]);
+    assert_eq!(world.hold(removed, connection, &[cord]).await, [cord]);
     frames(&mut receiver);
 
     world
@@ -574,10 +624,10 @@ async fn scenario_a_removal_ends_the_seats(world: &World, cord: Uuid, owner: Uui
             json!({ "cord_id": cord, "actor_id": removed }),
         )
         .await;
-    assert!(seated(world, cord).is_empty());
+    assert!(present(world, cord).is_empty());
     let heard = frames(&mut receiver);
-    assert_eq!(of(&heard, "room_seat_lost")[0]["reason"], "evicted");
-    assert_eq!(of(&heard, "room_watch_ended").len(), 1);
+    assert_eq!(of(&heard, "presence_hold_lost")[0]["reason"], "removed");
+    assert_eq!(of(&heard, "presence_watch_ended").len(), 1);
     // the override row stays, read by nothing: the get lists member cords only
     assert_eq!(
         world.call(removed, "cord_presence_get", json!({})).await,
@@ -585,22 +635,13 @@ async fn scenario_a_removal_ends_the_seats(world: &World, cord: Uuid, owner: Uui
     );
 }
 
-/// A join reserved before a hide commits and admitted after it is refused:
-/// the hide's eviction reaches the join in flight.
-async fn scenario_a_join_in_flight_is_refused_by_a_hide(world: &World, cord: Uuid, owner: Uuid) {
+/// A hold reserved before a hide commits and admitted after it is refused:
+/// the hide's withdrawal reaches the hold in flight.
+async fn scenario_a_hold_in_flight_is_refused_by_a_hide(world: &World, cord: Uuid, owner: Uuid) {
     world.set(owner, json!({ "visible": true })).await;
     let (connection, _receiver) = world.connect();
-    // the join's first phase, as `cord_roster_join` runs it, and its read
-    let pending = world
-        .rooms
-        .registry
-        .reserve_seat(RoomSeatRequest {
-            connection_id: connection,
-            actor_id: owner,
-            room_id: cord_room_id(cord),
-            rejoin_of: None,
-        })
-        .expect("reserved");
+    // the hold's first phase, as `presence_hold` runs it, and its read
+    let pending = reserve_hold(world, connection, owner, cord);
     let client = world.pool.get().await.expect("pool.get");
     let shown =
         cord_server::cord_presence_queries::query_cord_roster_cord_ids(&client, &[cord], owner)
@@ -610,44 +651,44 @@ async fn scenario_a_join_in_flight_is_refused_by_a_hide(world: &World, cord: Uui
     drop(client);
 
     world.set(owner, json!({ "visible": false })).await;
-    let admitted = world.rooms.registry.admit_seat(
-        pending,
-        RoomSeatAdmit {
-            scope: Some(cord_room_scope(cord)),
-            ..RoomSeatAdmit::default()
-        },
-    );
-    assert_eq!(admitted.err(), Some(RoomError::Evicted));
-    assert!(seated(world, cord).is_empty());
+    assert_eq!(admit_hold(world, pending, cord), None, "refused in flight");
+    assert!(present(world, cord).is_empty());
 }
 
-/// A leave ends this connection's seat and no other's, answering the cords
-/// it held one in.
-async fn scenario_a_leave_ends_only_this_connections_seat(world: &World, cord: Uuid, owner: Uuid) {
+/// A release ends this connection's hold and no other's, answering the
+/// cords it held; the person stays present through the other tab.
+async fn scenario_a_release_ends_only_this_connections_hold(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+) {
     world.set(owner, json!({ "visible": true })).await;
     let (first, _first_rx) = world.connect();
     let (second, _second_rx) = world.connect();
-    assert_eq!(world.join(owner, first, &[cord]).await, [cord]);
-    assert_eq!(world.join(owner, second, &[cord]).await, [cord]);
+    assert_eq!(world.hold(owner, first, &[cord]).await, [cord]);
+    assert_eq!(world.hold(owner, second, &[cord]).await, [cord]);
     let other = Uuid::new_v4();
     assert_eq!(
         ids(&world
-            .on(owner, first, "cord_roster_leave", &[cord, other])
+            .on(owner, first, "presence_release", &[cord, other])
             .await),
         [cord]
     );
-    assert_eq!(seated(world, cord), [owner]);
+    let set_id = cord_presence_set_id(cord);
+    assert!(!world.rooms.registry.holds(first, owner, &set_id));
+    assert!(world.rooms.registry.holds(second, owner, &set_id));
+    assert_eq!(present(world, cord), [owner]);
     assert!(
-        ids(&world.on(owner, first, "cord_roster_leave", &[cord]).await).is_empty(),
+        ids(&world.on(owner, first, "presence_release", &[cord]).await).is_empty(),
         "nothing left to end"
     );
     world.set(owner, json!({ "visible": false })).await;
-    assert!(seated(world, cord).is_empty());
+    assert!(present(world, cord).is_empty());
 }
 
-/// A join of a cord the connection already sits in answers it seated and
-/// tells the room nothing; once the seat is gone, a join seats again.
-async fn scenario_a_repeat_join_changes_nothing(
+/// A hold of a cord the connection already holds answers it held and tells
+/// the set nothing; once the hold is gone, a hold holds again.
+async fn scenario_a_repeat_hold_changes_nothing(
     world: &World,
     cord: Uuid,
     owner: Uuid,
@@ -661,36 +702,28 @@ async fn scenario_a_repeat_join_changes_nothing(
         .await;
     let (_, mut owners) = world.subscribed(owner, cord).await;
     let (connection, _rx) = world.connect();
-    assert_eq!(world.join(member, connection, &[cord]).await, [cord]);
-    assert_eq!(of(&frames(&mut owners), "room_member_joined").len(), 1);
-    let before = world
-        .rooms
-        .registry
-        .occupancy(&cord_room_id(cord))
-        .expect("the room");
+    assert_eq!(world.hold(member, connection, &[cord]).await, [cord]);
+    assert_eq!(of(&frames(&mut owners), "presence_joined").len(), 1);
+    let before = snapshot(world, cord).expect("the set");
     for _ in 0..3 {
-        assert_eq!(world.join(member, connection, &[cord]).await, [cord]);
+        assert_eq!(world.hold(member, connection, &[cord]).await, [cord]);
     }
     assert!(
         frames(&mut owners).is_empty(),
-        "a repeat tells the room nothing"
+        "a repeat tells the set nothing"
     );
-    let after = world
-        .rooms
-        .registry
-        .occupancy(&cord_room_id(cord))
-        .expect("the room");
-    assert_eq!(after.members, before.members, "the same seat");
+    let after = snapshot(world, cord).expect("the set");
+    assert_eq!(after.members, before.members);
     assert_eq!(after.seq, before.seq);
 
-    // left, the seat is gone, and a join seats anew
+    // released, the hold is gone, and a hold holds anew
     world
-        .on(member, connection, "cord_roster_leave", &[cord])
+        .on(member, connection, "presence_release", &[cord])
         .await;
-    assert_eq!(world.join(member, connection, &[cord]).await, [cord]);
+    assert_eq!(world.hold(member, connection, &[cord]).await, [cord]);
     let heard = frames(&mut owners);
-    assert_eq!(of(&heard, "room_member_left").len(), 1);
-    assert_eq!(of(&heard, "room_member_joined").len(), 1);
+    assert_eq!(of(&heard, "presence_left").len(), 1);
+    assert_eq!(of(&heard, "presence_joined").len(), 1);
     world.set(member, json!({ "visible": false })).await;
 }
 
@@ -731,14 +764,14 @@ async fn scenario_a_purge_takes_the_rows(world: &World, cord: Uuid) {
 }
 
 /// A hide racing an accept: a set turning the flag off reads the actor's
-/// cords before an accept into another cord commits, and a roster join's
-/// read of that cord lands while the set is still open. The join's read
-/// waits at the actor's `cord_presence` row until the set commits, then
-/// reads the flag off, so it seats nothing there; the set's eviction never
-/// had to reach it.
+/// cords before an accept into another cord commits, and a hold's read of
+/// that cord lands while the set is still open. The hold's read waits at the
+/// actor's `cord_presence` row until the set commits, then reads the flag
+/// off, so it holds nothing there; the set's withdrawal never had to reach
+/// it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "postgres-only: a lock wait observed through `pg_stat_activity`, and pglet holds the accept behind the open set"]
-async fn a_join_racing_a_hide_and_an_accept_reads_the_hide() {
+async fn a_hold_racing_a_hide_and_an_accept_reads_the_hide() {
     use cord_server::cord_presence_queries::{
         CordPresenceChange, query_cord_presence_set, query_cord_roster_cord_ids,
     };
@@ -785,7 +818,7 @@ async fn a_join_racing_a_hide_and_an_accept_reads_the_hide() {
     // the accept into the second cord commits while the set is open
     add_member(&pool, second, member, CordRole::Member).await;
 
-    // a roster join's read of the second cord, while the set is open
+    // a hold's read of the second cord, while the set is open
     let reading = tokio::spawn({
         let pool = pool.clone();
         async move {
@@ -795,23 +828,23 @@ async fn a_join_racing_a_hide_and_an_accept_reads_the_hide() {
                 .expect("the read")
         }
     });
-    fuz_testing::until_blocked_by(&pool, set_pid, "the join's read waits at the set's row").await;
+    fuz_testing::until_blocked_by(&pool, set_pid, "the hold's read waits at the set's row").await;
     tx.commit().await.expect("commit");
     assert!(
         reading.await.expect("joined").is_empty(),
-        "the join reads the hide, and seats nothing in the second cord"
+        "the hold reads the hide, and holds nothing in the second cord"
     );
 }
 
 /// A set that turns the flag on and an override off at once, racing a
-/// join's read: the read waits at the actor's `cord_presence` row, then
-/// reads the new flag and the overrides as of its start (none), so it seats
-/// the actor in the cord the set leaves hidden. The set evicts in every
+/// hold's read: the read waits at the actor's `cord_presence` row, then
+/// reads the new flag and the overrides as of its start (none), so it holds
+/// the actor in the cord the set leaves hidden. The set withdraws in every
 /// cord it leaves hidden, so that one is among them, and once its effects
-/// run the seat is gone.
+/// run the hold is gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "postgres-only: a lock wait observed through `pg_stat_activity`"]
-async fn a_join_racing_a_flag_on_override_off_set_is_evicted() {
+async fn a_hold_racing_a_flag_on_override_off_set_is_withdrawn() {
     use cord_server::cord_presence_queries::{
         CordPresenceChange, query_cord_presence_set, query_cord_roster_cord_ids,
     };
@@ -844,11 +877,11 @@ async fn a_join_racing_a_flag_on_override_off_set_is_evicted() {
     assert_eq!(
         set.hidden,
         [cord],
-        "the set evicts in every cord it leaves hidden"
+        "the set withdraws in every cord it leaves hidden"
     );
     assert!(set.shown.is_empty());
 
-    // a roster join's read, while the set is open
+    // a hold's read, while the set is open
     let reading = tokio::spawn({
         let pool = pool.clone();
         async move {
@@ -858,7 +891,7 @@ async fn a_join_racing_a_flag_on_override_off_set_is_evicted() {
                 .expect("the read")
         }
     });
-    fuz_testing::until_blocked_by(&pool, set_pid, "the join's read waits at the set's row").await;
+    fuz_testing::until_blocked_by(&pool, set_pid, "the hold's read waits at the set's row").await;
     tx.commit().await.expect("commit");
     assert_eq!(
         reading.await.expect("joined"),
@@ -866,37 +899,18 @@ async fn a_join_racing_a_flag_on_override_off_set_is_evicted() {
         "the read takes the new flag and the overrides as of its start"
     );
 
-    // end to end: a seat admitted on that read goes once the set's effects run
+    // end to end: a hold admitted on that read goes once the set's effects run
     let (connection, _rx) = world.connect();
-    let pending = world
-        .rooms
-        .registry
-        .reserve_seat(RoomSeatRequest {
-            connection_id: connection,
-            actor_id: member,
-            room_id: cord_room_id(cord),
-            rejoin_of: None,
-        })
-        .expect("reserved");
-    world
-        .rooms
-        .registry
-        .admit_seat(
-            pending,
-            RoomSeatAdmit {
-                scope: Some(cord_room_scope(cord)),
-                ..RoomSeatAdmit::default()
-            },
-        )
-        .expect("seated");
-    assert_eq!(seated(&world, cord), [member]);
+    let pending = reserve_hold(&world, connection, member, cord);
+    assert!(admit_hold(&world, pending, cord).is_some(), "held");
+    assert_eq!(present(&world, cord), [member]);
     let effects = fuz_actions::PostCommitEffects::new(Arc::default());
     world
         .rooms
         .queue_roster_hidden(&effects, member, &set.hidden);
     effects.drain_all().await;
     assert!(
-        seated(&world, cord).is_empty(),
-        "the hide's eviction ends it"
+        present(&world, cord).is_empty(),
+        "the hide's withdrawal ends it"
     );
 }

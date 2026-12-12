@@ -368,7 +368,8 @@ async fn scenario_restricting_ends_the_unlisted(world: &World) {
     );
     assert_eq!(
         heard(&frames(&mut listed_seat), "room_member_left").as_deref(),
-        Some("access_ended")
+        Some(""),
+        "the room hears who left, never why"
     );
     assert_eq!(heard(&frames(&mut steward_watch), "room_watch_ended"), None);
     let room = cord_line_room_id(line.id);
@@ -650,7 +651,7 @@ async fn scenario_the_authorizer(world: &World) {
     }
 }
 
-/// A removed member's seat and watch end, told `evicted`; the rest stay.
+/// A removed member's seat and watch end, told `removed`; the rest stay.
 async fn scenario_remove_evicts(world: &World) {
     let (cord, owner, line) = world.cord("porch").await;
     let target = world.member(&cord, "porch_target", CordRole::Member).await;
@@ -675,16 +676,17 @@ async fn scenario_remove_evicts(world: &World) {
     assert_eq!(world.seated(line.id), [bystander, owner]);
     assert_eq!(
         heard(&frames(&mut seat), "room_seat_lost").as_deref(),
-        Some("evicted")
+        Some("removed")
     );
     assert_eq!(
         heard(&frames(&mut watch), "room_watch_ended").as_deref(),
-        Some("evicted")
+        Some("removed")
     );
     let bystander_frames = frames(&mut bystander_seat);
     assert_eq!(
         heard(&bystander_frames, "room_member_left").as_deref(),
-        Some("evicted")
+        Some(""),
+        "the room hears who left, never why"
     );
     assert_eq!(heard(&bystander_frames, "room_seat_lost"), None);
 }
@@ -704,11 +706,11 @@ async fn scenario_leave_evicts(world: &World) {
     assert_eq!(world.seated(line.id), [owner]);
     assert_eq!(
         heard(&frames(&mut seat), "room_seat_lost").as_deref(),
-        Some("evicted")
+        Some("removed")
     );
     assert_eq!(
         heard(&frames(&mut watch), "room_watch_ended").as_deref(),
-        Some("evicted")
+        Some("removed")
     );
 }
 
@@ -739,12 +741,12 @@ async fn scenario_ban_evicts_every_actor(world: &World) {
     for seat in [&mut first_seat, &mut second_seat] {
         assert_eq!(
             heard(&frames(seat), "room_seat_lost").as_deref(),
-            Some("evicted")
+            Some("removed")
         );
     }
     assert_eq!(
         heard(&frames(&mut first_watch), "room_watch_ended").as_deref(),
-        Some("evicted")
+        Some("removed")
     );
 }
 
@@ -896,11 +898,11 @@ async fn scenario_an_eviction_reaches_a_join_in_flight(world: &World) {
                 },
             )
             .map(|_| ()),
-        Err(fuz_realtime::RoomError::Evicted)
+        Err(fuz_realtime::RoomError::Revoked)
     );
     assert_eq!(
         world.lines.registry.admit_watch(watch, scope).map(|_| ()),
-        Err(fuz_realtime::RoomError::Evicted)
+        Err(fuz_realtime::RoomError::Revoked)
     );
     assert_eq!(world.seated(line.id), Vec::<Uuid>::new());
 }

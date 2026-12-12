@@ -86,7 +86,7 @@ pub const ERROR_CORD_SPACE_NAME_INVALID: &str = "cord_space_name_invalid";
 pub const ERROR_CORD_SPACE_LIMIT_REACHED: &str = "cord_space_limit_reached";
 
 /// The notification a change to a cord's spaces, or to who sees them,
-/// publishes to the cord's push room.
+/// publishes to the cord's presence set.
 ///
 /// Its params are `{cord_id}`, nameless, so a client
 /// refetches its spaces and unread counts (`crate::cord_rooms` §Restricted
@@ -651,7 +651,7 @@ async fn handle_cord_space_member_list<C: GenericClient + ?Sized>(
 
 /// An action handler that takes the kinds and the cord rooms beside its
 /// params and context, for the space verbs: they tell the kinds what they
-/// changed and the cord's push room that its spaces did. Each call gets its
+/// changed and the cord's presence set that its spaces did. Each call gets its
 /// own clones, which are cheap.
 fn space_handler<F>(kinds: &CordKinds, rooms: &CordRooms, handle: F) -> ActionHandler
 where

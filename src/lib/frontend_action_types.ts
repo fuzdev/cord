@@ -995,80 +995,80 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_presence_changed', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
-	cord_subscribe?: {
+	presence_watch?: {
 		send_request?: (
-			action_event: TypedActionEvent<'cord_subscribe', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'presence_watch', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'cord_subscribe', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'presence_watch', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'cord_subscribe', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'presence_watch', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'cord_subscribe', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'presence_watch', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	cord_unsubscribe?: {
+	presence_unwatch?: {
 		send_request?: (
-			action_event: TypedActionEvent<'cord_unsubscribe', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'presence_unwatch', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'cord_unsubscribe', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'presence_unwatch', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'cord_unsubscribe', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'presence_unwatch', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'cord_unsubscribe', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'presence_unwatch', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	cord_roster_join?: {
+	presence_hold?: {
 		send_request?: (
-			action_event: TypedActionEvent<'cord_roster_join', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'presence_hold', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'cord_roster_join', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'presence_hold', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'cord_roster_join', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'presence_hold', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'cord_roster_join', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'presence_hold', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	cord_roster_leave?: {
+	presence_release?: {
 		send_request?: (
-			action_event: TypedActionEvent<'cord_roster_leave', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'presence_release', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'cord_roster_leave', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'presence_release', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'cord_roster_leave', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'presence_release', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'cord_roster_leave', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'presence_release', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	room_member_joined?: {
+	presence_joined?: {
 		receive?: (
-			action_event: TypedActionEvent<'room_member_joined', 'receive', 'handling'>
+			action_event: TypedActionEvent<'presence_joined', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
-	room_member_left?: {
+	presence_left?: {
 		receive?: (
-			action_event: TypedActionEvent<'room_member_left', 'receive', 'handling'>
+			action_event: TypedActionEvent<'presence_left', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
-	room_seat_lost?: {
+	presence_watch_ended?: {
 		receive?: (
-			action_event: TypedActionEvent<'room_seat_lost', 'receive', 'handling'>
+			action_event: TypedActionEvent<'presence_watch_ended', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
-	room_watch_ended?: {
+	presence_hold_lost?: {
 		receive?: (
-			action_event: TypedActionEvent<'room_watch_ended', 'receive', 'handling'>
+			action_event: TypedActionEvent<'presence_hold_lost', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
 	room_join?: {
@@ -1155,6 +1155,16 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'room_unwatch', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
+	room_member_joined?: {
+		receive?: (
+			action_event: TypedActionEvent<'room_member_joined', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
+	room_member_left?: {
+		receive?: (
+			action_event: TypedActionEvent<'room_member_left', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
 	room_member_state?: {
 		receive?: (
 			action_event: TypedActionEvent<'room_member_state', 'receive', 'handling'>
@@ -1163,6 +1173,16 @@ export interface FrontendActionHandlers {
 	room_message?: {
 		receive?: (
 			action_event: TypedActionEvent<'room_message', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
+	room_seat_lost?: {
+		receive?: (
+			action_event: TypedActionEvent<'room_seat_lost', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
+	room_watch_ended?: {
+		receive?: (
+			action_event: TypedActionEvent<'room_watch_ended', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
 }

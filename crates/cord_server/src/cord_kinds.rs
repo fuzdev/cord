@@ -27,8 +27,8 @@
 //! (`crate::cord_rooms::CordRooms::queue_members_left`), which pass it on
 //! to `CordKinds::queue_members_left`, and a space delete
 //! tells `CordKinds::queue_space_deleted` which space went; each dispatches,
-//! once the change commits, to the mounted kinds it concerns. The cord rooms
-//! themselves are no kind's: they mount whatever the kinds
+//! once the change commits, to the mounted kinds it concerns. The cords'
+//! presence sets are no kind's: they mount whatever the kinds
 //! ([`crate::cord_rooms`]), and chat publishes its messages to them.
 //! The space verbs read and write through the mounts, so a space
 //! of an unmounted kind reads as no space ([`CordKindMounts`] holds the

@@ -21,7 +21,7 @@ const CORD_POOL_CENSUS_EXEMPTIONS: &[(&str, &str)] = &[];
 const ABSENT_ID: &str = "00000000-0000-4000-8000-000000000000";
 
 /// The params that carry each cord verb past its input checks, the
-/// subscriptions, the roster, and the room verbs that read cord's database. Ids name
+/// presence verbs, and the room verbs that read cord's database. Ids name
 /// nothing, so a verb answers from its lookup or its membership gate.
 fn inputs() -> Vec<(&'static str, serde_json::Value)> {
     use serde_json::json;
@@ -105,18 +105,18 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             json!({"cord_id": id, "space_id": id, "seq": 1}),
         ),
         ("cord_chat_unread_list", json!({"cord_id": id})),
-        // the subscriptions, the subscribe reading the database
-        ("cord_subscribe", json!({"cord_ids": [id]})),
-        ("cord_unsubscribe", json!({"cord_ids": [id]})),
-        // the roster: the setting, and the seats, the join reading the
-        // database
+        // the presence verbs over the cords' sets, a cord's id, so cord's
+        // authorizer reads the database on a watch and a hold
+        ("presence_watch", json!({"set_ids": [id]})),
+        ("presence_unwatch", json!({"set_ids": [id]})),
+        ("presence_hold", json!({"set_ids": [id]})),
+        ("presence_release", json!({"set_ids": [id]})),
+        // the roster's setting
         ("cord_presence_get", json!({})),
         (
             "cord_presence_set",
             json!({"visible": true, "cords": [{"cord_id": id, "visible": true}]}),
         ),
-        ("cord_roster_join", json!({"cord_ids": [id]})),
-        ("cord_roster_leave", json!({"cord_ids": [id]})),
         // a space id, so cord's line authorizer reads the database (the
         // spine's rows name a key it denies unread)
         ("room_join", json!({"room_id": id})),

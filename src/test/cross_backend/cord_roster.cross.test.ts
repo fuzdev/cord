@@ -9,20 +9,18 @@ import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_tr
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import {
-	RoomMemberJoinedParams,
-	RoomMemberLeftParams,
-	RoomSeatLostParams
-} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+	PresenceHoldLostParams,
+	PresenceJoinedParams,
+	PresenceLeftParams,
+	PresenceSetIdsOutput,
+	PresenceWatchOutput
+} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 
 import {
 	CordInviteAcceptOutput,
 	CordPresenceChangedParams,
 	CordPresenceGetOutput,
-	CordPresenceSetOutput,
-	CordRosterJoinOutput,
-	CordRosterLeaveOutput,
-	CordSubscribeOutput,
-	CordUnsubscribeOutput
+	CordPresenceSetOutput
 } from '#lib/cord_action_specs.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import {
@@ -30,10 +28,7 @@ import {
 	create_cord_subscription_handlers,
 	type CordSubscriptionsRpc
 } from '#lib/ui/cord_subscriptions_state.svelte.ts';
-import {
-	CordRosterState,
-	create_cord_room_routing_handlers
-} from '#lib/ui/cord_roster_state.svelte.ts';
+import { CordRosterState, create_cord_roster_handlers } from '#lib/ui/cord_roster_state.svelte.ts';
 import { CordPresenceState } from '#lib/ui/cord_presence_state.svelte.ts';
 import { merge_frontend_action_handlers } from '#lib/ui/rpc.ts';
 import {
@@ -47,20 +42,22 @@ import {
 
 /**
  * A cord's online roster end to end against a spawned `testing_cordd`:
- * nobody is shown until they turn it on, so a join seats nothing and a
- * subscribe answers an empty roster; turning it on tells the member's own
- * subscribed sockets `cord_presence_changed` and no one else's, a join then
- * seats the socket, every socket subscribed to the cord sees the seat come
- * (`room_member_joined`, its state `null`), and a later subscribe answers it
- * in the roster; an override off hides the member in that cord alone,
- * ending the seat (`room_seat_lost`, `access_ended`) while the socket keeps
- * hearing the cord; a set naming a cord the caller isn't in is masked as
- * missing; a leave ends the socket's own seat; and a removal ends the seat
- * with the subscription. The client's states, driven over real sockets,
- * follow it: a member's tab subscribes, joins once shown, and its roster
- * and another member's group the seats, drop a hidden one, and never join
- * again on their own. Each test starts from a fresh keeper and no cords
- * (`_testing_reset`, which drops every seat and subscription too).
+ * nobody is shown until they turn it on, so a hold holds nothing and a
+ * watch answers an empty snapshot; turning it on tells the member's own
+ * subscribed sockets `cord_presence_changed` and no one else's, a hold then
+ * shows the member, every socket watching the cord sees them come
+ * (`presence_joined`, the actor alone), and a later watch answers them in
+ * its snapshot; an override off hides the member in that cord alone,
+ * withdrawing the hold (`presence_hold_lost`, `withdrawn`, and to the
+ * others `presence_left`, never why) while the socket keeps hearing the
+ * cord; a set naming a cord the caller isn't in is masked as missing; a
+ * release ends the socket's own hold while another tab keeps the member
+ * present; and a removal ends the holds with the subscription. The client's
+ * states, driven over real sockets, follow it: a member's tab subscribes,
+ * holds once shown, two of ada's tabs are one member present to everyone,
+ * a hidden member leaves every roster, and nothing holds again on its own.
+ * Each test starts from a fresh keeper and no cords (`_testing_reset`, which
+ * drops every hold and watch too).
  */
 
 const handle = inject_backend_handle();
@@ -88,35 +85,32 @@ const join_cord = async (
 const open = (account: Fixture | TestAccount): Promise<WsTransportClient> =>
 	open_session_ws(target, account, { admitted: true, default_timeout_ms: WAIT_MS });
 
-/** Subscribe `socket` to `cord_ids`, answering the whole output. */
+/** Watch `cord_ids`' sets from `socket`, answering the whole output. */
 const subscribe = async (
 	socket: WsTransportClient,
 	cord_ids: Array<string>
-): Promise<CordSubscribeOutput> =>
+): Promise<PresenceWatchOutput> =>
 	parse_or_throw(
-		CordSubscribeOutput,
-		await socket.request(`subscribe_${++next_id}`, 'cord_subscribe', { cord_ids }, WAIT_MS)
+		PresenceWatchOutput,
+		await socket.request(`watch_${++next_id}`, 'presence_watch', { set_ids: cord_ids }, WAIT_MS)
 	);
 
-/** Seat `socket` on `cord_ids`' rosters, answering the cords seated. */
-const roster_join = async (
-	socket: WsTransportClient,
-	cord_ids: Array<string>
-): Promise<Array<string>> =>
+/** Hold `cord_ids`' sets from `socket`, answering the cords held. */
+const hold = async (socket: WsTransportClient, cord_ids: Array<string>): Promise<Array<string>> =>
 	parse_or_throw(
-		CordRosterJoinOutput,
-		await socket.request(`join_${++next_id}`, 'cord_roster_join', { cord_ids }, WAIT_MS)
-	).cord_ids;
+		PresenceSetIdsOutput,
+		await socket.request(`hold_${++next_id}`, 'presence_hold', { set_ids: cord_ids }, WAIT_MS)
+	).set_ids;
 
-/** Leave `cord_ids`' rosters on `socket`, answering the cords left. */
-const roster_leave = async (
+/** Release `cord_ids`' sets on `socket`, answering the cords released. */
+const release = async (
 	socket: WsTransportClient,
 	cord_ids: Array<string>
 ): Promise<Array<string>> =>
 	parse_or_throw(
-		CordRosterLeaveOutput,
-		await socket.request(`leave_${++next_id}`, 'cord_roster_leave', { cord_ids }, WAIT_MS)
-	).cord_ids;
+		PresenceSetIdsOutput,
+		await socket.request(`release_${++next_id}`, 'presence_release', { set_ids: cord_ids }, WAIT_MS)
+	).set_ids;
 
 /** Set `caller`'s presence, answering the setting. */
 const presence_set = async (
@@ -127,12 +121,12 @@ const presence_set = async (
 	expect_output(await call(fixture, caller, 'cord_presence_set', params), CordPresenceSetOutput);
 
 /**
- * A round trip on `socket` (a leave of a cord it never named), so every
+ * A round trip on `socket` (a release of a cord it never named), so every
  * frame the server queued for it before is in its `messages` when this
  * returns: a socket's frames arrive in order.
  */
 const settle = async (socket: WsTransportClient): Promise<void> => {
-	await roster_leave(socket, [crypto.randomUUID()]);
+	await release(socket, [crypto.randomUUID()]);
 };
 
 /** The params of each frame `socket` has heard with `method`. */
@@ -162,24 +156,24 @@ const create_tab = (socket: WsTransportClient, cord_ids: Array<string>) => {
 		socket.request(`${method}_${++next_id}`, method, params, WAIT_MS);
 	const rpc: CordSubscriptionsRpc = {
 		connection: socket,
-		cord_subscribe: async (ids) => ({
+		presence_watch: async (ids) => ({
 			ok: true,
-			value: parse_or_throw(CordSubscribeOutput, await request('cord_subscribe', { cord_ids: ids }))
+			value: parse_or_throw(PresenceWatchOutput, await request('presence_watch', { set_ids: ids }))
 		}),
-		cord_unsubscribe: async (ids) => ({
+		presence_unwatch: async (ids) => ({
 			ok: true,
 			value: parse_or_throw(
-				CordUnsubscribeOutput,
-				await request('cord_unsubscribe', { cord_ids: ids })
+				PresenceSetIdsOutput,
+				await request('presence_unwatch', { set_ids: ids })
 			)
 		}),
-		cord_roster_join: async (ids) => {
+		presence_hold: async (ids) => {
 			joins.push(ids);
 			return {
 				ok: true,
 				value: parse_or_throw(
-					CordRosterJoinOutput,
-					await request('cord_roster_join', { cord_ids: ids })
+					PresenceSetIdsOutput,
+					await request('presence_hold', { set_ids: ids })
 				)
 			};
 		}
@@ -188,7 +182,7 @@ const create_tab = (socket: WsTransportClient, cord_ids: Array<string>) => {
 	const subscriptions = new CordSubscriptionsState({
 		rpc,
 		get_cord_ids: () => cord_ids as Array<Uuid>,
-		on_subscribed: ({ rosters }) => roster.receive_snapshots(rosters),
+		on_subscribed: ({ snapshots }) => roster.receive_snapshots(snapshots),
 		on_released: (ids) => roster.release(ids),
 		on_cleared: () => roster.clear()
 	});
@@ -201,11 +195,7 @@ const create_tab = (socket: WsTransportClient, cord_ids: Array<string>) => {
 	// the RPC client's routing, as the root layout merges it
 	const handlers = merge_frontend_action_handlers(
 		create_cord_subscription_handlers(subscriptions),
-		create_cord_room_routing_handlers({
-			is_cord: (room_id) => subscriptions.holds(room_id),
-			roster,
-			lines: {}
-		})
+		create_cord_roster_handlers(roster, (cord_id) => subscriptions.holds(cord_id))
 	) as Record<string, { receive?: (event: unknown) => unknown } | undefined>;
 	let pumped = 0;
 	/** Hand every push heard since the last pump to its handler. */
@@ -232,16 +222,18 @@ describe("a cord's online roster over the WebSocket", () => {
 		const socket = await open(ada);
 		try {
 			const subscribed = await subscribe(socket, [cord.id]);
-			assert.deepEqual(subscribed.cord_ids, [cord.id]);
-			assert.strictEqual(subscribed.rosters.length, 1);
-			assert.deepEqual(subscribed.rosters[0]!.members, []);
-			assert.deepEqual(await roster_join(socket, [cord.id]), []);
+			assert.deepEqual(
+				subscribed.snapshots.map((snapshot) => snapshot.set_id),
+				[cord.id]
+			);
+			assert.deepEqual(subscribed.snapshots[0]!.members, []);
+			assert.deepEqual(await hold(socket, [cord.id]), []);
 		} finally {
 			await socket.close();
 		}
 	});
 
-	test('turning it on tells only the member, whose seat everyone subscribed then sees come and go', async () => {
+	test('turning it on tells only the member, whom everyone subscribed then sees come and go', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const ada = await fixture.create_account({ username: 'ada' });
@@ -268,48 +260,47 @@ describe("a cord's online roster over the WebSocket", () => {
 			);
 			assert.deepEqual(heard(bea_socket, 'cord_presence_changed'), [], 'only the member hears it');
 
-			assert.deepEqual(await roster_join(ada_socket, [cord.id, crypto.randomUUID()]), [cord.id]);
+			assert.deepEqual(await hold(ada_socket, [cord.id, crypto.randomUUID()]), [cord.id]);
 			await settle(bea_socket);
-			const joined = heard(bea_socket, 'room_member_joined').map((p) =>
-				parse_or_throw(RoomMemberJoinedParams, p)
+			const joined = heard(bea_socket, 'presence_joined').map((p) =>
+				parse_or_throw(PresenceJoinedParams, p)
 			);
 			assert.strictEqual(joined.length, 1);
-			assert.strictEqual(joined[0]!.room_id, cord.id);
-			assert.strictEqual(joined[0]!.member.actor_id, ada.actor.id);
-			assert.isNull(joined[0]!.member.state, 'a seat carries nothing but online');
+			assert.strictEqual(joined[0]!.set_id, cord.id);
+			assert.deepEqual(
+				joined[0]!.member,
+				{ actor_id: ada.actor.id },
+				'the member alone, nothing but online'
+			);
 
 			// a socket subscribing later has the roster from the start
 			const late = await open(bea);
 			sockets.push(late);
-			const { rosters } = await subscribe(late, [cord.id]);
+			const { snapshots } = await subscribe(late, [cord.id]);
 			assert.deepEqual(
-				rosters[0]!.members.map((m) => m.actor_id),
+				snapshots[0]!.members.map((m) => m.actor_id),
 				[ada.actor.id]
 			);
 
-			// an override off hides ada here alone: the seat ends, the stream stays
+			// an override off hides ada here alone: the hold ends, the stream stays
 			assert.deepEqual(
 				await presence_set(fixture, ada, { cords: [{ cord_id: cord.id, visible: false }] }),
 				{ visible: true, cords: [{ cord_id: cord.id, visible: false }] }
 			);
 			await settle(ada_socket);
 			await settle(bea_socket);
-			const lost = heard(ada_socket, 'room_seat_lost').map((p) =>
-				parse_or_throw(RoomSeatLostParams, p)
+			const lost = heard(ada_socket, 'presence_hold_lost').map((p) =>
+				parse_or_throw(PresenceHoldLostParams, p)
 			);
+			assert.deepEqual(lost, [{ set_id: cord.id, actor_id: ada.actor.id, reason: 'withdrawn' }]);
+			assert.deepEqual(heard(ada_socket, 'presence_watch_ended'), [], 'the subscription stays');
+			const left = heard(bea_socket, 'presence_left');
 			assert.deepEqual(
-				lost.map((p) => p.reason),
-				['access_ended']
+				left.map((p) => parse_or_throw(PresenceLeftParams, p).actor_id),
+				[ada.actor.id]
 			);
-			assert.deepEqual(heard(ada_socket, 'room_watch_ended'), [], 'the subscription stays');
-			const left = heard(bea_socket, 'room_member_left').map((p) =>
-				parse_or_throw(RoomMemberLeftParams, p)
-			);
-			assert.deepEqual(
-				left.map((p) => p.reason),
-				['access_ended']
-			);
-			assert.deepEqual(await roster_join(ada_socket, [cord.id]), [], 'hidden now');
+			assert.notProperty(left[0], 'reason', 'the others never learn why');
+			assert.deepEqual(await hold(ada_socket, [cord.id]), [], 'hidden now');
 			// the cord still reaches ada's socket
 			await call(fixture, fixture, 'cord_space_create', {
 				cord_id: cord.id,
@@ -340,7 +331,7 @@ describe("a cord's online roster over the WebSocket", () => {
 		);
 	});
 
-	test("a leave ends the socket's own seat, and a removal ends the seat with the subscription", async () => {
+	test("a release ends the socket's own hold, and a removal ends the holds with the subscription", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const ada = await fixture.create_account({ username: 'ada' });
@@ -354,15 +345,18 @@ describe("a cord's online roster over the WebSocket", () => {
 		];
 		try {
 			await subscribe(keeper, [cord.id]);
-			assert.deepEqual(await roster_join(first, [cord.id]), [cord.id]);
-			assert.deepEqual(await roster_join(second, [cord.id]), [cord.id]);
-			assert.deepEqual(await roster_leave(first, [cord.id]), [cord.id]);
-			assert.deepEqual(await roster_leave(first, [cord.id]), [], 'nothing left to end');
-			const { rosters } = await subscribe(keeper, [cord.id]);
+			assert.deepEqual(await hold(first, [cord.id]), [cord.id]);
+			assert.deepEqual(await hold(second, [cord.id]), [cord.id]);
+			assert.deepEqual(await release(first, [cord.id]), [cord.id]);
+			assert.deepEqual(await release(first, [cord.id]), [], 'nothing left to end');
+			await settle(keeper);
+			assert.strictEqual(heard(keeper, 'presence_joined').length, 1, 'two tabs, one member');
+			assert.deepEqual(heard(keeper, 'presence_left'), [], 'the other tab keeps ada present');
+			const { snapshots } = await subscribe(keeper, [cord.id]);
 			assert.deepEqual(
-				rosters[0]!.members.map((m) => m.actor_id),
+				snapshots[0]!.members.map((m) => m.actor_id),
 				[ada.actor.id],
-				"the other tab's seat stays"
+				"the other tab's hold stays"
 			);
 
 			await call(fixture, fixture, 'cord_member_remove', {
@@ -370,20 +364,20 @@ describe("a cord's online roster over the WebSocket", () => {
 				actor_id: ada.actor.id
 			});
 			await settle(second);
-			const lost = heard(second, 'room_seat_lost').map((p) =>
-				parse_or_throw(RoomSeatLostParams, p)
+			const lost = heard(second, 'presence_hold_lost').map((p) =>
+				parse_or_throw(PresenceHoldLostParams, p)
 			);
 			assert.deepEqual(
 				lost.map((p) => p.reason),
-				['evicted']
+				['removed']
 			);
 			const after = await subscribe(keeper, [cord.id]);
-			assert.deepEqual(after.rosters[0]!.members, []);
+			assert.deepEqual(after.snapshots[0]!.members, []);
 		} finally {
 			await close_all(sockets);
 		}
 	});
-	test("the client's states follow a member shown, grouped by person, and hidden, never joining again", async () => {
+	test("the client's states follow a member shown, one person across tabs, and hidden, never holding again", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const ada = await fixture.create_account({ username: 'ada' });
@@ -406,7 +400,7 @@ describe("a cord's online roster over the WebSocket", () => {
 			await until(() => {
 				pump_all();
 				return tabs.every((tab) => tab.joins.length === 1);
-			}, 'every tab to subscribe and try its join');
+			}, 'every tab to subscribe and try its hold');
 			assert.deepEqual(bea_tab.roster.online(cord.id), [], 'hidden by default');
 
 			await ada_tab.presence.fetch();
@@ -414,19 +408,23 @@ describe("a cord's online roster over the WebSocket", () => {
 			assert.isTrue(await ada_tab.presence.set_visible(true));
 			const cord_uuid = cord.id;
 			const ada_id = ada.actor.id;
-			// the push reaches both of ada's tabs, each joining once
+			// the push reaches both of ada's tabs, each holding once
 			await until(() => {
 				pump_all();
 				return (
 					ada_tab.joins.length === 2 &&
 					ada_other_tab.joins.length === 2 &&
-					bea_tab.roster.rosters.get(cord_uuid)?.members.length === 2
+					bea_tab.roster.online(cord_uuid)?.length === 1
 				);
-			}, 'both of ada’s tabs to join, seen from bea’s');
+			}, 'both of ada’s tabs to hold, seen from bea’s');
+			assert.strictEqual(ada_tab.joins.length, 2);
+			assert.strictEqual(ada_other_tab.joins.length, 2);
+			await settle(bea_socket);
+			assert.strictEqual(heard(bea_socket, 'presence_joined').length, 1, 'two tabs, one member');
 			assert.deepEqual(bea_tab.roster.online(cord_uuid), [ada_id], 'two tabs, one person');
 			assert.deepEqual(ada_tab.roster.online(cord_uuid), [ada_id], 'ada sees herself');
 
-			// ada hides herself here: both seats end, the cord stays, nothing rejoins
+			// ada hides herself here: both holds end, the cord stays, nothing holds again
 			assert.isTrue(await ada_tab.presence.set_cord(cord_uuid, false));
 			assert.isFalse(ada_tab.presence.shown_in(cord_uuid));
 			await until(() => {
@@ -439,11 +437,17 @@ describe("a cord's online roster over the WebSocket", () => {
 			await settle(ada_first);
 			await settle(ada_second);
 			pump_all();
-			assert.strictEqual(ada_tab.joins.length, 2, 'a lost seat joins nothing again');
+			assert.strictEqual(
+				heard(ada_first, 'presence_hold_lost').length,
+				1,
+				'this tab’s hold is lost'
+			);
+			assert.strictEqual(heard(ada_second, 'presence_hold_lost').length, 1);
+			assert.strictEqual(ada_tab.joins.length, 2, 'a lost hold holds nothing again');
 			assert.strictEqual(ada_other_tab.joins.length, 2);
 			assert.isNotNull(ada_tab.subscriptions.subscribed_since(cord_uuid), 'the cord stays');
 
-			// following the flag again shows her, and the push joins her tabs again
+			// following the flag again shows her, and the push holds from her tabs again
 			assert.isTrue(await ada_tab.presence.set_cord(cord_uuid, null));
 			await until(() => {
 				pump_all();

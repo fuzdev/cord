@@ -59,10 +59,13 @@
  * dropped connection isn't an end: the room client rejoins it on the next
  * connection, naming the seat it held, and the mesh connects afresh. A seat
  * the server ends, moved to a newer join of the same member (another tab or
- * device), evicted (the member left the cord, or was removed or banned),
+ * device), removed (the member left the cord, or was removed or banned),
  * its access ended (the line was closed to them, while they stay in the
  * cord), or closed (the line was deleted), ends the call and records why in
- * `ended`, as does a join or rejoin the server refuses; nothing rejoins then.
+ * `ended`, as does a join the server refuses, or a rejoin it won't take back
+ * (the room client's `rejoin_refused`); nothing rejoins then. The room
+ * client says when a seat is a rejoin (`seated`'s `rejoined`), which marks
+ * the gap in the call's text.
  *
  * **Text** on a line goes to whoever's seated on it now, relayed by the
  * server, which keeps none of it, through the room's `room_send` beside the
@@ -253,7 +256,7 @@ export interface CordLine {
 export interface CordCallEnded {
 	line: CordLine;
 	/**
-	 * `moved` (the member joined a line from another tab or device), `evicted`
+	 * `moved` (the member joined a line from another tab or device), `removed`
 	 * (they left the cord, or were removed or banned), `access_ended` (they're
 	 * still in the cord, but the line was closed to them), `room_closed` (the
 	 * line was deleted), or `refused` (the join or a rejoin was refused,
@@ -945,19 +948,14 @@ export class CordCallState {
 			const room = this.rooms.room(line.space_id);
 			const call: CordCall = { line, room, mesh: this.#create_mesh(room) };
 			this.call = call;
-			// whether the seat was lost to a disconnect, so the next one is a rejoin
-			let rejoining = false;
-			// a seat the server ends, and how; the call's text, and a rejoin's gap in it
+			// a seat the server ends or won't take back, and how; the call's
+			// text, and a rejoin's gap in it
 			this.#remove_room_listener = room.add_listener({
-				seated: () => {
-					if (!rejoining) return;
-					rejoining = false;
-					if (this.call === call) this.#mark_rejoined();
+				seated: (_seat, { rejoined }) => {
+					if (rejoined && this.call === call) this.#mark_rejoined();
 				},
-				unseated: (_seat, reason) => {
-					if (reason === 'disconnected') rejoining = true;
-					this.#check_ended(call);
-				},
+				unseated: () => this.#check_ended(call),
+				rejoin_refused: () => this.#check_ended(call),
 				message: (message) => this.#receive_message(call, message)
 			});
 			void room
@@ -1093,18 +1091,15 @@ export class CordCallState {
 	 * Keep the call in step with what it reads: the mic's, the camera's, and
 	 * the screen's tracks to every peer, the camera sized for the seat count,
 	 * the member state saying whether each is live, each peer's mic playing and
-	 * each sharing peer's screen sound, the order the shares started in, a
-	 * superseded socket reopened while a call is wanted, and a call the server
-	 * ended or refused while rejoining ended here. The state's own effect calls
-	 * it; tests call it directly.
+	 * each sharing peer's screen sound, the order the shares started in, and a
+	 * superseded socket reopened while a call is wanted. A call the server
+	 * ended or refused is ended by the room's listener, not here. The state's
+	 * own effect calls it; tests call it directly.
 	 */
 	sync(): void {
 		const call = this.call;
 		if (!call) return;
-		if (!call.room.want_seat) {
-			untrack(() => this.#check_ended(call));
-			return;
-		}
+		if (!call.room.want_seat) return;
 		if (this.#socket.superseded) this.#socket.reopen();
 		const own = call.room.seat?.member_id;
 		const sharing: Array<MemberId> = [];
@@ -1352,7 +1347,7 @@ export class CordCallState {
 					moved_to: room.ended.moved_to,
 					error: null
 				}
-			: { line: call.line, reason: 'refused', moved_to: null, error: room.error };
+			: { line: call.line, reason: 'refused', moved_to: null, error: room.join_error };
 		this.#end_call(call);
 		this.ended = ended;
 	}

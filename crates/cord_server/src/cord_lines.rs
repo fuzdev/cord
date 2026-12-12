@@ -12,10 +12,10 @@
 //! live member of a live cord into a live line of that cord they may see
 //! (`crate::cord_space_queries` §Who sees a space), to join or to watch,
 //! under the cord as the room scope
-//! ([`crate::cord_rooms::cord_room_scope`], the cord rooms' too); anyone
-//! else, and any key that isn't a canonical space id, is denied, which the
-//! verbs answer `room_not_found`, as for a room that doesn't exist (the IDOR
-//! mask). It reads that authority from the database inside the registry's
+//! ([`crate::cord_rooms::cord_room_scope`], the cords' presence sets' too);
+//! anyone else, and any key that isn't a canonical space id, is denied,
+//! which the verbs answer `room_not_found`, as for a room that doesn't
+//! exist (the IDOR mask). It reads that authority from the database inside the registry's
 //! reserve window ([`crate::cord_space_queries::query_cord_line_cord_for_member`]),
 //! never from the request's role grants.
 //!
@@ -28,11 +28,11 @@
 //! them: each acts only on a seat or watch its own connection holds, which
 //! only join and watch grant.
 //!
-//! The registry is exclusive (a member sits on one line across the
-//! instance, the newest join winning; the seat it displaces is told where
-//! the member went) and seats at most [`CORD_LINE_MEMBER_MAX`] per line, the
-//! full mesh's voice size. The per-connection room limiter stays at the
-//! spine's default, in every mode.
+//! A member sits on one line across the instance, as the spine's rooms seat
+//! an actor once, the newest join winning (the seat it displaces is told
+//! where the member went), and a line seats at most [`CORD_LINE_MEMBER_MAX`],
+//! the full mesh's voice size. The per-connection room limiter stays at the
+//! spine's default.
 //!
 //! **Eviction.** Each verb that ends someone's place in a line queues the
 //! eviction on its `post_commit_effects` (through
@@ -41,11 +41,11 @@
 //! also when the commit step fails, since that commit may have landed, while a
 //! rollback drops it. Remove, leave, and ban evict each actor they took out of
 //! the cord from the cord's scope (seats, joins in flight, and watches), each
-//! ended `evicted`; a space delete closes the space's room. A change to who
+//! ended `removed`; a space delete closes the space's room. A change to who
 //! sees a restricted line (it's restricted, someone is taken off its list,
 //! or an unlisted steward is demoted to member) ends each one who lost it on
 //! that line alone (`RoomEvictTarget::ActorInRoom`), as `access_ended`: they
-//! stay in the cord, and its push room keeps them. Any other role change
+//! stay in the cord, and its presence set keeps them. Any other role change
 //! evicts no one. Evicting for a change that didn't land ends the member's
 //! call or watch as a removal would (the client doesn't rejoin, and says
 //! why); they join again by hand, and the authorizer reads afresh. That is
@@ -76,7 +76,7 @@ use fuz_auth::CredentialGate;
 use fuz_db::ActionDb;
 use fuz_http::{JsonrpcError, internal_error_with_source};
 use fuz_realtime::{
-    ConnectionRegistry, RoomEvictReason, RoomEvictTarget, RoomId, RoomRegistry, RoomRegistryOptions,
+    ConnectionRegistry, EvictReason, RoomEvictTarget, RoomId, RoomRegistry, RoomRegistryOptions,
 };
 use uuid::Uuid;
 
@@ -103,7 +103,7 @@ pub fn cord_line_room_id(space_id: Uuid) -> RoomId {
 /// TURN secret among them, live only in the join extra built from them.
 #[derive(Clone)]
 pub struct CordLines {
-    /// Every line's seats and watches; exclusive, at most
+    /// Every line's seats and watches, at most
     /// [`CORD_LINE_MEMBER_MAX`] a line.
     pub registry: Arc<RoomRegistry>,
     /// The per-connection room limiter, at the spine's default.
@@ -131,7 +131,6 @@ impl CordLines {
             registry: Arc::new(RoomRegistry::new(
                 connections,
                 RoomRegistryOptions {
-                    exclusive: true,
                     max_members_per_room: NonZeroUsize::new(CORD_LINE_MEMBER_MAX)
                         .unwrap_or(NonZeroUsize::MIN),
                     ..RoomRegistryOptions::default()
@@ -185,7 +184,7 @@ pub(crate) fn queue_cord_line_evictions(
                 actor_id: *actor_id,
                 scope: cord_room_scope(cord_id),
             },
-            RoomEvictReason::Evicted,
+            EvictReason::Removed,
         );
     }
 }
@@ -193,8 +192,8 @@ pub(crate) fn queue_cord_line_evictions(
 /// End each of `actor_ids`' seat, join in flight, and watch on the line
 /// `space_id` once the request's transaction commits, or its commit step
 /// fails (module doc): they're still in the cord but may no longer see the
-/// line, so each ends with `access_ended`, not `evicted`, and the cord's own
-/// push room keeps them.
+/// line, so each ends with `access_ended`, not `removed`, and the cord's own
+/// presence set keeps them.
 pub(crate) fn queue_cord_line_access_ended(
     effects: &PostCommitEffects,
     registry: &Arc<RoomRegistry>,
@@ -209,7 +208,7 @@ pub(crate) fn queue_cord_line_access_ended(
                 actor_id: *actor_id,
                 room_id: cord_line_room_id(space_id),
             },
-            RoomEvictReason::AccessEnded,
+            EvictReason::AccessEnded,
         );
     }
 }
@@ -226,7 +225,7 @@ pub(crate) fn queue_cord_line_close(
         effects,
         registry,
         RoomEvictTarget::Room(cord_line_room_id(space_id)),
-        RoomEvictReason::RoomClosed,
+        EvictReason::Closed,
     );
 }
 
@@ -287,10 +286,9 @@ mod tests {
     }
 
     #[test]
-    fn the_registry_is_exclusive_and_seats_a_voice_mesh() {
+    fn the_registry_seats_a_voice_mesh() {
         let lines = CordLines::detached();
         let options = lines.registry.options();
-        assert!(options.exclusive);
         assert_eq!(options.max_members_per_room.get(), CORD_LINE_MEMBER_MAX);
         let specs = lines.action_specs().expect("the room verbs build");
         let methods: Vec<&str> = specs.iter().map(|spec| spec.method).collect();

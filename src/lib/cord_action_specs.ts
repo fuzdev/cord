@@ -59,11 +59,17 @@ import type {
 	RequestResponseActionSpec
 } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import {
+	type PresenceActionSpecsOptions,
+	all_presence_action_specs,
+	presence_hold_action_spec as spine_presence_hold_action_spec,
+	presence_watch_action_spec as spine_presence_watch_action_spec,
+	to_presence_admit_action_spec
+} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import {
 	type RoomActionSpecsOptions,
 	all_room_action_specs,
 	room_join_action_spec as spine_room_join_action_spec,
 	room_watch_action_spec as spine_room_watch_action_spec,
-	RoomMember,
 	to_room_admit_action_spec
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
@@ -298,24 +304,26 @@ export const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX = 64;
 export const CORD_CHAT_UNREAD_COUNT_MAX = 100;
 
 /**
- * The most cords one socket is subscribed to at once (`cord_subscribe`); the
- * twin of the server's constant. A subscribe past it is refused
- * `room_watch_limit`, admitting none of its cords.
+ * The most cords one socket watches at once (`presence_watch`), and the most
+ * it holds (`presence_hold`); the twin of the server's constant. A watch or a
+ * hold past it is refused `presence_watch_limit` or `presence_hold_limit`,
+ * admitting none of its cords.
  */
 export const CORD_SUBSCRIPTION_MAX = 256;
 
 /**
- * The most cords one `cord_subscribe` or `cord_unsubscribe` names, at most
- * `CORD_SUBSCRIPTION_MAX`; the twin of the server's constant.
+ * The most cords one presence verb names, repeats included, at most
+ * `CORD_SUBSCRIPTION_MAX`; the twin of the server's constant. Past it a call
+ * is refused `presence_set_ids_too_many`.
  */
 export const CORD_SUBSCRIBE_CORD_IDS_MAX = 256;
 
 /**
- * The most roster seats one cord's room holds: tabs, not people, since each
- * tab of a member shown there is a seat. A `cord_roster_join` past it seats
- * nothing in that cord. The twin of the server's constant.
+ * The most people present in one cord's set at once: actors, not tabs, since
+ * a member's tabs are one presence. A `presence_hold` that would add one more
+ * holds nothing in that cord. The twin of the server's constant.
  */
-export const CORD_ROSTER_SEAT_MAX = 512;
+export const CORD_ROSTER_MEMBER_MAX = 512;
 
 /** The most cords one `cord_presence_set` names; the twin of the server's constant. */
 export const CORD_PRESENCE_CORDS_MAX = 256;
@@ -1429,84 +1437,6 @@ export const CordChatReactionEventParams = object({
 });
 export type CordChatReactionEventParams = Infer<typeof CordChatReactionEventParams>;
 
-/** A list of cords to subscribe to or unsubscribe from, each named once or more. */
-const CordSubscriptionCordIds = pipe(array(Uuid), max_length(CORD_SUBSCRIBE_CORD_IDS_MAX));
-
-export const CordSubscribeInput = object({
-	cord_ids: meta(CordSubscriptionCordIds, {
-		id_access: { kind: 'member' },
-		description: `The cords to hear, at most ${CORD_SUBSCRIBE_CORD_IDS_MAX}.`
-	}),
-	acting: ActingActor
-});
-export type CordSubscribeInput = Infer<typeof CordSubscribeInput>;
-
-/**
- * A cord's online roster as a subscribe saw it: the seats in its room as of
- * `seq`, each a tab of a member shown there (`RoomMember`, its `state` always
- * `null`). A client groups the seats by `actor_id`, and drops the room events
- * at or below `seq`.
- */
-export const CordRoster = object({
-	cord_id: Uuid,
-	seq: pipe(number, safe_integer, min_value(0)),
-	members: array(RoomMember)
-});
-export type CordRoster = Infer<typeof CordRoster>;
-
-export const CordSubscribeOutput = object({
-	/** The cords subscribed: those named that the caller is a member of. */
-	cord_ids: array(Uuid),
-	/** Each subscribed cord's roster, in `cord_ids`' order. */
-	rosters: array(CordRoster)
-});
-export type CordSubscribeOutput = Infer<typeof CordSubscribeOutput>;
-
-export const CordUnsubscribeInput = object({
-	cord_ids: meta(CordSubscriptionCordIds, {
-		id_access: { kind: 'own', grain: 'connection' },
-		description: `The cords to stop hearing, at most ${CORD_SUBSCRIBE_CORD_IDS_MAX}.`
-	}),
-	acting: ActingActor
-});
-export type CordUnsubscribeInput = Infer<typeof CordUnsubscribeInput>;
-
-export const CordUnsubscribeOutput = object({
-	/** The cords this socket was subscribed to and no longer is. */
-	cord_ids: array(Uuid)
-});
-export type CordUnsubscribeOutput = Infer<typeof CordUnsubscribeOutput>;
-
-export const CordRosterJoinInput = object({
-	cord_ids: meta(CordSubscriptionCordIds, {
-		id_access: { kind: 'member' },
-		description: `The cords whose rosters to appear on from this socket, at most ${CORD_SUBSCRIBE_CORD_IDS_MAX}.`
-	}),
-	acting: ActingActor
-});
-export type CordRosterJoinInput = Infer<typeof CordRosterJoinInput>;
-
-export const CordRosterJoinOutput = object({
-	/** The cords this socket is now seated on: those named where the caller is a member shown there. */
-	cord_ids: array(Uuid)
-});
-export type CordRosterJoinOutput = Infer<typeof CordRosterJoinOutput>;
-
-export const CordRosterLeaveInput = object({
-	cord_ids: meta(CordSubscriptionCordIds, {
-		id_access: { kind: 'own', grain: 'connection' },
-		description: `The cords whose rosters to leave on this socket, at most ${CORD_SUBSCRIBE_CORD_IDS_MAX}.`
-	}),
-	acting: ActingActor
-});
-export type CordRosterLeaveInput = Infer<typeof CordRosterLeaveInput>;
-
-export const CordRosterLeaveOutput = object({
-	/** The cords this socket was seated on and no longer is. */
-	cord_ids: array(Uuid)
-});
-export type CordRosterLeaveOutput = Infer<typeof CordRosterLeaveOutput>;
-
 /** A cord's override, as the setting answers it. */
 export const CordPresenceCordJson = object({
 	cord_id: Uuid,
@@ -2040,7 +1970,7 @@ export const cord_chat_unread_list_action_spec = {
 
 /**
  * A chat message written, edited, or deleted: pushed to every socket
- * subscribed to its cord (`cord_subscribe`), its author's included, once it
+ * subscribed to its cord (`presence_watch`), its author's included, once it
  * has committed. A reader merges it by `seq`, keeping the higher `revision`,
  * since pushes can arrive out of order. It mounts with the chat kind.
  */
@@ -2103,77 +2033,6 @@ export const cord_spaces_changed_action_spec = {
 		"A cord's spaces, or who sees them, changed, to every socket subscribed to the cord: fetch them again."
 } satisfies RemoteNotificationActionSpec;
 
-/**
- * Hear a cord's live events on this socket: a watch of each cord's push
- * room. WebSocket-only, like the room verbs, and a cookie session only,
- * since it hears every message written in the cord. Answers the cords
- * subscribed; one the caller isn't in, or that doesn't exist, is absent.
- */
-export const cord_subscribe_action_spec = {
-	method: 'cord_subscribe',
-	kind: 'request_response',
-	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
-	side_effects: false,
-	input: CordSubscribeInput,
-	output: CordSubscribeOutput,
-	async: true,
-	rate_limit: 'account',
-	description: `Hear the cords' live events on this socket: the chat messages written in them, and their spaces changing. Answers the cords subscribed, those the caller is a member of; any other is left out. A socket hears at most ${CORD_SUBSCRIPTION_MAX} cords. Over the WebSocket only, and a cookie session only. A member taken out of a cord stops hearing it, told \`room_watch_ended\`.`
-} satisfies RequestResponseActionSpec;
-
-/**
- * Stop hearing cords on this socket. WebSocket-only; it acts only on this
- * socket's own subscriptions, so it takes any credential.
- */
-export const cord_unsubscribe_action_spec = {
-	method: 'cord_unsubscribe',
-	kind: 'request_response',
-	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
-	side_effects: false,
-	input: CordUnsubscribeInput,
-	output: CordUnsubscribeOutput,
-	async: true,
-	description:
-		"Stop hearing the cords' live events on this socket. Answers the cords it was subscribed to. Over the WebSocket only."
-} satisfies RequestResponseActionSpec;
-
-/**
- * Appear on the cords' online rosters from this socket: a seat in each
- * cord's push room where the caller is a member shown there. WebSocket-only,
- * and a cookie session only, since it shows the member to the cord.
- */
-export const cord_roster_join_action_spec = {
-	method: 'cord_roster_join',
-	kind: 'request_response',
-	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
-	side_effects: false,
-	input: CordRosterJoinInput,
-	output: CordRosterJoinOutput,
-	async: true,
-	rate_limit: 'account',
-	description: `Appear on the cords' online rosters from this socket, where the caller is a member who chose to be shown (\`cord_presence_set\`). Answers the cords seated; any other is left out, as is a cord whose roster holds ${CORD_ROSTER_SEAT_MAX} seats. Everyone subscribed to the cord sees the seat come and go, and nothing more. Joining again from a socket already seated there answers it seated and changes nothing. Over the WebSocket only, and a cookie session only.`
-} satisfies RequestResponseActionSpec;
-
-/**
- * Leave the cords' online rosters on this socket. WebSocket-only; it acts
- * only on this socket's own seats, so it takes any credential.
- */
-export const cord_roster_leave_action_spec = {
-	method: 'cord_roster_leave',
-	kind: 'request_response',
-	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
-	side_effects: false,
-	input: CordRosterLeaveInput,
-	output: CordRosterLeaveOutput,
-	async: true,
-	description:
-		"Leave the cords' online rosters on this socket. Answers the cords it was seated on. Over the WebSocket only."
-} satisfies RequestResponseActionSpec;
-
 /** Read the caller's roster setting. Private to the caller. */
 export const cord_presence_get_action_spec = {
 	method: 'cord_presence_get',
@@ -2204,13 +2063,14 @@ export const cord_presence_set_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Choose whether the caller shows on the online rosters of the cords it's in: its flag, its per-cord overrides, or both. A cord it's no longer shown in drops its seats there at once; one it's now shown in tells its own sockets `cord_presence_changed`. Answers the setting. Never audited, and no other member reads it."
+		"Choose whether the caller shows on the online rosters of the cords it's in: its flag, its per-cord overrides, or both. A cord it's no longer shown in drops its holds there at once; one it's now shown in tells its own sockets `cord_presence_changed`. Answers the setting. Never audited, and no other member reads it."
 } satisfies RequestResponseActionSpec;
 
 /**
  * The caller is now shown on a cord's roster: pushed to the caller's own
  * sockets subscribed to that cord once a `cord_presence_set` commits, so
- * each joins the roster there (`cord_roster_join`). No one else hears it.
+ * each holds the cord's presence set there (`presence_hold`). No one else
+ * hears it.
  */
 export const cord_presence_changed_action_spec = {
 	method: 'cord_presence_changed',
@@ -2222,8 +2082,52 @@ export const cord_presence_changed_action_spec = {
 	output: fuz_void,
 	async: true,
 	description:
-		"The caller is now shown on a cord's online roster, to its own sockets subscribed to the cord: join the roster there."
+		"The caller is now shown on a cord's online roster, to its own sockets subscribed to the cord: hold the cord's presence set there."
 } satisfies RemoteNotificationActionSpec;
+
+/**
+ * The credentials the presence verbs that admit take over the cords' sets: a
+ * cookie session only, as `cord_rooms.rs` sets the spine's gate.
+ */
+const CORD_PRESENCE_ADMIT_OPTIONS: PresenceActionSpecsOptions = {
+	admit_credential_types: ['session']
+};
+
+/**
+ * `presence_watch` over the cords' sets: the spine's spec, taking a cookie
+ * session only. A watch hears every message written in the cord, which a
+ * leaked API token mustn't reach.
+ */
+export const presence_watch_action_spec = to_presence_admit_action_spec(
+	spine_presence_watch_action_spec,
+	CORD_PRESENCE_ADMIT_OPTIONS
+);
+
+/**
+ * `presence_hold` over the cords' sets: the spine's spec, taking a cookie
+ * session only, since a hold shows the member to the cord in their name.
+ */
+export const presence_hold_action_spec = to_presence_admit_action_spec(
+	spine_presence_hold_action_spec,
+	CORD_PRESENCE_ADMIT_OPTIONS
+);
+
+/**
+ * The presence verbs over the cords' sets, in the spine's order: its specs,
+ * with watch and hold restated to take a cookie session only. Unwatch and
+ * release act only on a watch or hold their own connection has. They mount
+ * whatever the kinds, WebSocket-only: a cord's set is its subscription (a
+ * watch hears what the server pushes about the cord) and its online roster
+ * (a hold shows the member there).
+ */
+export const cord_presence_verb_action_specs: Array<RequestResponseActionSpec> =
+	all_presence_action_specs.map((spec) =>
+		spec.method === presence_watch_action_spec.method
+			? presence_watch_action_spec
+			: spec.method === presence_hold_action_spec.method
+				? presence_hold_action_spec
+				: spec
+	);
 
 /**
  * The credentials the room verbs that admit take over a cord's lines: a
@@ -2280,28 +2184,10 @@ export const cord_chat_notification_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_reaction_event_action_spec
 ];
 
-/** The notifications a cord's push room carries whatever the kinds. */
+/** The notifications a cord's presence set carries whatever the kinds. */
 export const cord_notification_action_specs: Array<ActionSpecUnion> = [
 	cord_spaces_changed_action_spec,
 	cord_presence_changed_action_spec
-];
-
-/**
- * The subscription verbs over the cords' push rooms, WebSocket-only, which
- * mount whatever the kinds.
- */
-export const cord_subscription_action_specs: Array<RequestResponseActionSpec> = [
-	cord_subscribe_action_spec,
-	cord_unsubscribe_action_spec
-];
-
-/**
- * The roster seats in the cords' push rooms, WebSocket-only, which mount
- * whatever the kinds.
- */
-export const cord_roster_action_specs: Array<RequestResponseActionSpec> = [
-	cord_roster_join_action_spec,
-	cord_roster_leave_action_spec
 ];
 
 /** The roster setting's verbs, which mount whatever the kinds. */

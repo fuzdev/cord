@@ -576,8 +576,7 @@ describe('CordCallState seat loss', () => {
 		h.call_state.rooms.receive('room_member_left', {
 			room_id: PORCH,
 			seq: 100,
-			member_id: PEER,
-			reason: 'access_ended'
+			member_id: PEER
 		});
 		assert.ok(h.call_state.call);
 		assert.isNull(h.call_state.ended);
@@ -622,7 +621,7 @@ describe('CordCallState seat loss', () => {
 			error: jsonrpc_error_messages.conflict('moved', { reason: ERROR_ROOM_SEAT_MOVED })
 		});
 		await flush();
-		h.call_state.sync();
+		// the room client's `rejoin_refused` ends it, with no sync
 		assert.isNull(h.call_state.call);
 		assert.deepEqual(
 			{ reason: h.call_state.ended?.reason, moved_to: h.call_state.ended?.moved_to },
@@ -630,8 +629,8 @@ describe('CordCallState seat loss', () => {
 		);
 	});
 
-	test('an eviction and a deleted line each end the call and say so', async () => {
-		for (const reason of ['evicted', 'room_closed'] as const) {
+	test('a removal and a deleted line each end the call and say so', async () => {
+		for (const reason of ['removed', 'room_closed'] as const) {
 			const h = create_call_state();
 			await join_porch(h);
 			h.call_state.rooms.receive('room_seat_lost', {
@@ -669,7 +668,7 @@ describe('CordCallState seat loss', () => {
 		h.call_state.rooms.receive('room_seat_lost', {
 			room_id: PORCH,
 			member_id: SEAT_1,
-			reason: 'evicted',
+			reason: 'removed',
 			moved_to: null
 		});
 		assert.ok(h.call_state.ended);
@@ -933,14 +932,12 @@ describe('CordCallState camera', () => {
 		h.call_state.rooms.receive('room_member_left', {
 			room_id: PORCH,
 			seq: 200,
-			member_id: h.call_state.call!.room.members.at(-1)!.member_id,
-			reason: 'left'
+			member_id: h.call_state.call!.room.members.at(-1)!.member_id
 		});
 		h.call_state.rooms.receive('room_member_left', {
 			room_id: PORCH,
 			seq: 201,
-			member_id: h.call_state.call!.room.members.at(-1)!.member_id,
-			reason: 'left'
+			member_id: h.call_state.call!.room.members.at(-1)!.member_id
 		});
 		h.call_state.sync();
 		await flush();
@@ -1117,11 +1114,11 @@ describe('CordCallState camera', () => {
 	test('leaving, a seat the server ends, and a reset each release the camera', async () => {
 		const end_by = {
 			leave: (h: ReturnType<typeof create_call_state>) => h.call_state.leave(),
-			evicted: (h: ReturnType<typeof create_call_state>) =>
+			removed: (h: ReturnType<typeof create_call_state>) =>
 				h.call_state.rooms.receive('room_seat_lost', {
 					room_id: PORCH,
 					member_id: SEAT_1,
-					reason: 'evicted',
+					reason: 'removed',
 					moved_to: null
 				}),
 			reset: (h: ReturnType<typeof create_call_state>) => h.call_state.reset()
@@ -1294,11 +1291,11 @@ describe('CordCallState screen', () => {
 	test('leaving, a seat the server ends, and a reset each release the screen', async () => {
 		const end_by = {
 			leave: (h: ReturnType<typeof create_call_state>) => h.call_state.leave(),
-			evicted: (h: ReturnType<typeof create_call_state>) =>
+			removed: (h: ReturnType<typeof create_call_state>) =>
 				h.call_state.rooms.receive('room_seat_lost', {
 					room_id: PORCH,
 					member_id: SEAT_1,
-					reason: 'evicted',
+					reason: 'removed',
 					moved_to: null
 				}),
 			reset: (h: ReturnType<typeof create_call_state>) => h.call_state.reset()
@@ -1572,8 +1569,7 @@ describe('CordCallState stage after a rejoin', () => {
 		h.call_state.rooms.receive('room_member_left', {
 			room_id: PORCH,
 			seq: ++member_state_seq,
-			member_id: PEER,
-			reason: 'disconnected'
+			member_id: PEER
 		});
 		mesh.peers.delete(PEER);
 		h.call_state.sync();
@@ -1651,7 +1647,7 @@ describe('CordCallState watches', () => {
 		});
 		await flush();
 		assert.isTrue(room.watching);
-		h.call_state.rooms.receive('room_watch_ended', { room_id: PORCH, reason: 'evicted' });
+		h.call_state.rooms.receive('room_watch_ended', { room_id: PORCH, reason: 'removed' });
 		assert.isFalse(room.watching);
 		h.call_state.watch(PORCH);
 		await flush();
@@ -1681,7 +1677,7 @@ describe('CordCallState watches', () => {
 		assert.isFalse(room.want_watch);
 		assert.strictEqual(room.watch_ended, 'access_ended');
 		assert.strictEqual(
-			to_cord_watch_ended_message(room.watch_ended, room.error, FUZ_APP_TEXTS_EN),
+			to_cord_watch_ended_message(room.watch_ended, room.watch_error, FUZ_APP_TEXTS_EN),
 			"This line isn't open to you anymore."
 		);
 		h.rpc.connection = {};
@@ -1934,8 +1930,7 @@ describe('CordCallState text', () => {
 		h.call_state.rooms.receive('room_member_left', {
 			room_id: PORCH,
 			seq: ++seq,
-			member_id: PEER,
-			reason: 'left'
+			member_id: PEER
 		});
 		assert.strictEqual((h.call_state.texts[0] as { from: unknown }).from, BEA);
 	});
@@ -2153,12 +2148,12 @@ describe('CordCallState text', () => {
 					})
 			],
 			[
-				'evicted',
+				'removed',
 				(h) =>
 					h.call_state.rooms.receive('room_seat_lost', {
 						room_id: PORCH,
 						member_id: SEAT_1,
-						reason: 'evicted',
+						reason: 'removed',
 						moved_to: null
 					})
 			],
@@ -2414,8 +2409,7 @@ describe('CordCallState reactions', () => {
 		h.call_state.rooms.receive('room_member_left', {
 			room_id: PORCH,
 			seq: ++seq,
-			member_id: CYD_SEAT,
-			reason: 'left'
+			member_id: CYD_SEAT
 		});
 		assert.deepEqual(reactions_of(h, 'hi'), [{ emoji: THUMBS, actor_ids: [CYD] }]);
 	});

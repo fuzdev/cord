@@ -2,8 +2,8 @@
  * Holds the frontend's request specs to what `testing_cordd` mounts: the
  * methods `all_cord_action_specs` lists, each one's input shape, auth axes,
  * role and credential gates, `side_effects`, rate-limit class, and transport
- * (the room verbs are WebSocket-only, `transport: 'ws'`), equal the server's
- * registry, the spine's surface and cord's own alike. A spec added,
+ * (the room and presence verbs are WebSocket-only, `transport: 'ws'`),
+ * equal the server's registry, the spine's surface and cord's own alike. A spec added,
  * dropped, or changed on one side alone fails here; a method the frontend
  * doesn't list would throw `rpc method not found` on the RPC proxy.
  *

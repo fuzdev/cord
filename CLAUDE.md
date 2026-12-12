@@ -74,10 +74,10 @@ Skill(fuz-stack).
   chat space's messages, sending, editing and deleting, the pushed ones
   merged in, and what its reader has seen),
   `cord_subscriptions_state.svelte.ts` (the cords the tab hears live, the
-  rail's, on the socket's current connection, the routing of their
-  pushes, and joining their rosters), `cord_roster_state.svelte.ts` (who's
-  online in each cord the tab hears, its seats grouped by person, and the
-  routing of a seat's events between a cord's roster and a line),
+  rail's, watched on the socket's current connection, the routing of
+  their pushes, and holding their presence sets),
+  `cord_roster_state.svelte.ts` (who's online in each cord the tab hears,
+  from its presence set),
   `cord_presence_state.svelte.ts` (the member's roster setting: the flag
   and each cord's override), `cord_online.ts` (who's online, named and
   ordered), `cord_chat_read_state.svelte.ts` (the reader's place in each
@@ -205,13 +205,13 @@ Skill(fuz-stack).
 - `cord_kinds.rs` — `CordKinds`, the mounted kinds' state on `CordApp`,
   their own verbs, and the hooks the member and space verbs call after
   commit
-- `cord_rooms.rs` — `CordRooms` on `CordApp`, every cord's push room
-  whatever the kinds: the registry, the subscription verbs, the roster's
-  seats and their verbs, the publish, and the cord guard the removals hold
-  through their eviction
+- `cord_rooms.rs` — `CordRooms` on `CordApp`, every cord's presence set
+  whatever the kinds: the registry, the spine's presence verbs over cord's
+  authorizer, the publish, the hide's withdrawal, and the cord guard the
+  removals hold through their eviction
 - `cord_presence_queries.rs`, `cord_presence_actions.rs` — the roster
-  setting: the `cord_presence` and `cord_presence_cord` tables, the read the
-  roster's seats are authorized by, and the get and set verbs
+  setting: the `cord_presence` and `cord_presence_cord` tables, the read a
+  roster's holds are authorized by, and the get and set verbs
 - `cord_lines.rs` — the lines as the spine's rooms: `CordLines` (the room
   registry and limiter, on `CordKinds` when lines are mounted, and the ICE
   servers its joins answer), the room verbs with join and watch
@@ -342,10 +342,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   unmounted kind's own (`cord_kind_action_specs`: a line's room verbs and
   the room notifications only lines send (`room_member_state`,
   `room_message`), chat's verbs, `cord_chat_event`, and
-  `cord_chat_reaction_event`; `room_watch_ended`, `room_member_joined`,
-  `room_member_left`, and `room_seat_lost` stay, since a cord room's watch
-  ends and its roster's seats come and go that way too), while the generated typed
-  surface stays the full list. The handle carries them as `CordRpc.mounts`.
+  `cord_chat_reaction_event`; a line's room verbs and every room
+  notification are a line's alone, and the presence verbs and
+  notifications, a cord's set's, mount whatever the kinds), while the
+  generated typed surface stays the full list. The handle carries them as `CordRpc.mounts`.
   `CordSpacesState` keeps only mounted kinds' spaces, so a space of
   another kind is no space to the rail, the tabs, and the space page (its
   not-found view), even from a server that mounts more; the overview
@@ -426,7 +426,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   body and mentions is no change; the same body reaching a different set,
   someone joined or gone since, is one), a delete drops them, and a purge of
   a mentioned actor takes theirs. A created, edited, or deleted message is
-  published, once it commits, to its cord's push room as `cord_chat_event`
+  published, once it commits, to its cord's presence set as `cord_chat_event`
   (`{cord_id, space_id, message}`, the message as the list answers it),
   reaching every subscribed socket of the cord, its author's included
   (§Invariants, the cord rooms). The chat verbs and the event mount with the
@@ -457,7 +457,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   messages do. A change publishes, once it commits, `cord_chat_reaction_event`
   (`{cord_id, space_id, message_id, seq, reaction_revision, reactions}`,
   the message's whole set, so it's idempotent and order-free) through the
-  cord's push room under the cord guard, as `cord_chat_event` is. Reactions
+  cord's presence set under the cord guard, as `cord_chat_event` is. Reactions
   aren't audited and never touch read state or counts. **Read state**: each
   actor's place in a chat space is a `cord_read_marker` row (the base `cord`
   namespace, a table the persisted kinds share), the `seq` read through,
@@ -532,29 +532,36 @@ The load-bearing rules. Each module named holds the full reasoning.
   `cord_read_marker_queries.rs`, `cord_text.rs`,
   `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs`)
 - **The cord rooms.** Every binary mounts `CordRooms` on `CordApp`, beside
-  the kinds: one non-exclusive room registry, a room per cord, keyed by the
-  cord's id in the wire's lowercase hyphenated form, each watch admitted
-  under the cord as its scope (`cord_room_scope`, the lines' scope too, so a
-  scope eviction reaches both). A socket enters a cord's room with
-  `cord_subscribe` (`{cord_ids}`, at most `CORD_SUBSCRIBE_CORD_IDS_MAX`,
-  deduplicated), which holds a watch per cord, so it hears what the server
-  publishes there and no member sees it; a connection holds at most
-  `CORD_SUBSCRIPTION_MAX` (a subscribe they can't all take answers the
-  spine's `room_watch_limit` and admits none of its cords). It runs the
-  spine's batch watch flow (`watch_rooms`): it reserves a watch per cord,
-  reads which of them the caller is a live member of (a live grant on a live
-  actor and account, of a live cord) in one query inside the reserve window
-  (`CordRoomsAuthorize`), admits those all or none, and drops the rest,
-  answering the cords subscribed; any other is simply absent (the IDOR
-  mask). `cord_unsubscribe` ends this connection's watches. Remove, leave,
-  and ban end the removed actors' watches of the cord, telling each
-  `room_watch_ended`. **The cord guard** makes the audience exact: the
-  registry orders a publish against an eviction call, not against commits,
-  so each cord has an in-process read-write lock. A removal acquires the
-  cord's for writing last in its transaction, after every database lock it
-  takes (`CordRooms::queue_members_left`, the one hook the member verbs
-  call, which also calls the kinds'), and moves it into its post-commit
-  effect, which evicts and only then drops it. The effect is a revocation
+  the kinds: one presence registry (the spine's `PresenceRegistry`), a
+  presence set per cord, keyed by the cord's id in the wire's lowercase
+  hyphenated form, each watch and hold admitted under the cord as its scope
+  (`cord_room_scope`, the lines' scope too, so a scope eviction reaches
+  both). Cord mounts the spine's presence verbs (`fuz_actions::presence`,
+  WebSocket-only) over its own authorizer (`CordPresenceAuthorize`). A
+  socket subscribes to a cord with `presence_watch` (`{set_ids}`, at most
+  `CORD_SUBSCRIBE_CORD_IDS_MAX`, repeats included, else
+  `presence_set_ids_too_many`; each set once), which holds a watch per
+  cord, so it hears what the server publishes there and who is present,
+  and no member sees it; a connection holds at most `CORD_SUBSCRIPTION_MAX`
+  watches (a batch they can't all take answers `presence_watch_limit` and
+  admits none of its cords). The spine reserves a watch per cord, the
+  authorizer reads which of them the caller is a live member of (a live
+  grant on a live actor and account, of a live cord) in one query inside
+  the reserve window, and the spine admits those and drops the rest,
+  answering each cord's snapshot (who is present as of its `seq`); any
+  other cord, and any set id that isn't a cord's id in that canonical form
+  (uppercase, braced, or unhyphenated text names no cord, so a cord is one
+  set), is simply absent (the IDOR mask). `presence_unwatch` ends this
+  connection's watches. Remove, leave, and ban end the removed actors'
+  watches and holds of the cord, telling each watch `presence_watch_ended`
+  (`removed`). **The cord guard** makes the audience exact: the registry
+  orders a publish against an eviction call, not against commits, so each
+  cord has an in-process read-write lock. A removal acquires the cord's for
+  writing last in its transaction, after every database lock it takes
+  (`CordRooms::queue_members_left`, the one hook the member verbs call,
+  which also calls the kinds'), and moves it into its post-commit effect,
+  which evicts and only then drops it (cord's own revocation: the spine's
+  `queue_presence_evict` can't carry the guard). The effect is a revocation
   (the spine's `push_revocation`), so a failed commit step, which may have
   landed the removal, runs it too; a rollback drops the effect and the
   guard, evicting nothing. Evicting for a removal that didn't land ends the
@@ -568,12 +575,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   soft-delete or purge (the spine's) closes the account's sockets after its
   commit, without it, so a message that commits between the two can still
   reach them; that is residual, as for the lines. The guard is one
-  process's, as the rooms are. **A restricted space's pushes** stay in the
-  cord's one room, filtered: a chat write (create, edit, delete, reaction)
+  process's, as the sets are. **A restricted space's pushes** stay in the
+  cord's one set, filtered: a chat write (create, edit, delete, reaction)
   reads its space's audience in its transaction, under the counter's lock
   (`query_cord_space_audience`: none while the space is open, else its
-  viewers), and publishes to the subscriptions admitted as those actors
-  alone (the spine's `publish_to_actors`). Every change to who sees a chat
+  viewers), and publishes to the watches admitted as those actors alone
+  (the registry's `publish_to_actors`). Every change to who sees a chat
   space takes its counter `FOR UPDATE` before it writes
   (`CordKinds::lock_space_audience`), so a message that commits after the
   change reads the audience after it, and someone it closed the space to
@@ -590,53 +597,59 @@ The load-bearing rules. Each module named holds the full reasoning.
   global flag (`cord_presence`, absent reading as off) and, per cord, an
   override (`cord_presence_cord`, on or off, absent following the flag), and
   an actor is shown in a cord by its override there, else its flag. A tab of
-  a member shown there sits in the cord's push room as a **seat**
-  (`cord_roster_join`), one per connection and actor, so three tabs are three
-  seats with one `actor_id`, which the client groups. Every seat and watch
-  of the room hears `room_member_joined` and `room_member_left`, and
-  `cord_subscribe` answers each cord's roster (`rosters`, the room's seats as
-  of `seq`). A seat carries no state: online or not, never away, and never a
-  space, which could name a restricted line to the whole cord. **The server
-  enforces it**: the join's authorizer reads, in one query inside the
-  registry's reserve window, that the caller is a live member of a live cord
-  and shown there (`query_cord_roster_cord_ids`); anything else is simply
-  absent from the answer (the IDOR mask), as is a cord whose room seats
-  `CORD_ROSTER_SEAT_MAX` (tabs, not people). Roster seats are admitted under
-  the cord's room scope, so remove, leave, and ban end them with the
-  subscriptions. **Hiding is exact**: after a set, the actor holds no seat
-  in any cord its setting hides. Every `cord_presence_set` queues one
-  revocation (after commit, and after a failed commit step) evicting the
-  actor's seats on every connection, and its joins in flight, in each of
-  its cords the set leaves hidden, shown before or not, keeping its watches
-  (the spine's `RoomEvictTarget::ActorSeatsInRoom`, told `access_ended`), so
-  a presence change never ends the cord's stream. The set reads the actor's
-  cords after locking its `cord_presence` row, and the join's authorizer
-  reads through that row `FOR KEY SHARE`: a join's read that comes first is
+  a member shown there **holds** the cord's presence set (`presence_hold`),
+  one hold per connection and actor, and the member is present while any
+  of their holds stands, so three tabs are one person present. Every watch
+  of the set hears `presence_joined` on a person's first hold and
+  `presence_left` on the end of their last, never why, and nothing
+  between, and `presence_watch` answers each cord's snapshot, the people
+  present as of `seq`. Presence carries no state: online or not, never
+  away, never how many tabs, and never a space, which could name a
+  restricted line to the whole cord. **The server enforces it**: the
+  hold's authorizer reads, in one query inside the registry's reserve
+  window, that the caller is a live member of a live cord and shown there
+  (`query_cord_roster_cord_ids`); anything else is simply absent from the
+  answer (the IDOR mask), as is a cord whose set has `CORD_ROSTER_MEMBER_MAX`
+  people present (people, not tabs: another tab of someone present is never
+  refused by it). A connection holds at most `CORD_SUBSCRIPTION_MAX` sets
+  (`presence_hold_limit` past it). Holds are admitted under the cord's
+  scope, so remove, leave, and ban end them with the subscriptions, each
+  connection told `presence_hold_lost` (`removed`). **Hiding is exact**:
+  after a set, the actor holds nothing in any cord its setting hides. Every
+  `cord_presence_set` queues, per cord the set leaves hidden, shown before
+  or not, a withdrawal (after commit, and after a failed commit step) of
+  the actor's holds on every connection, and its holds in flight, keeping
+  its watches (the spine's `queue_presence_withdraw`; each connection told
+  `presence_hold_lost` `withdrawn`, the set one `presence_left`), so a
+  presence change never ends the cord's stream. The set reads the actor's
+  cords after locking its `cord_presence` row, and the hold's authorizer
+  reads through that row `FOR KEY SHARE`: a hold's read that comes first is
   counted by the set's read, a cord joined by an accept meanwhile included;
   one that meets the set's lock waits it out and reads the flag as the set
-  left it and the overrides as of its start, which can seat an actor a
-  racing set hides by an override. Either way the seat is in a cord the set
-  leaves hidden, so its eviction reaches it, in flight or seated. A set that shows its actor in a cord
-  publishes `cord_presence_changed` (`{cord_id}`) to that actor's own
-  subscriptions of the cord alone (`publish_to_actors`, under the cord guard
-  as every publish is), so its tabs join; a set that turns nothing shown
-  pushes nothing, and its evictions, in the cords it leaves hidden, end
-  only a seat a racing join left there. Two sets of one actor whose effects run out of order
-  (a hide's eviction landing after a later show's join) leave the actor
-  hidden until its tabs join again: they fail closed. The setting is
+  left it and the overrides as of its start, which can hold an actor a
+  racing set hides by an override. Either way the hold is in a cord the set
+  leaves hidden, so its withdrawal reaches it, in flight or admitted. A set
+  that shows its actor in a cord publishes `cord_presence_changed`
+  (`{cord_id}`) to that actor's own subscriptions of the cord alone
+  (`publish_to_actors`, under the cord guard as every publish is), so its
+  tabs hold the set; a set that turns nothing shown pushes nothing, and its
+  withdrawals, in the cords it leaves hidden, end only a hold a racing one
+  left there. Two sets of one actor whose effects run out of order (a
+  hide's withdrawal landing after a later show's hold) leave the actor
+  hidden until its tabs hold again: they fail closed. The setting is
   private: only its actor reads it (the get lists overrides only for cords
   it's a live member of), and it's never audited. Remove, leave, and ban
   keep the override, read by nothing until the actor is a member again; a
   purge takes the rows with the actor. An actor soft-deleted alone (no verb
   does so today; an account's soft delete closes its sockets) would keep its
-  seats until its sockets close, as it keeps its cord watches. A join of a
-  cord the connection already sits in as that actor answers it seated and
-  changes nothing (`CordRooms` remembers the seats it admitted, each by its
-  member id, counted only while the room still holds it). (`cord_rooms.rs`,
-  `cord_presence_queries.rs`, `cord_presence_actions.rs`)
+  holds until its sockets close, as it keeps its cord watches. A hold of a
+  cord the connection already holds as that actor answers it held and
+  changes nothing (the registry's `holds`, read before the authorizer).
+  (`cord_rooms.rs`, `cord_presence_queries.rs`, `cord_presence_actions.rs`)
 - **Lines are rooms.** A binary that mounts lines mounts the spine's room
-  verbs (`fuz_actions::room`, WebSocket-only) over one exclusive registry: a
-  member sits on one line across the instance, the newest join winning, and
+  verbs (`fuz_actions::room`, WebSocket-only) over one room registry: a
+  member sits on one line across the instance, the newest join winning
+  (the spine's rooms seat an actor once), and
   a line seats at most `CORD_LINE_MEMBER_MAX`, the voice mesh's size. A
   line's room key is its space id in the wire's lowercase hyphenated form
   and no other, so a space is one room. A line's membership is checked at
@@ -865,18 +878,20 @@ The load-bearing rules. Each module named holds the full reasoning.
   sets and a purge's cascade (waited out at the account), and its inserts
   key-share the actor's row (account held) and the cords' cells, which a
   membership change's `FOR NO KEY UPDATE` never meets: no new edge. A
-  roster join's authorizer is one statement inside the registry's reserve
-  window, holding nothing past it: it takes the actor's `cord_presence` row
-  `FOR KEY SHARE` (which meets only a set's `FOR UPDATE`) and reads the
-  membership and overrides. One that reaches the row while a set holds it
-  waits the set out and reads the flag as the set left it and the
-  overrides as of its start, which can seat the actor in a cord the racing
-  set hides by an override; one that takes it first makes the set's `FOR
-  UPDATE` wait, so the set's read of the actor's cords follows it. Every set
-  evicts the actor's seats in each of its cords it leaves hidden, so either
-  way a join seated where the set hides the actor is in flight or seated
-  when the post-commit eviction reaches it. The join holds no other lock, so the
-  wait closes no cycle; a set waits on a join only for one statement.
+  hold's authorizer (`presence_hold`'s read in `CordPresenceAuthorize`) is
+  one statement inside the presence registry's reserve window, holding
+  nothing past it: it takes the actor's `cord_presence` row `FOR KEY
+  SHARE` (which meets only a set's `FOR UPDATE`) and reads the membership
+  and overrides. One that reaches the row while a set holds it waits the
+  set out and reads the flag as the set left it and the overrides as of
+  its start, which can hold the actor in a cord the racing set hides by an
+  override; one that takes it first makes the set's `FOR UPDATE` wait, so
+  the set's read of the actor's cords follows it. Every set withdraws the
+  actor's holds in each of its cords it leaves hidden, so either way a
+  hold admitted where the set hides the actor is in flight or admitted
+  when the post-commit withdrawal reaches it. The hold holds no other lock,
+  so the wait closes no cycle; a set waits on a hold only for one
+  statement.
   The read-only verbs trust the snapshot, except the message and unread
   lists, which read through the chat gates. What the account-row locks
   rest on (each spine writer's lock on the row, and a purge's order) is
@@ -1050,14 +1065,14 @@ The load-bearing rules. Each module named holds the full reasoning.
 - the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
-- `cord_rooms.rs`, over `/api/ws` only, mounted whatever the kinds:
-  `cord_subscribe`, `cord_unsubscribe` (each `{cord_ids}`, answering the
-  cords subscribed, or the subscriptions ended; a subscribe also answers
-  `rosters`, each `{cord_id, seq, members}`, the cord room's seats as the
-  watch saw them, each `{member_id, actor_id, state}` with `state` `null`),
-  `cord_roster_join`, `cord_roster_leave` (each `{cord_ids}`, at most
-  `CORD_SUBSCRIBE_CORD_IDS_MAX`, deduplicated; answering the cords this
-  connection was seated on, or whose seats it ended)
+- the spine's presence verbs, over `/api/ws` only, mounted whatever the
+  kinds over cord's authorizer (`cord_rooms.rs`): `presence_watch`,
+  `presence_unwatch`, `presence_hold`, `presence_release` (each
+  `{set_ids}`, a cord's id each, at most `CORD_SUBSCRIBE_CORD_IDS_MAX`,
+  repeats included, each set once); a watch answers `{snapshots}`, each
+  `{set_id, seq, members}` with `members` `{actor_id}` each, the people
+  present as the watch saw them, and the others `{set_ids}`, the cords
+  held, or whose watches or holds this connection ended
 - `cord_presence_actions.rs`, mounted whatever the kinds:
   `cord_presence_get` (`{}`) and `cord_presence_set` (`{visible?, cords?}`,
   at least one; `cords` 1 to `CORD_PRESENCE_CORDS_MAX` entries `{cord_id,
@@ -1072,11 +1087,11 @@ viewers among them), `cord_spaces_changed` (`{cord_id}`, whatever the kinds;
 a cord's spaces or who sees them changed) to all of them,
 `cord_presence_changed` (`{cord_id}`, whatever the kinds; its actor is now
 shown there) to that actor's own subscriptions of the cord,
-`room_watch_ended` to a subscription a removal ended (and to a line's
-watcher), `room_member_joined` and `room_member_left` to a cord room's seats
-and watches as the roster's seats come and go, `room_seat_lost` to a roster
-seat a removal or a hide ended, and the room notifications to a line's
-seats and watchers.
+`presence_watch_ended` to a subscription a removal ended,
+`presence_joined` and `presence_left` to a cord's watches as people
+become present and stop, `presence_hold_lost` to a connection whose hold
+a removal or a hide ended, and the room notifications (`room_watch_ended`
+among them) to a line's seats and watchers.
 
 The verbs that confer or strip a role or mint a credential
 (`cord_member_role_set`, `cord_member_remove`, `cord_invite_create`,
@@ -1088,9 +1103,11 @@ or opens it, `cord_space_member_add`, `cord_space_member_remove`),
 `cord_chat_reaction_add`, and
 `cord_chat_reaction_remove` (each speaks in its author's or reactor's name to
 everyone in the space), `cord_chat_message_delete` (a moderator's takes down
-another member's words), `cord_subscribe` (it hears every message written in
-the cord), `cord_presence_set` and `cord_roster_join` (they show the member
-to the cord in their own name), and the room verbs that seat or watch (`room_join`, `room_watch`: a
+another member's words), `presence_watch` (it hears every message written in
+the cord), `cord_presence_set` and `presence_hold` (they show the member
+to the cord in their own name; `cord_rooms.rs` sets the spine's
+`admit_credentials` gate on the presence verbs, and `cord_action_specs.ts`
+restates its twin), and the room verbs that seat or watch (`room_join`, `room_watch`: a
 seat hears a line live and a watch sees who is on it, and a token can open
 `/api/ws`; `cord_lines.rs` sets the spine's `admit_credentials` gate on
 them, and `cord_action_specs.ts` restates its twin) take a cookie session
@@ -1100,17 +1117,16 @@ only, so a leaked API token reaches none of them; a token gets the spine's
 (the last touches only the caller's own marker), `cord_create` is gated on
 the instance `admin` grant, as the spine's admin-gated `role_grant_assign`
 is, `cord_presence_get` reads only the caller's own setting, and the other
-room verbs, `cord_unsubscribe`, and `cord_roster_leave` run only on a seat or
-watch their own connection holds, which only join, watch, subscribe, and
-roster join grant. `room_join`, `room_watch`, `cord_subscribe`,
-`cord_roster_join`, and `cord_presence_get` draw on the spine's per-account
-budget (they read the database; a subscribe or a roster join once, however
-many cords it names), and join, send, and state set on the spine's
-per-connection room limiter, at its default. A roster join takes no room
-limiter: a cord its connection already sits in is answered seated with no
-new seat, so repeating one tells the room nothing, and each new seat it
-makes is one room event, bounded by the cords the caller is shown in and
-the per-account budget.
+room verbs, `presence_unwatch`, and `presence_release` run only on a seat,
+watch, or hold their own connection has, which only join, watch, and hold
+grant. `room_join`, `room_watch`, `presence_watch`, `presence_hold`, and
+`cord_presence_get` draw on the spine's per-account budget (they read the
+database; a watch or a hold once, however many cords it names), and join,
+send, and state set on the spine's per-connection room limiter, at its
+default. A hold takes no room limiter: a cord its connection already holds
+is answered held with no read and no new hold, so repeating one tells the
+set nothing, and each new hold is at most one event, bounded by the cords
+the caller is shown in and the per-account budget.
 `cord_presence_set` draws on the mutation budget. `cord_chat_message_create`,
 `cord_chat_message_update`, `cord_chat_message_delete`,
 `cord_chat_reaction_add`, `cord_chat_reaction_remove`, and
@@ -1195,10 +1211,10 @@ reset on sign-out), and, reset with it, `cord_spaces_state_context`
 mounts, `cord_call_state_context` (`CordCallState`, with lines) and
 `cord_chat_read_state_context` (`CordChatReadState`, with chat). It names the
 build's kinds (`CORD_KIND_MOUNTS_ALL`) for `create_cord_rpc` and
-`CordSpacesState` (§Invariants, kinds mount at runtime), merges the room
-client's and the subscriptions' `receive` handlers
-(`merge_frontend_action_handlers`, with a seat's events routed by room
-through `create_cord_room_routing_handlers`), drives the `CordSocket` from the same
+`CordSpacesState` (§Invariants, kinds mount at runtime), merges the
+subscriptions', the roster's, and the room client's `receive` handlers
+(`merge_frontend_action_handlers`: a cord's set's pushes to the first two,
+a line's room events to the last), drives the `CordSocket` from the same
 account id as its reset effect, and checks the session on mount.
 
 **Transport.** Signed in, every request goes over the account's WebSocket on
@@ -1243,28 +1259,29 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   message's under its body, the inline raster types as images, anything
   else a download, each link named for its file and message. While a space
   is open, a drop of files outside its form does nothing.
-- **Live pushes** — `ui/cord_subscriptions_state.svelte.ts`: subscribes every
-  cord in the rail on each connection, then the difference; routes
-  `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`,
-  `cord_presence_changed`, and `room_watch_ended`.
-- **The roster** — `ui/cord_roster_state.svelte.ts`: each cord's seats from
-  its subscribe answer's snapshot, the room events past its `seq` (those
-  before the snapshot waiting for it), grouped by `actor_id` so a person is
-  online while any tab is, a lost seat dropped at once, and every roster
-  forgotten with its subscription or connection. A seat's events
-  (`room_member_joined`, `room_member_left`, `room_seat_lost`) go by room
-  (`create_cord_room_routing_handlers`): a cord's to the roster, a line's to
-  the call's room client, so neither sees the other's; a leave is read by
-  the event alone, never its `reason`. Joining is the subscriptions': one
-  `cord_roster_join` per answered subscribe, on its connection, and one per
+- **Live pushes** — `ui/cord_subscriptions_state.svelte.ts`: watches every
+  cord in the rail on each connection (`presence_watch`), then the
+  difference; routes `cord_chat_event`, `cord_chat_reaction_event`,
+  `cord_spaces_changed`, `cord_presence_changed`, and
+  `presence_watch_ended`.
+- **The roster** — `ui/cord_roster_state.svelte.ts`: each cord's people
+  present from its watch's snapshot, `presence_joined` and `presence_left`
+  past its `seq` (those before the snapshot waiting for it), a person
+  online while any of their tabs holds the set (the server tells the
+  cord each person once), and every roster forgotten with its
+  subscription or connection. A lost hold (`presence_hold_lost`) changes
+  nothing here: whether its person is still present is the set's to say,
+  in `presence_left`. Holding is the subscriptions': one
+  `presence_hold` per answered watch, on its connection, and one per
   `cord_presence_changed` (which reaches the tab that made the set too, so
-  a set joins nothing on its answer); the server decides where the member
-  is shown, so a cord left out is quiet. A join refused as `rate_limited`
-  goes again on the subscribes' backoff; any other refusal (a full room, a
-  hide racing the join) leaves the tab unjoined until the next connection or
-  the next push, and nothing joins again after `room_seat_lost`. A cord
-  the subscriptions gave up on (left out, ended, past the cap) is no cord
-  to the routing, so a late event for it never waits in the roster. The setting is
+  a set holds nothing on its answer); the server decides where the member
+  is shown, so a cord left out is quiet. A hold refused as `rate_limited`
+  goes again on the subscriptions' backoff; any other refusal (the holds
+  cap, a hide racing the hold) leaves the tab unheld until the next
+  connection or the next push, and nothing holds again after
+  `presence_hold_lost`. A cord the subscriptions gave up on (left out,
+  ended, past the cap) is no cord to the roster's handlers, so a late event
+  for it never waits in the roster. The setting is
   `ui/cord_presence_state.svelte.ts` (`/account` sets the flag through
   `CordPresenceSetting`, a cord's overview its override through
   `CordPresenceCordForm`: follow the account's setting, show me here, or
@@ -1559,8 +1576,8 @@ The same `run_app` with the test-only pieces: `fuz_testing`'s fast hasher,
 disabled rate limiters (the room limiter aside), a daemon token under
 `CORD_DAEMON_TOKEN_DIR` (required), `_testing_reset` (a fresh keeper, then a
 truncate of cord's tables, the mounted kinds' (chat's), the cell tables, and
-the fact tables, and every line's seats and watches and every cord room's
-subscriptions and roster seats dropped unannounced),
+the fact tables, and every line's seats and watches and every cord's
+presence set, its watches and holds, dropped unannounced),
 `_testing_drain_effects` (a real barrier, since every spine audit emitter
 tracks its in-flight writes), `_testing_db_invariants` (the auth schema's
 invariants, which the cross-process setup checks after each test),
@@ -1615,7 +1632,7 @@ dropped there per test. Rust unit tests live in `#[cfg(test)]` modules; the
 suites in `crates/cord_server/tests/` are one per module family (`cords.rs`,
 `cord_members.rs`, `cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`,
 `cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_rooms.rs`,
-`cord_roster.rs`, the roster's setting and seats, `cord_attachments.rs`,
+`cord_roster.rs`, the roster's setting and holds, `cord_attachments.rs`,
 the files' routes through `build_router` and the attachment sweep), plus
 `cord_rpc.rs` (every verb through `build_router`'s assembled router),
 `schema_ready.rs` and `kind_schemas.rs` (the `/ready` fixtures and the kinds'
@@ -1666,16 +1683,20 @@ and opens its database: a `pglet_server` of its own, or under
 dropped after the run. It's gated behind `FUZ_TEST_CROSS_BACKEND`, so a bare
 `gro test` skips it. `spine_suites` runs fuz_app's shipped spine suites,
 gated on the mount flags `cord_backend_config.ts` states, with the suites cord
-can't run excluded with their reasons (`rooms` among them: cord doesn't mount
-the spine's test room authorizer), plus the rate census, the id-access census
+can't run excluded with their reasons (`rooms` and `presence` among them:
+cord mounts neither the spine's test room authorizer nor its test presence
+authorizer), plus the rate census, the id-access census
 (its tables in `cord_id_access_tables.ts`; `src/test/id_access_census.test.ts`
 runs it in `gro check` too), and the seeded-foreign runner
 (`cord_id_seeders.ts`, `id_seeding.rs`'s twin). The other files are one per
 verb family, as the Rust suites are (`auth` covers what the spine suites
 leave out); `action_manifest` holds `all_cord_action_specs` to the registry
 `testing_cordd` mounts, and `cord_attachments` drives a file's upload, its
-message, its read, and its delete over raw HTTP, and `cord_roster` a cord's
-online roster over real sockets. `cord_subscriptions` also drives the client's
+message, its read, and its delete over raw HTTP, `cord_roster` a cord's
+online roster over real sockets (two of a member's tabs are one person
+present), and `cord_room_client` fuz_app's `RoomClient` over a cord's lines
+(a join, a newer tab's join taking the seat, a rejoin after a dropped
+socket, and one refused after a removal). `cord_subscriptions` also drives the client's
 `CordSubscriptionsState`, `CordChatState`, and `CordChatReadState` over a real
 socket. The config is `cord_backend_config.ts`, the declared surface
 `cord_surface_spec.ts`, the shared steps `cord_cross_helpers.ts`.
