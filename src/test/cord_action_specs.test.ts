@@ -4,6 +4,7 @@ import { is, parse, parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import { get_meta } from '@fuzdev/fuz_schema/meta.ts';
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
 import { all_room_action_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import { all_presence_action_specs } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 import {
 	resolve_issues_invalid_reason,
 	schema_has_sensitive_field
@@ -21,7 +22,6 @@ import {
 	all_cord_domain_action_specs,
 	cord_admin_list_action_spec,
 	cord_create_action_spec,
-	cord_room_action_specs,
 	CORD_INVITE_EXPIRES_IN_SECONDS_MAX,
 	CORD_INVITE_EXPIRES_IN_SECONDS_MIN,
 	CORD_INVITE_MAX_USES_MAX,
@@ -69,9 +69,6 @@ import {
 	CordChatReactionEventParams,
 	CordChatReactionInput,
 	CordChatReactionOutput,
-	cord_presence_verb_action_specs,
-	presence_hold_action_spec,
-	presence_watch_action_spec,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_CHAT_ATTACHMENT_INVALID,
 	CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX,
@@ -319,22 +316,15 @@ describe('cord action specs', () => {
 		}
 	});
 
-	test("take a line's join and watch over a cookie session only, and keep the rest of the spine's room verbs", () => {
-		assert.deepEqual(
-			cord_room_action_specs.map((spec) => spec.method),
-			all_room_action_specs.map((spec) => spec.method)
-		);
-		for (const [i, spec] of cord_room_action_specs.entries()) {
+	test("a line's verbs are the spine's room verbs, join and watch over a cookie session only", () => {
+		for (const spec of all_room_action_specs) {
 			assert.include(all_cord_action_specs, spec, spec.method);
-			const spine_spec = all_room_action_specs[i]!;
-			if (spec.method === 'room_join' || spec.method === 'room_watch') {
-				const { auth, ...rest } = spec;
-				const { auth: spine_auth, ...spine_rest } = spine_spec;
-				assert.deepEqual(auth, { ...spine_auth, credential_types: ['session'] }, spec.method);
-				assert.deepEqual(rest, spine_rest, spec.method);
-			} else {
-				assert.strictEqual(spec, spine_spec, spec.method);
-			}
+			assert.include(cord_kind_action_specs.line, spec, spec.method);
+			assert.deepEqual(
+				(spec.auth as { credential_types?: unknown } | null)?.credential_types,
+				spec.method === 'room_join' || spec.method === 'room_watch' ? ['session'] : undefined,
+				spec.method
+			);
 		}
 	});
 
@@ -570,6 +560,11 @@ describe('the server twins', () => {
 					factors.reduce((a, b) => a * b, 1)
 				);
 			}
+			for (const m of source.matchAll(
+				/pub const (\w+): NonZeroUsize =\s*NonZeroUsize::new\(([\d_]+)\)\.unwrap\(\);/g
+			)) {
+				consts.set(m[1]!, Number(m[2]!.replaceAll('_', '')));
+			}
 		}
 		return consts;
 	};
@@ -735,10 +730,10 @@ describe('the nonce', () => {
 describe('the presence verbs', () => {
 	test('are the spine’s WebSocket-only verbs beside the domain verbs, mounted whatever the kinds', () => {
 		assert.deepEqual(
-			cord_presence_verb_action_specs.map((spec) => spec.method),
+			all_presence_action_specs.map((spec) => spec.method),
 			['presence_watch', 'presence_unwatch', 'presence_hold', 'presence_release']
 		);
-		for (const spec of cord_presence_verb_action_specs) {
+		for (const spec of all_presence_action_specs) {
 			assert.notInclude(all_cord_domain_action_specs, spec, spec.method);
 			assert.include(all_cord_action_specs, spec, spec.method);
 			assert.include(to_cord_action_specs({ line: false, chat: false }), spec, spec.method);
@@ -747,23 +742,18 @@ describe('the presence verbs', () => {
 	});
 
 	test('watch and hold take a cookie session and the account budget; unwatch and release take any credential and none', () => {
-		for (const spec of [presence_watch_action_spec, presence_hold_action_spec]) {
-			assert.include(cord_presence_verb_action_specs, spec, spec.method);
+		for (const spec of all_presence_action_specs) {
+			const admits = spec.method === 'presence_watch' || spec.method === 'presence_hold';
 			assert.deepEqual(
-				(spec.auth as { credential_types?: unknown }).credential_types,
-				['session'],
-				spec.method
-			);
-			assert.strictEqual(spec.rate_limit, 'account', spec.method);
-		}
-		for (const spec of cord_presence_verb_action_specs.filter(
-			(spec) => spec.method === 'presence_unwatch' || spec.method === 'presence_release'
-		)) {
-			assert.isUndefined(
 				(spec.auth as { credential_types?: unknown } | null)?.credential_types,
+				admits ? ['session'] : undefined,
 				spec.method
 			);
-			assert.isUndefined((spec as { rate_limit?: unknown }).rate_limit, spec.method);
+			assert.strictEqual(
+				(spec as { rate_limit?: unknown }).rate_limit,
+				admits ? 'account' : undefined,
+				spec.method
+			);
 		}
 	});
 	test('a chat event and a reaction event are pushes of the chat kind', () => {

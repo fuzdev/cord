@@ -6,8 +6,9 @@ import {
 } from '@fuzdev/fuz_app/actions/socket.svelte.ts';
 import { DEFAULT_WS_RECEIVE_TIMEOUT } from '@fuzdev/fuz_app/actions/register_action_ws.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import type { SessionProbe } from '@fuzdev/fuz_app/ui/auth_state.svelte.ts';
 
-import { CordAuthState, type SessionProbe } from '#lib/ui/cord_auth_state.svelte.ts';
+import { CordAuthState } from '#lib/ui/cord_auth_state.svelte.ts';
 import {
 	CORD_SIGNED_OUT_MESSAGE,
 	CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE,

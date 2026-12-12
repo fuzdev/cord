@@ -31,6 +31,7 @@ import {
 	make_default_rust_backend_config,
 	rust_default_capabilities
 } from '@fuzdev/fuz_app/testing/cross_backend/default_backend_configs.ts';
+import { RUST_STANDARD_TESTING_BACKDOOR_METHODS } from '@fuzdev/fuz_app/testing/cross_backend/spine_surface_constants.ts';
 
 /** Must match `CORD_SESSION_COOKIE_NAME` in `crates/cord_server/src/router.rs`. */
 export const CORD_SESSION_COOKIE_NAME = '__Host-cord_session';
@@ -102,7 +103,6 @@ const cord_backend_config = (database_url: string, options: CordBackendOptions):
 			sse: true,
 			cell_crud: false,
 			cell_relations: false,
-			cell_gated_create: false,
 			fact_serving: false,
 			fact_serving_admin_hash: false,
 			ready: true,
@@ -114,24 +114,9 @@ const cord_backend_config = (database_url: string, options: CordBackendOptions):
 			ws_account_actions: true,
 			// no role-gated WS endpoint beside `/api/ws`
 			ws_role_gated: false,
-			// the room verbs are mounted (WS-only), but over cord's own line
-			// authorizer, not the test policy this flag declares
-			rooms: false,
-			// the presence verbs are mounted (WS-only), but over cord's own
-			// authorizer, not the test policy and gate this flag declares
-			presence: false,
-			// the spine backdoors `testing_cordd` mounts; cord's own
+			// the spine kit's backdoors, which `testing_cordd` mounts; cord's own
 			// `_testing_cord_invite_expire` is the spine suites' `extra_methods`
-			testing_backdoors: [
-				'_testing_reset',
-				'_testing_drain_effects',
-				'_testing_db_invariants',
-				'_testing_shorten_credential_expiry',
-				'_testing_credential_read',
-				'_testing_origin_check',
-				'_testing_flood_notifications',
-				'_testing_action_manifest'
-			]
+			testing_backdoors: RUST_STANDARD_TESTING_BACKDOOR_METHODS
 		},
 		start_command: [resolve_cargo_binary_path(CORD_CARGO_BINARY)],
 		database_url,
@@ -141,7 +126,7 @@ const cord_backend_config = (database_url: string, options: CordBackendOptions):
 		daemon_token_dir_env: 'CORD_DAEMON_TOKEN_DIR',
 		extra_env: {
 			// required; the loopback hop, as production names it
-			CORD_TRUSTED_PROXIES: '127.0.0.1,::1',
+			FUZ_TRUSTED_PROXIES: '127.0.0.1,::1',
 			// read through `run_app`'s own env read, so the lines suite pins
 			// what a configured instance's joins answer
 			FUZ_ICE_URLS: CORD_TEST_ICE_URLS.join(','),

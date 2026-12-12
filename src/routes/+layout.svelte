@@ -10,11 +10,10 @@
 	import pkg_json from 'virtual:pkg.json';
 	import { PUBLIC_CORD_SITE } from '$app/env/public';
 
-	import {
-		create_cord_rpc,
-		cord_rpc_context,
-		merge_frontend_action_handlers
-	} from '#lib/ui/rpc.ts';
+	import { merge_frontend_action_handlers } from '@fuzdev/fuz_app/actions/frontend_rpc_client.ts';
+	import { create_presence_rpc } from '@fuzdev/fuz_app/actions/presence_rpc.ts';
+	import { to_room_notification_handlers } from '@fuzdev/fuz_app/actions/room_rpc.ts';
+	import { create_cord_rpc, cord_rpc_context } from '#lib/ui/rpc.ts';
 	import { CordAuthState, cord_auth_state_context } from '#lib/ui/cord_auth_state.svelte.ts';
 	import { CordSocket } from '#lib/ui/cord_socket.svelte.ts';
 	import { cord_join_session_storage, forget_cord_join } from '#lib/ui/cord_join_state.svelte.ts';
@@ -29,26 +28,16 @@
 		cord_space_tabs_context,
 		cord_space_tabs_local_storage
 	} from '#lib/ui/cord_space_tabs.svelte.ts';
-	import {
-		CordCallState,
-		cord_call_state_context,
-		create_cord_room_handlers
-	} from '#lib/ui/cord_call_state.svelte.ts';
+	import { CordCallState, cord_call_state_context } from '#lib/ui/cord_call_state.svelte.ts';
 	import {
 		CordSubscriptionsState,
 		cord_subscriptions_state_context,
-		create_cord_subscription_handlers,
-		create_cord_subscriptions_rpc
+		create_cord_subscription_handlers
 	} from '#lib/ui/cord_subscriptions_state.svelte.ts';
 	import {
 		CordChatReadState,
 		cord_chat_read_state_context
 	} from '#lib/ui/cord_chat_read_state.svelte.ts';
-	import {
-		CordRosterState,
-		cord_roster_state_context,
-		create_cord_roster_handlers
-	} from '#lib/ui/cord_roster_state.svelte.ts';
 	import {
 		CordPresenceState,
 		cord_presence_state_context
@@ -113,25 +102,18 @@
 	// the signed-in account's cords, shared by the rail and the home page:
 	// forgotten whenever the account changes, then loaded for whoever signed in
 	const cords_state = cords_state_context.set(new CordsState({ api }));
-	// who's online in each cord the tab hears, from each watch's answer and
-	// the presence events after it, forgotten with the subscription
-	const roster_state = cord_roster_state_context.set(new CordRosterState());
 	// whether the members of your cords see you online, loaded on sign-in
 	const presence_state = cord_presence_state_context.set(new CordPresenceState({ api }));
 	// the cords this tab hears live, every cord in the rail, on the socket's
 	// current connection, whatever kinds the build mounts; a cord the server
-	// took this account out of leaves the rail, as leaving does. Each
-	// watch's answer carries the cords' rosters, and the subscriptions hold
-	// this tab's place in them on the same connection
+	// took this account out of leaves the rail, as leaving does. Each cord's
+	// watch says who's online there, and its hold puts this tab there
 	const subscriptions = cord_subscriptions_state_context.set(
 		new CordSubscriptionsState({
-			rpc: create_cord_subscriptions_rpc(socket),
+			rpc: create_presence_rpc(socket),
 			get_cord_ids: () => cords_state.cords.map((c) => c.id),
 			on_ended: (cord_id) => cords_state.remove_cord(cord_id),
 			on_chat_event: (params) => read_state?.receive_chat_event(params),
-			on_subscribed: ({ snapshots }) => roster_state.receive_snapshots(snapshots),
-			on_released: (cord_ids) => roster_state.release(cord_ids),
-			on_cleared: () => roster_state.clear(),
 			// a cord's spaces, or who sees them, changed: everything showing
 			// them loads again, so a space closed to you leaves the rail and
 			// its page, live, while the cord's subscription stays
@@ -159,15 +141,16 @@
 				})
 			)
 		: null;
-	// a cord's set's pushes go to the subscriptions and the roster, a line's
-	// room events to the call state's room client
+	// a cord's set's pushes go to the subscriptions, a line's room events to
+	// the call state's room client
 	Object.assign(
 		handlers,
 		merge_frontend_action_handlers(
 			create_cord_subscription_handlers(subscriptions),
-			create_cord_roster_handlers(roster_state, (cord_id) => subscriptions.hears(cord_id)),
 			call_state
-				? create_cord_room_handlers((method, params) => call_state.rooms.receive(method, params))
+				? to_room_notification_handlers((method, params) =>
+						call_state.rooms.receive(method, params)
+					)
 				: {}
 		)
 	);
@@ -196,7 +179,6 @@
 		space_tabs.reset();
 		call_state?.reset();
 		subscriptions.reset();
-		roster_state.clear();
 		presence_state.reset();
 		read_state?.reset();
 		if (account_id) {

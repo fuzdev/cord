@@ -13,7 +13,7 @@
  * @module
  */
 
-import { one_of, type Infer } from '@fuzdev/fuz_schema/schema.ts';
+import { literals, type Infer } from '@fuzdev/fuz_schema/schema.ts';
 
 /** The cord's owner. */
 export const CORD_OWNER = 'cord_owner';
@@ -31,7 +31,7 @@ export const CORD_MEMBER = 'cord_member';
 export const CORD_SCOPE_KIND = 'cord';
 
 /** A role in one cord, highest authority first. */
-export const CordRole = one_of([CORD_OWNER, CORD_STEWARD, CORD_MEMBER]);
+export const CordRole = literals([CORD_OWNER, CORD_STEWARD, CORD_MEMBER]);
 export type CordRole = Infer<typeof CordRole>;
 
 /** Human labels for the cord roles. */

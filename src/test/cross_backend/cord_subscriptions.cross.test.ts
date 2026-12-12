@@ -8,7 +8,8 @@ import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schem
 import {
 	is_notification,
 	is_notification_with,
-	is_response_for
+	is_response_for,
+	type WsClientRequestParams
 } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import {
 	create_admitted_ws_transport,
@@ -19,6 +20,8 @@ import {
 	PresenceWatchOutput,
 	type PresenceWatchEndedParams
 } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import { create_presence_rpc, type PresenceRpc } from '@fuzdev/fuz_app/actions/presence_rpc.ts';
+import { SocketTab } from '@fuzdev/fuz_app/testing/cross_backend/socket_tab.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
@@ -47,10 +50,7 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CordChatState } from '#lib/ui/cord_chat_state.svelte.ts';
 import { CordChatReadState } from '#lib/ui/cord_chat_read_state.svelte.ts';
 import { CordSpacesState } from '#lib/ui/cord_spaces_state.svelte.ts';
-import {
-	CordSubscriptionsState,
-	type CordSubscriptionsRpc
-} from '#lib/ui/cord_subscriptions_state.svelte.ts';
+import { CordSubscriptionsState } from '#lib/ui/cord_subscriptions_state.svelte.ts';
 
 /**
  * A cord's presence set end to end against a spawned `testing_cordd`: a
@@ -130,7 +130,7 @@ const subscribe = async (
 ): Promise<Array<string>> =>
 	parse_or_throw(
 		PresenceWatchOutput,
-		await socket.request(`watch_${++next_id}`, 'presence_watch', { set_ids: cord_ids }, WAIT_MS)
+		await socket.request('presence_watch', { set_ids: cord_ids }, { timeout_ms: WAIT_MS })
 	).snapshots.map((snapshot) => snapshot.set_id);
 
 /**
@@ -140,10 +140,9 @@ const subscribe = async (
  */
 const settle = async (socket: WsTransportClient): Promise<void> => {
 	await socket.request(
-		`settle_${++next_id}`,
 		'presence_unwatch',
 		{ set_ids: [crypto.randomUUID()] },
-		WAIT_MS
+		{ timeout_ms: WAIT_MS }
 	);
 };
 
@@ -170,46 +169,36 @@ const until = async (done: () => boolean, what: string): Promise<void> => {
 	}
 };
 
-/** The presence verbs over `socket`, for `CordSubscriptionsState`; its connection never changes. */
-const socket_subscriptions_rpc = (socket: WsTransportClient): CordSubscriptionsRpc => {
-	const call_presence = async (method: string, cord_ids: Array<string>): Promise<unknown> =>
-		socket.request(`${method}_${++next_id}`, method, { set_ids: cord_ids }, WAIT_MS);
-	return {
-		connection: socket,
-		presence_watch: async (cord_ids) => ({
-			ok: true,
-			value: parse_or_throw(PresenceWatchOutput, await call_presence('presence_watch', cord_ids))
-		}),
-		presence_unwatch: async (cord_ids) => ({
-			ok: true,
-			value: parse_or_throw(PresenceSetIdsOutput, await call_presence('presence_unwatch', cord_ids))
-		}),
-		presence_hold: async (cord_ids) => ({
-			ok: true,
-			value: parse_or_throw(PresenceSetIdsOutput, await call_presence('presence_hold', cord_ids))
-		})
-	};
+/**
+ * The presence verbs over `socket`, for `CordSubscriptionsState`, through a
+ * `SocketTab` whose connection never changes; the test plays the RPC
+ * client's routing of the pushes itself, so the tab hands them nowhere.
+ */
+const socket_subscriptions_rpc = (socket: WsTransportClient): PresenceRpc => {
+	const tab = new SocketTab({ receive: () => {} }, { wait_ms: WAIT_MS });
+	tab.connect(socket);
+	return create_presence_rpc(tab);
 };
 
 /** The chat verbs `CordChatState` calls, over `socket`, as the RPC client sends them. */
 const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActionsApi> =>
 	({
-		cord_chat_message_list: (input: unknown) =>
-			socket.request(`list_${++next_id}`, 'cord_chat_message_list', input, WAIT_MS),
-		cord_chat_message_create: (input: unknown) =>
-			socket.request(`create_${++next_id}`, 'cord_chat_message_create', input, WAIT_MS),
-		cord_chat_message_update: (input: unknown) =>
-			socket.request(`update_${++next_id}`, 'cord_chat_message_update', input, WAIT_MS),
-		cord_chat_message_delete: (input: unknown) =>
-			socket.request(`delete_${++next_id}`, 'cord_chat_message_delete', input, WAIT_MS),
-		cord_chat_unread_list: (input: unknown) =>
-			socket.request(`unread_${++next_id}`, 'cord_chat_unread_list', input, WAIT_MS),
-		cord_chat_read_set: (input: unknown) =>
-			socket.request(`read_${++next_id}`, 'cord_chat_read_set', input, WAIT_MS),
-		cord_chat_reaction_add: (input: unknown) =>
-			socket.request(`react_${++next_id}`, 'cord_chat_reaction_add', input, WAIT_MS),
-		cord_chat_reaction_remove: (input: unknown) =>
-			socket.request(`unreact_${++next_id}`, 'cord_chat_reaction_remove', input, WAIT_MS)
+		cord_chat_message_list: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_message_list', input, { timeout_ms: WAIT_MS }),
+		cord_chat_message_create: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_message_create', input, { timeout_ms: WAIT_MS }),
+		cord_chat_message_update: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_message_update', input, { timeout_ms: WAIT_MS }),
+		cord_chat_message_delete: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_message_delete', input, { timeout_ms: WAIT_MS }),
+		cord_chat_unread_list: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_unread_list', input, { timeout_ms: WAIT_MS }),
+		cord_chat_read_set: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_read_set', input, { timeout_ms: WAIT_MS }),
+		cord_chat_reaction_add: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_reaction_add', input, { timeout_ms: WAIT_MS }),
+		cord_chat_reaction_remove: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_reaction_remove', input, { timeout_ms: WAIT_MS })
 	}) as unknown as ThrowingApi<FrontendActionsApi>;
 
 /**
@@ -559,7 +548,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			await subscribe(socket, [cord.id]);
 			const stopped = parse_or_throw(
 				PresenceSetIdsOutput,
-				await socket.request('stop', 'presence_unwatch', { set_ids: [cord.id] }, WAIT_MS)
+				await socket.request('presence_unwatch', { set_ids: [cord.id] }, { timeout_ms: WAIT_MS })
 			);
 			assert.deepEqual(stopped.set_ids, [cord.id]);
 			await send(fixture, fixture, cord.id, table, 'anyone?');

@@ -51,7 +51,7 @@
 	 * list to name them.
 	 *
 	 * Under the cord you're on, after its spaces, the rail lists who's online
-	 * there (`CordNavRoster`, from `CordRosterState`): the members who chose
+	 * there (`CordNavRoster`, from `CordSubscriptionsState`): the members who chose
 	 * to be seen, you among them while you're shown, each with a ring under
 	 * the words "online here", which name the list. A ring, not the unread
 	 * dot, so the two differ by shape. Nobody online says nothing.

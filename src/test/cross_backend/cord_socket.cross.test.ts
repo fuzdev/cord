@@ -46,13 +46,10 @@ describe('cord verbs over the WebSocket', () => {
 		try {
 			const { cord } = parse_or_throw(
 				CordCreateOutput,
-				await socket.request('create', 'cord_create', { name: 'the porch' })
+				await socket.request('cord_create', { name: 'the porch' })
 			);
 			assert.strictEqual(cord.role, CORD_OWNER);
-			const { cords } = parse_or_throw(
-				CordListOutput,
-				await socket.request('list', 'cord_list', {})
-			);
+			const { cords } = parse_or_throw(CordListOutput, await socket.request('cord_list', {}));
 			assert.deepEqual(
 				cords.map((c) => c.id),
 				[cord.id]

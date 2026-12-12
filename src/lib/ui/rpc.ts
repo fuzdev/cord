@@ -19,18 +19,17 @@
  *
  * The server pushes notifications over the socket. Each dispatches to the
  * `receive` handler for its method in `handlers`, the generated
- * `FrontendActionHandlers` map; a listed notification with no handler is
- * parsed and dropped. The server pushes the room notifications to a socket
- * seated on or watching a line, which the root layout hands to the call
- * state's room client (`create_cord_room_handlers`); `presence_joined`
- * and `presence_left` to a socket watching a cord's presence set, which go
- * to the roster (`create_cord_roster_handlers`), and `presence_hold_lost`
- * to one holding it, which cord lists but doesn't handle (the set's
- * `presence_left` tells the roster); `cord_chat_event`,
- * `cord_chat_reaction_event`, `cord_spaces_changed`,
- * `cord_presence_changed`, and `presence_watch_ended` to a socket
- * subscribed to a cord, which it hands to the subscriptions
- * (`create_cord_subscription_handlers`; the three maps merged by
+ * `FrontendActionHandlers` map, which `create_frontend_rpc_client` reads at
+ * each dispatch; a listed notification with no handler is parsed and
+ * dropped. The server pushes the room notifications to a socket seated on or
+ * watching a line, which the root layout hands to the call state's room
+ * client (fuz_app's `to_room_notification_handlers`); the presence
+ * notifications (`presence_joined`, `presence_left`, `presence_watch_ended`,
+ * `presence_hold_lost`) to a socket watching or holding a cord's presence
+ * set, and `cord_chat_event`, `cord_chat_reaction_event`,
+ * `cord_spaces_changed`, and `cord_presence_changed` to a socket subscribed
+ * to a cord, which all go to the subscriptions
+ * (`create_cord_subscription_handlers`; the two maps merged by fuz_app's
  * `merge_frontend_action_handlers`); and the spine's role-grant and offer
  * notifications, which cord lists but doesn't handle.
  * The room verbs don't go through `api`: the call state's room client sends
@@ -49,7 +48,6 @@
 
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { create_frontend_rpc_client } from '@fuzdev/fuz_app/actions/frontend_rpc_client.ts';
-import type { ActionEventPhase } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import { to_cord_action_specs } from '../action_specs.ts';
@@ -102,62 +100,7 @@ export const create_cord_rpc = (options: CreateCordRpcOptions): CordRpc => {
 		// falling back to HTTP, which the transport does only once the
 		// connection stops saying `will_reconnect` (signed out)
 		ws: { client: socket, queue: true },
-		lookup_action_handler: (method, phase) => lookup_handler(handlers, method, phase)
+		action_handlers: handlers
 	});
 	return { api, socket, mounts };
-};
-
-const lookup_handler = (
-	handlers: FrontendActionHandlers,
-	method: string,
-	phase: ActionEventPhase
-): ((event: any) => any) | undefined =>
-	(handlers as Record<string, Partial<Record<ActionEventPhase, (event: any) => any>> | undefined>)[
-		method
-	]?.[phase];
-
-/**
- * Merge handler maps: where several handle the same method and phase, each
- * runs, in the order given, even when one before it throws, so two views of
- * one notification both hear it.
- *
- * @param handler_maps - the maps to merge
- * @returns one map with every handler
- */
-export const merge_frontend_action_handlers = (
-	...handler_maps: Array<FrontendActionHandlers>
-): FrontendActionHandlers => {
-	const merged: Record<string, Partial<Record<ActionEventPhase, Array<(event: any) => any>>>> = {};
-	for (const handlers of handler_maps) {
-		for (const [method, phases] of Object.entries(handlers)) {
-			const target = (merged[method] ??= {});
-			for (const [phase, handler] of Object.entries(phases ?? {})) {
-				if (handler)
-					(target[phase as ActionEventPhase] ??= []).push(handler as (event: any) => any);
-			}
-		}
-	}
-	const result: Record<string, Partial<Record<ActionEventPhase, (event: any) => any>>> = {};
-	for (const [method, phases] of Object.entries(merged)) {
-		const entry: Partial<Record<ActionEventPhase, (event: any) => any>> = {};
-		for (const [phase, list] of Object.entries(phases)) {
-			entry[phase as ActionEventPhase] =
-				list.length === 1
-					? list[0]
-					: async (event: any) => {
-							// each runs even when one before it throws, and the first failure surfaces
-							let failure: { error: unknown } | null = null;
-							for (const handler of list) {
-								try {
-									await handler(event);
-								} catch (error) {
-									failure ??= { error };
-								}
-							}
-							if (failure) throw failure.error;
-						};
-		}
-		result[method] = entry;
-	}
-	return result as FrontendActionHandlers;
 };

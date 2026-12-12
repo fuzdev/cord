@@ -29,7 +29,7 @@ import {
 	nullable,
 	number,
 	object,
-	one_of,
+	literals,
 	optional,
 	pipe,
 	safe_integer,
@@ -58,20 +58,6 @@ import type {
 	RemoteNotificationActionSpec,
 	RequestResponseActionSpec
 } from '@fuzdev/fuz_app/actions/action_spec.ts';
-import {
-	type PresenceActionSpecsOptions,
-	all_presence_action_specs,
-	presence_hold_action_spec as spine_presence_hold_action_spec,
-	presence_watch_action_spec as spine_presence_watch_action_spec,
-	to_presence_admit_action_spec
-} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
-import {
-	type RoomActionSpecsOptions,
-	all_room_action_specs,
-	room_join_action_spec as spine_room_join_action_spec,
-	room_watch_action_spec as spine_room_watch_action_spec,
-	to_room_admit_action_spec
-} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import { CordRole } from './cord_roles.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from './cord_text.ts';
@@ -312,13 +298,6 @@ export const CORD_CHAT_UNREAD_COUNT_MAX = 100;
 export const CORD_SUBSCRIPTION_MAX = 256;
 
 /**
- * The most cords one presence verb names, repeats included, at most
- * `CORD_SUBSCRIPTION_MAX`; the twin of the server's constant. Past it a call
- * is refused `presence_set_ids_too_many`.
- */
-export const CORD_SUBSCRIBE_CORD_IDS_MAX = 256;
-
-/**
  * The most people present in one cord's set at once: actors, not tabs, since
  * a member's tabs are one presence. A `presence_hold` that would add one more
  * holds nothing in that cord. The twin of the server's constant.
@@ -523,7 +502,7 @@ export type CordAdminJson = Infer<typeof CordAdminJson>;
  * `revoked` even once expired, and an expired one `expired` even once used
  * up.
  */
-export const CordInviteStatus = one_of(['active', 'revoked', 'expired', 'exhausted']);
+export const CordInviteStatus = literals(['active', 'revoked', 'expired', 'exhausted']);
 export type CordInviteStatus = Infer<typeof CordInviteStatus>;
 
 /**
@@ -599,7 +578,7 @@ export type CordBanJson = Infer<typeof CordBanJson>;
  * live room: voice, video, screenshare, and text that isn't kept. A `chat`
  * keeps its messages in order, for the cord's members to read and write.
  */
-export const CordSpaceKind = one_of(['line', 'chat']);
+export const CordSpaceKind = literals(['line', 'chat']);
 export type CordSpaceKind = Infer<typeof CordSpaceKind>;
 
 /**
@@ -704,7 +683,7 @@ export const CORD_CHAT_REACTION_EMOJIS = [
 ] as const;
 
 /** One of the reaction palette's emoji, exactly: anything else is refused at the params. */
-export const CordChatReactionEmoji = one_of(CORD_CHAT_REACTION_EMOJIS);
+export const CordChatReactionEmoji = literals(CORD_CHAT_REACTION_EMOJIS);
 export type CordChatReactionEmoji = Infer<typeof CordChatReactionEmoji>;
 
 /**
@@ -2084,87 +2063,6 @@ export const cord_presence_changed_action_spec = {
 	description:
 		"The caller is now shown on a cord's online roster, to its own sockets subscribed to the cord: hold the cord's presence set there."
 } satisfies RemoteNotificationActionSpec;
-
-/**
- * The credentials the presence verbs that admit take over the cords' sets: a
- * cookie session only, as `cord_sets.rs` sets the spine's gate.
- */
-const CORD_PRESENCE_ADMIT_OPTIONS: PresenceActionSpecsOptions = {
-	admit_credential_types: ['session']
-};
-
-/**
- * `presence_watch` over the cords' sets: the spine's spec, taking a cookie
- * session only. A watch hears every message written in the cord, which a
- * leaked API token mustn't reach.
- */
-export const presence_watch_action_spec = to_presence_admit_action_spec(
-	spine_presence_watch_action_spec,
-	CORD_PRESENCE_ADMIT_OPTIONS
-);
-
-/**
- * `presence_hold` over the cords' sets: the spine's spec, taking a cookie
- * session only, since a hold shows the member to the cord in their name.
- */
-export const presence_hold_action_spec = to_presence_admit_action_spec(
-	spine_presence_hold_action_spec,
-	CORD_PRESENCE_ADMIT_OPTIONS
-);
-
-/**
- * The presence verbs over the cords' sets, in the spine's order: its specs,
- * with watch and hold restated to take a cookie session only. Unwatch and
- * release act only on a watch or hold their own connection has. They mount
- * whatever the kinds, WebSocket-only: a cord's set is its subscription (a
- * watch hears what the server pushes about the cord) and its online roster
- * (a hold shows the member there).
- */
-export const cord_presence_verb_action_specs: Array<RequestResponseActionSpec> =
-	all_presence_action_specs.map((spec) =>
-		spec.method === presence_watch_action_spec.method
-			? presence_watch_action_spec
-			: spec.method === presence_hold_action_spec.method
-				? presence_hold_action_spec
-				: spec
-	);
-
-/**
- * The credentials the room verbs that admit take over a cord's lines: a
- * cookie session only, as `cord_lines.rs` sets the spine's gate.
- */
-const CORD_ROOM_ADMIT_OPTIONS: RoomActionSpecsOptions = { admit_credential_types: ['session'] };
-
-/**
- * `room_join` over a cord's lines: the spine's spec, taking a cookie session
- * only. A seat hears the line live, which a leaked API token mustn't reach.
- */
-export const room_join_action_spec = to_room_admit_action_spec(
-	spine_room_join_action_spec,
-	CORD_ROOM_ADMIT_OPTIONS
-);
-
-/**
- * `room_watch` over a cord's lines: the spine's spec, taking a cookie session
- * only, since a watch sees who is on the line live.
- */
-export const room_watch_action_spec = to_room_admit_action_spec(
-	spine_room_watch_action_spec,
-	CORD_ROOM_ADMIT_OPTIONS
-);
-
-/**
- * The room verbs over a cord's lines, in the spine's order: its specs, with
- * join and watch restated to take a cookie session only. Leave, send, state
- * set, and unwatch act only on a seat or watch their own connection holds.
- */
-export const cord_room_action_specs: Array<ActionSpecUnion> = all_room_action_specs.map((spec) =>
-	spec.method === room_join_action_spec.method
-		? room_join_action_spec
-		: spec.method === room_watch_action_spec.method
-			? room_watch_action_spec
-			: spec
-);
 
 /** The chat verbs, which mount with the chat kind. */
 export const cord_chat_action_specs: Array<ActionSpecUnion> = [

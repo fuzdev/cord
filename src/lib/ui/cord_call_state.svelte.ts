@@ -7,8 +7,9 @@
  * It holds one fuz_app `RoomClient` over the account's socket
  * (`create_room_rpc`), replaced on each reset, and one fuz_ui `RemoteAudio`,
  * which plays every peer of a call through one `AudioContext`. The room
- * notifications reach the room client through `create_cord_room_handlers`,
- * which the root layout passes to `create_cord_rpc`.
+ * notifications reach the room client through fuz_app's
+ * `to_room_notification_handlers`, which the root layout passes to
+ * `create_cord_rpc`.
  *
  * **Joining** (`join`) is one click, and it turns nothing on: it unlocks the
  * call's audio inside that click (a phone plays a peer who arrives later only
@@ -109,13 +110,9 @@ import { untrack } from 'svelte';
 import type { Logger } from '@fuzdev/fuz_util/log.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { JsonrpcErrorObject } from '@fuzdev/fuz_app/http/jsonrpc.ts';
-import {
-	create_room_rpc,
-	RoomClient,
-	type RoomRpc,
-	type RoomRpcSocket,
-	type RoomState
-} from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
+import { RoomClient, type RoomState } from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
+import { create_room_rpc, type RoomRpc } from '@fuzdev/fuz_app/actions/room_rpc.ts';
+import type { WsRequestSocket } from '@fuzdev/fuz_app/actions/ws_request_rpc.ts';
 import type {
 	MemberId,
 	RoomMember,
@@ -132,7 +129,6 @@ import {
 } from '@fuzdev/fuz_ui/audio_level.svelte.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
-import type { FrontendActionHandlers } from '../frontend_action_types.ts';
 import {
 	CORD_CHAT_REACTION_EMOJIS,
 	CORD_LINE_MEMBER_MAX,
@@ -368,7 +364,7 @@ export interface CordCall {
 }
 
 /** What the call state needs of the socket: `CordSocket`'s surface. */
-export interface CordCallSocket extends RoomRpcSocket {
+export interface CordCallSocket extends WsRequestSocket {
 	/** Whether the server closed the socket to admit a newer one on the account (4004). */
 	readonly superseded: boolean;
 	/** Reopen a superseded socket. */
@@ -384,7 +380,7 @@ export interface CordCallTimers {
 export interface CordCallStateOptions {
 	socket: CordCallSocket;
 	/** Builds the room verbs over the socket; defaults to `create_room_rpc`. */
-	create_room_rpc?: (socket: RoomRpcSocket) => RoomRpc;
+	create_room_rpc?: (socket: WsRequestSocket) => RoomRpc;
 	/** Builds a call's mesh; defaults to `create_cord_call_mesh`, on the browser's own WebRTC. */
 	create_mesh?: (room: RtcMeshRoom) => CordCallMesh;
 	/** Defaults to one over the browser's Web Audio. */
@@ -517,7 +513,7 @@ export class CordCallState {
 	unread = $state.raw(0);
 
 	readonly #socket: CordCallSocket;
-	readonly #create_room_rpc: (socket: RoomRpcSocket) => RoomRpc;
+	readonly #create_room_rpc: (socket: WsRequestSocket) => RoomRpc;
 	readonly #create_mesh: (room: RtcMeshRoom) => CordCallMesh;
 	readonly #create_stream: (track: MediaStreamTrack) => MediaStream;
 	readonly #timers: CordCallTimers;
@@ -1422,21 +1418,6 @@ const to_reactions_toggled = (
 	const next = actor_ids.length ? [...others, { emoji, actor_ids }] : others;
 	return CORD_CHAT_REACTION_EMOJIS.flatMap((e) => next.filter((r) => r.emoji === e));
 };
-
-/**
- * The room notifications' `receive` handlers, for `create_cord_rpc`: each
- * hands its params to `receive`, the call state's current room client.
- */
-export const create_cord_room_handlers = (
-	receive: (method: string, params: unknown) => void
-): FrontendActionHandlers => ({
-	room_member_joined: { receive: ({ data }) => receive('room_member_joined', data.input) },
-	room_member_left: { receive: ({ data }) => receive('room_member_left', data.input) },
-	room_member_state: { receive: ({ data }) => receive('room_member_state', data.input) },
-	room_message: { receive: ({ data }) => receive('room_message', data.input) },
-	room_seat_lost: { receive: ({ data }) => receive('room_seat_lost', data.input) },
-	room_watch_ended: { receive: ({ data }) => receive('room_watch_ended', data.input) }
-});
 
 /** Svelte context for the one `CordCallState`, which the root layout provides. */
 export const cord_call_state_context = create_context<CordCallState>();

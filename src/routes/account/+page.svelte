@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { account_sessions_rpc_context } from '@fuzdev/fuz_app/ui/account_sessions_state.svelte.ts';
+	import {
+		account_sessions_rpc_context,
+		create_account_sessions_rpc_adapter
+	} from '@fuzdev/fuz_app/ui/account_sessions_state.svelte.ts';
 	import AccountSessions from '@fuzdev/fuz_app/ui/AccountSessions.svelte';
 	import LogoutButton from '@fuzdev/fuz_app/ui/LogoutButton.svelte';
 
@@ -12,11 +15,7 @@
 	const { api } = cord_rpc_context.get();
 
 	// `AccountSessions` reads its RPC through this context.
-	account_sessions_rpc_context.set(() => ({
-		list: () => api.account_session_list(),
-		revoke: (params) => api.account_session_revoke(params),
-		revoke_all: () => api.account_session_revoke_all()
-	}));
+	account_sessions_rpc_context.set(() => create_account_sessions_rpc_adapter(api));
 </script>
 
 <svelte:head>

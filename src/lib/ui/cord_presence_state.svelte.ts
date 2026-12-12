@@ -12,7 +12,7 @@
  *
  * Joining a roster isn't this state's: when a set shows the member in a
  * cord, the server pushes `cord_presence_changed` to their subscribed
- * sockets, and `CordSubscriptionsState` joins there.
+ * sockets, and `CordSubscriptionsState` holds the cord there.
  *
  * **Order.** A socket's requests run concurrently, so two sets on their way
  * at once can answer in either order: each answer is kept as it comes, and

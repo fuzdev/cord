@@ -1,15 +1,11 @@
 import { assert, describe, test, vi } from 'vitest';
-import type {
-	RoomRpc,
-	RoomRpcResult,
-	RoomRpcSocket
-} from '@fuzdev/fuz_app/actions/room_client.svelte.ts';
+import type { RoomRpc } from '@fuzdev/fuz_app/actions/room_rpc.ts';
+import type { WsRequestSocket, WsRpcResult } from '@fuzdev/fuz_app/actions/ws_request_rpc.ts';
 import {
 	ERROR_ROOM_FULL,
 	ERROR_ROOM_NOT_JOINED,
 	ERROR_ROOM_PAYLOAD_TOO_LARGE,
 	ERROR_ROOM_SEAT_MOVED,
-	room_notification_action_specs,
 	type MemberId,
 	type RoomJoinOutput
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
@@ -29,7 +25,6 @@ import {
 	cord_line_camera_size,
 	to_cord_line_camera_constraints,
 	create_cord_mic_level_probe,
-	create_cord_room_handlers,
 	to_cord_screen_audio_id,
 	type CordCallMesh,
 	type CordCallSocket,
@@ -87,7 +82,7 @@ const kitchen: CordLine = { ...porch, space_id: KITCHEN, space_name: 'kitchen' }
 interface RoomCall {
 	method: string;
 	input: Record<string, unknown>;
-	resolve: (result: RoomRpcResult<any>) => void;
+	resolve: (result: WsRpcResult<any>) => void;
 }
 
 /** The room verbs, answered by the test; `connection` changes as the test opens and drops it. */
@@ -113,7 +108,7 @@ class FakeRoomRpc implements RoomRpc {
 		return call;
 	}
 
-	#call(method: string, input: Record<string, unknown>): Promise<RoomRpcResult<any>> {
+	#call(method: string, input: Record<string, unknown>): Promise<WsRpcResult<any>> {
 		return new Promise((resolve) => this.calls.push({ method, input, resolve }));
 	}
 }
@@ -317,7 +312,7 @@ const join_answer = (
 	member_id: MemberId,
 	members: Array<{ member_id: MemberId; actor_id: Uuid; state: string | null }>,
 	seq = 1
-): RoomRpcResult<RoomJoinOutput> => ({
+): WsRpcResult<RoomJoinOutput> => ({
 	ok: true,
 	value: { room_id: PORCH, member_id, seq, members, topology: 'mesh', extra: { ice_servers: [] } }
 });
@@ -371,7 +366,7 @@ const create_call_state = (
 	let fake_screen: ReturnType<typeof create_fake_screen> | null = null;
 	const call_state = new CordCallState({
 		socket,
-		create_room_rpc: (_socket: RoomRpcSocket) => {
+		create_room_rpc: (_socket: WsRequestSocket) => {
 			const rpc = new FakeRoomRpc();
 			rpcs.push(rpc);
 			return rpc;
@@ -1849,23 +1844,6 @@ describe('CordCallState reset', () => {
 		assert.strictEqual(h.timers.pending_count, 0);
 		await flush();
 		assert.deepEqual(h.rpc.methods(), []);
-	});
-});
-
-describe('create_cord_room_handlers', () => {
-	test('each room notification reaches the receiver under its own method, with its params', () => {
-		const received: Array<[string, unknown]> = [];
-		const handlers = create_cord_room_handlers((method, params) => received.push([method, params]));
-		const methods = room_notification_action_specs.map((spec) => spec.method);
-		assert.sameMembers(Object.keys(handlers), methods, 'a handler for every room notification');
-		const by_method = handlers as Record<string, { receive: (event: any) => unknown }>;
-		for (const method of methods) {
-			void by_method[method]!.receive({ data: { input: { room_id: PORCH, method } } });
-		}
-		assert.deepEqual(
-			received,
-			methods.map((method) => [method, { room_id: PORCH, method }])
-		);
 	});
 });
 

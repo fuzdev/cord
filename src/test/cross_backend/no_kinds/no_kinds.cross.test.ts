@@ -7,6 +7,7 @@ import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/pro
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 import { is_response_for } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import { PresenceWatchOutput } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import { assert_frontend_specs_registered } from '@fuzdev/fuz_app/testing/cross_backend/action_manifest_parity.ts';
 
 import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.ts';
 import {
@@ -16,14 +17,7 @@ import {
 	type CordKindMounts
 } from '#lib/cord_action_specs.ts';
 
-import {
-	assert_frontend_specs_registered,
-	call,
-	create_cord,
-	rpc_path,
-	setup_test,
-	type Fixture
-} from '../cord_cross_helpers.ts';
+import { call, create_cord, rpc_path, setup_test, type Fixture } from '../cord_cross_helpers.ts';
 
 /**
  * A build that leaves the space kinds out, end to end: `testing_cordd` with
@@ -135,7 +129,7 @@ describe('a build with no space kinds', () => {
 		const cord = await create_cord(fixture);
 		const socket = await open_session_ws(target, fixture, { admitted: true });
 		try {
-			const answered = await socket.request('subscribe', 'presence_watch', {
+			const answered = await socket.request('presence_watch', {
 				set_ids: [cord.id, crypto.randomUUID()]
 			});
 			const { snapshots } = parse_or_throw(PresenceWatchOutput, answered);
@@ -144,8 +138,8 @@ describe('a build with no space kinds', () => {
 				[[cord.id, []]]
 			);
 			// the roster mounts whatever the kinds
-			await socket.request('presence', 'cord_presence_set', { visible: true });
-			const held = await socket.request('hold', 'presence_hold', { set_ids: [cord.id] });
+			await socket.request('cord_presence_set', { visible: true });
+			const held = await socket.request('presence_hold', { set_ids: [cord.id] });
 			assert.deepEqual(held, { set_ids: [cord.id] });
 		} finally {
 			await socket.close();
@@ -166,7 +160,7 @@ describe('a build with no space kinds', () => {
 	});
 
 	test("registers the frontend's specs for no kinds", async () => {
-		await assert_frontend_specs_registered(to_cord_action_specs(MOUNTS));
+		await assert_frontend_specs_registered(handle, to_cord_action_specs(MOUNTS));
 	});
 
 	test('a reset empties the instance', async () => {

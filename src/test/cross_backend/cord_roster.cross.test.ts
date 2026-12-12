@@ -8,6 +8,8 @@ import { is_notification } from '@fuzdev/fuz_app/testing/transports/ws_client.ts
 import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { create_presence_rpc, type PresenceRpc } from '@fuzdev/fuz_app/actions/presence_rpc.ts';
+import { SocketTab } from '@fuzdev/fuz_app/testing/cross_backend/socket_tab.ts';
 import {
 	PresenceHoldLostParams,
 	PresenceJoinedParams,
@@ -25,12 +27,9 @@ import {
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import {
 	CordSubscriptionsState,
-	create_cord_subscription_handlers,
-	type CordSubscriptionsRpc
+	create_cord_subscription_handlers
 } from '#lib/ui/cord_subscriptions_state.svelte.ts';
-import { CordRosterState, create_cord_roster_handlers } from '#lib/ui/cord_roster_state.svelte.ts';
 import { CordPresenceState } from '#lib/ui/cord_presence_state.svelte.ts';
-import { merge_frontend_action_handlers } from '#lib/ui/rpc.ts';
 import {
 	assert_refused,
 	call,
@@ -66,8 +65,6 @@ const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_pat
 /** Every wait a broken case could otherwise turn into a hang. */
 const WAIT_MS = 5000;
 
-let next_id = 0;
-
 /** Bring `account` into the cord through a fresh link. */
 const join_cord = async (
 	fixture: Fixture,
@@ -92,14 +89,14 @@ const subscribe = async (
 ): Promise<PresenceWatchOutput> =>
 	parse_or_throw(
 		PresenceWatchOutput,
-		await socket.request(`watch_${++next_id}`, 'presence_watch', { set_ids: cord_ids }, WAIT_MS)
+		await socket.request('presence_watch', { set_ids: cord_ids }, { timeout_ms: WAIT_MS })
 	);
 
 /** Hold `cord_ids`' sets from `socket`, answering the cords held. */
 const hold = async (socket: WsTransportClient, cord_ids: Array<string>): Promise<Array<string>> =>
 	parse_or_throw(
 		PresenceSetIdsOutput,
-		await socket.request(`hold_${++next_id}`, 'presence_hold', { set_ids: cord_ids }, WAIT_MS)
+		await socket.request('presence_hold', { set_ids: cord_ids }, { timeout_ms: WAIT_MS })
 	).set_ids;
 
 /** Release `cord_ids`' sets on `socket`, answering the cords released. */
@@ -109,7 +106,7 @@ const release = async (
 ): Promise<Array<string>> =>
 	parse_or_throw(
 		PresenceSetIdsOutput,
-		await socket.request(`release_${++next_id}`, 'presence_release', { set_ids: cord_ids }, WAIT_MS)
+		await socket.request('presence_release', { set_ids: cord_ids }, { timeout_ms: WAIT_MS })
 	).set_ids;
 
 /** Set `caller`'s presence, answering the setting. */
@@ -140,73 +137,42 @@ const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
 	await Promise.all(sockets.map((socket) => socket.close()));
 };
 
-/** Wait until `done` holds, polling, failing after `WAIT_MS`. */
-const until = async (done: () => boolean, what: string): Promise<void> => {
-	const end = Date.now() + WAIT_MS;
-	while (!done()) {
-		if (Date.now() > end) assert.fail(`timed out waiting for ${what}`);
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
-};
-
-/** One tab's client states over `socket`, with the pushes it has heard handed to them by `pump`. */
+/**
+ * One tab's client states over `socket`, through fuz_app's `SocketTab`, the
+ * pushes it has heard handed to them, as the root layout routes them, on
+ * each request's answer and each `until`. `joins` records each hold sent.
+ */
 const create_tab = (socket: WsTransportClient, cord_ids: Array<string>) => {
 	const joins: Array<Array<string>> = [];
-	const request = async (method: string, params: unknown): Promise<unknown> =>
-		socket.request(`${method}_${++next_id}`, method, params, WAIT_MS);
-	const rpc: CordSubscriptionsRpc = {
-		connection: socket,
-		presence_watch: async (ids) => ({
-			ok: true,
-			value: parse_or_throw(PresenceWatchOutput, await request('presence_watch', { set_ids: ids }))
-		}),
-		presence_unwatch: async (ids) => ({
-			ok: true,
-			value: parse_or_throw(
-				PresenceSetIdsOutput,
-				await request('presence_unwatch', { set_ids: ids })
-			)
-		}),
-		presence_hold: async (ids) => {
-			joins.push(ids);
-			return {
-				ok: true,
-				value: parse_or_throw(
-					PresenceSetIdsOutput,
-					await request('presence_hold', { set_ids: ids })
-				)
-			};
+	let handlers: Record<string, { receive?: (event: unknown) => unknown } | undefined> = {};
+	const tab = new SocketTab(
+		{ receive: (method, params) => void handlers[method]?.receive?.({ data: { input: params } }) },
+		{ wait_ms: WAIT_MS }
+	);
+	tab.connect(socket);
+	const presence_rpc = create_presence_rpc(tab);
+	const rpc: PresenceRpc = {
+		...presence_rpc,
+		presence_hold: (input) => {
+			joins.push(input.set_ids);
+			return presence_rpc.presence_hold(input);
+		},
+		get connection() {
+			return presence_rpc.connection;
 		}
 	};
-	const roster = new CordRosterState();
 	const subscriptions = new CordSubscriptionsState({
 		rpc,
-		get_cord_ids: () => cord_ids as Array<Uuid>,
-		on_subscribed: ({ snapshots }) => roster.receive_snapshots(snapshots),
-		on_released: (ids) => roster.release(ids),
-		on_cleared: () => roster.clear()
+		get_cord_ids: () => cord_ids as Array<Uuid>
 	});
 	const presence = new CordPresenceState({
 		api: {
-			cord_presence_get: (input: unknown) => request('cord_presence_get', input),
-			cord_presence_set: (input: unknown) => request('cord_presence_set', input)
+			cord_presence_get: (input: unknown) => tab.request('cord_presence_get', input),
+			cord_presence_set: (input: unknown) => tab.request('cord_presence_set', input)
 		} as unknown as ThrowingApi<FrontendActionsApi>
 	});
-	// the RPC client's routing, as the root layout merges it
-	const handlers = merge_frontend_action_handlers(
-		create_cord_subscription_handlers(subscriptions),
-		create_cord_roster_handlers(roster, (cord_id) => subscriptions.hears(cord_id))
-	) as Record<string, { receive?: (event: unknown) => unknown } | undefined>;
-	let pumped = 0;
-	/** Hand every push heard since the last pump to its handler. */
-	const pump = (): void => {
-		for (; pumped < socket.messages.length; pumped++) {
-			const frame = socket.messages[pumped] as { id?: unknown; method?: string; params?: unknown };
-			if (frame.id !== undefined || !frame.method) continue;
-			void handlers[frame.method]?.receive?.({ data: { input: frame.params } });
-		}
-	};
-	return { subscriptions, roster, presence, joins, pump };
+	handlers = create_cord_subscription_handlers(subscriptions) as typeof handlers;
+	return { tab, subscriptions, presence, joins };
 };
 
 describe("a cord's online roster over the WebSocket", () => {
@@ -395,13 +361,16 @@ describe("a cord's online roster over the WebSocket", () => {
 			const ada_other_tab = create_tab(ada_second, [cord.id]);
 			const bea_tab = create_tab(bea_socket, [cord.id]);
 			const tabs = [ada_tab, ada_other_tab, bea_tab];
-			const pump_all = (): void => tabs.forEach((tab) => tab.pump());
-			for (const tab of tabs) tab.subscriptions.sync();
-			await until(() => {
+			const pump_all = (): void => tabs.forEach(({ tab }) => tab.pump());
+			for (const { subscriptions } of tabs) subscriptions.sync();
+			await bea_tab.tab.until(() => {
 				pump_all();
-				return tabs.every((tab) => tab.joins.length === 1);
+				return tabs.every(
+					({ joins, subscriptions }) =>
+						joins.length === 1 && subscriptions.subscribed_since(cord.id) !== null
+				);
 			}, 'every tab to subscribe and try its hold');
-			assert.deepEqual(bea_tab.roster.online(cord.id), [], 'hidden by default');
+			assert.deepEqual(bea_tab.subscriptions.online(cord.id), [], 'hidden by default');
 
 			await ada_tab.presence.fetch();
 			assert.isFalse(ada_tab.presence.visible);
@@ -409,29 +378,29 @@ describe("a cord's online roster over the WebSocket", () => {
 			const cord_uuid = cord.id;
 			const ada_id = ada.actor.id;
 			// the push reaches both of ada's tabs, each holding once
-			await until(() => {
+			await bea_tab.tab.until(() => {
 				pump_all();
 				return (
 					ada_tab.joins.length === 2 &&
 					ada_other_tab.joins.length === 2 &&
-					bea_tab.roster.online(cord_uuid)?.length === 1
+					bea_tab.subscriptions.online(cord_uuid)?.length === 1
 				);
 			}, 'both of ada’s tabs to hold, seen from bea’s');
 			assert.strictEqual(ada_tab.joins.length, 2);
 			assert.strictEqual(ada_other_tab.joins.length, 2);
 			await settle(bea_socket);
 			assert.strictEqual(heard(bea_socket, 'presence_joined').length, 1, 'two tabs, one member');
-			assert.deepEqual(bea_tab.roster.online(cord_uuid), [ada_id], 'two tabs, one person');
-			assert.deepEqual(ada_tab.roster.online(cord_uuid), [ada_id], 'ada sees herself');
+			assert.deepEqual(bea_tab.subscriptions.online(cord_uuid), [ada_id], 'two tabs, one person');
+			assert.deepEqual(ada_tab.subscriptions.online(cord_uuid), [ada_id], 'ada sees herself');
 
 			// ada hides herself here: both holds end, the cord stays, nothing holds again
 			assert.isTrue(await ada_tab.presence.set_cord(cord_uuid, false));
 			assert.isFalse(ada_tab.presence.shown_in(cord_uuid));
-			await until(() => {
+			await bea_tab.tab.until(() => {
 				pump_all();
 				return (
-					bea_tab.roster.online(cord_uuid)?.length === 0 &&
-					ada_tab.roster.online(cord_uuid)?.length === 0
+					bea_tab.subscriptions.online(cord_uuid)?.length === 0 &&
+					ada_tab.subscriptions.online(cord_uuid)?.length === 0
 				);
 			}, 'ada to leave every roster');
 			await settle(ada_first);
@@ -449,9 +418,9 @@ describe("a cord's online roster over the WebSocket", () => {
 
 			// following the flag again shows her, and the push holds from her tabs again
 			assert.isTrue(await ada_tab.presence.set_cord(cord_uuid, null));
-			await until(() => {
+			await bea_tab.tab.until(() => {
 				pump_all();
-				return bea_tab.roster.online(cord_uuid)?.length === 1;
+				return bea_tab.subscriptions.online(cord_uuid)?.length === 1;
 			}, 'ada back on bea’s roster');
 		} finally {
 			await close_all(sockets);

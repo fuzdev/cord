@@ -1,5 +1,4 @@
 import type { Gen } from '@fuzdev/gro/gen.ts';
-import type { ActionSpecUnion } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import {
 	ImportBuilder,
 	compose_gen_file,
@@ -27,31 +26,8 @@ import {
 import {
 	all_cord_domain_action_specs,
 	cord_chat_notification_action_specs,
-	cord_notification_action_specs,
-	presence_hold_action_spec,
-	presence_watch_action_spec,
-	room_join_action_spec,
-	room_watch_action_spec
+	cord_notification_action_specs
 } from './cord_action_specs.ts';
-
-/** The room verbs cord restates, from `cord_action_specs.ts`. */
-const CORD_ROOM_SPECS: ReadonlyArray<ActionSpecUnion> = [
-	room_join_action_spec,
-	room_watch_action_spec
-];
-
-/** The presence verbs cord restates, from `cord_action_specs.ts`. */
-const CORD_PRESENCE_SPECS: ReadonlyArray<ActionSpecUnion> = [
-	presence_watch_action_spec,
-	presence_hold_action_spec
-];
-
-/** `specs` less the ones `restated` replaces, by method. */
-const unrestated = (
-	specs: ReadonlyArray<ActionSpecUnion>,
-	restated: ReadonlyArray<ActionSpecUnion>
-): Array<ActionSpecUnion> =>
-	specs.filter((spec) => !restated.some((cord_spec) => cord_spec.method === spec.method));
 
 /**
  * Generates `action_collections.ts`: the spec record, input/output types, and
@@ -109,31 +85,21 @@ export const gen: Gen = ({ origin_path }) => {
 			{
 				ns: 'cord_specs',
 				module: './cord_action_specs.ts',
-				// cord restates the room verbs' join and watch, and the presence
-				// verbs' watch and hold, to take a cookie session only
 				specs: [
 					...all_cord_domain_action_specs,
 					...cord_chat_notification_action_specs,
-					...cord_notification_action_specs,
-					...CORD_PRESENCE_SPECS,
-					...CORD_ROOM_SPECS
+					...cord_notification_action_specs
 				]
 			},
 			{
 				ns: 'presence_specs',
 				module: '@fuzdev/fuz_app/actions/presence_action_specs.ts',
-				specs: [
-					...unrestated(all_presence_action_specs, CORD_PRESENCE_SPECS),
-					...presence_notification_action_specs
-				]
+				specs: [...all_presence_action_specs, ...presence_notification_action_specs]
 			},
 			{
 				ns: 'room_specs',
 				module: '@fuzdev/fuz_app/actions/room_action_specs.ts',
-				specs: [
-					...unrestated(all_room_action_specs, CORD_ROOM_SPECS),
-					...room_notification_action_specs
-				]
+				specs: [...all_room_action_specs, ...room_notification_action_specs]
 			}
 		],
 		imports

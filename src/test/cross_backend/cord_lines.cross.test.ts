@@ -116,7 +116,7 @@ const open_bearer = (account: TestAccount): Promise<WsTransportClient> =>
 const join = async (socket: WsTransportClient, room_id: string): Promise<RoomJoinOutput> =>
 	parse_or_throw(
 		RoomJoinOutput,
-		await socket.request(`join_${++next_id}`, 'room_join', { room_id }, WAIT_MS)
+		await socket.request('room_join', { room_id }, { timeout_ms: WAIT_MS })
 	);
 
 /** Send `method` over `socket` and read the answer's frame, a refusal or not. */
@@ -162,7 +162,7 @@ describe('a cord line over the WebSocket', () => {
 			// bea watches before anyone joins, as the rail will
 			const watched = parse_or_throw(
 				RoomOccupancy,
-				await bea_socket.request('watch', 'room_watch', { room_id: line.id }, WAIT_MS)
+				await bea_socket.request('room_watch', { room_id: line.id }, { timeout_ms: WAIT_MS })
 			);
 			assert.deepEqual(watched.members, []);
 
@@ -292,7 +292,7 @@ describe('a cord line over the WebSocket', () => {
 			}
 			parse_or_throw(
 				RoomOccupancy,
-				await session_socket.request('watch', 'room_watch', { room_id: line.id }, WAIT_MS)
+				await session_socket.request('room_watch', { room_id: line.id }, { timeout_ms: WAIT_MS })
 			);
 			const joined = await join(session_socket, line.id);
 			assert.deepEqual(
@@ -341,7 +341,7 @@ describe('a cord line over the WebSocket', () => {
 		];
 		try {
 			const seat = await join(ada_seat, line.id);
-			await ada_watch.request('watch', 'room_watch', { room_id: other_line.id }, WAIT_MS);
+			await ada_watch.request('room_watch', { room_id: other_line.id }, { timeout_ms: WAIT_MS });
 			await join(owner_socket, line.id);
 
 			const removed = await call(fixture, fixture, 'cord_member_remove', {
@@ -410,24 +410,22 @@ describe('a cord line over the WebSocket', () => {
 		// a round trip, so every frame queued for `socket` before it has arrived
 		const settle = (socket: WsTransportClient) =>
 			socket.request(
-				`settle_${++next_id}`,
 				'presence_unwatch',
 				{ set_ids: [crypto.randomUUID()] },
-				WAIT_MS
+				{ timeout_ms: WAIT_MS }
 			);
 		try {
 			const subscribed = await ada_seat.request(
-				`subscribe_${++next_id}`,
 				'presence_watch',
 				{ set_ids: [cord.id] },
-				WAIT_MS
+				{ timeout_ms: WAIT_MS }
 			);
 			assert.deepEqual(
 				(subscribed as { snapshots: Array<{ set_id: string }> }).snapshots.map((s) => s.set_id),
 				[cord.id]
 			);
 			const seat = await join(ada_seat, line.id);
-			await ada_watch.request('watch', 'room_watch', { room_id: line.id }, WAIT_MS);
+			await ada_watch.request('room_watch', { room_id: line.id }, { timeout_ms: WAIT_MS });
 			await join(owner_socket, line.id);
 
 			const removed = await call(fixture, fixture, 'cord_space_member_remove', {

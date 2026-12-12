@@ -168,7 +168,7 @@ describe('cord chat', () => {
 		try {
 			const { message } = parse_or_throw(
 				CordChatMessageCreateOutput,
-				await socket.request('send', 'cord_chat_message_create', {
+				await socket.request('cord_chat_message_create', {
 					cord_id: cord.id,
 					space_id: table,
 					body: 'over the socket',
@@ -178,7 +178,7 @@ describe('cord chat', () => {
 			assert.strictEqual(message.body, 'over the socket');
 			const listed = parse_or_throw(
 				CordChatMessageListOutput,
-				await socket.request('list', 'cord_chat_message_list', {
+				await socket.request('cord_chat_message_list', {
 					cord_id: cord.id,
 					space_id: table
 				})
@@ -292,7 +292,7 @@ describe('cord chat', () => {
 			const own = await send(fixture, bea, cord.id, table, 'never mind');
 			const { message: gone } = parse_or_throw(
 				CordChatMessageDeleteOutput,
-				await socket.request('delete', 'cord_chat_message_delete', {
+				await socket.request('cord_chat_message_delete', {
 					cord_id: cord.id,
 					space_id: table,
 					message_id: own.id
@@ -355,7 +355,7 @@ describe('cord chat', () => {
 		try {
 			const answered = parse_or_throw(
 				CordChatReactionOutput,
-				await socket.request('react', 'cord_chat_reaction_add', { ...target, emoji: eyes })
+				await socket.request('cord_chat_reaction_add', { ...target, emoji: eyes })
 			);
 			assert.deepEqual(answered, {
 				message_id: message.id,

@@ -19,8 +19,14 @@
 
 import type { ActionSpecUnion } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import { protocol_action_specs } from '@fuzdev/fuz_app/actions/protocol.ts';
-import { presence_notification_action_specs } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
-import { room_notification_action_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import {
+	all_presence_action_specs,
+	presence_notification_action_specs
+} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import {
+	all_room_action_specs,
+	room_notification_action_specs
+} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import { all_account_action_specs } from '@fuzdev/fuz_app/auth/account_action_specs.ts';
 import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
@@ -31,8 +37,6 @@ import {
 	cord_chat_action_specs,
 	cord_chat_notification_action_specs,
 	cord_notification_action_specs,
-	cord_presence_verb_action_specs,
-	cord_room_action_specs,
 	CordSpaceKind,
 	type CordKindMounts
 } from './cord_action_specs.ts';
@@ -40,23 +44,24 @@ import {
 /**
  * Every action spec the cord server mounts with every kind, and the
  * notifications it pushes. The protocol actions (`heartbeat`, `cancel`,
- * `peer/ping`), the presence verbs (`presence_watch`, `presence_unwatch`,
- * `presence_hold`, `presence_release`, with watch and hold taking a cookie
- * session only), and the room verbs (cord's, with join and watch taking a
- * cookie session only) work only over the `/api/ws` WebSocket; sent over
- * `/api/rpc` they fail with method-not-found or `peer_no_transport`. The
- * presence notifications reach a socket watching a cord's set
- * (`presence_joined`, `presence_left`, and `presence_watch_ended` when its
- * member is taken out of the cord) or holding it (`presence_hold_lost`);
- * `cord_presence_changed` the sockets subscribed to a cord its actor is now
- * shown in, `cord_chat_event` and `cord_chat_reaction_event` one subscribed
- * to the cord a message was written in or reacted to (only its viewers, for
- * a restricted space), and `cord_spaces_changed` one subscribed to the cord
- * whose spaces changed. The room notifications reach a socket seated on or
- * watching a line, and `ui/rpc.ts` routes them to the call state's room
- * client. A pushed notification the client lists but has no handler for is
- * parsed and dropped quietly; one it doesn't list logs a method-not-found
- * warning, so every push the server sends is listed here.
+ * `peer/ping`), the spine's presence verbs (`presence_watch`,
+ * `presence_unwatch`, `presence_hold`, `presence_release`), and its room verbs
+ * (a cord's lines) work only over the `/api/ws` WebSocket, the verbs that
+ * admit (presence watch and hold, room join and watch) taking a cookie session
+ * only, as the spine declares them; sent over `/api/rpc` they fail with
+ * method-not-found or `peer_no_transport`. The presence notifications reach a
+ * socket watching a cord's set (`presence_joined`, `presence_left`, and
+ * `presence_watch_ended` when its member is taken out of the cord) or holding
+ * it (`presence_hold_lost`); `cord_presence_changed` the sockets subscribed to
+ * a cord its actor is now shown in, `cord_chat_event` and
+ * `cord_chat_reaction_event` one subscribed to the cord a message was written
+ * in or reacted to (only its viewers, for a restricted space), and
+ * `cord_spaces_changed` one subscribed to the cord whose spaces changed. The
+ * room notifications reach a socket seated on or watching a line, and
+ * `ui/rpc.ts` routes them to the call state's room client. A pushed
+ * notification the client lists but has no handler for is parsed and dropped
+ * quietly; one it doesn't list logs a method-not-found warning, so every push
+ * the server sends is listed here.
  */
 export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...protocol_action_specs,
@@ -67,9 +72,9 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...all_cord_domain_action_specs,
 	...cord_chat_notification_action_specs,
 	...cord_notification_action_specs,
-	...cord_presence_verb_action_specs,
+	...all_presence_action_specs,
 	...presence_notification_action_specs,
-	...cord_room_action_specs,
+	...all_room_action_specs,
 	...room_notification_action_specs
 ];
 
@@ -82,7 +87,7 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 export const cord_kind_action_specs: Readonly<
 	Record<CordSpaceKind, ReadonlyArray<ActionSpecUnion>>
 > = {
-	line: [...cord_room_action_specs, ...room_notification_action_specs],
+	line: [...all_room_action_specs, ...room_notification_action_specs],
 	chat: [...cord_chat_action_specs, ...cord_chat_notification_action_specs]
 };
 

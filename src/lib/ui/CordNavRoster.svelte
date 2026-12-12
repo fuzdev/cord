@@ -19,7 +19,7 @@
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 	import { resolve } from '$app/paths';
 
-	import { cord_roster_state_context } from './cord_roster_state.svelte.ts';
+	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { CORD_RAIL_ONLINE_SHOWN, to_cord_online_entries } from './cord_online.ts';
 	import { to_cord_actor_label } from './cord_reactions.ts';
@@ -37,12 +37,12 @@
 		self_actor_id: Uuid | null;
 	} = $props();
 
-	const roster_state = cord_roster_state_context.get();
+	const subscriptions = cord_subscriptions_state_context.get();
 	const audience_state = cord_space_audience_state_context.get();
 
 	const entries = $derived(
 		to_cord_online_entries(
-			roster_state.online(cord_id) ?? [],
+			subscriptions.online(cord_id) ?? [],
 			audience_state.members_of(cord_id),
 			self_actor_id
 		)

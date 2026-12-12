@@ -101,8 +101,8 @@ import {
 	type WebsocketRpcConnection
 } from '@fuzdev/fuz_app/actions/transports_ws.ts';
 import { JSONRPC_ERROR_CODES, jsonrpc_errors } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import type { SessionProbe } from '@fuzdev/fuz_app/ui/auth_state.svelte.ts';
 
-import type { SessionProbe } from './cord_auth_state.svelte.ts';
 import {
 	CORD_SIGNED_OUT_MESSAGE,
 	CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE,

@@ -1,8 +1,8 @@
 /**
  * Who's online in a cord, in words: the actors a roster holds
- * (`CordRosterState.online`), each named from the cord's member list, the
- * signed-in actor as "you" and first, the rest by name, and anyone the list
- * doesn't hold yet (a member who joined since it loaded, or a list still
+ * (`CordSubscriptionsState.online`), each named from the cord's member list,
+ * the signed-in actor as "you" and first, the rest by name, and anyone the
+ * list doesn't hold yet (a member who joined since it loaded, or a list still
  * loading) by a stand-in, last. Pure, so it's tested without a page.
  *
  * @module
