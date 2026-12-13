@@ -42,6 +42,7 @@ import {
 	call,
 	create_cord,
 	mint,
+	request_rpc,
 	setup_test,
 	type Caller,
 	type Fixture
@@ -86,8 +87,6 @@ const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_pat
 
 /** Every wait a broken case could otherwise turn into a hang. */
 const WAIT_MS = 5000;
-
-let next_id = 0;
 
 /** Bring `account` into the cord through a fresh link. */
 const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
@@ -200,28 +199,6 @@ const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActions
 		cord_chat_reaction_remove: (input: WsClientRequestParams) =>
 			socket.request('cord_chat_reaction_remove', input, { timeout_ms: WAIT_MS })
 	}) as unknown as ThrowingApi<FrontendActionsApi>;
-
-/**
- * `method` over `socket`, throwing a refusal as its JSON-RPC error object,
- * `data.reason` and all, as the RPC client's thrown errors carry it (the
- * transport's own `request` throws only words).
- */
-const request_rpc = async (
-	socket: WsTransportClient,
-	method: string,
-	params: unknown
-): Promise<unknown> => {
-	const id = `rpc_${++next_id}`;
-	await socket.send({ jsonrpc: '2.0', id, method, params });
-	const frame: { result?: unknown; error?: { message?: string } } = await socket.wait_for(
-		is_response_for(id),
-		WAIT_MS
-	);
-	if (frame.error !== undefined) {
-		throw Object.assign(new Error(frame.error.message ?? method), frame.error);
-	}
-	return frame.result;
-};
 
 /** Close every socket, ignoring the ones already closed. */
 const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {

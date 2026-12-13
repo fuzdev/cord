@@ -1,0 +1,268 @@
+import { assert, describe, test } from 'vitest';
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
+import type { RequestResponseActionSpec } from '@fuzdev/fuz_app/actions/action_spec.ts';
+import { create_db } from '@fuzdev/fuz_app/db/create_db.ts';
+import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
+import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
+import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
+import { PresenceWatchOutput } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import { assert_frontend_specs_registered } from '@fuzdev/fuz_app/testing/cross_backend/action_manifest_parity.ts';
+
+import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.ts';
+import {
+	CordForumPostCreateOutput,
+	CordForumPostListOutput,
+	CordForumThreadCreateOutput,
+	CordForumThreadListOutput,
+	CordSpaceCreateOutput,
+	CordSpaceKind,
+	CordSpaceListOutput,
+	type CordKindMounts
+} from '#lib/cord_action_specs.ts';
+
+import {
+	ABSENT_METHOD,
+	answers_by_transport,
+	call,
+	create_cord,
+	setup_test,
+	ws_target,
+	type Fixture
+} from '../cord_cross_helpers.ts';
+
+/**
+ * A forum-only build, end to end: `testing_cordd` with the forum alone
+ * mounted (`CORD_TESTING_KINDS`), as a forum site's binary would mount it.
+ * The forum's verbs work, a thread and its replies at depth read back in
+ * both orders; a line's and chat's verbs answer exactly as a method no
+ * server mounts does, over HTTP and over `/api/ws`; chat's file routes
+ * aren't there, answering as an unrouted path; space create refuses a line
+ * and a chat as kinds it doesn't know, and makes a forum; a subscription to
+ * a cord and its roster work; the registry is the frontend's specs for the
+ * forum alone (`to_cord_action_specs`); and `/ready` passes with the
+ * forum's tables and none of chat's in the database.
+ */
+
+const handle = inject_backend_handle();
+
+/** What this backend mounts (`CORD_FORUM_ONLY_TESTING_KINDS`), as the frontend names it. */
+const MOUNTS: CordKindMounts = { line: false, chat: false, forum: true };
+
+/** The kinds this server leaves out. */
+const unmounted_kinds = CordSpaceKind.def.filter((kind) => !MOUNTS[kind]);
+
+/** The left-out kinds' own requests. */
+const unmounted_methods = unmounted_kinds.flatMap((kind) =>
+	cord_kind_action_specs[kind]
+		.filter((spec): spec is RequestResponseActionSpec => spec.kind === 'request_response')
+		.map((spec) => spec.method)
+);
+
+/** Create a space of `kind` in `cord_id` as the keeper, returning its id. */
+const create_space = async (
+	fixture: Fixture,
+	cord_id: string,
+	kind: string,
+	name: string
+): Promise<string> =>
+	expect_output(
+		await call(fixture, fixture, 'cord_space_create', { cord_id, kind, name }),
+		CordSpaceCreateOutput
+	).space.id;
+
+describe('a forum-only build', () => {
+	test('a thread and its replies at depth read back, in both orders', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const start = async (title: string): Promise<CordForumThreadCreateOutput> =>
+			expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_create', {
+					cord_id: cord.id,
+					space_id: board,
+					title,
+					body: `about ${title}`,
+					nonce: crypto.randomUUID()
+				}),
+				CordForumThreadCreateOutput
+			);
+		const reply = async (parent_id: string): Promise<CordForumPostCreateOutput['post']> =>
+			expect_output(
+				await call(fixture, fixture, 'cord_forum_post_create', {
+					cord_id: cord.id,
+					space_id: board,
+					parent_id,
+					body: 'a reply',
+					nonce: crypto.randomUUID()
+				}),
+				CordForumPostCreateOutput
+			).post;
+		const picnic = await start('the picnic');
+		await start('the rota');
+		const first = await reply(picnic.post.id);
+		const second = await reply(first.id);
+		assert.deepEqual([first.depth, second.depth], [1, 2]);
+
+		const titles = async (order: string): Promise<Array<string>> =>
+			expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_list', {
+					cord_id: cord.id,
+					space_id: board,
+					order
+				}),
+				CordForumThreadListOutput
+			).threads.map((t) => t.title);
+		assert.deepEqual(await titles('activity'), ['the picnic', 'the rota']);
+		assert.deepEqual(await titles('new'), ['the rota', 'the picnic']);
+
+		const { posts } = expect_output(
+			await call(fixture, fixture, 'cord_forum_post_list', {
+				cord_id: cord.id,
+				space_id: board,
+				thread_id: picnic.thread.id
+			}),
+			CordForumPostListOutput
+		);
+		assert.deepEqual(posts, [picnic.post, first, second]);
+	});
+
+	test("a line's and chat's verbs answer as a method no server mounts", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const params = { cord_id: cord.id, space_id: cord.id };
+		assert.isNotEmpty(unmounted_methods, 'the kinds have verbs to leave out');
+		const control = await answers_by_transport(fixture, ABSENT_METHOD, params);
+		for (const [label, answer] of Object.entries(control)) {
+			assert.match(answer, /method not found/i, label);
+		}
+		for (const method of unmounted_methods) {
+			assert.deepEqual(await answers_by_transport(fixture, method, params), control, method);
+		}
+	});
+
+	test("chat's file routes aren't there, answering as an unrouted path", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const space_id = crypto.randomUUID();
+		/** `path` as the keeper's session, posting `bytes` when given, else a read. */
+		const answer = async (
+			path: string,
+			bytes?: Uint8Array<ArrayBuffer>
+		): Promise<{ status: number; body: string }> => {
+			const res = await fixture.fresh_transport()(
+				path,
+				bytes
+					? {
+							method: 'POST',
+							headers: {
+								...fixture.create_session_headers(),
+								'content-type': 'application/octet-stream'
+							},
+							body: bytes
+						}
+					: { method: 'GET', headers: fixture.create_session_headers() }
+			);
+			return { status: res.status, body: await res.text() };
+		};
+		const bytes = new Uint8Array([1, 2, 3]);
+		const query = `cord_id=${cord.id}&space_id=${space_id}&name=a.txt&content_type=text/plain`;
+		const unrouted_upload = await answer(`/api/attachments_absent_probe?${query}`, bytes);
+		assert.strictEqual(unrouted_upload.status, 404);
+		assert.deepEqual(await answer(`/api/attachments?${query}`, bytes), unrouted_upload, 'upload');
+
+		const read = `${cord.id}/${space_id}/${crypto.randomUUID()}/0`;
+		const unrouted_read = await answer(`/api/attachments_absent_probe/${read}`);
+		assert.strictEqual(unrouted_read.status, 404);
+		assert.deepEqual(await answer(`/api/attachments/${read}`), unrouted_read, 'read');
+	});
+
+	test('space create refuses a line and a chat as kinds it does not know, and makes a forum', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const create = async (kind: string): Promise<string> => {
+			const { status, ok, result, error } = await call(fixture, fixture, 'cord_space_create', {
+				cord_id: cord.id,
+				kind,
+				name: 'the room'
+			});
+			assert.ok(!ok, `${kind}: refused`);
+			return JSON.stringify({ status, result, error }).replaceAll(`"${kind}"`, '"<kind>"');
+		};
+		const unknown = await create('lounge');
+		assert.isNotEmpty(unmounted_kinds);
+		for (const kind of unmounted_kinds) {
+			assert.strictEqual(await create(kind), unknown, kind);
+		}
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const { spaces } = expect_output(
+			await call(fixture, fixture, 'cord_space_list', { cord_id: cord.id }),
+			CordSpaceListOutput
+		);
+		assert.deepEqual(
+			spaces.map((s) => [s.id, s.kind]),
+			[[board, 'forum']]
+		);
+	});
+
+	test('a subscription to a cord and its roster work, and the frontend expects no chat or line push', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const socket = await open_session_ws(ws_target, fixture, { admitted: true });
+		try {
+			const answered = await socket.request('presence_watch', {
+				set_ids: [cord.id, crypto.randomUUID()]
+			});
+			const { snapshots } = parse_or_throw(PresenceWatchOutput, answered);
+			assert.deepEqual(
+				snapshots.map((snapshot) => [snapshot.set_id, snapshot.members]),
+				[[cord.id, []]]
+			);
+			await socket.request('cord_presence_set', { visible: true });
+			const held = await socket.request('presence_hold', { set_ids: [cord.id] });
+			assert.deepEqual(held, { set_ids: [cord.id] });
+		} finally {
+			await socket.close();
+		}
+		const methods = to_cord_action_specs(MOUNTS).map((spec) => spec.method);
+		for (const method of ['cord_chat_event', 'cord_chat_reaction_event', 'room_watch_ended']) {
+			assert.notInclude(methods, method);
+		}
+		for (const method of ['presence_joined', 'presence_left', 'cord_spaces_changed']) {
+			assert.include(methods, method);
+		}
+		assert.include(methods, 'cord_forum_thread_create');
+	});
+
+	test("registers the frontend's specs for the forum alone", async () => {
+		await assert_frontend_specs_registered(handle, to_cord_action_specs(MOUNTS));
+	});
+
+	test("is ready with the forum's tables and none of chat's", async () => {
+		const fixture = await setup_test();
+		const res = await fixture.fresh_transport({ origin: null })('/ready', { method: 'GET' });
+		assert.strictEqual(res.status, 200);
+		assert.deepEqual(await res.json(), { ready: true });
+
+		const database_url = handle.config.env.DATABASE_URL;
+		assert.ok(database_url, 'the backend names its database');
+		const { db, close } = await create_db(database_url);
+		try {
+			const tables = (
+				await db.query<{ table_name: string }>(
+					`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`
+				)
+			).map((row) => row.table_name);
+			assert.include(tables, 'cord_ban', 'the base chain migrated');
+			for (const table of ['cord_forum_space', 'cord_forum_thread', 'cord_forum_post']) {
+				assert.include(tables, table, 'the cord_forum namespace migrated');
+			}
+			assert.deepEqual(
+				tables.filter((table) => table.startsWith('cord_chat')),
+				[],
+				"the cord_chat namespace didn't migrate"
+			);
+		} finally {
+			await close();
+		}
+	});
+});

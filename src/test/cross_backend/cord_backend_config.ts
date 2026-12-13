@@ -17,6 +17,8 @@
  * A second backend, `rust_no_kinds`, is the same binary with no space kinds
  * mounted (`CORD_TESTING_KINDS`), over a database of its own, for the
  * `cross_backend_rust_no_kinds` project: a build that leaves the kinds out.
+ * A third, `rust_forum`, mounts the forum alone, for the
+ * `cross_backend_rust_forum` project: a forum-only build.
  *
  * @module
  */
@@ -69,6 +71,12 @@ export const CORD_TEST_TURN_TTL_SECONDS = 3600;
  * the `rust_no_kinds` backend: none, so every kind's verbs are left out.
  */
 export const CORD_NO_KINDS_TESTING_KINDS = 'none';
+
+/**
+ * What `testing_cordd` mounts of the space kinds (`CORD_TESTING_KINDS`) on
+ * the `rust_forum` backend: the forum alone.
+ */
+export const CORD_FORUM_ONLY_TESTING_KINDS = 'forum';
 
 /** What a backend differs in: its name, its port, and its extra env. */
 interface CordBackendOptions {
@@ -158,4 +166,18 @@ export const rust_no_kinds_backend_config = (database_url: string): BackendConfi
 		name: 'rust_no_kinds',
 		port: 14262,
 		extra_env: { CORD_TESTING_KINDS: CORD_NO_KINDS_TESTING_KINDS }
+	});
+
+/**
+ * `testing_cordd` with the forum alone mounted: the backend the
+ * `cross_backend_rust_forum` project runs against, on a port of its own so it
+ * runs beside the others.
+ *
+ * @param database_url - the database the global setup provisioned
+ */
+export const rust_forum_backend_config = (database_url: string): BackendConfig =>
+	cord_backend_config(database_url, {
+		name: 'rust_forum',
+		port: 14263,
+		extra_env: { CORD_TESTING_KINDS: CORD_FORUM_ONLY_TESTING_KINDS }
 	});

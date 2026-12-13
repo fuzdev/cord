@@ -19,6 +19,9 @@ import {
 } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { AuditLogListOutput } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
+import { is_response_for } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
+import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 
 import { CordCreateOutput, CordInviteCreateOutput, type CordJson } from '#lib/cord_action_specs.ts';
 
@@ -28,6 +31,9 @@ const handle = inject_backend_handle();
 export const setup_test = default_cross_process_setup(handle);
 
 export const { rpc_path } = handle.config;
+
+/** The backend's WebSocket endpoint, for `open_session_ws`. */
+export const ws_target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
 
 /** A test's fixture: the keeper, and how to make other accounts. */
 export type Fixture = Awaited<ReturnType<typeof setup_test>>;
@@ -106,3 +112,75 @@ export const audit_events = async (
 		await call(fixture, fixture, 'audit_log_list', { event_type }),
 		AuditLogListOutput
 	).events.reverse();
+
+let next_rpc_id = 0;
+
+/**
+ * `method` over `socket`, throwing a refusal as its JSON-RPC error object,
+ * `data.reason` and all, as the RPC client's thrown errors carry it (the
+ * transport's own `request` throws only words).
+ */
+export const request_rpc = async (
+	socket: WsTransportClient,
+	method: string,
+	params: unknown,
+	timeout_ms = 5000
+): Promise<unknown> => {
+	const id = `rpc_${++next_rpc_id}`;
+	await socket.send({ jsonrpc: '2.0', id, method, params });
+	const frame: { result?: unknown; error?: { message?: string } } = await socket.wait_for(
+		is_response_for(id),
+		timeout_ms
+	);
+	if (frame.error !== undefined) {
+		throw Object.assign(new Error(frame.error.message ?? method), frame.error);
+	}
+	return frame.result;
+};
+
+/** A method no server mounts, the control every unmounted verb is held to. */
+export const ABSENT_METHOD = 'cord_kind_absent_probe';
+
+/** An answer with `method` written as `ABSENT_METHOD`, wherever it appears. */
+const as_absent = (answer: unknown, method: string): string =>
+	JSON.stringify(answer).replaceAll(method, ABSENT_METHOD);
+
+/**
+ * Each way of sending `method` with `params` (anonymous, a session, and a
+ * token over HTTP, and a session over `/api/ws`), by label, its answer
+ * normalized to `ABSENT_METHOD`'s name, so an unmounted verb's answers equal
+ * the control's.
+ */
+export const answers_by_transport = async (
+	fixture: Fixture,
+	method: string,
+	params: unknown
+): Promise<Record<string, string>> => {
+	const http = async (headers: Record<string, string>): Promise<string> => {
+		const { status, ok, result, error } = await cross_rpc_call(
+			fixture.fresh_transport(),
+			rpc_path,
+			method,
+			params,
+			headers
+		);
+		return as_absent({ status, ok, result, error }, method);
+	};
+	const socket = await open_session_ws(ws_target, fixture, { admitted: false });
+	let ws: string;
+	try {
+		await socket.send({ jsonrpc: '2.0', id: 'probe', method, params });
+		const { error, result } = await socket.wait_for<{ error?: unknown; result?: unknown }>(
+			is_response_for('probe')
+		);
+		ws = as_absent({ error, result }, method);
+	} finally {
+		await socket.close();
+	}
+	return {
+		'anonymous over HTTP': await http({}),
+		'a session over HTTP': await http(fixture.create_session_headers()),
+		'a token over HTTP': await http(fixture.create_bearer_headers()),
+		'a session over /api/ws': ws
+	};
+};

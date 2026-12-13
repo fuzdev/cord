@@ -1882,8 +1882,11 @@ each tab a fuz_app `SocketTab`
 (a join, a newer tab's join taking the seat, a rejoin after a dropped
 socket, and one refused after a removal). `cord_subscriptions` also drives the client's
 `CordSubscriptionsState`, `CordChatState`, and `CordChatReadState` over a real
-socket. The config is `cord_backend_config.ts`, the declared surface
-`cord_surface_spec.ts`, the shared steps `cord_cross_helpers.ts`.
+socket, and `cord_forum` its `CordForumThreadsState` and
+`CordForumThreadState`, each send held to settling within a bound (over
+the socket directly, not `CordSocket`). The config is
+`cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`,
+the shared steps `cord_cross_helpers.ts`.
 
 The `cross_backend_rust_no_kinds` project runs
 `src/test/cross_backend/no_kinds/` against a second `testing_cordd` spawned
@@ -1894,7 +1897,18 @@ every kind as unknown, subscriptions still work, the registry equals
 `to_cord_action_specs` for no kinds, and `/ready` passes with no `cord_chat`
 or `cord_forum` table.
 
+The `cross_backend_rust_forum` project runs
+`src/test/cross_backend/forum_only/` against a third `testing_cordd` spawned
+with `CORD_TESTING_KINDS=forum` over a database of its own (under
+`FUZ_TEST_POSTGRES_URL`, `fuz_testing_cord_rust_forum`), a forum-only build:
+the forum's verbs work, a line's and chat's answer `method_not_found` over
+every transport, chat's `/api/attachments` routes answer as an unrouted path,
+space create refuses `line` and `chat` as unknown, subscriptions and the
+roster still work, the registry equals `to_cord_action_specs` for the forum
+alone, and `/ready` passes with the `cord_forum` tables and no `cord_chat`
+one.
+
 ```bash
-npm run test:cross   # FUZ_TEST_CROSS_BACKEND=1 vitest run --project 'cross_backend_rust*'
+npm run test:cross   # FUZ_TEST_CROSS_BACKEND=1 vitest run --project 'cross_backend_rust*', every project
 FUZ_TEST_POSTGRES_URL=postgres://localhost/postgres npm run test:cross   # on PostgreSQL
 ```

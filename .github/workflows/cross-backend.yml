@@ -1,7 +1,8 @@
 # Runs the cross-backend conformance harness: the `cross_backend_rust*`
 # vitest projects (`npm run test:cross`) against `testing_cordd`, built from
 # this checkout over the spine crates of `fuz` at `main`: every kind mounted,
-# and again with none (`cross_backend_rust_no_kinds`).
+# again with none (`cross_backend_rust_no_kinds`), and with the forum alone
+# (`cross_backend_rust_forum`).
 #
 # `cross-backend` — prebuilds the test binary and its `pglet_server`, then runs
 # the suites twice: on a `pglet_server` of its own (the default), then on a
