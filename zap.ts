@@ -66,7 +66,7 @@ import {
 import { certbot_webroot_switch } from '@fuzdev/zap/recipe_certbot.ts';
 import { spa_csp } from '@fuzdev/zap/recipe_csp.ts';
 import { fuz_app_bootstrap_token } from '@fuzdev/zap/recipe_fuz_app_bootstrap.ts';
-import { fuz_app_env_base } from '@fuzdev/zap/recipe_fuz_app_env.ts';
+import { fuz_app_env_base, fuz_app_trusted_proxies } from '@fuzdev/zap/recipe_fuz_app_env.ts';
 
 //
 // Constants
@@ -101,18 +101,11 @@ const ENV_BASE = {
 	service: DATABASE_NAME,
 	config_dir: CONFIG_DIR
 };
-// TODO: switch to fuz_app_trusted_proxies() once @fuzdev/zap is upgraded past 0.4.0
 const ENV_EXTRA = `
 # Security - allowed origins for API requests
 FUZ_ALLOWED_ORIGINS=https://{{domain}}
 
-# Trust the loopback nginx reverse proxy so cordd resolves the real client IP
-# from X-Forwarded-For (nginx connects from 127.0.0.1 and overwrites the header
-# with the client's address). Without it every request is attributed to
-# 127.0.0.1: the per-IP rate limits, invite redemption's included, collapse
-# into one shared bucket, and the audit log's IPs are useless.
-FUZ_TRUSTED_PROXIES=127.0.0.1
-
+${fuz_app_trusted_proxies()}
 # Plain-text logs for journald (cordd colors its logs unless NO_COLOR is set)
 NO_COLOR=1
 
