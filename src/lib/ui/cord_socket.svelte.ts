@@ -65,19 +65,21 @@
  * shows only as reconnects that keep failing
  * (`CORD_SOCKET_RECHECK_RECONNECTS`). Either one puts the session in doubt,
  * and the root layout calls `recheck_session_if_in_doubt` from an `$effect`;
- * `recheck_session` settles it by probing `/api/account/status`. Only a
- * definitive 401, or a live session for another account, runs the session
- * check (`end_session`, the auth state's `check_session`), which signs the
- * tab out as a logout would (the root layout's reset: the cords, spaces, and
- * tabs, and the rail signed out), or moves it to whoever the browser is now
- * signed in as, without reconnecting, though the `on_logout` listeners don't
- * run; the socket follows the account it leaves. Anything else keeps the session,
- * reopening a revoked socket on a fresh client. A network failure or a 5xx
- * is not a 401, so a server restart or an outage never signs anyone out. A
- * re-check answers only for the client it began on, and its probe gives up
- * as unknown after `CORD_SOCKET_WAIT_TIMEOUT`. A socket revoked again soon
- * after such a reopen (`CORD_SOCKET_REOPEN_WINDOW`) reopens on a backoff,
- * never in a tight loop.
+ * `recheck_session` settles it through the auth state's `recheck_session`,
+ * which reads `/api/account/status` as the auth state's account and applies
+ * a definitive answer itself: a 401 signs the tab out as a logout would (the
+ * root layout's reset: the cords, spaces, and tabs, and the rail signed
+ * out), and a live session for another account moves it to whoever the
+ * browser is now signed in as, without reconnecting, though the `on_logout`
+ * listeners don't run. After every answer the socket follows the account
+ * the auth state holds (`get_account_id`), since the answer is about that
+ * account, which may already be ahead of the socket's; an account the
+ * socket still has keeps its session, reopening a revoked socket on a fresh
+ * client. A network failure or a 5xx is not a 401, so a server restart or
+ * an outage never signs anyone out. A re-check answers only for the client
+ * it began on, and gives up as unknown after `CORD_SOCKET_WAIT_TIMEOUT`. A
+ * socket revoked again soon after such a reopen (`CORD_SOCKET_REOPEN_WINDOW`)
+ * reopens on a backoff, never in a tight loop.
  *
  * **What shows.** The rail (`CordNav`) says the socket is reconnecting once
  * it has been down for `CORD_SOCKET_RECONNECTING_DELAY`, and while it's
@@ -101,7 +103,7 @@ import {
 	type WebsocketRpcConnection
 } from '@fuzdev/fuz_app/actions/transports_ws.ts';
 import { JSONRPC_ERROR_CODES, jsonrpc_errors } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
-import type { SessionProbe } from '@fuzdev/fuz_app/ui/auth_state.svelte.ts';
+import type { SessionRecheck } from '@fuzdev/fuz_app/ui/auth_state.svelte.ts';
 
 import {
 	CORD_SIGNED_OUT_MESSAGE,
@@ -169,29 +171,27 @@ const default_timers: CordSocketTimers = {
 
 export interface CordSocketOptions {
 	/**
-	 * Asks the server whether the session is live and still this account's,
-	 * without changing any state. `signal` aborts it after the wait timeout,
-	 * and a probe still unanswered then reads as `unknown`.
+	 * Asks the server whether the auth state's session is live and still its
+	 * account's, applying a definitive answer to the auth state: its
+	 * `recheck_session`. `signal` aborts it after the wait timeout, so an
+	 * answer arriving later applies nothing, and the socket follows the auth
+	 * state as it stands.
 	 */
-	probe_session: (account_id: string, signal: AbortSignal) => Promise<SessionProbe>;
+	recheck_session: (signal: AbortSignal) => Promise<SessionRecheck>;
 	/**
-	 * Settles the session in this tab once the server says it's gone or
-	 * someone else's: the auth state's `check_session`.
+	 * The account signed in now, read when routing a request and after every
+	 * recheck, so the socket follows the session without waiting for the
+	 * layout's `set_account`. Required: a recheck changes the session only in
+	 * the auth state, so this is how the socket learns what it decided.
 	 */
-	end_session: () => Promise<void>;
-	/**
-	 * The account signed in now, read when routing a request and after
-	 * `end_session`, so the socket follows the session without waiting for
-	 * the layout's `set_account`. Defaults to the last `set_account`.
-	 */
-	get_account_id?: () => string | null;
+	get_account_id: () => string | null;
 	/** Builds the client for one sign-in. Defaults to a `FrontendWebsocketClient` on `/api/ws`. */
 	create_client?: () => CordSocketClient;
 	/** Whether this runs in a browser; off it, nothing connects. Defaults to `esm-env`'s `BROWSER`. */
 	browser?: boolean;
 	/** Defaults to the global clock and timers. */
 	timers?: CordSocketTimers;
-	/** Bounds a request's wait and a session probe. Defaults to `CORD_SOCKET_WAIT_TIMEOUT`. */
+	/** Bounds a request's wait and a session recheck. Defaults to `CORD_SOCKET_WAIT_TIMEOUT`. */
 	wait_timeout?: number;
 }
 
@@ -226,9 +226,8 @@ const to_lost_error = (): Error =>
  * account changes and `recheck_session_if_in_doubt` from an `$effect`.
  */
 export class CordSocket implements WebsocketRpcConnection {
-	readonly #probe_session: (account_id: string, signal: AbortSignal) => Promise<SessionProbe>;
-	readonly #end_session: () => Promise<void>;
-	readonly #get_account_id: (() => string | null) | null;
+	readonly #recheck_session: (signal: AbortSignal) => Promise<SessionRecheck>;
+	readonly #get_account_id: () => string | null;
 	readonly #create_client: () => CordSocketClient;
 	readonly #browser: boolean;
 	readonly #timers: CordSocketTimers;
@@ -274,9 +273,8 @@ export class CordSocket implements WebsocketRpcConnection {
 	readonly ws: object | null = $derived(this.#client?.ws ?? null);
 
 	constructor(options: CordSocketOptions) {
-		this.#probe_session = options.probe_session;
-		this.#end_session = options.end_session;
-		this.#get_account_id = options.get_account_id ?? null;
+		this.#recheck_session = options.recheck_session;
+		this.#get_account_id = options.get_account_id;
 		this.#create_client = options.create_client ?? create_default_client;
 		this.#browser = options.browser ?? BROWSER;
 		this.#timers = options.timers ?? default_timers;
@@ -291,7 +289,7 @@ export class CordSocket implements WebsocketRpcConnection {
 	 * requests go over HTTP.
 	 */
 	get will_reconnect(): boolean {
-		return this.#browser && this.#current_account_id() !== null;
+		return this.#browser && this.#get_account_id() !== null;
 	}
 
 	/**
@@ -328,12 +326,13 @@ export class CordSocket implements WebsocketRpcConnection {
 	}
 
 	/**
-	 * Ask the server whether the session is still live and this account's. A
-	 * 401, or another account's session, runs `end_session` and follows the
-	 * account it leaves signed in; anything else keeps the session, and a
-	 * socket closed as revoked reopens on a fresh client. Calls while one is
-	 * in flight for the same client share it; an answer that arrives after
-	 * the client was replaced is dropped.
+	 * Ask the server whether the session is still live and the auth state's
+	 * account's (the auth state applies the answer), then follow the account
+	 * it leaves signed in: no one, or another account, replaces the client;
+	 * the same account keeps the session, and a socket closed as revoked
+	 * reopens on a fresh client. Calls while one is in flight for the same
+	 * client share it; an answer that arrives after the client was replaced
+	 * is dropped.
 	 */
 	recheck_session(): Promise<void> {
 		const client = this.#client;
@@ -355,35 +354,29 @@ export class CordSocket implements WebsocketRpcConnection {
 	async #run_recheck(client: CordSocketClient): Promise<void> {
 		const session = this.#session;
 		if (!session) return;
-		// bounded, so a hung probe can't leave a revoked socket unreopened
+		// bounded, so a hung recheck can't leave a revoked socket unreopened
 		const controller = new AbortController();
 		const timer = this.#timers.set_timeout(() => controller.abort(), this.#wait_timeout);
-		const gave_up = new Promise<SessionProbe>((resolve) => {
-			controller.signal.addEventListener('abort', () => resolve('unknown'), { once: true });
+		const gave_up = new Promise<void>((resolve) => {
+			controller.signal.addEventListener('abort', () => resolve(), { once: true });
 		});
-		let probe: SessionProbe;
 		try {
-			probe = await Promise.race([
-				this.#probe_session(session.account_id, controller.signal),
-				gave_up
-			]);
+			// what it answered is already applied to the auth state, which the
+			// follow below reads, so the answer itself isn't needed here
+			await Promise.race([this.#recheck_session(controller.signal), gave_up]);
 		} catch {
-			probe = 'unknown';
+			// the server couldn't say: keep the session
 		} finally {
 			this.#timers.clear_timeout(timer);
 		}
 		if (client !== this.#client) return;
-		if (probe === 'invalid' || probe === 'changed') {
-			try {
-				await this.#end_session();
-			} catch (error) {
-				console.error('[cord_socket] settling the session failed:', error);
-			}
-			// follow whoever the check left signed in: no one, or another account,
-			// replaces the client; the same account keeps it
-			this.#follow_account();
-			if (client !== this.#client) return;
-		}
+		// follow whoever the auth state holds after every answer, not only a
+		// definitive one: the recheck answered about the auth state's account,
+		// which may already be ahead of the socket's (signed in as another
+		// before the layout's `set_account` ran). No one, or another account,
+		// replaces the client; the same account keeps it
+		this.#follow_account();
+		if (client !== this.#client) return;
 		// Still live, or the server couldn't say: a revoked client never opens
 		// again, so replace it. If the session is in fact gone, the new upgrade
 		// is refused, the reconnects fail, and the doubt comes back.
@@ -401,12 +394,8 @@ export class CordSocket implements WebsocketRpcConnection {
 		this.#open(to_reopen_delay(session.reopen_streak));
 	}
 
-	#current_account_id(): string | null {
-		return this.#get_account_id ? this.#get_account_id() : (this.#session?.account_id ?? null);
-	}
-
 	#follow_account(): void {
-		if (this.#get_account_id) this.set_account(this.#get_account_id());
+		this.set_account(this.#get_account_id());
 	}
 
 	/** Open a fresh client, connecting it after `delay` ms; requests queue on it meanwhile. */

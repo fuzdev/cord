@@ -67,13 +67,13 @@
 	const auth_state = cord_auth_state_context.set(new CordAuthState());
 	auth_state_context.set(auth_state);
 	// the signed-in account's WebSocket, which carries all of its requests;
-	// when the server may have ended the session, it asks, and a session
-	// that's gone, or now someone else's, gets the check a reload would run
+	// when the server may have ended the session, it asks the auth state,
+	// which signs out a session that's gone or moves to whoever's it is now,
+	// and the socket follows the account the auth state is left on
 	const signed_in_account_id = (): string | null =>
 		auth_state.signed_in ? (auth_state.account?.id ?? null) : null;
 	const socket = new CordSocket({
-		probe_session: (account_id, signal) => auth_state.probe_session(account_id, signal),
-		end_session: () => auth_state.check_session(),
+		recheck_session: (signal) => auth_state.recheck_session(signal),
 		get_account_id: signed_in_account_id
 	});
 	// the space kinds this build shows, and so the verbs it sends: every kind,

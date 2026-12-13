@@ -45,10 +45,10 @@ export class CordAuthState extends AuthState {
 	}
 
 	/**
-	 * True when the session is verified and its account has loaded. After a
-	 * successful `login`, `signup`, or `bootstrap`, `verified` turns true
-	 * before the follow-up `check_session` fills in the account and role
-	 * grants; gating signed-in views on this skips that gap.
+	 * True when the session is verified and its account has loaded. A
+	 * successful `login`, `signup`, or `bootstrap` turns `verified` true and
+	 * clears the account until its own `check_session` fills in the new one
+	 * and its role grants; gating signed-in views on this skips that gap.
 	 */
 	get signed_in(): boolean {
 		return this.verified && this.account !== null;

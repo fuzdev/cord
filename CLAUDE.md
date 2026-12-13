@@ -987,10 +987,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   go over HTTP. (`ui/cord_socket.svelte.ts` tells the socket's whole story;
   `ui/rpc.ts` the HTTP side)
 - **The socket ends a session only on a 401.** A 4001 close or reconnects
-  that keep failing only put the session in doubt; a definitive 401, or a
-  live session naming another account, is the one answer that runs
-  `check_session`, so a server restart or an outage signs no one out. A live
-  session reopens a revoked socket on a fresh client.
+  that keep failing only put the session in doubt, settled by the auth
+  state's `recheck_session`: a definitive 401 is the one answer that signs
+  the tab out, and a live session naming another account moves it there, so
+  a server restart or an outage signs no one out. The socket then follows
+  the account the auth state holds; a live session reopens a revoked socket
+  on a fresh client.
   (`ui/cord_socket.svelte.ts`)
 - **Twins and their pins**: `cord_action_specs.ts` twins the Rust specs,
   error reasons, and limits, and `src/test/cord_action_specs.test.ts` sweeps

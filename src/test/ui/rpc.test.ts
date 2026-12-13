@@ -27,14 +27,15 @@ const create_rpc = (
 	installed ??= install_socket_clients();
 	const { clients, create_client } = installed;
 	const timers = new FakeTimers();
+	const account_id = options.signed_out ? null : ADA;
 	const socket = new CordSocket({
-		probe_session: () => Promise.resolve('valid'),
-		end_session: () => Promise.resolve(),
+		recheck_session: () => Promise.resolve('valid'),
+		get_account_id: () => account_id,
 		create_client,
 		browser: true,
 		timers
 	});
-	if (!options.signed_out) socket.set_account(ADA);
+	socket.set_account(account_id);
 	return {
 		rpc: create_cord_rpc({
 			socket,

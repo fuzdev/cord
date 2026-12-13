@@ -6,7 +6,7 @@ import {
 } from '@fuzdev/fuz_app/actions/socket.svelte.ts';
 import { DEFAULT_WS_RECEIVE_TIMEOUT } from '@fuzdev/fuz_app/actions/register_action_ws.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
-import type { SessionProbe } from '@fuzdev/fuz_app/ui/auth_state.svelte.ts';
+import type { SessionRecheck } from '@fuzdev/fuz_app/ui/auth_state.svelte.ts';
 
 import { CordAuthState } from '#lib/ui/cord_auth_state.svelte.ts';
 import {
@@ -44,10 +44,18 @@ interface SocketHarness {
 	socket: CordSocket;
 	/** Every client the socket built, oldest first. */
 	clients: Array<DrivenSocketClient>;
-	/** The session probes the socket made, by the account each asked about. */
-	probes: { count: number; account_ids: Array<string> };
-	ended: { count: number };
+	/** The auth state the socket follows: the account signed in now. */
+	auth: SocketAuth;
+	/** Sign the auth state in as `account_id` (or out), then run the root layout's account effect. */
+	sign_in: (account_id: string | null) => void;
+	/** The session rechecks the socket made, by the auth state's account each asked about. */
+	rechecks: { count: number; account_ids: Array<string | null> };
 	timers: FakeTimers;
+}
+
+/** The auth state's account, which a fake recheck moves as `AuthState.recheck_session` applies its answer. */
+interface SocketAuth {
+	account_id: string | null;
 }
 
 /** The mock sockets and timers the test's clients run on, put back after each test. */
@@ -60,37 +68,41 @@ const install = (): SocketClients => {
 };
 
 /**
- * A `CordSocket` over real clients on mock sockets, and fake timers of its own. `probe` answers each session
- * probe; `end_session` runs when one finds the session gone.
+ * A `CordSocket` over real clients on mock sockets, and fake timers of its own. `recheck` answers each
+ * session recheck, applying its answer to `auth` as the auth state does; the socket follows `auth`.
  */
 const create_socket = (
 	options: {
-		probe?: (account_id: string, signal: AbortSignal) => Promise<SessionProbe>;
-		end_session?: (socket: CordSocket) => Promise<void>;
-		get_account_id?: () => string | null;
+		recheck?: (signal: AbortSignal, auth: SocketAuth) => Promise<SessionRecheck>;
 		browser?: boolean;
 	} = {}
 ): SocketHarness => {
 	const { clients, create_client } = install();
-	const probes: SocketHarness['probes'] = { count: 0, account_ids: [] };
-	const ended = { count: 0 };
+	const auth: SocketAuth = { account_id: null };
+	const rechecks: SocketHarness['rechecks'] = { count: 0, account_ids: [] };
 	const timers = new FakeTimers();
 	const socket: CordSocket = new CordSocket({
-		probe_session: (account_id, signal) => {
-			probes.count++;
-			probes.account_ids.push(account_id);
-			return options.probe?.(account_id, signal) ?? Promise.resolve('valid');
+		recheck_session: (signal) => {
+			rechecks.count++;
+			rechecks.account_ids.push(auth.account_id);
+			return options.recheck?.(signal, auth) ?? Promise.resolve('valid');
 		},
-		end_session: async () => {
-			ended.count++;
-			await options.end_session?.(socket);
-		},
-		get_account_id: options.get_account_id,
+		get_account_id: () => auth.account_id,
 		create_client,
 		browser: options.browser ?? true,
 		timers
 	});
-	return { socket, clients, probes, ended, timers };
+	const sign_in = (account_id: string | null): void => {
+		auth.account_id = account_id;
+		socket.set_account(account_id);
+	};
+	return { socket, clients, auth, sign_in, rechecks, timers };
+};
+
+/** A recheck that finds the session gone, signing the auth state out. */
+const recheck_invalid = (_signal: AbortSignal, auth: SocketAuth): Promise<SessionRecheck> => {
+	auth.account_id = null;
+	return Promise.resolve('invalid');
 };
 
 /** A thrown RPC error's `message`. */
@@ -127,8 +139,8 @@ afterEach(() => {
 
 describe('CordSocket lifecycle', () => {
 	test('opens no socket off the browser', async () => {
-		const { socket, clients } = create_socket({ browser: false });
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket({ browser: false });
+		sign_in(ADA);
 		assert.strictEqual(clients.length, 0);
 		assert.strictEqual(socket.status, 'initial');
 		assert.isFalse(socket.connected);
@@ -142,15 +154,15 @@ describe('CordSocket lifecycle', () => {
 	});
 
 	test('opens nothing while signed out', () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(null);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(null);
 		assert.strictEqual(clients.length, 0);
 		assert.strictEqual(socket.status, 'initial');
 	});
 
 	test('connects when an account signs in', () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		assert.strictEqual(clients.length, 1);
 		const client = clients[0]!;
 		assert.strictEqual(client.connect_count, 1);
@@ -162,21 +174,21 @@ describe('CordSocket lifecycle', () => {
 	});
 
 	test('the same account again changes nothing', () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		clients[0]!.open();
-		socket.set_account(ADA);
+		sign_in(ADA);
 		assert.strictEqual(clients.length, 1);
 		assert.strictEqual(clients[0]!.disconnect_count, 0);
 		assert.isTrue(socket.connected);
 	});
 
 	test('disconnects when the account signs out', () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
-		socket.set_account(null);
+		sign_in(null);
 		assert.strictEqual(client.disconnect_count, 1);
 		assert.strictEqual(clients.length, 1);
 		assert.isFalse(socket.connected);
@@ -185,10 +197,10 @@ describe('CordSocket lifecycle', () => {
 	});
 
 	test('replaces the client when another account signs in', () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		clients[0]!.open();
-		socket.set_account(BEA);
+		sign_in(BEA);
 		assert.strictEqual(clients.length, 2);
 		assert.strictEqual(clients[0]!.disconnect_count, 1);
 		assert.strictEqual(clients[1]!.connect_count, 1);
@@ -196,12 +208,12 @@ describe('CordSocket lifecycle', () => {
 	});
 
 	test('message handlers follow the current client only', () => {
-		const { socket, clients } = create_socket();
+		const { socket, sign_in, clients } = create_socket();
 		const seen: Array<string> = [];
 		socket.add_message_handler((event) => seen.push(String(event.data)));
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.push({ n: 1 });
-		socket.set_account(BEA);
+		sign_in(BEA);
 		assert.strictEqual(clients[0]!.message_handler_count, 0, 'unsubscribed from the old client');
 		assert.strictEqual(clients[1]!.message_handler_count, 1, 'subscribed to the new one');
 		clients[0]!.push({ n: 2 });
@@ -210,8 +222,8 @@ describe('CordSocket lifecycle', () => {
 	});
 
 	test('requests go to the current client', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		clients[0]!.open();
 		const result = socket.request('heartbeat', undefined);
 		assert.strictEqual(clients[0]!.requests[0]?.method, 'heartbeat');
@@ -222,175 +234,160 @@ describe('CordSocket lifecycle', () => {
 
 describe('CordSocket session recheck', () => {
 	test('a non-terminal close reconnects on the client’s own backoff, asking nothing', () => {
-		const { socket, clients, probes } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients, rechecks } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		client.close(1006);
 		assert.strictEqual(socket.status, 'reconnecting');
 		assert.isTrue(socket.will_reconnect);
 		socket.recheck_session_if_in_doubt();
-		assert.strictEqual(probes.count, 0);
+		assert.strictEqual(rechecks.count, 0);
 		assert.strictEqual(clients.length, 1, 'the client reconnects itself');
 		client.open();
 		assert.isTrue(socket.connected);
 	});
 
 	test('a 4001 whose session is gone ends it and opens nothing', async () => {
-		const { socket, clients, probes, ended } = create_socket({
-			probe: () => Promise.resolve('invalid'),
-			// what the root layout's account effect does once the session ends
-			end_session: (s) => {
-				s.set_account(null);
-				return Promise.resolve();
-			}
+		const { socket, sign_in, clients, rechecks } = create_socket({
+			recheck: recheck_invalid
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		client.close(4001);
 		assert.isTrue(socket.revoked);
 		socket.recheck_session_if_in_doubt();
 		await socket.recheck_session();
-		assert.strictEqual(probes.count, 1);
-		assert.strictEqual(ended.count, 1);
+		assert.strictEqual(rechecks.count, 1);
 		assert.strictEqual(clients.length, 1, 'no reconnect');
 		assert.strictEqual(client.connect_count, 1);
 		assert.strictEqual(socket.status, 'initial');
 	});
 
 	test('a 4001 whose session is still live reopens on a fresh client', async () => {
-		const { socket, clients, ended } = create_socket({ probe: () => Promise.resolve('valid') });
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket({ recheck: () => Promise.resolve('valid') });
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		await socket.recheck_session();
-		assert.strictEqual(ended.count, 0);
 		assert.strictEqual(clients.length, 2);
 		assert.strictEqual(clients[1]!.connect_count, 1);
 		assert.isFalse(socket.revoked);
 	});
 
 	test('a 4001 the server can’t answer for keeps the session and reopens', async () => {
-		const { socket, clients, ended } = create_socket({
-			probe: () => Promise.resolve('unknown')
+		const { socket, sign_in, clients } = create_socket({
+			recheck: () => Promise.resolve('unknown')
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		await socket.recheck_session();
-		assert.strictEqual(ended.count, 0);
 		assert.strictEqual(clients.length, 2);
 	});
 
-	test('a probe that throws reads as unknown', async () => {
-		const { socket, clients, ended } = create_socket({
-			probe: () => Promise.reject(new Error('boom'))
+	test('a recheck that throws keeps the session and reopens', async () => {
+		const { socket, sign_in, clients } = create_socket({
+			recheck: () => Promise.reject(new Error('boom'))
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		await socket.recheck_session();
-		assert.strictEqual(ended.count, 0);
 		assert.strictEqual(clients.length, 2);
 	});
 
 	test('reconnects that keep failing ask, and each further failure asks again', async () => {
-		const { socket, clients, probes } = create_socket({
-			probe: () => Promise.resolve('unknown')
+		const { socket, sign_in, clients, rechecks } = create_socket({
+			recheck: () => Promise.resolve('unknown')
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		const client = clients[0]!;
 		for (let i = 1; i < CORD_SOCKET_RECHECK_RECONNECTS; i++) client.close(1006);
 		socket.recheck_session_if_in_doubt();
-		assert.strictEqual(probes.count, 0);
+		assert.strictEqual(rechecks.count, 0);
 		client.close(1006);
 		socket.recheck_session_if_in_doubt();
 		await socket.recheck_session();
-		assert.strictEqual(probes.count, 1);
+		assert.strictEqual(rechecks.count, 1);
 		assert.strictEqual(clients.length, 1, 'a socket not revoked keeps its client');
 		client.close(1006);
 		socket.recheck_session_if_in_doubt();
 		await socket.recheck_session();
-		assert.strictEqual(probes.count, 2);
+		assert.strictEqual(rechecks.count, 2);
 	});
 
 	test('reconnects refused for a dead session end it', async () => {
-		const { socket, clients, ended } = create_socket({
-			probe: () => Promise.resolve('invalid'),
-			end_session: (s) => {
-				s.set_account(null);
-				return Promise.resolve();
-			}
+		const { socket, sign_in, clients } = create_socket({
+			recheck: recheck_invalid
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		const client = clients[0]!;
 		for (let i = 0; i < CORD_SOCKET_RECHECK_RECONNECTS; i++) client.close(1006);
 		socket.recheck_session_if_in_doubt();
 		await socket.recheck_session();
-		assert.strictEqual(ended.count, 1);
 		assert.strictEqual(client.disconnect_count, 1, 'its reconnects stop');
 		assert.strictEqual(clients.length, 1);
 	});
 
-	test('rechecks in flight share one probe', async () => {
-		let answer!: (probe: SessionProbe) => void;
-		const { socket, clients, probes } = create_socket({
-			probe: () =>
+	test('rechecks in flight share one request', async () => {
+		let answer!: (recheck: SessionRecheck) => void;
+		const { socket, sign_in, clients, rechecks } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answer = resolve;
 				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const first = socket.recheck_session();
 		const second = socket.recheck_session();
 		socket.recheck_session_if_in_doubt();
-		assert.strictEqual(probes.count, 1);
+		assert.strictEqual(rechecks.count, 1);
 		answer('valid');
 		await Promise.all([first, second]);
 		assert.strictEqual(clients.length, 2, 'one reopen');
 	});
 
 	test('an answer that arrives after the account changed is dropped', async () => {
-		let answer!: (probe: SessionProbe) => void;
-		const { socket, clients, ended } = create_socket({
-			probe: () =>
+		let answer!: (recheck: SessionRecheck) => void;
+		const { socket, sign_in, clients } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answer = resolve;
 				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const recheck = socket.recheck_session();
-		socket.set_account(BEA);
+		sign_in(BEA);
 		answer('invalid');
 		await recheck;
-		assert.strictEqual(ended.count, 0);
 		assert.strictEqual(clients.length, 2, 'only the new account’s client');
 	});
 
 	test('a recheck for a replaced client never absorbs its successor’s 4001', async () => {
-		const answers: Array<(probe: SessionProbe) => void> = [];
-		const { socket, clients, probes } = create_socket({
-			probe: () =>
+		const answers: Array<(recheck: SessionRecheck) => void> = [];
+		const { socket, sign_in, clients, rechecks } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answers.push(resolve);
 				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const for_ada = socket.recheck_session();
-		socket.set_account(BEA);
+		sign_in(BEA);
 		clients[1]!.open();
 		clients[1]!.close(4001);
 		assert.isTrue(socket.revoked);
 		socket.recheck_session_if_in_doubt();
-		assert.strictEqual(probes.count, 2, 'Bea’s 4001 asks on its own');
-		assert.deepEqual(probes.account_ids, [ADA, BEA]);
+		assert.strictEqual(rechecks.count, 2, 'Bea’s 4001 asks on its own');
+		assert.deepEqual(rechecks.account_ids, [ADA, BEA]);
 		answers[0]!('valid');
 		await for_ada;
 		assert.strictEqual(clients.length, 2, 'Ada’s answer opens nothing for Bea');
@@ -402,41 +399,41 @@ describe('CordSocket session recheck', () => {
 	});
 
 	test('a recheck that ends for a replaced client settles its successor’s 4001 itself', async () => {
-		const answers: Array<(probe: SessionProbe) => void> = [];
-		const { socket, clients, probes } = create_socket({
-			probe: () =>
+		const answers: Array<(recheck: SessionRecheck) => void> = [];
+		const { socket, sign_in, clients, rechecks } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answers.push(resolve);
 				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const for_ada = socket.recheck_session();
-		socket.set_account(BEA);
+		sign_in(BEA);
 		clients[1]!.open();
 		// no `recheck_session_if_in_doubt`: the recheck settles its
 		// successor's doubt itself, without leaning on the layout's effect
 		clients[1]!.close(4001);
-		assert.deepEqual(probes.account_ids, [ADA]);
+		assert.deepEqual(rechecks.account_ids, [ADA]);
 		answers[0]!('valid');
 		await for_ada;
-		assert.deepEqual(probes.account_ids, [ADA, BEA], 'Bea’s doubt is asked about');
+		assert.deepEqual(rechecks.account_ids, [ADA, BEA], 'Bea’s doubt is asked about');
 		answers[1]!('valid');
 		await flush();
 		assert.strictEqual(clients.length, 3);
 		assert.isFalse(socket.revoked);
 	});
 
-	test('a probe that never answers gives up as unknown after the wait timeout', async () => {
+	test('a recheck that never answers gives up after the wait timeout', async () => {
 		const signals: Array<AbortSignal> = [];
-		const { socket, clients, ended, timers } = create_socket({
-			probe: (_account_id, signal) => {
+		const { socket, sign_in, clients, timers } = create_socket({
+			recheck: (signal) => {
 				signals.push(signal);
 				return new Promise(() => {});
 			}
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const recheck = socket.recheck_session();
@@ -446,51 +443,71 @@ describe('CordSocket session recheck', () => {
 		assert.strictEqual(clients.length, 1);
 		timers.advance(1);
 		await recheck;
-		assert.isTrue(signals[0]!.aborted, 'the probe’s request is aborted');
-		assert.strictEqual(ended.count, 0);
+		assert.isTrue(signals[0]!.aborted, 'the recheck’s request is aborted');
 		assert.strictEqual(clients.length, 2, 'the revoked socket reopens');
 		assert.strictEqual(timers.pending_count, 0);
 	});
 
-	test('a live session for another account settles the session and follows it', async () => {
-		let signed_in: string | null = ADA;
-		const { socket, clients, probes, ended } = create_socket({
-			probe: () => Promise.resolve('changed'),
-			get_account_id: () => signed_in,
-			// what `check_session` does when the cookie is now Bea's
-			end_session: () => {
-				signed_in = BEA;
-				return Promise.resolve();
+	test('a live session for another account moves the auth state, and the socket follows it', async () => {
+		const { socket, sign_in, clients, rechecks } = create_socket({
+			// what `AuthState.recheck_session` applies when the cookie is now Bea's
+			recheck: (_signal, auth) => {
+				auth.account_id = BEA;
+				return Promise.resolve('changed');
 			}
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		await socket.recheck_session();
-		assert.deepEqual(probes.account_ids, [ADA]);
-		assert.strictEqual(ended.count, 1);
+		assert.deepEqual(rechecks.account_ids, [ADA]);
 		assert.strictEqual(clients.length, 2, 'one socket, for Bea, and none reopened for Ada');
 		assert.strictEqual(clients[0]!.disconnect_count, 1);
 		assert.strictEqual(clients[1]!.connect_count, 1);
+		socket.set_account(BEA);
+		assert.strictEqual(clients.length, 2, 'the layout’s effect finds the socket already on Bea');
 	});
 
-	test('a session check that keeps the same account reopens a revoked socket', async () => {
-		const { socket, clients, ended } = create_socket({
-			probe: () => Promise.resolve('invalid'),
-			get_account_id: () => ADA
+	for (const answer of ['valid', 'unknown'] as const) {
+		test(`a socket behind the auth state follows it on a \`${answer}\` recheck`, async () => {
+			const { socket, sign_in, auth, clients, rechecks } = create_socket({
+				recheck: () => Promise.resolve(answer)
+			});
+			sign_in(ADA);
+			clients[0]!.open();
+			// the auth state moved to Bea before the layout's effect told the socket
+			auth.account_id = BEA;
+			clients[0]!.close(4001);
+			await socket.recheck_session();
+			assert.deepEqual(rechecks.account_ids, [BEA], 'the recheck asked about Bea');
+			assert.strictEqual(clients.length, 2, 'one socket, for Bea, and none reopened for Ada');
+			assert.strictEqual(clients[0]!.disconnect_count, 1);
+			assert.strictEqual(clients[1]!.connect_count, 1);
+			assert.isFalse(socket.revoked);
+			socket.set_account(BEA);
+			assert.strictEqual(clients.length, 2, 'the layout’s effect finds the socket already on Bea');
 		});
-		socket.set_account(ADA);
+	}
+
+	test('a socket whose auth state signed out during the recheck closes on an `unknown` answer', async () => {
+		const { socket, sign_in, auth, clients } = create_socket({
+			recheck: () => Promise.resolve('unknown')
+		});
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
+		// a login over the tab cleared the account before the layout's effect told the socket
+		auth.account_id = null;
 		await socket.recheck_session();
-		assert.strictEqual(ended.count, 1);
-		assert.strictEqual(clients.length, 2, 'not left closed as revoked');
-		assert.isFalse(socket.revoked);
+		assert.strictEqual(clients.length, 1, 'nothing reopened for Ada');
+		assert.strictEqual(clients[0]!.disconnect_count, 1);
 	});
 
 	test('a socket revoked again soon after a reopen reopens on a backoff', async () => {
-		const { socket, clients, timers } = create_socket({ probe: () => Promise.resolve('valid') });
-		socket.set_account(ADA);
+		const { socket, sign_in, clients, timers } = create_socket({
+			recheck: () => Promise.resolve('valid')
+		});
+		sign_in(ADA);
 		const revoke_and_recheck = async (): Promise<DrivenSocketClient> => {
 			const client = clients.at(-1)!;
 			client.open();
@@ -525,8 +542,10 @@ describe('CordSocket session recheck', () => {
 	});
 
 	test('a reopen held on its backoff is dropped with the account', async () => {
-		const { socket, clients, timers } = create_socket({ probe: () => Promise.resolve('valid') });
-		socket.set_account(ADA);
+		const { socket, sign_in, clients, timers } = create_socket({
+			recheck: () => Promise.resolve('valid')
+		});
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		await socket.recheck_session();
@@ -534,7 +553,7 @@ describe('CordSocket session recheck', () => {
 		clients[1]!.close(4001);
 		await socket.recheck_session();
 		assert.strictEqual(timers.pending_count, 1);
-		socket.set_account(null);
+		sign_in(null);
 		assert.strictEqual(timers.pending_count, 0);
 		assert.strictEqual(clients[2]!.connect_count, 0);
 	});
@@ -542,8 +561,8 @@ describe('CordSocket session recheck', () => {
 
 describe('CordSocket superseded', () => {
 	test('a 4004 fails what was on the wire as lost and leaves the socket closed, not trying', async () => {
-		const { socket, clients, probes } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients, rechecks } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		const created = settled(socket.request('cord_create', { name: 'the porch' }));
@@ -558,12 +577,12 @@ describe('CordSocket superseded', () => {
 		assert.strictEqual(socket.status, 'closed');
 		assert.strictEqual(client.connect_count, 1, 'nothing reopens it on its own');
 		socket.recheck_session_if_in_doubt();
-		assert.strictEqual(probes.count, 0, 'the session isn’t in doubt');
+		assert.strictEqual(rechecks.count, 0, 'the session isn’t in doubt');
 	});
 
 	test('the next request after a 4004 reopens the socket and goes over it', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		client.close(4004);
@@ -582,8 +601,8 @@ describe('CordSocket superseded', () => {
 
 describe('CordSocket reopen', () => {
 	test('`reopen` reopens a socket closed as superseded, on the same client', () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		const first_ws = socket.ws;
@@ -600,10 +619,10 @@ describe('CordSocket reopen', () => {
 	});
 
 	test('`reopen` does nothing to a socket that isn’t superseded', () => {
-		const { socket, clients } = create_socket();
+		const { socket, sign_in, clients } = create_socket();
 		socket.reopen();
 		assert.strictEqual(clients.length, 0, 'signed out, there’s no client');
-		socket.set_account(ADA);
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		socket.reopen();
@@ -621,7 +640,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request made before the layout’s `set_account` opens the socket itself', async () => {
-		const { socket, clients } = create_socket({ get_account_id: () => ADA });
+		const { socket, auth, clients } = create_socket();
+		auth.account_id = ADA;
 		assert.isTrue(socket.will_reconnect);
 		const listed = socket.request('cord_list', {});
 		assert.strictEqual(clients.length, 1);
@@ -631,8 +651,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request while the socket connects waits, then goes over it', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const listed = socket.request('cord_list', {});
 		await flush();
 		const client = clients[0]!;
@@ -644,8 +664,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request during an outage waits and sends after the reconnect', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		client.close(1006);
@@ -659,8 +679,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request while the socket connects or reconnects never restarts it', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		void settled(socket.request('cord_list', {}));
 		await flush();
@@ -673,8 +693,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request that waits too long fails as a timeout, unsent', async () => {
-		const { socket, clients, timers } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients, timers } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		const listed = settled(socket.request('cord_list', {}));
 		let done = false;
@@ -697,8 +717,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('the wait timeout spares a request the socket has sent', async () => {
-		const { socket, clients, timers } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients, timers } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		const listed = socket.request('cord_list', {});
 		await flush();
@@ -710,8 +730,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a caller’s abort drops a waiting request unsent', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		const controller = new AbortController();
 		const listed = settled(socket.request('cord_list', {}, { signal: controller.signal }));
@@ -725,12 +745,12 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a sign-out rejects the waiting requests, unsent', async () => {
-		const { socket, clients, timers } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients, timers } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		const listed = settled(socket.request('cord_list', {}));
 		await flush();
-		socket.set_account(null);
+		sign_in(null);
 		const { error } = await listed;
 		assert.deepEqual(to_code_and_reason(error), [JSONRPC_ERROR_CODES.unauthenticated, undefined]);
 		assert.strictEqual(to_message(error), CORD_SIGNED_OUT_MESSAGE);
@@ -739,11 +759,11 @@ describe('CordSocket requests', () => {
 	});
 
 	test('an account change rejects the waiting requests, and the next account never sends them', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const listed = settled(socket.request('cord_list', {}));
 		await flush();
-		socket.set_account(BEA);
+		sign_in(BEA);
 		const { error } = await listed;
 		assert.deepEqual(to_code_and_reason(error), [
 			JSONRPC_ERROR_CODES.unauthenticated,
@@ -756,8 +776,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request on the wire when the connection drops fails as lost', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		const created = settled(socket.request('cord_create', { name: 'the porch' }));
@@ -773,8 +793,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request on the wire at a 4001 for a session still live fails as lost, not signed out', async () => {
-		const { socket, clients, ended } = create_socket({ probe: () => Promise.resolve('valid') });
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket({ recheck: () => Promise.resolve('valid') });
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		const created = settled(socket.request('cord_create', { name: 'the porch' }));
@@ -786,13 +806,12 @@ describe('CordSocket requests', () => {
 			CORD_SOCKET_LOST_REASON
 		]);
 		await socket.recheck_session();
-		assert.strictEqual(ended.count, 0);
 		assert.strictEqual(clients.length, 2, 'the session stays and the socket reopens');
 	});
 
 	test('a request sent from the queue and then cut off by a 4001 fails as lost', async () => {
-		const { socket, clients } = create_socket({ probe: () => Promise.resolve('valid') });
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket({ recheck: () => Promise.resolve('valid') });
+		sign_in(ADA);
 		const client = clients[0]!;
 		const created = settled(socket.request('cord_create', { name: 'the porch' }));
 		await flush();
@@ -809,8 +828,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('an error the server answers with passes through', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
 		const listed = settled(socket.request('cord_list', {}));
@@ -827,14 +846,14 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request while revoked waits on the recheck, then goes over the fresh client', async () => {
-		let answer!: (probe: SessionProbe) => void;
-		const { socket, clients } = create_socket({
-			probe: () =>
+		let answer!: (recheck: SessionRecheck) => void;
+		const { socket, sign_in, clients } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answer = resolve;
 				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		socket.recheck_session_if_in_doubt();
@@ -850,8 +869,8 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a caller’s abort during the revoke wait drops the request, unsent', async () => {
-		const { socket, clients } = create_socket({ probe: () => new Promise(() => {}) });
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket({ recheck: () => new Promise(() => {}) });
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const controller = new AbortController();
@@ -866,14 +885,10 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a request while revoked fails as signed out once the session is found gone', async () => {
-		const { socket, clients } = create_socket({
-			probe: () => Promise.resolve('invalid'),
-			end_session: (s) => {
-				s.set_account(null);
-				return Promise.resolve();
-			}
+		const { socket, sign_in, clients } = create_socket({
+			recheck: recheck_invalid
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const { error } = await settled(socket.request('cord_list', {}));
@@ -882,19 +897,19 @@ describe('CordSocket requests', () => {
 	});
 
 	test('an account change during the revoke wait drops the request, unsent', async () => {
-		let answer!: (probe: SessionProbe) => void;
-		const { socket, clients } = create_socket({
-			probe: () =>
+		let answer!: (recheck: SessionRecheck) => void;
+		const { socket, sign_in, clients } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answer = resolve;
 				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const listed = settled(socket.request('cord_list', {}));
 		await flush();
-		socket.set_account(BEA);
+		sign_in(BEA);
 		answer('valid');
 		const { error } = await listed;
 		assert.deepEqual(to_code_and_reason(error), [
@@ -906,20 +921,20 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a sign-out and back in as the same account during the revoke wait drops the request, unsent', async () => {
-		let answer!: (probe: SessionProbe) => void;
-		const { socket, clients } = create_socket({
-			probe: () =>
+		let answer!: (recheck: SessionRecheck) => void;
+		const { socket, sign_in, clients } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answer = resolve;
 				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const created = settled(socket.request('cord_create', { name: 'the porch' }));
 		await flush();
-		socket.set_account(null);
-		socket.set_account(ADA);
+		sign_in(null);
+		sign_in(ADA);
 		answer('valid');
 		await flush();
 		const fresh = clients[1]!;
@@ -931,20 +946,19 @@ describe('CordSocket requests', () => {
 	});
 
 	test('the same account again during the revoke wait keeps the request', async () => {
-		let answer!: (probe: SessionProbe) => void;
-		const { socket, clients } = create_socket({
-			probe: () =>
+		let answer!: (recheck: SessionRecheck) => void;
+		const { socket, sign_in, clients } = create_socket({
+			recheck: () =>
 				new Promise((resolve) => {
 					answer = resolve;
-				}),
-			get_account_id: () => ADA
+				})
 		});
-		socket.set_account(ADA);
+		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const listed = socket.request('cord_list', {});
 		await flush();
-		socket.set_account(ADA);
+		sign_in(ADA);
 		answer('valid');
 		await flush();
 		const fresh = clients[1]!;
@@ -955,13 +969,13 @@ describe('CordSocket requests', () => {
 	});
 
 	test('a sign-out while a request is on the wire leaves its outcome unknown', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		clients[0]!.open();
 		const created = settled(socket.request('cord_create', { name: 'the porch' }));
 		await flush();
 		assert.strictEqual(clients[0]!.requests.length, 1, 'on the wire');
-		socket.set_account(null);
+		sign_in(null);
 		const { error } = await created;
 		assert.deepEqual(to_code_and_reason(error), [
 			JSONRPC_ERROR_CODES.service_unavailable,
@@ -970,13 +984,13 @@ describe('CordSocket requests', () => {
 	});
 
 	test('an account change while a request is on the wire leaves its outcome unknown', async () => {
-		const { socket, clients } = create_socket();
-		socket.set_account(ADA);
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
 		clients[0]!.open();
 		const created = settled(socket.request('cord_create', { name: 'the porch' }));
 		await flush();
 		assert.strictEqual(clients[0]!.requests.length, 1, 'on the wire');
-		socket.set_account(BEA);
+		sign_in(BEA);
 		const { error } = await created;
 		assert.deepEqual(to_code_and_reason(error), [
 			JSONRPC_ERROR_CODES.service_unavailable,
@@ -986,14 +1000,15 @@ describe('CordSocket requests', () => {
 });
 
 describe('CordSocket over CordAuthState', () => {
-	test('a revoked session falls back to signed out without a reload', async () => {
-		let status = 200;
+	/** A `CordAuthState` signed in as Ada, its socket open, and the status route's answer to set. */
+	const sign_in_over_auth_state = async () => {
+		const status: { account_id: string | null } = { account_id: ADA };
 		vi.stubGlobal('fetch', () =>
 			Promise.resolve(
-				status === 200
+				status.account_id !== null
 					? json_response(200, {
-							account: { id: ADA, username: 'ada' },
-							actor: { id: BEA, name: 'ada' },
+							account: { id: status.account_id, username: 'someone' },
+							actor: { id: status.account_id, name: 'someone' },
 							role_grants: []
 						})
 					: json_response(401, { error: 'authentication_required' })
@@ -1001,13 +1016,10 @@ describe('CordSocket over CordAuthState', () => {
 		);
 		const auth_state = new CordAuthState();
 		const { clients, create_client } = install();
-		const socket: CordSocket = new CordSocket({
-			probe_session: (account_id, signal) => auth_state.probe_session(account_id, signal),
-			end_session: async () => {
-				await auth_state.check_session();
-				// the root layout's account effect
-				socket.set_account(auth_state.signed_in ? (auth_state.account?.id ?? null) : null);
-			},
+		// the root layout's wiring, without its account effect: the socket follows on its own
+		const socket = new CordSocket({
+			recheck_session: (signal) => auth_state.recheck_session(signal),
+			get_account_id: () => (auth_state.signed_in ? (auth_state.account?.id ?? null) : null),
 			create_client,
 			browser: true
 		});
@@ -1015,8 +1027,13 @@ describe('CordSocket over CordAuthState', () => {
 		assert.isTrue(auth_state.signed_in);
 		socket.set_account(auth_state.account!.id);
 		clients[0]!.open();
+		return { status, auth_state, socket, clients };
+	};
 
-		status = 401;
+	test('a revoked session falls back to signed out without a reload', async () => {
+		const { status, auth_state, socket, clients } = await sign_in_over_auth_state();
+
+		status.account_id = null;
 		clients[0]!.close(4001);
 		socket.recheck_session_if_in_doubt();
 		await socket.recheck_session();
@@ -1025,6 +1042,21 @@ describe('CordSocket over CordAuthState', () => {
 		assert.isNull(auth_state.account);
 		assert.strictEqual(socket.status, 'initial');
 		assert.strictEqual(clients.length, 1, 'no reconnect');
+	});
+
+	test('a session now another account’s moves the tab and the socket to it', async () => {
+		const { status, auth_state, socket, clients } = await sign_in_over_auth_state();
+
+		status.account_id = BEA;
+		clients[0]!.close(4001);
+		await socket.recheck_session();
+
+		assert.isTrue(auth_state.signed_in);
+		assert.strictEqual(auth_state.account?.id, BEA);
+		assert.strictEqual(clients.length, 2, 'one socket, for Bea');
+		assert.strictEqual(clients[1]!.connect_count, 1);
+		socket.set_account(BEA);
+		assert.strictEqual(clients.length, 2, 'the layout’s effect finds the socket already on Bea');
 	});
 });
 

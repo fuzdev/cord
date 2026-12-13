@@ -526,8 +526,8 @@ describe('over the socket', () => {
 	const open_socket = () => {
 		installed = install_socket_clients();
 		const socket = new CordSocket({
-			probe_session: () => Promise.resolve('valid'),
-			end_session: () => Promise.resolve(),
+			recheck_session: () => Promise.resolve('valid'),
+			get_account_id: () => ADA,
 			create_client: installed.create_client,
 			browser: true,
 			timers: new FakeTimers()
