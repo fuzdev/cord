@@ -15,24 +15,24 @@
 import { is, parse } from '@fuzdev/fuz_schema/schema.ts';
 
 import {
-	CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES,
-	CORD_CHAT_ATTACHMENT_MAX,
-	CORD_CHAT_ATTACHMENT_NAME_MAX,
-	CORD_CHAT_ATTACHMENT_SIZE_MAX,
-	CordChatAttachmentContentType,
-	CordChatAttachmentName
+	CORD_ATTACHMENT_INLINE_CONTENT_TYPES,
+	CORD_ATTACHMENT_MAX,
+	CORD_ATTACHMENT_NAME_MAX,
+	CORD_ATTACHMENT_SIZE_MAX,
+	CordAttachmentContentType,
+	CordAttachmentName
 } from '../cord_action_specs.ts';
 import { to_cord_isolated } from './cord_names.ts';
 
 /** The content type a file is declared as when the browser names none, or one the server wouldn't take. */
 export const CORD_ATTACHMENT_CONTENT_TYPE_FALLBACK = 'application/octet-stream';
 
-/** `CORD_CHAT_ATTACHMENT_SIZE_MAX` in megabytes, as the words say it. */
-const SIZE_MAX_MB = CORD_CHAT_ATTACHMENT_SIZE_MAX / (1024 * 1024);
+/** `CORD_ATTACHMENT_SIZE_MAX` in megabytes, as the words say it. */
+const SIZE_MAX_MB = CORD_ATTACHMENT_SIZE_MAX / (1024 * 1024);
 
 /**
  * The content type a file is declared as: the browser's, lowercased, when
- * the server's rule (`CordChatAttachmentContentType`) takes it, else
+ * the server's rule (`CordAttachmentContentType`) takes it, else
  * `CORD_ATTACHMENT_CONTENT_TYPE_FALLBACK`, so an odd or missing type never
  * refuses a file.
  *
@@ -40,18 +40,16 @@ const SIZE_MAX_MB = CORD_CHAT_ATTACHMENT_SIZE_MAX / (1024 * 1024);
  */
 export const to_cord_attachment_content_type = (type: string): string => {
 	const lowered = type.toLowerCase();
-	return is(CordChatAttachmentContentType, lowered)
-		? lowered
-		: CORD_ATTACHMENT_CONTENT_TYPE_FALLBACK;
+	return is(CordAttachmentContentType, lowered) ? lowered : CORD_ATTACHMENT_CONTENT_TYPE_FALLBACK;
 };
 
 /**
  * Whether a file of `content_type` is served inline as an image
- * (`CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES`); every other type is a
+ * (`CORD_ATTACHMENT_INLINE_CONTENT_TYPES`); every other type is a
  * download.
  */
 export const cord_attachment_is_inline = (content_type: string): boolean =>
-	(CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES as ReadonlyArray<string>).includes(content_type);
+	(CORD_ATTACHMENT_INLINE_CONTENT_TYPES as ReadonlyArray<string>).includes(content_type);
 
 /**
  * A file's size in words: bytes under a kilobyte, else kilobytes or
@@ -81,8 +79,8 @@ export interface CordAttachmentAccepted {
 
 /**
  * Whether a file may be added beside `count` others, and as what: refused
- * past `CORD_CHAT_ATTACHMENT_MAX` files, over `CORD_CHAT_ATTACHMENT_SIZE_MAX`
- * bytes, or with a name the server's rule (`CordChatAttachmentName`, the
+ * past `CORD_ATTACHMENT_MAX` files, over `CORD_ATTACHMENT_SIZE_MAX`
+ * bytes, or with a name the server's rule (`CordAttachmentName`, the
  * cord name rules) refuses, each in words naming the file; else its name,
  * trimmed as the rule trims it, and its content type
  * (`to_cord_attachment_content_type`).
@@ -95,23 +93,23 @@ export const to_cord_attachment_check = (
 	count: number
 ): { ok: true; value: CordAttachmentAccepted } | { ok: false; message: string } => {
 	const name = to_cord_isolated(file.name);
-	if (count >= CORD_CHAT_ATTACHMENT_MAX) {
+	if (count >= CORD_ATTACHMENT_MAX) {
 		return {
 			ok: false,
-			message: `${name} wasn't added. A message carries up to ${CORD_CHAT_ATTACHMENT_MAX} files.`
+			message: `${name} wasn't added. A message carries up to ${CORD_ATTACHMENT_MAX} files.`
 		};
 	}
-	if (file.size > CORD_CHAT_ATTACHMENT_SIZE_MAX) {
+	if (file.size > CORD_ATTACHMENT_SIZE_MAX) {
 		return {
 			ok: false,
 			message: `${name} is too big to attach. A file is up to ${SIZE_MAX_MB} MB.`
 		};
 	}
-	const parsed = parse(CordChatAttachmentName, file.name);
+	const parsed = parse(CordAttachmentName, file.name);
 	if (!parsed.ok) {
 		return {
 			ok: false,
-			message: `${name} can't be attached under that name. Rename it and add it again: a file name is up to ${CORD_CHAT_ATTACHMENT_NAME_MAX} characters, with no invisible, control, or line-breaking characters.`
+			message: `${name} can't be attached under that name. Rename it and add it again: a file name is up to ${CORD_ATTACHMENT_NAME_MAX} characters, with no invisible, control, or line-breaking characters.`
 		};
 	}
 	return {

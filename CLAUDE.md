@@ -182,16 +182,28 @@ Skill(fuz-stack).
 - `cord_queries.rs`, `cord_actions.rs` — cords, and the helpers the other
   action modules share (audit, the fresh manager-role gate)
 - `cord_member_queries.rs`, `cord_member_actions.rs` — membership, the
-  live-grant SQL builders, the cord lock, and the ban verbs
+  live-grant SQL builders, the cord lock, the ban verbs, and
+  `query_cord_may_moderate`, whether a manager may take down another
+  member's words
 - `cord_ban_queries.rs` — the `cord_ban` table
 - `cord_space_queries.rs`, `cord_space_actions.rs` — a cord's spaces and
   their cap, and the kinds' mount set (`CordKindMounts`)
+- `cord_space_gate.rs` — the gate pair every read and write of a kind's
+  space passes (a live member of the cord, then a live space of that kind
+  they may see), with `CordSpaceGateError`, which each kind's error converts
+  from
+- `cord_mention_queries.rs` — a body's `@username`s resolved against the
+  members who may see the space, and `CORD_MENTION_MAX`;
+  `cord_reactions.rs`, the reaction palette; `cord_nonce.rs`, the nonce
+  rule; `cord_attachments.rs`, the rules a file follows (size, count,
+  name, content type, inline) and possession, the check a write naming
+  files makes — each every kind's
 - `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages,
-  their reactions, and read state, the gate pair every chat read and write
-  passes, and `CordChat`, the chat kind's state on `CordKinds`
+  their reactions, and read state, through the gate pair, and `CordChat`,
+  the chat kind's state on `CordKinds`
 - `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs` — a
-  chat message's files: the `cord_chat_attachment` table, the name and type
-  rules, possession at create, and the upload and read routes
+  chat message's files: the `cord_chat_attachment` table, and the upload
+  and read routes
   (`/api/attachments`), outside the action registry;
   `cord_chat_attachment_sweep.rs`, the scheduled pass that erases the
   files no message carries
@@ -364,8 +376,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   `created_at` (a transaction's start, which can sort a later commit
   earlier). Every chat read and write goes through one of a gate pair over
   one membership read (a live member of the cord, read afresh):
-  `query_cord_chat_space_for_member`, then a live chat space of that cord,
-  for a verb naming a space, and `query_cord_chat_spaces_for_member`, the
+  `query_cord_space_for_member`, then a live chat space of that cord,
+  for a verb naming a space, and `query_cord_spaces_for_member`, the
   cord's live chat spaces, for one reading across them; per-space
   visibility narrows the pair there and only there, through the space
   reads' predicate. Outside the cord is `cord_not_found` (the IDOR mask),
@@ -396,7 +408,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   and not blank unless the message carries a file, when a blank body is
   stored as `''`; an edit blanks one only beside a file), and the dispatcher refuses U+0000 anywhere in params
   first (`params_nul`). Each message carries its author's client's
-  `nonce` (1 to `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` ASCII letters, digits,
+  `nonce` (1 to `CORD_NONCE_LENGTH_MAX` ASCII letters, digits,
   `-`, and `_`; on the wire to everyone), unique per (space, author): a
   create repeating its author's nonce in a space answers the message it
   first wrote, whatever its body, writing nothing, taking no `seq`, and
@@ -417,7 +429,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   every such live actor of its account in the cord; an
   unknown, former, purged, or soft-deleted one reaches no one and never
   refuses the message; the author's own account is never mentioned (the
-  person, not the actor); past `CORD_CHAT_MESSAGE_MENTION_MAX` actors in the
+  person, not the actor); past `CORD_MENTION_MAX` actors in the
   body's order the rest reach no one. They're stored as `cord_chat_mention`
   rows (`seq` repeated, so a reader's count is an index scan) and answered
   as the message's `mentions` (sorted actor ids, output only); the body
@@ -433,8 +445,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   (`CordKinds::delete_space_rows`), so a deleted chat space keeps its messages
   but loses its counter, and no message commits into it, or changes in it,
   after the delete. **Reactions**: any live member reacts to a live message
-  with one of `CORD_CHAT_REACTION_EMOJIS`, a fixed palette twinned in
-  `cord_chat_queries.rs` and `cord_action_specs.ts` (each emoji's exact
+  with one of `CORD_REACTION_EMOJIS`, a fixed palette twinned in
+  `cord_reactions.rs` and `cord_action_specs.ts` (each emoji's exact
   string, the heart's variation selector included; anything else refused
   at params, reasonless, by both sides' picklist), and takes it back
   (`cord_chat_reaction_add`, `cord_chat_reaction_remove`): one
@@ -481,7 +493,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   space delete, leave, remove, and ban keep the markers, which only a live
   member of a live space reads; a purge takes them with the actor.
   Markers aren't audited. **Attachments**: a message carries up to
-  `CORD_CHAT_ATTACHMENT_MAX` files, fixed at create, each a
+  `CORD_ATTACHMENT_MAX` files, fixed at create, each a
   `cord_chat_attachment` row (chat's namespace: the message, its
   `ordinal`, the file's hash, a name and a declared content type, and its
   size, read from the fact row) over the spine's fact store, which keeps
@@ -492,7 +504,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   carries. A
   file comes in by `POST /api/attachments` (`?cord_id&space_id&name&
   content_type`, a raw `application/octet-stream` body, else `415`;
-  session only; at most `CORD_CHAT_ATTACHMENT_SIZE_MAX` bytes, refused
+  session only; at most `CORD_ATTACHMENT_SIZE_MAX` bytes, refused
   `413` by its declared length and again as it streams), behind the chat
   gate, read before a byte of the body, and its own per-account budget and
   in-flight bounds; the uploader's actor becomes the fact's holder, and it
@@ -523,14 +535,16 @@ The load-bearing rules. Each module named holds the full reasoning.
   credential, behind the chat gate, from a live message of that space;
   every refusal past the credential is one `404`
   (`cord_chat_attachment_not_found`), identical in body. Exactly the
-  raster images in `CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES` are served
+  raster images in `CORD_ATTACHMENT_INLINE_CONTENT_TYPES` are served
   inline as their own type; everything else, SVG included, as an
   `application/octet-stream` download, every answer with the fact store's
   `nosniff` and sandboxing CSP, `Cache-Control: private, no-cache`, and an
   `ETag` from the hash (`304` on a match). The spine's fact routes are never
   mounted. (`cord_chat_queries.rs`, `cord_chat_actions.rs`,
-  `cord_read_marker_queries.rs`, `cord_text.rs`,
-  `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs`)
+  `cord_space_gate.rs`, `cord_read_marker_queries.rs`, `cord_text.rs`,
+  `cord_mention_queries.rs`, `cord_reactions.rs`, `cord_nonce.rs`,
+  `cord_attachments.rs`, `cord_chat_attachment_queries.rs`,
+  `cord_chat_attachment_routes.rs`)
 - **The cord sets.** Every binary mounts `CordSets` on `CordApp`, beside
   the kinds: one presence registry (the spine's `PresenceRegistry`), a
   presence set per cord, keyed by the cord's id in the wire's lowercase
@@ -826,7 +840,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   anyone adds a step after the gate, before the counter, on a create and an
   edit: the cord's live members among the names (the author's own account
   left out) read unlocked, the accounts of the first
-  `CORD_CHAT_MESSAGE_MENTION_MAX` of them, and only those, locked `FOR KEY
+  `CORD_MENTION_MAX` of them, and only those, locked `FOR KEY
   SHARE` in account-id order, then those actors read again under the
   locks, so one who left or was purged meanwhile drops; no one outside the
   cord is locked. A purge of a mentioned member is waited out (the mention
@@ -1010,13 +1024,13 @@ The load-bearing rules. Each module named holds the full reasoning.
   and replays the server's mention cases (`MENTION_CASES`) against
   `cord_text_mentions`, while `cord_action_specs.test.ts` replays the server's
   message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
-  `CordChatMessageNonce` twins
-  `is_cord_chat_message_nonce`, each side testing the same cases;
-  `CordChatAttachmentContentType` twins `is_cord_chat_attachment_content_type`,
+  `CordNonce` twins
+  `is_cord_nonce`, each side testing the same cases;
+  `CordAttachmentContentType` twins `is_cord_attachment_content_type`,
   `cord_action_specs.test.ts` replaying its `CONTENT_TYPE_CASES`, and the
   inline types are held equal;
-  `CORD_CHAT_REACTION_EMOJIS` twins the server's palette, which
-  `cord_action_specs.test.ts` reads out of `cord_chat_queries.rs` and holds
+  `CORD_REACTION_EMOJIS` twins the server's palette, which
+  `cord_action_specs.test.ts` reads out of `cord_reactions.rs` and holds
   equal, in order;
   `action_specs.test.ts` pins the generated modules.
 
@@ -1040,7 +1054,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   `{restricted, actor_ids}`; a space answered carries `restricted`
 - `cord_chat_actions.rs`, mounted with chat: `cord_chat_message_create`
   (`{cord_id, space_id, body, nonce, attachments?}`, `attachments` 1 to
-  `CORD_CHAT_ATTACHMENT_MAX` uploaded files),
+  `CORD_ATTACHMENT_MAX` uploaded files),
   `cord_chat_message_list` (newest first below `before_seq`, or oldest
   first after `after_seq`, both bounding a window; `has_more` says whether
   more lie past the page in its direction; `limit` up to

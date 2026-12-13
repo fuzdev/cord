@@ -29,7 +29,7 @@ import {
 	parse_cord_line_member_state
 } from '#lib/ui/cord_line_wire.ts';
 import { cord_text_is_blank, cord_text_length } from '#lib/cord_text.ts';
-import { CORD_CHAT_REACTION_EMOJIS } from '#lib/cord_action_specs.ts';
+import { CORD_REACTION_EMOJIS } from '#lib/cord_action_specs.ts';
 
 const ADA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' as Uuid;
 const BEA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' as Uuid;
@@ -369,7 +369,7 @@ describe('line reaction', () => {
 			`{"line_reaction":1,"key":"${KEY}","from":"${ADA}","emoji":"👍","on":true}`
 		);
 		assert.deepEqual(decode_cord_line_reaction(payload), reaction);
-		for (const emoji of CORD_CHAT_REACTION_EMOJIS) {
+		for (const emoji of CORD_REACTION_EMOJIS) {
 			for (const on of [true, false]) {
 				const r = { ...reaction, emoji, on };
 				assert.deepEqual(decode_cord_line_reaction(encode_cord_line_reaction(r)), r);

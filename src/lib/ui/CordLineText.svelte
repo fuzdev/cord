@@ -31,7 +31,7 @@
 
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
-	import type { CordChatReactionEmoji } from '../cord_action_specs.ts';
+	import type { CordReactionEmoji } from '../cord_action_specs.ts';
 	import {
 		cord_call_state_context,
 		type CordLineMessage,
@@ -105,7 +105,7 @@
 		`react to ${entry.from === 'self' ? 'your' : `${to_cord_actor_label(actor_name(entry.from))}'s`} message`;
 
 	/** Whether you've reacted to `entry` with `emoji`. */
-	const reacted = (entry: CordLineMessage, emoji: CordChatReactionEmoji): boolean => {
+	const reacted = (entry: CordLineMessage, emoji: CordReactionEmoji): boolean => {
 		const self = self_actor_id;
 		return (
 			self !== null && entry.reactions.some((r) => r.emoji === emoji && r.actor_ids.includes(self))

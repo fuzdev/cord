@@ -13,10 +13,10 @@
 //!
 //! **Who sees a chat space.** Every read and write of a space's messages
 //! and read markers goes through one of a gate pair over one membership
-//! read, `query_cord_chat_member` (a live member of the cord,
-//! `query_cord_member_role`, read afresh): [`query_cord_chat_space_for_member`]
-//! for one named space, a live chat space of that cord, and
-//! [`query_cord_chat_spaces_for_member`] for every live chat space of the
+//! read ([`crate::cord_space_gate`], with [`CordSpaceKind::Chat`]):
+//! [`query_cord_space_for_member`] for one named space, a live chat space of
+//! that cord, and
+//! [`query_cord_spaces_for_member`] for every live chat space of the
 //! cord. Anyone outside the cord is [`CordChatError::CordNotFound`], before
 //! any space is looked up (the IDOR mask); a member naming a space that
 //! isn't a live chat space of the cord (missing, deleted, another cord's, or
@@ -71,13 +71,14 @@
 //!
 //! **Mentions.** A message's body may name members by `@username`
 //! (`crate::cord_text` §Mentions reads the names). The server resolves them
-//! as the message is written, against the cord's live members then: each
-//! name reaches every live actor of its account in the cord, an unknown
-//! name, a former member's, a purged one's, or a soft-deleted account's
-//! reaches no one, and nothing a body names refuses the message. The
-//! author's own account is never mentioned, none of its actors, since a
-//! name is the person who wrote it. Past [`CORD_CHAT_MESSAGE_MENTION_MAX`]
-//! actors, in the body's order, the later names reach no one. What's
+//! ([`crate::cord_mention_queries`]) as the message is written, against the
+//! cord's live members then: each name reaches every live actor of its
+//! account in the cord, an unknown name, a former member's, a purged one's,
+//! or a soft-deleted account's reaches no one, and nothing a body names
+//! refuses the message. The author's own account is never mentioned, none of
+//! its actors, since a name is the person who wrote it. Past
+//! [`crate::cord_mention_queries::CORD_MENTION_MAX`] actors, in the body's
+//! order, the later names reach no one. What's
 //! resolved is stored as `cord_chat_mention` rows and answered with the
 //! message as its `mentions` (sorted actor ids), so a later rule of who may
 //! mention whom lands in one place. The body stays plain text. An edit
@@ -96,7 +97,7 @@
 //! reads never makes it more.
 //!
 //! **Reactions.** Any live member may react to a live message with one of
-//! [`CORD_CHAT_REACTION_EMOJIS`], and take their reaction back
+//! [`CORD_REACTION_EMOJIS`], and take their reaction back
 //! ([`query_cord_chat_reaction_set`]): one `cord_chat_reaction` row per
 //! message, actor, and emoji. Each change bumps the message's
 //! `reaction_revision`, apart from `revision`, so a reader holding two
@@ -142,8 +143,8 @@
 //! A body that names anyone adds one step between the gate and the counter:
 //! the cord's live members among the names (the author's own account left
 //! out) are read with no lock; the accounts of the first
-//! [`CORD_CHAT_MESSAGE_MENTION_MAX`] of them in the body's order, and no
-//! others, are locked `FOR KEY SHARE` in account id order, in one
+//! [`crate::cord_mention_queries::CORD_MENTION_MAX`] of them in the body's
+//! order, and no others, are locked `FOR KEY SHARE` in account id order, in one
 //! statement; then those actors are read again under the locks, so one who
 //! left or was purged meanwhile drops. No account outside the cord is
 //! locked, and at most the cap's worth are. So a purge of a mentioned member
@@ -272,24 +273,23 @@ use fuz_db::tokio_postgres::Row;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
+use crate::cord_attachments::query_cord_attachments_admit;
 use crate::cord_authz::CordRole;
 use crate::cord_chat_attachment_queries::{
-    CordChatAttachment, CordChatAttachmentDraft, query_cord_chat_attachments_admit,
-    query_cord_chat_attachments_delete, query_cord_chat_attachments_fill,
-    query_cord_chat_attachments_insert,
+    CordChatAttachment, CordChatAttachmentDraft, query_cord_chat_attachments_delete,
+    query_cord_chat_attachments_fill, query_cord_chat_attachments_insert,
 };
-use crate::cord_member_queries::{
-    live_cord_grant_sql, query_cord_member_ever, query_cord_member_role,
-};
+use crate::cord_member_queries::query_cord_may_moderate;
+use crate::cord_mention_queries::query_cord_mention_resolve;
+use crate::cord_reactions::CORD_REACTION_EMOJIS;
 use crate::cord_read_marker_queries::query_cord_read_marker_advance;
+use crate::cord_space_gate::{
+    CordSpaceGateError, query_cord_space_for_member, query_cord_spaces_for_member,
+};
 use crate::cord_space_queries::{
-    CORD_SPACE_CELL_KIND, CordKindMounts, CordSpaceKind, CordSpaceRow, LIVE_SPACES_OF_CORD,
-    cord_space_visible_sql, query_cord_space_audience, query_cord_space_get, query_cord_spaces,
+    CORD_SPACE_CELL_KIND, CordSpaceKind, LIVE_SPACES_OF_CORD, query_cord_space_audience,
 };
-use crate::cord_text::{
-    cord_text_is_blank, cord_text_length, cord_text_mention_usernames, cord_text_trim,
-};
-use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
+use crate::cord_text::{cord_text_is_blank, cord_text_length, cord_text_trim};
 
 /// The longest message body, in code points after trimming
 /// (`crate::cord_text`). The TS twin is `CORD_CHAT_MESSAGE_MAX` in
@@ -342,42 +342,6 @@ pub const CORD_CHAT_MENTION_COLUMNS: [&str; 4] = ["message_id", "space_id", "seq
 /// what (module doc §Reactions).
 pub const CORD_CHAT_REACTION_COLUMNS: [&str; 4] = ["message_id", "actor_id", "emoji", "created_at"];
 
-/// The emoji a member may react to a message with.
-///
-/// In the order a message's reactions are answered. Each is compared as stored,
-/// its variation selector included (the heart is U+2764 U+FE0F). The TS twin is
-/// `CORD_CHAT_REACTION_EMOJIS` in `cord_action_specs.ts`, which its test
-/// reads out of this list, so keep each entry a string of `\u{…}` escapes
-/// in uppercase hex.
-pub const CORD_CHAT_REACTION_EMOJIS: [&str; 7] = [
-    "\u{1F44D}",        // thumbs up
-    "\u{2764}\u{FE0F}", // red heart
-    "\u{1F602}",        // tears of joy
-    "\u{1F62E}",        // open mouth
-    "\u{1F622}",        // crying
-    "\u{1F389}",        // party popper
-    "\u{1F440}",        // eyes
-];
-
-/// The palette's own copy of `emoji` ([`CORD_CHAT_REACTION_EMOJIS`]), or
-/// `None` when it isn't one of them.
-#[must_use]
-pub fn cord_chat_reaction_emoji(emoji: &str) -> Option<&'static str> {
-    CORD_CHAT_REACTION_EMOJIS
-        .iter()
-        .copied()
-        .find(|palette| *palette == emoji)
-}
-
-/// The most actors one message mentions: past it, the names written later
-/// in the body mention no one. The TS twin is
-/// `CORD_CHAT_MESSAGE_MENTION_MAX` in `cord_action_specs.ts`.
-pub const CORD_CHAT_MESSAGE_MENTION_MAX: usize = 20;
-
-/// The longest message nonce, in characters. The TS twin is
-/// `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` in `cord_action_specs.ts`.
-pub const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX: usize = 64;
-
 /// A message, as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordChatMessageRow {
@@ -427,7 +391,7 @@ pub struct CordChatMessageRow {
 /// One emoji's reactions to a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordChatReaction {
-    /// One of [`CORD_CHAT_REACTION_EMOJIS`].
+    /// One of [`CORD_REACTION_EMOJIS`].
     pub emoji: &'static str,
     /// Who reacted with it, at least one: in the order they reacted, then by
     /// id.
@@ -445,19 +409,6 @@ pub struct CordChatMessageCreated {
     /// everyone in the cord, an open space's, else the restricted space's
     /// viewers. `None` too for a repeat, which pushes nothing.
     pub audience: Option<Vec<Uuid>>,
-}
-
-/// Whether `nonce` is a message nonce.
-///
-/// 1 to [`CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX`] ASCII letters, digits, `-`,
-/// and `_`, as a UUID or a base64url token is. The TS twin is
-/// `CordChatMessageNonce` in `cord_action_specs.ts`.
-#[must_use]
-pub fn is_cord_chat_message_nonce(nonce: &str) -> bool {
-    (1..=CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX).contains(&nonce.len())
-        && nonce
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Why a message body was refused.
@@ -539,6 +490,16 @@ pub enum CordChatError {
     Fact(#[from] fuz_fact::FactError),
 }
 
+impl From<CordSpaceGateError> for CordChatError {
+    fn from(e: CordSpaceGateError) -> Self {
+        match e {
+            CordSpaceGateError::CordNotFound => Self::CordNotFound,
+            CordSpaceGateError::SpaceNotFound => Self::SpaceNotFound,
+            CordSpaceGateError::Db(e) => Self::Db(e),
+        }
+    }
+}
+
 impl From<fuz_db::tokio_postgres::Error> for CordChatError {
     fn from(e: fuz_db::tokio_postgres::Error) -> Self {
         Self::Db(CellError::Db(e))
@@ -600,113 +561,6 @@ fn decode_message_row(row: &Row) -> CordChatMessageRow {
         reactions: Vec::new(),
         attachments: Vec::new(),
     }
-}
-
-/// Read whom `body` mentions in the chat space `space_id` of the cord
-/// `cord_id` now, as written by an actor of the account
-/// `author_account_id`, locking their accounts (module doc §Mentions,
-/// §Locks): every live actor in the cord of each account named who may see
-/// the space, but none of the author's own account, the first
-/// [`CORD_CHAT_MESSAGE_MENTION_MAX`] in the body's order, answered sorted.
-///
-/// Three statements: the cord's live members among the names, read with no
-/// lock; then the accounts of the first [`CORD_CHAT_MESSAGE_MENTION_MAX`] of
-/// them, and only those, locked `FOR KEY SHARE` in id order; then those
-/// actors read again under the locks, so one who left or was purged
-/// meanwhile drops. No one outside the cord is locked.
-async fn query_cord_chat_mention_resolve<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    space_id: Uuid,
-    author_account_id: Uuid,
-    body: &str,
-) -> Result<Vec<Uuid>, CellError> {
-    let mut usernames: Vec<String> = Vec::new();
-    for username in cord_text_mention_usernames(body) {
-        if !usernames.contains(&username) {
-            usernames.push(username);
-        }
-    }
-    if usernames.is_empty() {
-        return Ok(Vec::new());
-    }
-    // only the space's viewers: a name reaches no one who can't read it
-    let sql = live_cord_grant_sql(
-        "ac.id, a.id, a.username",
-        &format!(
-            "rg.scope_id = $3 AND a.username = ANY($4) AND a.id <> $5
-             AND EXISTS (SELECT 1 FROM cell ms WHERE ms.id = $6 AND {visible})
-             ORDER BY ac.id",
-            visible = cord_space_visible_sql("ms", "ac.id"),
-        ),
-    );
-    let rows = client
-        .query(
-            &sql,
-            &[
-                &CORD_SCOPE_KIND,
-                &CORD_ROLES.as_slice(),
-                &cord_id,
-                &usernames,
-                &author_account_id,
-                &space_id,
-            ],
-        )
-        .await?;
-    let members: Vec<(Uuid, Uuid, String)> = rows
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect();
-    // the first actors in the body's order, and their accounts
-    let mut chosen: Vec<Uuid> = Vec::new();
-    let mut account_ids: Vec<Uuid> = Vec::new();
-    'names: for username in &usernames {
-        for (actor_id, account_id, _) in members.iter().filter(|(.., name)| name == username) {
-            if chosen.len() == CORD_CHAT_MESSAGE_MENTION_MAX {
-                break 'names;
-            }
-            if !chosen.contains(actor_id) {
-                chosen.push(*actor_id);
-            }
-            if !account_ids.contains(account_id) {
-                account_ids.push(*account_id);
-            }
-        }
-    }
-    if chosen.is_empty() {
-        return Ok(Vec::new());
-    }
-    client
-        .query(
-            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
-            &[&account_ids],
-        )
-        .await?;
-    // under the locks, a purge that committed while one waited is seen gone,
-    // and so is a member who left, or lost the space, meanwhile
-    let sql = live_cord_grant_sql(
-        "DISTINCT ac.id",
-        &format!(
-            "rg.scope_id = $3 AND ac.id = ANY($4)
-             AND EXISTS (SELECT 1 FROM cell ms WHERE ms.id = $5 AND {visible})",
-            visible = cord_space_visible_sql("ms", "ac.id"),
-        ),
-    );
-    let rows = client
-        .query(
-            &sql,
-            &[
-                &CORD_SCOPE_KIND,
-                &CORD_ROLES.as_slice(),
-                &cord_id,
-                &chosen,
-                &space_id,
-            ],
-        )
-        .await?;
-    let mut mentions: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
-    mentions.sort_unstable();
-    Ok(mentions)
 }
 
 /// Write `message`'s mention rows, one per actor of `mentions`, in place of
@@ -791,11 +645,10 @@ async fn query_cord_chat_reactions_fill<C: GenericClient + ?Sized>(
         )
         .await?;
     // one pass: each message's actors per palette index, in the rows' order
-    let mut by_message: HashMap<Uuid, [Vec<Uuid>; CORD_CHAT_REACTION_EMOJIS.len()]> =
-        HashMap::new();
+    let mut by_message: HashMap<Uuid, [Vec<Uuid>; CORD_REACTION_EMOJIS.len()]> = HashMap::new();
     for row in &rows {
         let emoji: &str = row.get(1);
-        let Some(index) = CORD_CHAT_REACTION_EMOJIS.iter().position(|e| *e == emoji) else {
+        let Some(index) = CORD_REACTION_EMOJIS.iter().position(|e| *e == emoji) else {
             continue;
         };
         by_message.entry(row.get(0)).or_default()[index].push(row.get(2));
@@ -804,7 +657,7 @@ async fn query_cord_chat_reactions_fill<C: GenericClient + ?Sized>(
         let Some(actors) = by_message.remove(&message.id) else {
             continue;
         };
-        message.reactions = CORD_CHAT_REACTION_EMOJIS
+        message.reactions = CORD_REACTION_EMOJIS
             .iter()
             .zip(actors)
             .filter(|(_, actor_ids)| !actor_ids.is_empty())
@@ -925,77 +778,6 @@ pub async fn query_cord_chat_space_audience_lock<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// Require that the actor `actor_id` is a live member of the cord `cord_id`
-/// now: the membership read both gates share (module doc).
-///
-/// Answers their role, as read.
-///
-/// # Errors
-///
-/// [`CordChatError::CordNotFound`] when the actor isn't in the cord, or a
-/// driver failure.
-async fn query_cord_chat_member<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    actor_id: Uuid,
-) -> Result<CordRole, CordChatError> {
-    query_cord_member_role(client, cord_id, actor_id)
-        .await?
-        .ok_or(CordChatError::CordNotFound)
-}
-
-/// The chat space `space_id` of the cord `cord_id`, when the actor
-/// `actor_id` may see it now: the gate of every read and write that names a
-/// space (module doc).
-///
-/// The actor's role is read afresh (`query_cord_chat_member`: a live
-/// grant on a live actor of a live account), then the space: a live space of
-/// the cord of kind [`CordSpaceKind::Chat`] that the actor may see
-/// (`crate::cord_space_queries::cord_space_visible_sql`). A plain read with
-/// no lock.
-/// Answers the space and the actor's role as read, which moderation weighs.
-///
-/// # Errors
-///
-/// [`CordChatError::CordNotFound`] when the actor isn't in the cord,
-/// [`CordChatError::SpaceNotFound`] when it holds no such chat space, or a
-/// driver failure.
-pub async fn query_cord_chat_space_for_member<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    space_id: Uuid,
-    actor_id: Uuid,
-) -> Result<(CordSpaceRow, CordRole), CordChatError> {
-    let role = query_cord_chat_member(client, cord_id, actor_id).await?;
-    let space = query_cord_space_get(client, cord_id, space_id, actor_id, CordKindMounts::ALL)
-        .await?
-        .filter(|space| space.kind == CordSpaceKind::Chat)
-        .ok_or(CordChatError::SpaceNotFound)?;
-    Ok((space, role))
-}
-
-/// The live chat spaces of the cord `cord_id` the actor `actor_id` may see
-/// now (`crate::cord_space_queries::cord_space_visible_sql`), oldest first.
-///
-/// The gate of every read across a cord's chat spaces, the sibling of
-/// [`query_cord_chat_space_for_member`] (module doc). A plain read with no
-/// lock.
-///
-/// # Errors
-///
-/// [`CordChatError::CordNotFound`] when the actor isn't in the cord, or a
-/// driver failure.
-pub async fn query_cord_chat_spaces_for_member<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    actor_id: Uuid,
-) -> Result<Vec<CordSpaceRow>, CordChatError> {
-    query_cord_chat_member(client, cord_id, actor_id).await?;
-    let mut spaces = query_cord_spaces(client, cord_id, actor_id, CordKindMounts::ALL).await?;
-    spaces.retain(|space| space.kind == CordSpaceKind::Chat);
-    Ok(spaces)
-}
-
 /// What a message create writes: its place, its author, its text, its
 /// nonce, and its files.
 #[derive(Debug, Clone, Copy)]
@@ -1008,10 +790,10 @@ pub struct CordChatMessageDraft<'a> {
     pub author_account_id: Uuid,
     /// Validated ([`validate_cord_chat_message_body`]).
     pub body: &'a str,
-    /// Validated ([`is_cord_chat_message_nonce`]).
+    /// Validated ([`crate::cord_nonce::is_cord_nonce`]).
     pub nonce: &'a str,
     /// The files it carries, in order, at most
-    /// [`crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_MAX`]; the
+    /// [`crate::cord_attachments::CORD_ATTACHMENT_MAX`]; the
     /// author must hold each.
     pub attachments: &'a [CordChatAttachmentDraft],
 }
@@ -1051,14 +833,17 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     {
         return Err(CordChatError::CordNotFound);
     }
-    query_cord_chat_space_for_member(client, cord_id, space_id, author_id).await?;
+    query_cord_space_for_member(client, cord_id, space_id, author_id, CordSpaceKind::Chat).await?;
     // the facts before anything else past the account: only the orphan sweep
     // locks one harder, and it skips a held one
     if !attachments.is_empty() {
-        query_cord_chat_attachments_admit(client, author_id, attachments).await?;
+        let hashes = attachments.iter().map(|a| a.hash.clone()).collect();
+        if !query_cord_attachments_admit(client, author_id, hashes).await? {
+            return Err(CordChatError::AttachmentNotHeld);
+        }
     }
     let mut mentions =
-        query_cord_chat_mention_resolve(client, cord_id, space_id, author_account_id, body).await?;
+        query_cord_mention_resolve(client, cord_id, space_id, author_account_id, body).await?;
     // a live chat space has its counter; a delete that committed since the
     // gate's read took it away
     if client
@@ -1211,10 +996,12 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
     {
         return Err(CordChatError::CordNotFound);
     }
-    let (_, role) = query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
+    let (_, role) =
+        query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Chat)
+            .await?;
     let mut mentions = match change {
         CordChatMessageChange::Edit { body } => {
-            query_cord_chat_mention_resolve(client, cord_id, space_id, account_id, body).await?
+            query_cord_mention_resolve(client, cord_id, space_id, account_id, body).await?
         }
         CordChatMessageChange::Delete => {
             // read unlocked, then locked: a purge of the author that commits
@@ -1381,7 +1168,9 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
         ..
     } = lock_cord_chat_message(client, target, CordChatMessageChange::Delete).await?;
     let by_author = message.author_id == Some(target.actor_id);
-    if !by_author && !query_cord_chat_may_moderate(client, target.cord_id, &message, role).await? {
+    if !by_author
+        && !query_cord_may_moderate(client, target.cord_id, message.author_id, role).await?
+    {
         return Err(CordChatError::MessageForbidden);
     }
     if message.deleted_at.is_some() {
@@ -1546,35 +1335,9 @@ pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     })
 }
 
-/// Whether an actor holding `role` in the cord `cord_id` may delete
-/// `message`, written by someone else: by remove's tiers against its
-/// author's live role, else against the role of the author's newest cord
-/// grant (a former member, or a soft-deleted actor or account, judged as a
-/// ban judges them), and by any owner or steward once the author is purged.
-/// Plain reads with no lock (module doc §Locks).
-async fn query_cord_chat_may_moderate<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    message: &CordChatMessageRow,
-    role: CordRole,
-) -> Result<bool, CordChatError> {
-    let Some(author_id) = message.author_id else {
-        return Ok(role.can_manage());
-    };
-    let author_role = match query_cord_member_role(client, cord_id, author_id).await? {
-        Some(live) => Some(live),
-        None => query_cord_member_ever(client, cord_id, author_id)
-            .await?
-            .map(|(_, last)| last),
-    };
-    // an author who never held a role here can't have written in the cord;
-    // read as purged if one ever turns up
-    Ok(author_role.map_or_else(|| role.can_manage(), |author| role.can_remove(author)))
-}
-
 /// A page of the messages in the chat space `space_id` of the cord
 /// `cord_id`, as the actor `actor_id` reads it: [`CordChatMessagePage`]
-/// says which. Through the gate ([`query_cord_chat_space_for_member`]); no
+/// says which. Through the gate ([`query_cord_space_for_member`]); no
 /// lock.
 ///
 /// # Errors
@@ -1587,7 +1350,7 @@ pub async fn query_cord_chat_message_list<C: GenericClient + ?Sized>(
     actor_id: Uuid,
     page: CordChatMessagePage,
 ) -> Result<CordChatMessages, CordChatError> {
-    query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
+    query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Chat).await?;
     // one row past the limit tells whether there's more
     let limit = i64::try_from(page.limit.saturating_add(1)).unwrap_or(i64::MAX);
     let mut params: Vec<&(dyn fuz_db::tokio_postgres::types::ToSql + Sync)> =
@@ -1646,7 +1409,7 @@ pub struct CordChatUnread {
 ///
 /// `seq` is first bounded by the space's newest message, so a marker never
 /// runs ahead of what's written; a marker already past it stays. Through the
-/// gate ([`query_cord_chat_space_for_member`]); the locks are the module
+/// gate ([`query_cord_space_for_member`]); the locks are the module
 /// doc's: the reader's account row, then the marker's.
 ///
 /// # Errors
@@ -1671,7 +1434,7 @@ pub async fn query_cord_chat_read_set<C: GenericClient + ?Sized>(
     {
         return Err(CordChatError::CordNotFound);
     }
-    query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
+    query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Chat).await?;
     // a delete that committed since the gate's read took the counter away
     let Some(counter) = client
         .query_opt(
@@ -1795,7 +1558,7 @@ pub async fn query_cord_chat_read_through<C: GenericClient + ?Sized>(
 /// What the actor `actor_id` has left to read in each live chat space of
 /// the cord `cord_id` they may see, in the spaces' order (oldest first).
 ///
-/// Through the gate ([`query_cord_chat_spaces_for_member`]); no lock. A
+/// Through the gate ([`query_cord_spaces_for_member`]); no lock. A
 /// space deleted between the gate's read and the count's is left out.
 ///
 /// # Errors
@@ -1807,7 +1570,8 @@ pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
     cord_id: Uuid,
     actor_id: Uuid,
 ) -> Result<Vec<CordChatUnread>, CordChatError> {
-    let spaces = query_cord_chat_spaces_for_member(client, cord_id, actor_id).await?;
+    let spaces =
+        query_cord_spaces_for_member(client, cord_id, actor_id, CordSpaceKind::Chat).await?;
     if spaces.is_empty() {
         return Ok(Vec::new());
     }
@@ -1945,29 +1709,6 @@ mod tests {
                 Err(CordChatBodyError::Blank),
                 "{body:?}"
             );
-        }
-    }
-
-    #[test]
-    fn a_nonce_is_a_short_url_safe_token() {
-        for nonce in [
-            "a",
-            "01234567-89ab-4cde-8f01-23456789abcd",
-            "AZaz09-_",
-            &"x".repeat(CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX),
-        ] {
-            assert!(is_cord_chat_message_nonce(nonce), "{nonce:?}");
-        }
-        for nonce in [
-            "",
-            " ",
-            "a b",
-            "a.b",
-            "é",
-            "a\u{0}",
-            &"x".repeat(CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX + 1),
-        ] {
-            assert!(!is_cord_chat_message_nonce(nonce), "{nonce:?}");
         }
     }
 

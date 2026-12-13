@@ -8,14 +8,14 @@
  * @module
  */
 
-import type { CordChatReactionEmoji, CordMemberJson } from '../cord_action_specs.ts';
+import type { CordReactionEmoji, CordMemberJson } from '../cord_action_specs.ts';
 import { to_cord_isolated, to_cord_member_name } from './cord_names.ts';
 
 /**
  * Each palette emoji's plain name, for a screen reader and a tooltip: an
  * emoji read aloud by its glyph alone varies by platform.
  */
-export const CORD_REACTION_NAMES: Record<CordChatReactionEmoji, string> = {
+export const CORD_REACTION_NAMES: Record<CordReactionEmoji, string> = {
 	'\u{1F44D}': 'thumbs up',
 	'\u{2764}\u{FE0F}': 'red heart',
 	'\u{1F602}': 'face with tears of joy',
@@ -124,7 +124,7 @@ export const to_cord_names_collapsed = (names: ReadonlyArray<CordActorName>): Ar
  * @param names - who reacted, in the order they reacted
  */
 export const to_cord_reaction_label = (
-	emoji: CordChatReactionEmoji,
+	emoji: CordReactionEmoji,
 	names: ReadonlyArray<CordActorName>
 ): string =>
 	`${CORD_REACTION_NAMES[emoji]} from ${to_cord_name_list(to_cord_names_collapsed(names))}`;

@@ -84,14 +84,16 @@ use cord_server::cord_chat_actions::{
     ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 };
 use cord_server::cord_chat_queries::{
-    CORD_CHAT_MESSAGE_MAX, CORD_CHAT_MESSAGE_MENTION_MAX, CORD_CHAT_REACTION_EMOJIS,
-    CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft, CordChatMessageRow,
-    CordChatMessageTarget, query_cord_chat_message_create, query_cord_chat_message_delete,
-    query_cord_chat_message_update, query_cord_chat_reaction_set, query_cord_chat_read_set,
-    query_cord_chat_space_delete, query_cord_chat_spaces_for_member, query_cord_chat_unread_list,
+    CORD_CHAT_MESSAGE_MAX, CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft,
+    CordChatMessageRow, CordChatMessageTarget, query_cord_chat_message_create,
+    query_cord_chat_message_delete, query_cord_chat_message_update, query_cord_chat_reaction_set,
+    query_cord_chat_read_set, query_cord_chat_space_delete, query_cord_chat_unread_list,
 };
+use cord_server::cord_mention_queries::CORD_MENTION_MAX;
+use cord_server::cord_reactions::CORD_REACTION_EMOJIS;
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
-use cord_server::cord_space_queries::{CordKindMounts, query_cord_space_delete};
+use cord_server::cord_space_gate::query_cord_spaces_for_member;
+use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind, query_cord_space_delete};
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_auth::{CredentialType, ROLE_ADMIN};
@@ -683,8 +685,11 @@ async fn scenario_read_state_masks(world: &World, cord: Uuid, owner: Uuid, membe
         "{refused:?}"
     );
     // the gate itself leaves out the cord's line and its deleted chat space
-    let seen = in_tx!(world.pool, |tx| query_cord_chat_spaces_for_member(
-        &tx, cord, owner
+    let seen = in_tx!(world.pool, |tx| query_cord_spaces_for_member(
+        &tx,
+        cord,
+        owner,
+        CordSpaceKind::Chat
     ))
     .expect("the owner's chat spaces");
     let seen: Vec<Uuid> = seen.iter().map(|space| space.id).collect();
@@ -1852,19 +1857,19 @@ async fn scenario_every_actor_of_a_name_is_mentioned(world: &World, cord: Uuid, 
     assert!(!mentions(&sent).contains(&outside));
 }
 
-/// Past `CORD_CHAT_MESSAGE_MENTION_MAX` actors, the names written later
+/// Past `CORD_MENTION_MAX` actors, the names written later
 /// mention no one; the message still goes.
 async fn scenario_mentions_are_capped(world: &World, cord: Uuid, owner: Uuid) {
     let pool = &world.pool;
     let space = world.space(owner, cord, "chat", "the crowd").await;
     let mut crowd = Vec::new();
-    for i in 0..=CORD_CHAT_MESSAGE_MENTION_MAX {
+    for i in 0..=CORD_MENTION_MAX {
         let actor = seed_actor(pool, &format!("crowd{i:02}")).await;
         add_member(pool, cord, actor, CordRole::Member).await;
         crowd.push(actor);
     }
     // written last to first, so the cap keeps the last ones named first
-    let body: Vec<String> = (0..=CORD_CHAT_MESSAGE_MENTION_MAX)
+    let body: Vec<String> = (0..=CORD_MENTION_MAX)
         .rev()
         .map(|i| format!("@crowd{i:02}"))
         .collect();
@@ -2053,9 +2058,9 @@ async fn chat_messages_take_reactions() {
     scenario_a_removed_reactor_is_refused(&world, cord, stoop, owner).await;
 }
 
-const THUMBS_UP: &str = CORD_CHAT_REACTION_EMOJIS[0];
-const HEART: &str = CORD_CHAT_REACTION_EMOJIS[1];
-const EYES: &str = CORD_CHAT_REACTION_EMOJIS[6];
+const THUMBS_UP: &str = CORD_REACTION_EMOJIS[0];
+const HEART: &str = CORD_REACTION_EMOJIS[1];
+const EYES: &str = CORD_REACTION_EMOJIS[6];
 
 impl World {
     /// Add (`add`) or remove `actor`'s reaction `emoji` to `message` in
@@ -3255,7 +3260,7 @@ async fn scenario_a_reaction_waits_out_a_purge_of_the_reactor(world: &World) {
             in_tx!(pool, |tx| query_cord_chat_reaction_set(
                 &tx,
                 &target,
-                CORD_CHAT_REACTION_EMOJIS[0],
+                CORD_REACTION_EMOJIS[0],
                 true
             ))
         }
@@ -3297,7 +3302,7 @@ async fn scenario_a_purge_waits_out_a_reaction_of_the_purged(world: &World) {
             actor_id: reactor,
             account_id: account,
         },
-        CORD_CHAT_REACTION_EMOJIS[0],
+        CORD_REACTION_EMOJIS[0],
         true,
     )
     .await
@@ -3365,13 +3370,7 @@ async fn mentioned_and_reacted(world: &World, prefix: &str) -> (CordChatMessageT
     assert_eq!(mentions(&sent), vec![reactor]);
     assert_rpc_ok(
         world
-            .react(
-                reactor,
-                (cord, space),
-                &sent,
-                CORD_CHAT_REACTION_EMOJIS[1],
-                true,
-            )
+            .react(reactor, (cord, space), &sent, CORD_REACTION_EMOJIS[1], true)
             .await,
     );
     let (steward, steward_account) = steward_of(world, cord, &format!("{prefix}_steward")).await;

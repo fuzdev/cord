@@ -52,8 +52,8 @@ import {
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
-	CORD_CHAT_ATTACHMENT_MAX,
-	CORD_CHAT_ATTACHMENT_SIZE_MAX,
+	CORD_ATTACHMENT_MAX,
+	CORD_ATTACHMENT_SIZE_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	CORD_LINE_MEMBER_MAX,
 	CORD_NAME_LENGTH_MAX,
@@ -266,7 +266,7 @@ export const CORD_INVITE_DEAD_MESSAGE = "This link doesn't work anymore.";
 export const CORD_CHAT_MESSAGE_RULE = `A message needs something to show, words or a file, and is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
 
 /** The rules for a chat message's files, in words, for the server's refusal of one. */
-export const CORD_CHAT_ATTACHMENT_RULE = `A message carries up to ${CORD_CHAT_ATTACHMENT_MAX} files of up to ${CORD_CHAT_ATTACHMENT_SIZE_MAX / (1024 * 1024)} MB each, each named with no invisible, control, or line-breaking characters.`;
+export const CORD_CHAT_ATTACHMENT_RULE = `A message carries up to ${CORD_ATTACHMENT_MAX} files of up to ${CORD_ATTACHMENT_SIZE_MAX / (1024 * 1024)} MB each, each named with no invisible, control, or line-breaking characters.`;
 
 /**
  * cord's words for the failures a person can run into, by code: the cord
@@ -362,7 +362,7 @@ export const CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 export const CORD_ATTACHMENT_UPLOAD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	...CORD_REQUEST_ERROR_REASONS,
 	[ERROR_PAYLOAD_TOO_LARGE]: () =>
-		`That file is too big to attach. A file is up to ${CORD_CHAT_ATTACHMENT_SIZE_MAX / (1024 * 1024)} MB.`,
+		`That file is too big to attach. A file is up to ${CORD_ATTACHMENT_SIZE_MAX / (1024 * 1024)} MB.`,
 	[CORD_ATTACHMENT_STORAGE_FULL_REASON]: () =>
 		"The instance is out of room for files right now, so this one wasn't stored."
 };

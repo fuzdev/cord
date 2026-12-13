@@ -17,7 +17,7 @@
 //!   `reaction_revision` too (§Reactions there), and its `attachments`, the
 //!   files it carries (`{ordinal, name, content_type, size}`, by ordinal;
 //!   [`crate::cord_chat_attachment_queries`]). A create may name up to
-//!   [`CORD_CHAT_ATTACHMENT_MAX`] files the upload route stored
+//!   [`CORD_ATTACHMENT_MAX`] files the upload route stored
 //!   (`attachments`, each `{hash, name, content_type}`), each one its author
 //!   holds, else `cord_chat_attachment_not_held`; with one, the body may be
 //!   blank, kept as `''`. Not audited: a message is the record of itself,
@@ -56,7 +56,7 @@
 //! - `cord_chat_reaction_add` and `cord_chat_reaction_remove`: any member,
 //!   over a cookie session only. Add or take back the caller's reaction to a
 //!   live message, `emoji` one of the palette
-//!   ([`crate::cord_chat_queries::CORD_CHAT_REACTION_EMOJIS`], anything else
+//!   ([`crate::cord_reactions::CORD_REACTION_EMOJIS`], anything else
 //!   refused at params with no reason, as the twin's picklist does), bumping
 //!   the message's `reaction_revision`; each answers `{message_id, seq,
 //!   reaction_revision, reactions}`, the message's whole set as it now
@@ -85,8 +85,8 @@
 //! space doesn't hold gets `cord_chat_message_not_found`. The request's
 //! role-grant snapshot answers `cord_not_found` early; each verb then passes
 //! the gate pair every chat read and write goes through, which reads membership
-//! afresh ([`crate::cord_chat_queries::query_cord_chat_space_for_member`], and
-//! [`crate::cord_chat_queries::query_cord_chat_spaces_for_member`] for the
+//! afresh ([`crate::cord_space_gate::query_cord_space_for_member`], and
+//! [`crate::cord_space_gate::query_cord_spaces_for_member`] for the
 //! unread list).
 //!
 //! **Credentials.** A message goes out in its author's name to everyone in the
@@ -119,20 +119,21 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found};
-use crate::cord_chat_attachment_queries::{
-    CORD_CHAT_ATTACHMENT_MAX, CordChatAttachment, CordChatAttachmentDraft,
-    is_cord_chat_attachment_content_type, validate_cord_chat_attachment_name,
+use crate::cord_attachments::{
+    CORD_ATTACHMENT_MAX, is_cord_attachment_content_type, validate_cord_attachment_name,
 };
+use crate::cord_chat_attachment_queries::{CordChatAttachment, CordChatAttachmentDraft};
 use crate::cord_chat_queries::{
-    CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
-    CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX, CordChatBodyError, CordChatError, CordChatMessageDraft,
-    CordChatMessagePage, CordChatMessageRow, CordChatMessageTarget, CordChatReaction,
-    CordChatUnread, cord_chat_reaction_emoji, is_cord_chat_message_nonce,
-    query_cord_chat_message_create, query_cord_chat_message_delete, query_cord_chat_message_list,
-    query_cord_chat_message_update, query_cord_chat_reaction_set, query_cord_chat_read_set,
-    query_cord_chat_unread_list, validate_cord_chat_message_body,
+    CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX, CordChatBodyError,
+    CordChatError, CordChatMessageDraft, CordChatMessagePage, CordChatMessageRow,
+    CordChatMessageTarget, CordChatReaction, CordChatUnread, query_cord_chat_message_create,
+    query_cord_chat_message_delete, query_cord_chat_message_list, query_cord_chat_message_update,
+    query_cord_chat_reaction_set, query_cord_chat_read_set, query_cord_chat_unread_list,
+    validate_cord_chat_message_body,
 };
 use crate::cord_member_actions::require_member;
+use crate::cord_nonce::{CORD_NONCE_LENGTH_MAX, is_cord_nonce};
+use crate::cord_reactions::cord_reaction_emoji;
 use crate::cord_sets::CordSets;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 
@@ -143,7 +144,7 @@ pub const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID: &str = "cord_chat_message_body_i
 
 /// Error reason: a create's `attachments`, or the upload's file, is refused.
 ///
-/// `attachments` must be a list of 1 to [`CORD_CHAT_ATTACHMENT_MAX`] files,
+/// `attachments` must be a list of 1 to [`CORD_ATTACHMENT_MAX`] files,
 /// each `{hash, name, content_type}` with a fact hash, a file name under the
 /// cord name rules, and a content type; the upload route refuses its `name`
 /// or `content_type` with it too.
@@ -220,7 +221,7 @@ struct CordChatMessageCreateInput {
     /// Validated and trimmed ([`validate_cord_chat_message_body`]), `''`
     /// only with a file.
     body: String,
-    /// Validated ([`is_cord_chat_message_nonce`]).
+    /// Validated ([`is_cord_nonce`]).
     nonce: String,
     /// Validated; empty when the create names none.
     attachments: Vec<CordChatAttachmentDraft>,
@@ -487,11 +488,11 @@ fn parse_cord_chat_message_create_params(
     let nonce = params
         .get("nonce")
         .and_then(Value::as_str)
-        .filter(|nonce| is_cord_chat_message_nonce(nonce))
+        .filter(|nonce| is_cord_nonce(nonce))
         .ok_or_else(|| {
             invalid_input_params(
                 &format!(
-                    "nonce must be 1 to {CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX} ASCII letters, \
+                    "nonce must be 1 to {CORD_NONCE_LENGTH_MAX} ASCII letters, \
                      digits, '-', and '_'"
                 ),
                 None,
@@ -537,10 +538,10 @@ fn parse_attachments_param(params: &Value) -> Result<Vec<CordChatAttachmentDraft
     };
     let attachments = attachments
         .as_array()
-        .filter(|list| (1..=CORD_CHAT_ATTACHMENT_MAX).contains(&list.len()))
+        .filter(|list| (1..=CORD_ATTACHMENT_MAX).contains(&list.len()))
         .ok_or_else(|| {
             invalid(&format!(
-                "attachments must be a list of 1 to {CORD_CHAT_ATTACHMENT_MAX} files"
+                "attachments must be a list of 1 to {CORD_ATTACHMENT_MAX} files"
             ))
         })?;
     attachments
@@ -561,11 +562,11 @@ fn parse_attachments_param(params: &Value) -> Result<Vec<CordChatAttachmentDraft
             let name = field("name")
                 .ok_or_else(|| invalid("a file's name must be a string"))
                 .and_then(|name| {
-                    validate_cord_chat_attachment_name(name)
+                    validate_cord_attachment_name(name)
                         .map_err(|e| invalid(&format!("a file's {e}")))
                 })?;
             let content_type = field("content_type")
-                .filter(|content_type| is_cord_chat_attachment_content_type(content_type))
+                .filter(|content_type| is_cord_attachment_content_type(content_type))
                 .ok_or_else(|| invalid("a file's content_type must be a lowercase type/subtype"))?;
             Ok(CordChatAttachmentDraft {
                 hash: hash.to_owned(),
@@ -633,7 +634,7 @@ fn parse_cord_chat_reaction_params(
     params: Value,
 ) -> Result<(CordChatReactionInput, &'static str), JsonrpcError> {
     let input: CordChatReactionInput = parse_strict_params(params)?;
-    let emoji = cord_chat_reaction_emoji(&input.emoji)
+    let emoji = cord_reaction_emoji(&input.emoji)
         .ok_or_else(|| invalid_input_params("emoji must be one of the reaction palette's", None))?;
     Ok((input, emoji))
 }
@@ -1022,8 +1023,9 @@ fn cord_chat_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_NAME_MAX;
-    use crate::cord_chat_queries::{CORD_CHAT_MESSAGE_MAX, CORD_CHAT_REACTION_EMOJIS};
+    use crate::cord_attachments::CORD_ATTACHMENT_NAME_MAX;
+    use crate::cord_chat_queries::CORD_CHAT_MESSAGE_MAX;
+    use crate::cord_reactions::CORD_REACTION_EMOJIS;
     use fuz_http::{INVALID_PARAMS_MESSAGE, JsonrpcErrorCode};
 
     const CORD_ID: &str = "11111111-1111-4111-8111-111111111111";
@@ -1170,11 +1172,11 @@ mod tests {
             "space_id": SPACE_ID,
             "body": " \u{200B} ",
             "nonce": NONCE,
-            "attachments": vec![attachment(); CORD_CHAT_ATTACHMENT_MAX],
+            "attachments": vec![attachment(); CORD_ATTACHMENT_MAX],
         }))
         .expect("parses");
         assert_eq!(parsed.body, "");
-        assert_eq!(parsed.attachments.len(), CORD_CHAT_ATTACHMENT_MAX);
+        assert_eq!(parsed.attachments.len(), CORD_ATTACHMENT_MAX);
         assert_eq!(
             parsed.attachments[0],
             CordChatAttachmentDraft {
@@ -1208,7 +1210,7 @@ mod tests {
             Value::Null,
             json!({}),
             json!([]),
-            json!(vec![attachment(); CORD_CHAT_ATTACHMENT_MAX + 1]),
+            json!(vec![attachment(); CORD_ATTACHMENT_MAX + 1]),
             json!(["x"]),
             json!([extra]),
             json!([{ "name": "a", "content_type": "a/b" }]),
@@ -1223,7 +1225,7 @@ mod tests {
             with("hash", json!(7)),
             with("name", json!("")),
             with("name", json!("a\u{202E}b")),
-            with("name", json!("x".repeat(CORD_CHAT_ATTACHMENT_NAME_MAX + 1))),
+            with("name", json!("x".repeat(CORD_ATTACHMENT_NAME_MAX + 1))),
             with("content_type", json!("Image/JPEG")),
             with("content_type", json!("image/jpeg; q=1")),
             with("content_type", Value::Null),
@@ -1512,7 +1514,7 @@ mod tests {
             mentions: vec![Uuid::from_u128(4), Uuid::from_u128(5)],
             reaction_revision: 3,
             reactions: vec![CordChatReaction {
-                emoji: CORD_CHAT_REACTION_EMOJIS[1],
+                emoji: CORD_REACTION_EMOJIS[1],
                 actor_ids: vec![Uuid::from_u128(6), Uuid::from_u128(4)],
             }],
             attachments: vec![CordChatAttachment {
@@ -1583,7 +1585,7 @@ mod tests {
                 "emoji": emoji,
             })
         };
-        for emoji in CORD_CHAT_REACTION_EMOJIS {
+        for emoji in CORD_REACTION_EMOJIS {
             let (input, parsed) =
                 parse_cord_chat_reaction_params(params(json!(emoji))).expect("parses");
             assert_eq!(parsed, emoji);
@@ -1609,7 +1611,7 @@ mod tests {
                 &emoji.to_string(),
             );
         }
-        let mut extra = params(json!(CORD_CHAT_REACTION_EMOJIS[0]));
+        let mut extra = params(json!(CORD_REACTION_EMOJIS[0]));
         extra["body"] = json!("x");
         assert_refused(
             parse_cord_chat_reaction_params(extra),

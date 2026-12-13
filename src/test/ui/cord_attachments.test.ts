@@ -1,10 +1,10 @@
 import { assert, describe, test } from 'vitest';
 
 import {
-	CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES,
-	CORD_CHAT_ATTACHMENT_MAX,
-	CORD_CHAT_ATTACHMENT_NAME_MAX,
-	CORD_CHAT_ATTACHMENT_SIZE_MAX
+	CORD_ATTACHMENT_INLINE_CONTENT_TYPES,
+	CORD_ATTACHMENT_MAX,
+	CORD_ATTACHMENT_NAME_MAX,
+	CORD_ATTACHMENT_SIZE_MAX
 } from '#lib/cord_action_specs.ts';
 import {
 	CORD_ATTACHMENT_CONTENT_TYPE_FALLBACK,
@@ -45,7 +45,7 @@ describe('to_cord_attachment_content_type', () => {
 
 describe('cord_attachment_is_inline', () => {
 	test('the inline raster types only', () => {
-		for (const type of CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES) {
+		for (const type of CORD_ATTACHMENT_INLINE_CONTENT_TYPES) {
 			assert.isTrue(cord_attachment_is_inline(type), type);
 		}
 		for (const type of ['image/svg+xml', 'application/pdf', 'image/bmp', 'IMAGE/PNG']) {
@@ -62,7 +62,7 @@ describe('to_cord_file_size_words', () => {
 		assert.strictEqual(to_cord_file_size_words(1024), '1 KB');
 		assert.strictEqual(to_cord_file_size_words(1536), '1.5 KB');
 		assert.strictEqual(to_cord_file_size_words(3.25 * 1024 * 1024), '3.3 MB');
-		assert.strictEqual(to_cord_file_size_words(CORD_CHAT_ATTACHMENT_SIZE_MAX), '25 MB');
+		assert.strictEqual(to_cord_file_size_words(CORD_ATTACHMENT_SIZE_MAX), '25 MB');
 	});
 });
 
@@ -79,27 +79,27 @@ describe('to_cord_attachment_check', () => {
 	});
 
 	test('refuses one past the count, naming it', () => {
-		assert.isTrue(to_cord_attachment_check(file('a.png'), CORD_CHAT_ATTACHMENT_MAX - 1).ok);
-		assert.deepEqual(to_cord_attachment_check(file('a.png'), CORD_CHAT_ATTACHMENT_MAX), {
+		assert.isTrue(to_cord_attachment_check(file('a.png'), CORD_ATTACHMENT_MAX - 1).ok);
+		assert.deepEqual(to_cord_attachment_check(file('a.png'), CORD_ATTACHMENT_MAX), {
 			ok: false,
-			message: `${to_cord_isolated('a.png')} wasn't added. A message carries up to ${CORD_CHAT_ATTACHMENT_MAX} files.`
+			message: `${to_cord_isolated('a.png')} wasn't added. A message carries up to ${CORD_ATTACHMENT_MAX} files.`
 		});
 	});
 
 	test('refuses one over the size, naming it', () => {
-		assert.isTrue(to_cord_attachment_check(file('big', CORD_CHAT_ATTACHMENT_SIZE_MAX), 0).ok);
-		assert.deepEqual(to_cord_attachment_check(file('big', CORD_CHAT_ATTACHMENT_SIZE_MAX + 1), 0), {
+		assert.isTrue(to_cord_attachment_check(file('big', CORD_ATTACHMENT_SIZE_MAX), 0).ok);
+		assert.deepEqual(to_cord_attachment_check(file('big', CORD_ATTACHMENT_SIZE_MAX + 1), 0), {
 			ok: false,
 			message: `${to_cord_isolated('big')} is too big to attach. A file is up to 25 MB.`
 		});
 	});
 
 	test('refuses a name the server would', () => {
-		for (const name of ['   ', 'a\nb', 'a​b', 'x'.repeat(CORD_CHAT_ATTACHMENT_NAME_MAX + 1)]) {
+		for (const name of ['   ', 'a\nb', 'a​b', 'x'.repeat(CORD_ATTACHMENT_NAME_MAX + 1)]) {
 			const checked = to_cord_attachment_check(file(name), 0);
 			assert.ok(!checked.ok, JSON.stringify(name));
 			assert.include(checked.message, "can't be attached under that name");
 		}
-		assert.isTrue(to_cord_attachment_check(file('x'.repeat(CORD_CHAT_ATTACHMENT_NAME_MAX)), 0).ok);
+		assert.isTrue(to_cord_attachment_check(file('x'.repeat(CORD_ATTACHMENT_NAME_MAX)), 0).ok);
 	});
 });

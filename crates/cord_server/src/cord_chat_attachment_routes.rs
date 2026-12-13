@@ -4,7 +4,7 @@
 //! - `POST /api/attachments?cord_id=&space_id=&name=&content_type=` (and
 //!   an optional `acting`): the body is the file's raw bytes, sent as
 //!   `application/octet-stream`, at most
-//!   [`CORD_CHAT_ATTACHMENT_SIZE_MAX`]. A live member of the cord who may
+//!   [`CORD_ATTACHMENT_SIZE_MAX`]. A live member of the cord who may
 //!   see that chat space, over a cookie session only, streams it into the
 //!   fact store as its acting actor's ([`crate::cord_chat_attachment_queries`]
 //!   §Possession), and is answered `{hash, size}`: what a message create then
@@ -19,7 +19,7 @@
 //! Neither is a JSON-RPC verb: the bodies are raw bytes. Each checks the
 //! request at the server's front door itself (`fuz_auth::AuthGate`: the
 //! origin, then the credential walk), resolves the acting actor, and passes
-//! the chat gate (`crate::cord_chat_queries::query_cord_chat_space_for_member`)
+//! the chat gate (`crate::cord_space_gate::query_cord_space_for_member`)
 //! as the chat verbs do, so per-space visibility applies to both. The fact
 //! store's own serving routes are never mounted: its bare-hash read would
 //! hand an instance admin any file, a restricted space's included.
@@ -71,7 +71,7 @@
 //! with `X-Content-Type-Options: nosniff` and the sandbox
 //! `Content-Security-Policy` every fact carries
 //! (`fuz_fact_serving::FACT_SECURITY_HEADERS`). A file declared as one of
-//! [`crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES`] is served as that type,
+//! [`crate::cord_attachments::CORD_ATTACHMENT_INLINE_CONTENT_TYPES`] is served as that type,
 //! inline; any other, SVG included, as `application/octet-stream` with
 //! `Content-Disposition: attachment`, a download. `ETag` is the bytes' hash,
 //! answered `304` on a matching `If-None-Match`, and `Cache-Control:
@@ -112,14 +112,18 @@ use tokio_util::io::{ReaderStream, StreamReader};
 use uuid::Uuid;
 
 use crate::cord_actions::ERROR_CORD_NOT_FOUND;
+use crate::cord_attachments::{
+    CORD_ATTACHMENT_SIZE_MAX, cord_attachment_is_inline, is_cord_attachment_content_type,
+    validate_cord_attachment_name,
+};
 use crate::cord_chat_actions::ERROR_CORD_CHAT_ATTACHMENT_INVALID;
 use crate::cord_chat_attachment_queries::{
-    CORD_CHAT_ATTACHMENT_SIZE_MAX, CordChatAttachmentFile, cord_chat_attachment_is_inline,
-    is_cord_chat_attachment_content_type, query_cord_chat_attachment_for_member,
-    validate_cord_chat_attachment_name,
+    CordChatAttachmentFile, query_cord_chat_attachment_for_member,
 };
-use crate::cord_chat_queries::{CordChatError, query_cord_chat_space_for_member};
+use crate::cord_chat_queries::CordChatError;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
+use crate::cord_space_gate::{CordSpaceGateError, query_cord_space_for_member};
+use crate::cord_space_queries::CordSpaceKind;
 
 /// The path both routes are under.
 pub const CORD_CHAT_ATTACHMENTS_PATH: &str = "/api/attachments";
@@ -175,9 +179,8 @@ const UPLOAD_MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
 /// the cap at [`UPLOAD_MIN_BYTES_PER_SECOND`], whatever the file's size (a
 /// smaller one gets the same budget). Past it the upload is `408`, and its
 /// slot and the account's claim are given back.
-const UPLOAD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(
-    CORD_CHAT_ATTACHMENT_SIZE_MAX as u64 / UPLOAD_MIN_BYTES_PER_SECOND,
-);
+const UPLOAD_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(CORD_ATTACHMENT_SIZE_MAX as u64 / UPLOAD_MIN_BYTES_PER_SECOND);
 
 /// The surface a scope-narrowed API token is told it lacks on the read.
 const CORD_ATTACHMENTS_SURFACE: fuz_auth::SurfaceCapability =
@@ -433,8 +436,8 @@ fn parse_upload_query(query: Option<&str>) -> Result<UploadQuery, Response> {
     let invalid =
         || rest_error_response(StatusCode::BAD_REQUEST, ERROR_CORD_CHAT_ATTACHMENT_INVALID);
     // the name is the create's to store; refused here so a client learns early
-    validate_cord_chat_attachment_name(name).map_err(|_| invalid())?;
-    if !is_cord_chat_attachment_content_type(content_type) {
+    validate_cord_attachment_name(name).map_err(|_| invalid())?;
+    if !is_cord_attachment_content_type(content_type) {
         return Err(invalid());
     }
     Ok(UploadQuery {
@@ -505,7 +508,7 @@ async fn upload_phases(
     );
     let put = state.store.put_stream(
         Box::pin(reader),
-        CORD_CHAT_ATTACHMENT_SIZE_MAX,
+        CORD_ATTACHMENT_SIZE_MAX,
         PutOptions {
             content_type: Some(query.content_type),
             refs: None,
@@ -536,24 +539,32 @@ async fn upload_gate(
         let actor =
             require_acting_actor(&client, &auth.account.id, query.acting, "attachment upload")
                 .await?;
-        query_cord_chat_space_for_member(&client, query.cord_id, query.space_id, actor.id)
-            .await
-            .map_err(|e| match e {
-                CordChatError::CordNotFound => {
-                    rest_error_response(StatusCode::NOT_FOUND, ERROR_CORD_NOT_FOUND)
-                }
-                CordChatError::SpaceNotFound => {
-                    rest_error_response(StatusCode::NOT_FOUND, ERROR_CORD_SPACE_NOT_FOUND)
-                }
-                other => fuz_http::internal_error_response_with_source("attachment upload", &other),
-            })?;
+        query_cord_space_for_member(
+            &client,
+            query.cord_id,
+            query.space_id,
+            actor.id,
+            CordSpaceKind::Chat,
+        )
+        .await
+        .map_err(|e| match e {
+            CordSpaceGateError::CordNotFound => {
+                rest_error_response(StatusCode::NOT_FOUND, ERROR_CORD_NOT_FOUND)
+            }
+            CordSpaceGateError::SpaceNotFound => {
+                rest_error_response(StatusCode::NOT_FOUND, ERROR_CORD_SPACE_NOT_FOUND)
+            }
+            e @ CordSpaceGateError::Db(_) => {
+                fuz_http::internal_error_response_with_source("attachment upload", &e)
+            }
+        })?;
         actor.id
     };
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
-    if declared.is_some_and(|declared| declared > CORD_CHAT_ATTACHMENT_SIZE_MAX as u64) {
+    if declared.is_some_and(|declared| declared > CORD_ATTACHMENT_SIZE_MAX as u64) {
         return Err(fuz_http::payload_too_large_response());
     }
     Ok(actor_id)
@@ -697,9 +708,8 @@ fn parse_ordinal(raw: &str) -> Option<i32> {
         return None;
     }
     raw.parse::<i32>().ok().filter(|ordinal| {
-        usize::try_from(*ordinal).is_ok_and(|ordinal| {
-            ordinal < crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_MAX
-        })
+        usize::try_from(*ordinal)
+            .is_ok_and(|ordinal| ordinal < crate::cord_attachments::CORD_ATTACHMENT_MAX)
     })
 }
 
@@ -731,7 +741,7 @@ fn content_disposition(disposition: &str, name: &str) -> String {
 
 /// The headers every answer for `file` carries, a `304` included.
 fn file_headers(file: &CordChatAttachmentFile, etag: &str) -> Result<HeaderMap, Response> {
-    let inline = cord_chat_attachment_is_inline(&file.content_type);
+    let inline = cord_attachment_is_inline(&file.content_type);
     let (content_type, disposition) = if inline {
         (file.content_type.as_str(), "inline")
     } else {
@@ -808,7 +818,7 @@ async fn serve_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES;
+    use crate::cord_attachments::CORD_ATTACHMENT_INLINE_CONTENT_TYPES;
     use std::time::Duration;
 
     /// The budget refuses past its burst, per account. A released attempt
@@ -899,7 +909,7 @@ mod tests {
     fn the_deadline_is_the_cap_at_the_minimum_rate() {
         assert_eq!(
             UPLOAD_DEADLINE.as_secs() * UPLOAD_MIN_BYTES_PER_SECOND,
-            CORD_CHAT_ATTACHMENT_SIZE_MAX as u64
+            CORD_ATTACHMENT_SIZE_MAX as u64
         );
     }
 
@@ -986,7 +996,7 @@ mod tests {
             content_type: content_type.to_owned(),
             size: 0,
         };
-        for inline in CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES {
+        for inline in CORD_ATTACHMENT_INLINE_CONTENT_TYPES {
             let headers = file_headers(&file(inline), "\"e\"").expect("headers");
             assert_eq!(headers[header::CONTENT_TYPE], inline);
             assert_eq!(

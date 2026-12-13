@@ -133,7 +133,7 @@ export const ERROR_CORD_SPACE_LIMIT_REACHED = 'cord_space_limit_reached';
 export const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID = 'cord_chat_message_body_invalid';
 /**
  * Error reason: a create's `attachments` isn't a list of 1 to
- * `CORD_CHAT_ATTACHMENT_MAX` files with a fact hash, a file name, and a
+ * `CORD_ATTACHMENT_MAX` files with a fact hash, a file name, and a
  * content type each; also the upload route's refusal of its `name` or
  * `content_type`.
  */
@@ -223,24 +223,24 @@ export const CORD_SPACE_MEMBER_IDS_MAX = 100;
  */
 export const CORD_CHAT_MESSAGE_MAX = 4000;
 
-/** The largest file a chat message carries, in bytes (25 MiB); the twin of the server's constant. */
-export const CORD_CHAT_ATTACHMENT_SIZE_MAX = 25 * 1024 * 1024;
+/** The largest file a message carries, in bytes (25 MiB); the twin of the server's constant. */
+export const CORD_ATTACHMENT_SIZE_MAX = 25 * 1024 * 1024;
 
-/** The most files one chat message carries; the twin of the server's constant. */
-export const CORD_CHAT_ATTACHMENT_MAX = 10;
+/** The most files one message carries; the twin of the server's constant. */
+export const CORD_ATTACHMENT_MAX = 10;
 
 /** The longest file name, in characters, under the cord name rules; the twin of the server's constant. */
-export const CORD_CHAT_ATTACHMENT_NAME_MAX = 255;
+export const CORD_ATTACHMENT_NAME_MAX = 255;
 
 /** The longest declared content type of a file, in characters; the twin of the server's constant. */
-export const CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX = 255;
+export const CORD_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX = 255;
 
 /**
  * The content types a file is served inline as, raster images a browser runs
  * nothing in; every other type, SVG included, is served as a download. The
  * twin of the server's constant.
  */
-export const CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES = [
+export const CORD_ATTACHMENT_INLINE_CONTENT_TYPES = [
 	'image/png',
 	'image/jpeg',
 	'image/gif',
@@ -275,13 +275,13 @@ export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
 export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
 
 /**
- * The most actors one chat message mentions; past it, the names written later
+ * The most actors one message mentions; past it, the names written later
  * in its body mention no one. The twin of the server's constant.
  */
-export const CORD_CHAT_MESSAGE_MENTION_MAX = 20;
+export const CORD_MENTION_MAX = 20;
 
-/** The longest chat message nonce, in characters; the twin of the server's constant. */
-export const CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX = 64;
+/** The longest nonce, in characters; the twin of the server's constant. */
+export const CORD_NONCE_LENGTH_MAX = 64;
 
 /**
  * The most unread messages `cord_chat_unread_list` counts in one chat space;
@@ -451,31 +451,31 @@ export const CordSpaceName = create_cord_name_schema(CORD_SPACE_NAME_LENGTH_MAX)
 export type CordSpaceName = Infer<typeof CordSpaceName>;
 
 /**
- * A chat message's file's name: the cord name rules, at most
- * `CORD_CHAT_ATTACHMENT_NAME_MAX` characters. The twin of the server's
- * `validate_cord_chat_attachment_name`.
+ * A file's name: the cord name rules, at most
+ * `CORD_ATTACHMENT_NAME_MAX` characters. The twin of the server's
+ * `validate_cord_attachment_name`.
  */
-export const CordChatAttachmentName = create_cord_name_schema(CORD_CHAT_ATTACHMENT_NAME_MAX);
-export type CordChatAttachmentName = Infer<typeof CordChatAttachmentName>;
+export const CordAttachmentName = create_cord_name_schema(CORD_ATTACHMENT_NAME_MAX);
+export type CordAttachmentName = Infer<typeof CordAttachmentName>;
 
 /**
  * A file's declared content type: a lowercase `type/subtype`, each a token
  * of ASCII letters, digits, and `!#$&^_.+-` starting with a letter or digit,
- * no parameters, at most `CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX`
- * characters. The twin of the server's `is_cord_chat_attachment_content_type`.
+ * no parameters, at most `CORD_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX`
+ * characters. The twin of the server's `is_cord_attachment_content_type`.
  */
-export const CordChatAttachmentContentType = pipe(
+export const CordAttachmentContentType = pipe(
 	string,
 	message(
 		check(
 			(s: string) =>
-				s.length <= CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX &&
+				s.length <= CORD_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX &&
 				/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/.test(s)
 		),
 		'a content type is a lowercase type/subtype'
 	)
 );
-export type CordChatAttachmentContentType = Infer<typeof CordChatAttachmentContentType>;
+export type CordAttachmentContentType = Infer<typeof CordAttachmentContentType>;
 
 const Int = pipe(number, safe_integer);
 
@@ -644,35 +644,33 @@ export const CordChatMessageBody = pipe(
 export type CordChatMessageBody = Infer<typeof CordChatMessageBody>;
 
 /**
- * A chat message's nonce: the key its author's client mints for each
- * message it sends, 1 to `CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX` ASCII letters,
- * digits, `-`, and `_` (a UUID from `crypto.randomUUID()` among them). A
- * create repeating its author's nonce in a space answers the message it
- * first wrote, so a retried send posts once. The twin of the server's
- * `is_cord_chat_message_nonce`. Not an id: it names nothing a caller could
- * reach but their own message.
+ * A nonce: the key its author's client mints for each thing it sends, 1 to
+ * `CORD_NONCE_LENGTH_MAX` ASCII letters, digits, `-`, and `_` (a UUID from
+ * `crypto.randomUUID()` among them). What a repeat answers is each kind's
+ * own: a chat message create answers the message it first wrote, so a
+ * retried send posts once, and a line's text and reactions use it as a
+ * key. The twin of the server's `is_cord_nonce`. Not an id: it names
+ * nothing a caller could reach but their own writing.
  */
-export const CordChatMessageNonce = pipe(
+export const CordNonce = pipe(
 	string,
 	message(
 		check(
 			(s: string) =>
-				s.length >= 1 &&
-				s.length <= CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX &&
-				/^[A-Za-z0-9_-]+$/.test(s)
+				s.length >= 1 && s.length <= CORD_NONCE_LENGTH_MAX && /^[A-Za-z0-9_-]+$/.test(s)
 		),
-		`a nonce is 1 to ${CORD_CHAT_MESSAGE_NONCE_LENGTH_MAX} ASCII letters, digits, '-', and '_'`
+		`a nonce is 1 to ${CORD_NONCE_LENGTH_MAX} ASCII letters, digits, '-', and '_'`
 	)
 );
-export type CordChatMessageNonce = Infer<typeof CordChatMessageNonce>;
+export type CordNonce = Infer<typeof CordNonce>;
 
 /**
- * The emoji a member may react to a chat message with, in the order a
+ * The emoji a member may react to a message with, in the order a
  * message's reactions are answered; the twin of the server's
- * `CORD_CHAT_REACTION_EMOJIS`. Each is compared as written, its variation
+ * `CORD_REACTION_EMOJIS`. Each is compared as written, its variation
  * selector included (the heart is U+2764 U+FE0F).
  */
-export const CORD_CHAT_REACTION_EMOJIS = [
+export const CORD_REACTION_EMOJIS = [
 	'\u{1F44D}',
 	'\u{2764}\u{FE0F}',
 	'\u{1F602}',
@@ -683,15 +681,15 @@ export const CORD_CHAT_REACTION_EMOJIS = [
 ] as const;
 
 /** One of the reaction palette's emoji, exactly: anything else is refused at the params. */
-export const CordChatReactionEmoji = literals(CORD_CHAT_REACTION_EMOJIS);
-export type CordChatReactionEmoji = Infer<typeof CordChatReactionEmoji>;
+export const CordReactionEmoji = literals(CORD_REACTION_EMOJIS);
+export type CordReactionEmoji = Infer<typeof CordReactionEmoji>;
 
 /**
  * One emoji's reactions to a message: who reacted with it, at least one, in
  * the order they reacted, then by id.
  */
 export const CordChatReactionJson = object({
-	emoji: CordChatReactionEmoji,
+	emoji: CordReactionEmoji,
 	actor_ids: pipe(array(Uuid), min_length(1))
 });
 export type CordChatReactionJson = Infer<typeof CordChatReactionJson>;
@@ -702,7 +700,7 @@ export type CordChatReactionJson = Infer<typeof CordChatReactionJson>;
  */
 export const CordChatReactions = pipe(
 	array(CordChatReactionJson),
-	max_length(CORD_CHAT_REACTION_EMOJIS.length)
+	max_length(CORD_REACTION_EMOJIS.length)
 );
 
 /**
@@ -711,10 +709,10 @@ export const CordChatReactions = pipe(
  * its stored `size` in bytes. Read at `to_cord_chat_attachment_path`.
  */
 export const CordChatAttachmentJson = object({
-	ordinal: pipe(number, safe_integer, min_value(0), max_value(CORD_CHAT_ATTACHMENT_MAX - 1)),
+	ordinal: pipe(number, safe_integer, min_value(0), max_value(CORD_ATTACHMENT_MAX - 1)),
 	name: string,
 	content_type: string,
-	size: pipe(number, safe_integer, min_value(0), max_value(CORD_CHAT_ATTACHMENT_SIZE_MAX))
+	size: pipe(number, safe_integer, min_value(0), max_value(CORD_ATTACHMENT_SIZE_MAX))
 });
 export type CordChatAttachmentJson = Infer<typeof CordChatAttachmentJson>;
 
@@ -727,15 +725,15 @@ export const CordChatAttachmentInput = object({
 		id_access: { kind: 'own', grain: 'actor' },
 		description: 'A file the author uploaded, by its hash.'
 	}),
-	name: CordChatAttachmentName,
-	content_type: CordChatAttachmentContentType
+	name: CordAttachmentName,
+	content_type: CordAttachmentContentType
 });
 export type CordChatAttachmentInput = Infer<typeof CordChatAttachmentInput>;
 
 /** What the attachment upload answers: the stored file's hash and size. */
 export const CordChatAttachmentUploadOutput = object({
 	hash: FactHashSchema,
-	size: pipe(number, safe_integer, min_value(0), max_value(CORD_CHAT_ATTACHMENT_SIZE_MAX))
+	size: pipe(number, safe_integer, min_value(0), max_value(CORD_ATTACHMENT_SIZE_MAX))
 });
 export type CordChatAttachmentUploadOutput = Infer<typeof CordChatAttachmentUploadOutput>;
 
@@ -754,7 +752,7 @@ const CordChatReactionRevision = pipe(number, safe_integer, min_value(0));
  * revision is the newer. `nonce` is its author's client's key for it, shown
  * to everyone, opaque. `mentions` is the actors its body's `@username`s
  * reached when it was written or last edited (`cord_text_mentions` reads
- * them), sorted, at most `CORD_CHAT_MESSAGE_MENTION_MAX`: the server
+ * them), sorted, at most `CORD_MENTION_MAX`: the server
  * resolves them against the cord's members, never its author's own account;
  * empty once it's deleted. `reactions` is its reactions as they stand
  * (`CordChatReactions`), and `reaction_revision` counts their changes, apart
@@ -773,13 +771,13 @@ export const CordChatMessageJson = object({
 	created_at: Timestamp,
 	edited_at: nullable(Timestamp),
 	deleted_at: nullable(Timestamp),
-	nonce: CordChatMessageNonce,
+	nonce: CordNonce,
 	revision: pipe(number, safe_integer, min_value(0)),
 	deleted_by_author: nullable(boolean),
-	mentions: pipe(array(Uuid), max_length(CORD_CHAT_MESSAGE_MENTION_MAX)),
+	mentions: pipe(array(Uuid), max_length(CORD_MENTION_MAX)),
 	reaction_revision: CordChatReactionRevision,
 	reactions: CordChatReactions,
-	attachments: pipe(array(CordChatAttachmentJson), max_length(CORD_CHAT_ATTACHMENT_MAX))
+	attachments: pipe(array(CordChatAttachmentJson), max_length(CORD_ATTACHMENT_MAX))
 });
 export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
@@ -1224,16 +1222,16 @@ export const CordChatMessageCreateInput = pipe(
 			description: "The message's text, which may be blank when it carries a file.",
 			invalid_reason: ERROR_CORD_CHAT_MESSAGE_BODY_INVALID
 		}),
-		nonce: meta(CordChatMessageNonce, {
+		nonce: meta(CordNonce, {
 			description:
 				"The sending client's key for the message, fresh per message: repeated, it answers the message it first wrote."
 		}),
 		attachments: meta(
 			optional(
-				pipe(array(CordChatAttachmentInput), min_length(1), max_length(CORD_CHAT_ATTACHMENT_MAX))
+				pipe(array(CordChatAttachmentInput), min_length(1), max_length(CORD_ATTACHMENT_MAX))
 			),
 			{
-				description: `The files the message carries, 1 to ${CORD_CHAT_ATTACHMENT_MAX}, each one the caller uploaded.`,
+				description: `The files the message carries, 1 to ${CORD_ATTACHMENT_MAX}, each one the caller uploaded.`,
 				invalid_reason: ERROR_CORD_CHAT_ATTACHMENT_INVALID
 			}
 		),
@@ -1297,7 +1295,7 @@ export const CordChatReactionInput = object({
 		id_access: { kind: 'bound', to: 'cord_id' },
 		description: 'The message reacted to.'
 	}),
-	emoji: meta(CordChatReactionEmoji, { description: 'The reaction, one of the palette.' }),
+	emoji: meta(CordReactionEmoji, { description: 'The reaction, one of the palette.' }),
 	acting: ActingActor
 });
 export type CordChatReactionInput = Infer<typeof CordChatReactionInput>;

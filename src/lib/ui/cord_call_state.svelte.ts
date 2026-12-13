@@ -130,9 +130,9 @@ import {
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
 import {
-	CORD_CHAT_REACTION_EMOJIS,
+	CORD_REACTION_EMOJIS,
 	CORD_LINE_MEMBER_MAX,
-	type CordChatReactionEmoji
+	type CordReactionEmoji
 } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import type { CordTextSent, CordTextSettled } from './cord_text_draft.svelte.ts';
@@ -314,10 +314,10 @@ export type CordLineMessageStatus = 'pending' | 'sent' | 'failed' | 'unknown';
 /**
  * One emoji's reactions to a line's text: who reacted with it, at least one,
  * in the order they reacted. A text's reactions are in the palette's order
- * (`CORD_CHAT_REACTION_EMOJIS`), the shape a chat message's take.
+ * (`CORD_REACTION_EMOJIS`), the shape a chat message's take.
  */
 export interface CordLineReaction {
-	emoji: CordChatReactionEmoji;
+	emoji: CordReactionEmoji;
 	actor_ids: ReadonlyArray<Uuid>;
 }
 
@@ -800,7 +800,7 @@ export class CordCallState {
 	 *
 	 * @returns whether it went out: `false` when `can_react` is
 	 */
-	react(text_id: number, emoji: CordChatReactionEmoji): boolean {
+	react(text_id: number, emoji: CordReactionEmoji): boolean {
 		return untrack((): boolean => {
 			const { call } = this;
 			const entry = this.#find_text(text_id);
@@ -1388,13 +1388,13 @@ interface CordLineReactionSends {
 	failure: string | null;
 }
 
-const to_reaction_send_key = (text_id: number, emoji: CordChatReactionEmoji): string =>
+const to_reaction_send_key = (text_id: number, emoji: CordReactionEmoji): string =>
 	`${text_id} ${emoji}`;
 
 /** Whether `actor_id` has reacted with `emoji` in `reactions`. */
 const has_reaction = (
 	reactions: ReadonlyArray<CordLineReaction>,
-	emoji: CordChatReactionEmoji,
+	emoji: CordReactionEmoji,
 	actor_id: Uuid
 ): boolean => reactions.some((r) => r.emoji === emoji && r.actor_ids.includes(actor_id));
 
@@ -1405,7 +1405,7 @@ const has_reaction = (
  */
 const to_reactions_toggled = (
 	reactions: ReadonlyArray<CordLineReaction>,
-	emoji: CordChatReactionEmoji,
+	emoji: CordReactionEmoji,
 	actor_id: Uuid,
 	on: boolean
 ): ReadonlyArray<CordLineReaction> => {
@@ -1416,7 +1416,7 @@ const to_reactions_toggled = (
 		: (existing?.actor_ids ?? []).filter((id) => id !== actor_id);
 	const others = reactions.filter((r) => r.emoji !== emoji);
 	const next = actor_ids.length ? [...others, { emoji, actor_ids }] : others;
-	return CORD_CHAT_REACTION_EMOJIS.flatMap((e) => next.filter((r) => r.emoji === e));
+	return CORD_REACTION_EMOJIS.flatMap((e) => next.filter((r) => r.emoji === e));
 };
 
 /** Svelte context for the one `CordCallState`, which the root layout provides. */

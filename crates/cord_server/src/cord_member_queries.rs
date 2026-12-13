@@ -929,8 +929,8 @@ async fn query_cord_account_grants<C: GenericClient + ?Sized>(
 /// The ban verb's reach: the cord's current and former members, so leaving
 /// first can't dodge a ban, and nobody the cord has never seen, so the verb
 /// tells a manager nothing about the instance's other accounts. The role is
-/// what remove's tiers judge a former member by, and a moderated chat
-/// delete judges a former author by (`crate::cord_chat_queries`).
+/// what remove's tiers judge a former member by, and a moderated delete
+/// judges a former author by (`query_cord_may_moderate`).
 pub(crate) async fn query_cord_member_ever<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
@@ -959,6 +959,37 @@ pub(crate) async fn query_cord_member_ever<C: GenericClient + ?Sized>(
     let role = CordRole::from_role(&role)
         .ok_or_else(|| CellError::Decode(format!("not a cord role: {role}")))?;
     Ok(Some((row.get(0), role)))
+}
+
+/// Whether an actor holding `role` in the cord `cord_id` may take down
+/// what someone else, the actor `author_id`, wrote there: by remove's tiers
+/// against the author's live role, else against the role of the author's
+/// newest cord grant (a former member, or a soft-deleted actor or account,
+/// judged as a ban judges them), and by any owner or steward once the author
+/// is purged (`None`). Plain reads with no lock (a chat delete's,
+/// `crate::cord_chat_queries` §Locks).
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub(crate) async fn query_cord_may_moderate<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    author_id: Option<Uuid>,
+    role: CordRole,
+) -> Result<bool, CellError> {
+    let Some(author_id) = author_id else {
+        return Ok(role.can_manage());
+    };
+    let author_role = match query_cord_member_role(client, cord_id, author_id).await? {
+        Some(live) => Some(live),
+        None => query_cord_member_ever(client, cord_id, author_id)
+            .await?
+            .map(|(_, last)| last),
+    };
+    // an author who never held a role here can't have written in the cord;
+    // read as purged if one ever turns up
+    Ok(author_role.map_or_else(|| role.can_manage(), |author| role.can_remove(author)))
 }
 
 /// Ban the account of the actor `target_actor_id` from the cord, as the

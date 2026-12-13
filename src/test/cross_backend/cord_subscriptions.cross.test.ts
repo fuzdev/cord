@@ -32,7 +32,7 @@ import {
 	CordChatMessageUpdateOutput,
 	CordChatReactionEventParams,
 	CordChatReactionOutput,
-	CORD_CHAT_REACTION_EMOJIS,
+	CORD_REACTION_EMOJIS,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	CordSpacesChangedParams,
@@ -287,7 +287,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			}
 			const message = await send(fixture, ada, cord.id, table, 'any takers?');
 			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
-			const emoji = CORD_CHAT_REACTION_EMOJIS[0];
+			const emoji = CORD_REACTION_EMOJIS[0];
 			const added = expect_output(
 				await call(fixture, bea, 'cord_chat_reaction_add', { ...target, emoji }),
 				CordChatReactionOutput
@@ -709,7 +709,7 @@ describe("a cord's presence set over the WebSocket", () => {
 
 			// ada reacts twice over HTTP; the pushes are taken newest first
 			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
-			const [thumbs, heart] = CORD_CHAT_REACTION_EMOJIS;
+			const [thumbs, heart] = CORD_REACTION_EMOJIS;
 			expect_output(
 				await call(fixture, ada, 'cord_chat_reaction_add', { ...target, emoji: thumbs }),
 				CordChatReactionOutput

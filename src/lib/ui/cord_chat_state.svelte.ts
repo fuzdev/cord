@@ -184,7 +184,7 @@ import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
-	CORD_CHAT_REACTION_EMOJIS,
+	CORD_REACTION_EMOJIS,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatAttachmentInput,
@@ -192,7 +192,7 @@ import {
 	type CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
 	type CordChatMessageUpdateOutput,
-	type CordChatReactionEmoji,
+	type CordReactionEmoji,
 	type CordChatReactionEventParams,
 	type CordChatReactionOutput
 } from '../cord_action_specs.ts';
@@ -298,7 +298,7 @@ type CordChatHeldPush =
 	| { kind: 'reactions'; snapshot: CordChatReactionSnapshot };
 
 /** The key of a reaction's write on `CordChatState.reaction`: the message and the emoji. */
-export const to_cord_chat_reaction_key = (message_id: Uuid, emoji: CordChatReactionEmoji): string =>
+export const to_cord_chat_reaction_key = (message_id: Uuid, emoji: CordReactionEmoji): string =>
 	`${message_id}:${emoji}`;
 
 /** A send waiting its turn, or on the wire. */
@@ -1184,7 +1184,7 @@ export class CordChatState {
 	 *
 	 * @returns whether the server answered
 	 */
-	async react(key: string, emoji: CordChatReactionEmoji): Promise<boolean> {
+	async react(key: string, emoji: CordReactionEmoji): Promise<boolean> {
 		const target = untrack(() => {
 			const entry = this.messages.find((e) => e.key === key);
 			const { cord_id, space_id } = this;
@@ -1414,7 +1414,7 @@ export class CordChatState {
 
 	/** A change to a message's reactions leaves a refused reaction's words behind. */
 	#forget_reaction_failures(message_id: Uuid): void {
-		for (const emoji of CORD_CHAT_REACTION_EMOJIS) {
+		for (const emoji of CORD_REACTION_EMOJIS) {
 			const key = to_cord_chat_reaction_key(message_id, emoji);
 			if (this.reaction.failed(key)) this.reaction.delete(key);
 		}

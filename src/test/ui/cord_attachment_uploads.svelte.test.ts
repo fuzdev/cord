@@ -2,8 +2,8 @@ import { assert, describe, test } from 'vitest';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
-	CORD_CHAT_ATTACHMENT_MAX,
-	CORD_CHAT_ATTACHMENT_SIZE_MAX,
+	CORD_ATTACHMENT_MAX,
+	CORD_ATTACHMENT_SIZE_MAX,
 	ERROR_CORD_CHAT_ATTACHMENT_INVALID,
 	ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY,
 	ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_INCOMPLETE,
@@ -145,7 +145,7 @@ describe('CordAttachmentUploads', () => {
 		const { uploads, requests } = create();
 		const added = uploads.add([
 			source('ok.pdf'),
-			source('huge.bin', '', CORD_CHAT_ATTACHMENT_SIZE_MAX + 1),
+			source('huge.bin', '', CORD_ATTACHMENT_SIZE_MAX + 1),
 			source('bad\nname.txt', 'text/plain'),
 			source('odd', 'Not A Type')
 		]);
@@ -167,10 +167,10 @@ describe('CordAttachmentUploads', () => {
 
 	test('refuses files past the count', () => {
 		const { uploads } = create();
-		const many = Array.from({ length: CORD_CHAT_ATTACHMENT_MAX + 2 }, (_, i) => source(`f${i}`));
-		assert.strictEqual(uploads.add(many), CORD_CHAT_ATTACHMENT_MAX);
+		const many = Array.from({ length: CORD_ATTACHMENT_MAX + 2 }, (_, i) => source(`f${i}`));
+		assert.strictEqual(uploads.add(many), CORD_ATTACHMENT_MAX);
 		assert.strictEqual(uploads.refusals.length, 2);
-		assert.include(uploads.refusals[0]!, `up to ${CORD_CHAT_ATTACHMENT_MAX} files`);
+		assert.include(uploads.refusals[0]!, `up to ${CORD_ATTACHMENT_MAX} files`);
 		uploads.remove(uploads.files[0]!.key);
 		assert.strictEqual(uploads.add([source('room')]), 1, 'room again once one is off');
 	});

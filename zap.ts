@@ -193,7 +193,7 @@ const SPA_TRY_FILES = '$uri $uri.html $uri/index.html /spa.html';
 // (`GET /api/attachments/<cord>/<space>/<message>/<ordinal>`) ride a block of
 // their own, the one place nginx takes a body past the site's small cap.
 // `client_max_body_size` matches `cordd`'s per-file cap
-// (`CORD_CHAT_ATTACHMENT_SIZE_MAX`), and `proxy_request_buffering off` streams
+// (`CORD_ATTACHMENT_SIZE_MAX`), and `proxy_request_buffering off` streams
 // the body to `cordd` as it arrives, so the server's gate (who may upload to
 // that space) refuses before nginx has spooled a byte to disk, and `cordd`
 // counts the bytes itself. The block sets no `add_header`, so it keeps the

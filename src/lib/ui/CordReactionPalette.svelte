@@ -3,7 +3,7 @@
 	 * The reaction palette under a message, a chat message's and a line
 	 * text's alike, in the log's flow so its scroll box never clips it, framed
 	 * as its own surface so it doesn't read as the chips: each emoji of
-	 * `CORD_CHAT_REACTION_EMOJIS` named in words, pressed where you've reacted
+	 * `CORD_REACTION_EMOJIS` named in words, pressed where you've reacted
 	 * with it. Its first option takes focus as it opens. A pick, or Escape
 	 * (heard as it bubbles from its buttons), is the owner's to close it on,
 	 * focus going back to its control.
@@ -11,7 +11,7 @@
 	 * @module
 	 */
 
-	import { CORD_CHAT_REACTION_EMOJIS, type CordChatReactionEmoji } from '../cord_action_specs.ts';
+	import { CORD_REACTION_EMOJIS, type CordReactionEmoji } from '../cord_action_specs.ts';
 	import { CORD_REACTION_NAMES } from './cord_reactions.ts';
 	import { is_key_composing } from './keyboard.ts';
 
@@ -28,9 +28,9 @@
 		/** Its accessible name, its control's. */
 		label: string;
 		/** Whether you've reacted with `emoji`. */
-		reacted: (emoji: CordChatReactionEmoji) => boolean;
+		reacted: (emoji: CordReactionEmoji) => boolean;
 		/** A pick of `emoji`. */
-		onpick: (emoji: CordChatReactionEmoji) => void;
+		onpick: (emoji: CordReactionEmoji) => void;
 		/** Escape. */
 		onclose: () => void;
 		/** The palette's element while it's mounted, so its owner can tell whether focus is in it. */
@@ -57,7 +57,7 @@
 		};
 	}}
 >
-	{#each CORD_CHAT_REACTION_EMOJIS as emoji (emoji)}
+	{#each CORD_REACTION_EMOJIS as emoji (emoji)}
 		<button
 			type="button"
 			class="sized_sm"

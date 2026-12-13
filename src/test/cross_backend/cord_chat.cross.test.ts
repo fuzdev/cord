@@ -25,7 +25,7 @@ import {
 	CordChatMessageUpdateOutput,
 	CordChatReactionOutput,
 	CordChatReadSetOutput,
-	CORD_CHAT_REACTION_EMOJIS,
+	CORD_REACTION_EMOJIS,
 	CordChatUnreadListOutput,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
@@ -348,7 +348,7 @@ describe('cord chat', () => {
 		assert.deepEqual(message.reactions, []);
 		assert.strictEqual(message.reaction_revision, 0);
 		const target = { cord_id: cord.id, space_id: table, message_id: message.id };
-		const [thumbs_up, heart, , , , , eyes] = CORD_CHAT_REACTION_EMOJIS;
+		const [thumbs_up, heart, , , , , eyes] = CORD_REACTION_EMOJIS;
 
 		// bea reacts over the socket, ada over HTTP
 		const socket = await open_session_ws(target_ws, bea, { admitted: false });

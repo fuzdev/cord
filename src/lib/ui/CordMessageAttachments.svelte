@@ -5,7 +5,7 @@
 	 * gate, so only someone who sees the space loads it.
 	 *
 	 * A raster image the server serves inline
-	 * (`CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES`) shows as one, loaded
+	 * (`CORD_ATTACHMENT_INLINE_CONTENT_TYPES`) shows as one, loaded
 	 * lazily at a bounded height, its `alt` its name (isolated, as a chosen
 	 * name inside an attribute is), linking to the file at full size. Any other
 	 * file is a chip that downloads it: its name in its own bidi isolate and

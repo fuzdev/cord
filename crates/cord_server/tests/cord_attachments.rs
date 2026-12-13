@@ -33,10 +33,9 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::{DB, add_member, create_cord};
+use cord_server::cord_attachments::{CORD_ATTACHMENT_MAX, CORD_ATTACHMENT_SIZE_MAX};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_chat_attachment_queries::{
-    CORD_CHAT_ATTACHMENT_MAX, CORD_CHAT_ATTACHMENT_SIZE_MAX, CordChatAttachmentDraft,
-};
+use cord_server::cord_chat_attachment_queries::CordChatAttachmentDraft;
 use cord_server::cord_chat_attachment_routes::CORD_ATTACHMENT_UPLOAD_RATE_LIMIT;
 use cord_server::cord_chat_attachment_sweep::{
     CORD_CHAT_ATTACHMENT_FACT_REFERENCE, CORD_CHAT_ATTACHMENT_SWEEP_GRACE, CordChatAttachmentSwept,
@@ -535,10 +534,7 @@ async fn the_upload_caps_a_file_by_its_declared_length_and_as_it_streams() {
     // declared past the cap: refused before a byte is read
     let (status, _, body) = w
         .send(
-            request().header(
-                "content-length",
-                (CORD_CHAT_ATTACHMENT_SIZE_MAX + 1).to_string(),
-            ),
+            request().header("content-length", (CORD_ATTACHMENT_SIZE_MAX + 1).to_string()),
             member,
             Body::from("short"),
         )
@@ -546,16 +542,16 @@ async fn the_upload_caps_a_file_by_its_declared_length_and_as_it_streams() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body, br#"{"error":"payload_too_large"}"#);
     // undeclared, and past the cap as it streams
-    let over = vec![7_u8; CORD_CHAT_ATTACHMENT_SIZE_MAX + 1];
+    let over = vec![7_u8; CORD_ATTACHMENT_SIZE_MAX + 1];
     let (status, _, body) = w.send(request(), member, Body::from(over)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body, br#"{"error":"payload_too_large"}"#);
     // exactly the cap is stored
-    let at_cap = vec![7_u8; CORD_CHAT_ATTACHMENT_SIZE_MAX];
+    let at_cap = vec![7_u8; CORD_ATTACHMENT_SIZE_MAX];
     let (status, _, body) = w.send(request(), member, Body::from(at_cap)).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let body: Value = serde_json::from_slice(&body).expect("JSON");
-    assert_eq!(body["size"], CORD_CHAT_ATTACHMENT_SIZE_MAX);
+    assert_eq!(body["size"], CORD_ATTACHMENT_SIZE_MAX);
 }
 
 #[tokio::test]
@@ -648,14 +644,14 @@ async fn a_message_carries_files_with_or_without_words() {
         "{response}"
     );
     // the most files a message carries, and one more
-    let full: Vec<Value> = (0..CORD_CHAT_ATTACHMENT_MAX)
+    let full: Vec<Value> = (0..CORD_ATTACHMENT_MAX)
         .map(|i| file(&png, &format!("{i}.png"), "image/png"))
         .collect();
     let response = w.create(member, "", "full", json!(full)).await;
     let attachments = response["result"]["message"]["attachments"]
         .as_array()
         .expect("files");
-    assert_eq!(attachments.len(), CORD_CHAT_ATTACHMENT_MAX);
+    assert_eq!(attachments.len(), CORD_ATTACHMENT_MAX);
     assert_eq!(attachments[9]["ordinal"], 9);
     let mut over = full.clone();
     over.push(file(&png, "x.png", "image/png"));

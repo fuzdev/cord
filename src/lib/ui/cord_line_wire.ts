@@ -10,12 +10,12 @@
  * others' payloads:
  *
  * - a text is `{"line_text":1,"key":"…","text":"…"}`, its `key` a random id
- *   its sender picks (`CordChatMessageNonce`'s rules), so a reaction can name
+ *   its sender picks (`CordNonce`'s rules), so a reaction can name
  *   it; a text with no key, or one this client can't read, still shows, and
  *   takes no reactions
  * - a reaction is `{"line_reaction":1,"key":"…","from":"…","emoji":"👍","on":true}`:
  *   the text it's to, by its key and its sender's actor (`from`), and one of
- *   the palette's emoji (`CORD_CHAT_REACTION_EMOJIS`, chat's), turned on or
+ *   the palette's emoji (`CORD_REACTION_EMOJIS`), turned on or
  *   off; who reacted is the room message's sender, never a field of it
  * - a signal carries the `rtc` key (fuz_app's `rtc/rtc_signal.ts`)
  *
@@ -49,7 +49,7 @@ import {
 
 import { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
-import { CordChatMessageNonce, CordChatReactionEmoji } from '../cord_action_specs.ts';
+import { CordNonce, CordReactionEmoji } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 
 /**
@@ -223,7 +223,7 @@ export interface CordLineTextDecoded {
  * (`CordCallState.send_text`) and picked its key.
  *
  * @param text - the text
- * @param key - a random id for it, a `CordChatMessageNonce`
+ * @param key - a random id for it, a `CordNonce`
  */
 export const encode_cord_line_text = (text: string, key: string): string =>
 	JSON.stringify({ line_text: CORD_LINE_TEXT_VERSION, key, text });
@@ -244,7 +244,7 @@ export const decode_cord_line_text = (payload: string): CordLineTextDecoded | nu
 	if (!parsed.ok) return null;
 	const text = cord_text_trim(parsed.value.text);
 	if (cord_text_is_blank(text) || cord_text_length(text) > CORD_LINE_TEXT_MAX) return null;
-	const key = parse(CordChatMessageNonce, parsed.value.key);
+	const key = parse(CordNonce, parsed.value.key);
 	return { text, key: key.ok ? key.value : null };
 };
 
@@ -259,10 +259,10 @@ export const CORD_LINE_REACTION_VERSION = 1;
 export const CordLineReactionJson = loose_object({
 	line_reaction: literal(CORD_LINE_REACTION_VERSION),
 	/** The text's key. */
-	key: CordChatMessageNonce,
+	key: CordNonce,
 	/** The text's sender's actor. */
 	from: Uuid,
-	emoji: CordChatReactionEmoji,
+	emoji: CordReactionEmoji,
 	/** Whether the reactor adds it or takes it back. */
 	on: boolean
 });
@@ -274,7 +274,7 @@ export interface CordLineReactionDelta {
 	key: string;
 	/** The text's sender's actor. */
 	from: Uuid;
-	emoji: CordChatReactionEmoji;
+	emoji: CordReactionEmoji;
 	/** Whether the reactor adds it or takes it back. */
 	on: boolean;
 }

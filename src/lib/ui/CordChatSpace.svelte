@@ -118,8 +118,8 @@
 	import {
 		CORD_CHAT_MESSAGE_MAX,
 		ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
-		CORD_CHAT_REACTION_EMOJIS,
-		type CordChatReactionEmoji,
+		CORD_REACTION_EMOJIS,
+		type CordReactionEmoji,
 		type CordSpaceJson
 	} from '../cord_action_specs.ts';
 	import { cord_role_can_delete_message } from '../cord_roles.ts';
@@ -307,7 +307,7 @@
 
 	/** The words for a message's refused reactions, the first refused in the palette's order. */
 	const reaction_error = (message_id: Uuid): string | null => {
-		for (const emoji of CORD_CHAT_REACTION_EMOJIS) {
+		for (const emoji of CORD_REACTION_EMOJIS) {
 			const words = format_error(chat.reaction.error(to_cord_chat_reaction_key(message_id, emoji)));
 			if (words) return words;
 		}
@@ -551,13 +551,13 @@
 	};
 
 	/** React with `emoji` from the palette, closing it. */
-	const pick_reaction = (entry: CordChatMessageEntry, emoji: CordChatReactionEmoji): void => {
+	const pick_reaction = (entry: CordChatMessageEntry, emoji: CordReactionEmoji): void => {
 		close_palette(entry.key);
 		void chat.react(entry.key, emoji);
 	};
 
 	/** Whether the signed-in actor has reacted to `entry` with `emoji`. */
-	const reacted = (entry: CordChatMessageEntry, emoji: CordChatReactionEmoji): boolean => {
+	const reacted = (entry: CordChatMessageEntry, emoji: CordReactionEmoji): boolean => {
 		const self = cord_page.self_actor_id;
 		return (
 			self !== null &&

@@ -19,7 +19,7 @@ import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 
 import {
 	CORD_CHAT_ATTACHMENTS_PATH,
-	CORD_CHAT_REACTION_EMOJIS,
+	CORD_REACTION_EMOJIS,
 	CordChatAttachmentUploadOutput,
 	CordChatMessageCreateOutput,
 	CordInviteAcceptOutput,
@@ -196,13 +196,13 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
 		message_id: r.chat_message_id,
-		emoji: CORD_CHAT_REACTION_EMOJIS[0]
+		emoji: CORD_REACTION_EMOJIS[0]
 	})),
 	cord_chat_reaction_remove: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
 		message_id: r.chat_message_id,
-		emoji: CORD_CHAT_REACTION_EMOJIS[0]
+		emoji: CORD_REACTION_EMOJIS[0]
 	})),
 	cord_chat_read_set: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, seq: 1 })),
 	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id })),

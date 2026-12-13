@@ -1,6 +1,6 @@
 import { assert, test } from 'vitest';
 
-import { CORD_CHAT_REACTION_EMOJIS } from '#lib/cord_action_specs.ts';
+import { CORD_REACTION_EMOJIS } from '#lib/cord_action_specs.ts';
 import {
 	CORD_REACTION_NAMES,
 	to_cord_reaction_label,
@@ -16,7 +16,7 @@ import {
 import { to_cord_isolated as iso } from '#lib/ui/cord_names.ts';
 
 test('every palette emoji has a plain name, in the palette order', () => {
-	assert.deepEqual(Object.keys(CORD_REACTION_NAMES), [...CORD_CHAT_REACTION_EMOJIS]);
+	assert.deepEqual(Object.keys(CORD_REACTION_NAMES), [...CORD_REACTION_EMOJIS]);
 	assert.deepEqual(Object.values(CORD_REACTION_NAMES), [
 		'thumbs up',
 		'red heart',

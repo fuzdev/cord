@@ -7,7 +7,7 @@ import {
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	type CordChatMessageJson,
 	type CordChatMessageListOutput,
-	type CordChatReactionEmoji,
+	type CordReactionEmoji,
 	type CordChatReactionJson,
 	type CordChatReactionOutput
 } from '#lib/cord_action_specs.ts';
@@ -29,8 +29,8 @@ const BEA = '55555555-5555-4555-8555-555555555555' as Uuid;
 /** The signed-in actor. */
 const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
 
-const THUMBS: CordChatReactionEmoji = '\u{1F44D}';
-const HEART: CordChatReactionEmoji = '\u{2764}\u{FE0F}';
+const THUMBS: CordReactionEmoji = '\u{1F44D}';
+const HEART: CordReactionEmoji = '\u{2764}\u{FE0F}';
 
 /** The id of the message numbered `seq`. */
 const id_of = (seq: number): Uuid =>

@@ -7,18 +7,20 @@
 //! outside any message, and answers their hash. A message create then names
 //! each file by its hash, with the name and content type its author's client
 //! declares ([`CordChatAttachmentDraft`]); at most
-//! [`CORD_CHAT_ATTACHMENT_MAX`] of them, each fixed once written: an edit
-//! never changes a message's files, and a delete drops its rows (the bytes
-//! stay in the store, unreachable through cord, until the attachment sweep
-//! erases them: [`crate::cord_chat_attachment_sweep`]).
+//! [`crate::cord_attachments::CORD_ATTACHMENT_MAX`] of them, each fixed
+//! once written: an edit never changes a message's files, and a delete drops
+//! its rows (the bytes stay in the store, unreachable through cord, until
+//! the attachment sweep erases them: [`crate::cord_chat_attachment_sweep`]).
+//! The rules a file follows, and possession, are every kind's
+//! ([`crate::cord_attachments`]).
 //!
 //! **Possession.** A message may name only files its author holds
-//! (`query_cord_chat_attachments_admit`): the author's actor put those
-//! bytes itself. Without it, a member who saw a hash in one space could
-//! attach it in another, wider one, and widen who can read the file. A hash
-//! with no stored fact reads the same as one the author never put
-//! ([`CordChatError::AttachmentNotHeld`]), so the refusal says nothing about
-//! what the store holds.
+//! (`crate::cord_attachments::query_cord_attachments_admit`): the author's
+//! actor put those bytes itself. Without it, a member who saw a hash in one
+//! space could attach it in another, wider one, and widen who can read the
+//! file. A hash with no stored fact reads the same as one the author never
+//! put ([`CordChatError::AttachmentNotHeld`]), so the refusal says nothing
+//! about what the store holds.
 //!
 //! **Locks.** A create naming files takes their `fact` rows `FOR KEY SHARE`
 //! in hash order (`fuz_fact::query_fact_lock_key_share`) after its gate and
@@ -43,42 +45,9 @@ use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;
 use uuid::Uuid;
 
-use crate::cord_chat_queries::{
-    CordChatError, CordChatMessageRow, query_cord_chat_space_for_member,
-};
-use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
-
-/// The largest file a message may carry, in bytes (25 MiB). The upload route
-/// refuses a body past it. The TS twin is `CORD_CHAT_ATTACHMENT_SIZE_MAX` in
-/// `cord_action_specs.ts`.
-pub const CORD_CHAT_ATTACHMENT_SIZE_MAX: usize = 25 * 1024 * 1024;
-
-/// The most files one message carries. The TS twin is
-/// `CORD_CHAT_ATTACHMENT_MAX` in `cord_action_specs.ts`; the table's CHECK
-/// holds its `ordinal` below it.
-pub const CORD_CHAT_ATTACHMENT_MAX: usize = 10;
-
-/// The longest file name, in characters, under the cord name rules. The TS
-/// twin is `CORD_CHAT_ATTACHMENT_NAME_MAX` in `cord_action_specs.ts`.
-pub const CORD_CHAT_ATTACHMENT_NAME_MAX: usize = 255;
-
-/// The longest declared content type, in characters. The TS twin is
-/// `CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX` in `cord_action_specs.ts`.
-pub const CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX: usize = 255;
-
-/// The content types served inline, as themselves.
-///
-/// Raster images a browser shows and runs nothing in. Every other type, SVG
-/// included, is served as `application/octet-stream`, a download. The TS
-/// twin is `CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES` in
-/// `cord_action_specs.ts`.
-pub const CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES: [&str; 5] = [
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/avif",
-];
+use crate::cord_chat_queries::{CordChatError, CordChatMessageRow};
+use crate::cord_space_gate::query_cord_space_for_member;
+use crate::cord_space_queries::CordSpaceKind;
 
 /// `cord_chat_attachment`'s columns.
 pub const CORD_CHAT_ATTACHMENT_COLUMNS: [&str; 6] = [
@@ -106,8 +75,8 @@ pub struct CordChatAttachment {
 ///
 /// Its fact's hash, the stored `blake3:<hex>` form, and what its author's
 /// client declares of it, each validated
-/// ([`validate_cord_chat_attachment_name`],
-/// [`is_cord_chat_attachment_content_type`]).
+/// ([`crate::cord_attachments::validate_cord_attachment_name`],
+/// [`crate::cord_attachments::is_cord_attachment_content_type`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordChatAttachmentDraft {
     pub hash: String,
@@ -125,80 +94,11 @@ pub struct CordChatAttachmentFile {
     pub size: i64,
 }
 
-/// Validate and normalize a file name.
-///
-/// The cord name rules (`crate::cord_queries::validate_name_under_cord_rules`),
-/// at most [`CORD_CHAT_ATTACHMENT_NAME_MAX`] characters. The TS twin is
-/// `CordChatAttachmentName` in `cord_action_specs.ts`.
-///
-/// # Errors
-///
-/// [`CordNameError`] naming the first rule the name breaks.
-pub fn validate_cord_chat_attachment_name(name: &str) -> Result<String, CordNameError> {
-    validate_name_under_cord_rules(name, CORD_CHAT_ATTACHMENT_NAME_MAX)
-}
-
-/// Whether `content_type` is a declared content type a file may carry.
-///
-/// A lowercase `type/subtype`, each a token of ASCII letters, digits, and
-/// `!#$&^_.+-` that starts with a letter or digit, no parameters, at most
-/// [`CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX`] characters. The TS twin
-/// is `CordChatAttachmentContentType` in `cord_action_specs.ts`.
-#[must_use]
-pub fn is_cord_chat_attachment_content_type(content_type: &str) -> bool {
-    let token = |token: &str| {
-        let mut bytes = token.bytes();
-        bytes
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            && bytes
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$&^_.+-".contains(&b))
-    };
-    content_type.len() <= CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX
-        && content_type
-            .split_once('/')
-            .is_some_and(|(kind, subtype)| token(kind) && token(subtype))
-}
-
-/// Whether a file declared as `content_type` is served inline as itself
-/// ([`CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES`]), exactly; else it's a
-/// download.
-#[must_use]
-pub fn cord_chat_attachment_is_inline(content_type: &str) -> bool {
-    CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES.contains(&content_type)
-}
-
-/// Lock the facts `attachments` name and require that the actor `author_id`
-/// holds each (module doc §Possession, §Locks).
-///
-/// # Errors
-///
-/// [`CordChatError::AttachmentNotHeld`] when the author doesn't hold one, a
-/// missing fact included, or a driver failure.
-pub(crate) async fn query_cord_chat_attachments_admit<C: GenericClient + ?Sized>(
-    client: &C,
-    author_id: Uuid,
-    attachments: &[CordChatAttachmentDraft],
-) -> Result<(), CordChatError> {
-    let mut hashes: Vec<String> = attachments.iter().map(|a| a.hash.clone()).collect();
-    hashes.sort_unstable();
-    hashes.dedup();
-    fuz_fact::query_fact_lock_key_share(client, &hashes).await?;
-    if fuz_fact::query_fact_holder_unheld(client, author_id, &hashes)
-        .await?
-        .is_empty()
-    {
-        Ok(())
-    } else {
-        Err(CordChatError::AttachmentNotHeld)
-    }
-}
-
 /// Write the rows of `attachments` on the new message `message_id`, in
 /// order, each `size` read from its fact, and answer them.
 ///
 /// The facts are locked and possessed already
-/// (`query_cord_chat_attachments_admit`).
+/// (`crate::cord_attachments::query_cord_attachments_admit`).
 ///
 /// # Errors
 ///
@@ -304,7 +204,7 @@ pub(crate) async fn query_cord_chat_attachments_delete<C: GenericClient + ?Sized
 ///
 /// # Errors
 ///
-/// The gate's refusals ([`query_cord_chat_space_for_member`]), or a driver
+/// The gate's refusals ([`query_cord_space_for_member`]), or a driver
 /// failure. A message the space doesn't hold, a deleted one, and an ordinal
 /// it has no file at are `Ok(None)`.
 pub async fn query_cord_chat_attachment_for_member<C: GenericClient + ?Sized>(
@@ -315,7 +215,7 @@ pub async fn query_cord_chat_attachment_for_member<C: GenericClient + ?Sized>(
     ordinal: i32,
     actor_id: Uuid,
 ) -> Result<Option<CordChatAttachmentFile>, CordChatError> {
-    query_cord_chat_space_for_member(client, cord_id, space_id, actor_id).await?;
+    query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Chat).await?;
     let row = client
         .query_opt(
             "SELECT a.hash, a.name, a.content_type, a.size
@@ -332,100 +232,4 @@ pub async fn query_cord_chat_attachment_for_member<C: GenericClient + ?Sized>(
         content_type: row.get(2),
         size: row.get(3),
     }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Content types and whether a file may carry each. The TS twin's test
-    /// reads this table out of this file and holds
-    /// `CordChatAttachmentContentType` to it, so keep each entry one
-    /// `("…", bool)` of a plain string literal.
-    const CONTENT_TYPE_CASES: &[(&str, bool)] = &[
-        ("image/png", true),
-        ("application/pdf", true),
-        (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            true,
-        ),
-        ("text/plain", true),
-        ("image/svg+xml", true),
-        ("application/x-7z-compressed", true),
-        ("a/b", true),
-        ("", false),
-        ("image", false),
-        ("image/", false),
-        ("/png", false),
-        ("Image/PNG", false),
-        ("Image/png", false),
-        ("image/Png", false),
-        ("image/png; charset=utf-8", false),
-        ("image/png ", false),
-        (" image/png", false),
-        ("image/png/x", false),
-        ("image/.png", false),
-        ("text/plain\n", false),
-        ("tëxt/plain", false),
-    ];
-
-    #[test]
-    fn every_content_type_case_holds() {
-        for (content_type, ok) in CONTENT_TYPE_CASES {
-            assert_eq!(
-                is_cord_chat_attachment_content_type(content_type),
-                *ok,
-                "{content_type:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_content_type_is_bounded() {
-        let longest = format!(
-            "a/{}",
-            "b".repeat(CORD_CHAT_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX - 2)
-        );
-        assert!(is_cord_chat_attachment_content_type(&longest));
-        assert!(!is_cord_chat_attachment_content_type(&format!(
-            "{longest}b"
-        )));
-    }
-
-    #[test]
-    fn only_the_raster_images_are_inline() {
-        for inline in CORD_CHAT_ATTACHMENT_INLINE_CONTENT_TYPES {
-            assert!(cord_chat_attachment_is_inline(inline));
-            assert!(is_cord_chat_attachment_content_type(inline));
-        }
-        for download in ["image/svg+xml", "text/html", "image/bmp", "application/pdf"] {
-            assert!(!cord_chat_attachment_is_inline(download), "{download}");
-        }
-    }
-
-    #[test]
-    fn a_file_name_follows_the_cord_name_rules() {
-        assert_eq!(
-            validate_cord_chat_attachment_name("  holiday photo.jpg ").unwrap(),
-            "holiday photo.jpg"
-        );
-        let longest = "x".repeat(CORD_CHAT_ATTACHMENT_NAME_MAX);
-        assert_eq!(
-            validate_cord_chat_attachment_name(&longest).unwrap(),
-            longest
-        );
-        for refused in [
-            "",
-            "  ",
-            "a\u{0}b",
-            "a\nb",
-            "\u{202E}gpj.exe",
-            &"x".repeat(CORD_CHAT_ATTACHMENT_NAME_MAX + 1),
-        ] {
-            assert!(
-                validate_cord_chat_attachment_name(refused).is_err(),
-                "{refused:?}"
-            );
-        }
-    }
 }

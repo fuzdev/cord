@@ -8,7 +8,7 @@ import { is } from '@fuzdev/fuz_schema/schema.ts';
 import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
-	CordChatMessageNonce,
+	CordNonce,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
@@ -322,7 +322,7 @@ describe('CordChatState', () => {
 				space_id: HEARTH,
 				body: 'hello there'
 			});
-			assert.ok(is(CordChatMessageNonce, nonce), 'a nonce of its own');
+			assert.ok(is(CordNonce, nonce), 'a nonce of its own');
 			assert.deepEqual(log_shape(chat), [1, 2, 'unsent:hello there']);
 			const pending = chat.unsent[0]!;
 			assert.strictEqual(pending.status, 'pending');

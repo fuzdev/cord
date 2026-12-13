@@ -14,7 +14,7 @@
 
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
-	import type { CordChatReactionEmoji } from '../cord_action_specs.ts';
+	import type { CordReactionEmoji } from '../cord_action_specs.ts';
 	import { to_cord_reaction_label, type CordActorName } from './cord_reactions.ts';
 
 	const {
@@ -25,7 +25,7 @@
 		onreact
 	}: {
 		/** Each emoji someone reacted with, in the palette's order, with who did, in the order they did. */
-		reactions: ReadonlyArray<{ emoji: CordChatReactionEmoji; actor_ids: ReadonlyArray<Uuid> }>;
+		reactions: ReadonlyArray<{ emoji: CordReactionEmoji; actor_ids: ReadonlyArray<Uuid> }>;
 		/** An actor as the log names them, "you" for your own. */
 		actor_name: (actor_id: Uuid) => CordActorName;
 		/** The signed-in actor, whose reactions show pressed. */
@@ -34,9 +34,9 @@
 		 * Whether a chip takes no press now, as while its reaction waits on the
 		 * server; absent, never. `aria-disabled`, so focus stays on it.
 		 */
-		disabled?: (emoji: CordChatReactionEmoji) => boolean;
+		disabled?: (emoji: CordReactionEmoji) => boolean;
 		/** Add or take back your own `emoji`. */
-		onreact: (emoji: CordChatReactionEmoji) => void;
+		onreact: (emoji: CordReactionEmoji) => void;
 	} = $props();
 </script>
 
