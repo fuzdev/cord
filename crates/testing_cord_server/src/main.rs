@@ -61,7 +61,7 @@ use std::sync::Arc;
 use cord_server::cord_chat_attachment_sweep::CordChatAttachmentSweepSchedule;
 use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind};
 use cord_server::invite::sweep::CordInviteSweepSchedule;
-use cord_server::migrations::CORD_CHAT_COLUMN_PROJECTIONS;
+use cord_server::migrations::{CORD_CHAT_COLUMN_PROJECTIONS, CORD_FORUM_COLUMN_PROJECTIONS};
 use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{
     CordFactsDir, ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint,
@@ -107,10 +107,14 @@ const CORD_TABLES: &[&str] = &[
 /// registered.
 fn kind_tables(kinds: CordKindMounts) -> Vec<&'static str> {
     let mut tables = Vec::new();
-    if kinds.chat {
-        let chat = CORD_CHAT_COLUMN_PROJECTIONS;
-        tables.extend(chat.projections.iter().map(|(table, _)| *table));
-        tables.extend(chat.exempt.iter().copied());
+    for (mounted, projections) in [
+        (kinds.chat, CORD_CHAT_COLUMN_PROJECTIONS),
+        (kinds.forum, CORD_FORUM_COLUMN_PROJECTIONS),
+    ] {
+        if mounted {
+            tables.extend(projections.projections.iter().map(|(table, _)| *table));
+            tables.extend(projections.exempt.iter().copied());
+        }
     }
     tables
 }
@@ -144,6 +148,7 @@ fn kinds_from_env(value: Option<&str>) -> Result<CordKindMounts, KindsEnvError> 
     let mut mounts = CordKindMounts {
         line: false,
         chat: false,
+        forum: false,
     };
     if value == KINDS_NONE {
         return Ok(mounts);
@@ -159,6 +164,7 @@ fn kinds_from_env(value: Option<&str>) -> Result<CordKindMounts, KindsEnvError> 
         let mounted = match kind {
             CordSpaceKind::Line => &mut mounts.line,
             CordSpaceKind::Chat => &mut mounts.chat,
+            CordSpaceKind::Forum => &mut mounts.forum,
         };
         if *mounted {
             return Err(KindsEnvError(format!("`{name}` is named twice")));
@@ -277,20 +283,48 @@ mod tests {
         let none = CordKindMounts {
             line: false,
             chat: false,
+            forum: false,
         };
         assert_eq!(kinds_from_env(Some("none")).unwrap(), none);
         assert_eq!(
             kinds_from_env(Some("chat")).unwrap(),
+            CordKindMounts { chat: true, ..none }
+        );
+        assert_eq!(
+            kinds_from_env(Some("forum")).unwrap(),
             CordKindMounts {
-                line: false,
-                chat: true
+                forum: true,
+                ..none
             }
         );
         assert_eq!(
-            kinds_from_env(Some("chat,line")).unwrap(),
+            kinds_from_env(Some("forum,chat,line")).unwrap(),
             CordKindMounts::ALL
         );
-        for refused in ["", " ", "lines", "chat,", "Chat", "line,line", "none,chat"] {
+        assert_eq!(
+            kinds_from_env(Some("chat,line")).unwrap(),
+            CordKindMounts {
+                forum: false,
+                ..CordKindMounts::ALL
+            }
+        );
+        let mut tables = kind_tables(none);
+        assert!(tables.is_empty());
+        tables = kind_tables(CordKindMounts::ALL);
+        assert!(tables.contains(&"cord_chat_space"));
+        assert!(tables.contains(&"cord_forum_space"));
+        assert!(!kind_tables(CordKindMounts { chat: true, ..none }).contains(&"cord_forum_space"));
+        for refused in [
+            "",
+            " ",
+            "lines",
+            "chat,",
+            "Chat",
+            "line,line",
+            "none,chat",
+            "Forum",
+            "forums",
+        ] {
             assert!(kinds_from_env(Some(refused)).is_err(), "{refused:?}");
         }
     }

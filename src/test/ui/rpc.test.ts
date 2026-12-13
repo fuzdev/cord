@@ -208,7 +208,7 @@ describe('create_cord_rpc', () => {
 	});
 
 	test('a kind the build leaves out has no verbs on the api', async () => {
-		const { rpc, client } = create_rpc({ mounts: { line: true, chat: false } });
+		const { rpc, client } = create_rpc({ mounts: { ...CORD_KIND_MOUNTS_ALL, chat: false } });
 		client.open();
 		assert.strictEqual(rpc.mounts.chat, false);
 		const error = await Promise.resolve()

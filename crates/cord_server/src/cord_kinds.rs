@@ -7,20 +7,24 @@
 //! verbs. A kind's own verbs mount with it ([`CordKinds::action_specs`]):
 //! lines bring the spine's room verbs, so a binary without lines mounts
 //! none of them, and chat its message verbs ([`crate::cord_chat_actions`]).
+//! The forum has no verbs and holds no state in memory: what it keeps is
+//! its tables ([`crate::cord_forum_queries`]), so [`CordKinds`] records only
+//! whether it's mounted.
 //!
 //! The core verbs know no kind. A space create tells
 //! `CordKinds::create_space_rows` which space it made, and a space delete
 //! tells `CordKinds::delete_space_rows` which space went, each in its
 //! transaction, so the space's kind adds or drops its own rows (a chat
-//! space's message counter). An invite accept that grants a role tells
-//! `CordKinds::member_joined_rows` whom it brought into the cord, in its
-//! transaction, so each kind sets what it keeps of a member (chat starts
-//! them read through every chat space's newest message), and a change to who
-//! sees a space tells `CordKinds::space_viewers_gained_rows` whom it let in
-//! (chat starts them read through that space's newest), after locking the
-//! space's audience (a promotion, which only opens spaces, locks their rows
-//! alone) (`CordKinds::lock_space_audience`: a chat space's counter); once
-//! it commits, `CordKinds::queue_space_viewers_lost` tells
+//! space's message counter, and a forum space's). An invite accept that
+//! grants a role tells `CordKinds::member_joined_rows` whom it brought into
+//! the cord, in its transaction, so each kind sets what it keeps of a member
+//! (chat starts them read through every chat space's newest message; the
+//! forum keeps nothing of a member), and a change to who sees a space tells
+//! `CordKinds::space_viewers_gained_rows` whom it let in (chat starts them
+//! read through that space's newest; the forum sets nothing), after locking
+//! the space's audience (a promotion, which only opens spaces, locks their
+//! rows alone) (`CordKinds::lock_space_audience`: a chat or forum space's
+//! counter); once it commits, `CordKinds::queue_space_viewers_lost` tells
 //! the space's kind whom it closed the space to (a line evicts them).
 //! Remove, leave, and
 //! ban tell the cord sets whom they took out of a cord
@@ -52,6 +56,10 @@ use crate::cord_chat_queries::{
     query_cord_chat_read_all, query_cord_chat_read_through, query_cord_chat_space_audience_lock,
     query_cord_chat_space_create, query_cord_chat_space_delete,
 };
+use crate::cord_forum_queries::{
+    query_cord_forum_space_audience_lock, query_cord_forum_space_create,
+    query_cord_forum_space_delete,
+};
 use crate::cord_lines::{
     CordLines, queue_cord_line_access_ended, queue_cord_line_close, queue_cord_line_evictions,
 };
@@ -68,6 +76,10 @@ pub struct CordKinds {
     pub line: Option<CordLines>,
     /// Chat ([`crate::cord_chat_actions`]), when chat is mounted.
     pub chat: Option<CordChat>,
+    /// Whether the forum is mounted. A flag, not an `Option` of state: the
+    /// forum has no verbs and holds nothing in memory, only its tables
+    /// ([`crate::cord_forum_queries`]).
+    pub forum: bool,
 }
 
 impl CordKinds {
@@ -84,6 +96,7 @@ impl CordKinds {
         Self {
             line: mounts.line.then(|| CordLines::new(connections, ice)),
             chat: mounts.chat.then(|| CordChat::new(sets.clone())),
+            forum: mounts.forum,
         }
     }
 
@@ -93,11 +106,12 @@ impl CordKinds {
         CordKindMounts {
             line: self.line.is_some(),
             chat: self.chat.is_some(),
+            forum: self.forum,
         }
     }
 
     /// The mounted kinds' own verbs: the room verbs, when lines are mounted,
-    /// then the chat verbs, when chat is.
+    /// then the chat verbs, when chat is. The forum has none.
     ///
     /// # Errors
     ///
@@ -115,7 +129,8 @@ impl CordKinds {
     }
 
     /// In the transaction that creates `space`, add the rows its kind keeps
-    /// for it: a chat space's message counter. A line keeps none.
+    /// for it: a chat space's message counter, or a forum space's counter
+    /// ([`query_cord_forum_space_create`]). A line keeps none.
     ///
     /// # Errors
     ///
@@ -127,8 +142,9 @@ impl CordKinds {
     ) -> Result<(), CellError> {
         match space.kind {
             CordSpaceKind::Line => Ok(()),
-            // create refuses an unmounted kind, so chat is mounted here
+            // create refuses an unmounted kind, so the space's kind is mounted here
             CordSpaceKind::Chat => query_cord_chat_space_create(client, space.id).await,
+            CordSpaceKind::Forum => query_cord_forum_space_create(client, space.id).await,
         }
     }
 
@@ -136,7 +152,9 @@ impl CordKinds {
     /// for it: a chat space's message counter, so a message create waiting
     /// at the counter is ordered before the delete, and one after it finds
     /// no counter and no space ([`crate::cord_chat_queries`] §Locks). A chat
-    /// space's messages stay with its deleted cell. A line keeps no rows.
+    /// space's messages stay with its deleted cell. A forum space's counter
+    /// goes the same way ([`query_cord_forum_space_delete`]). A line keeps no
+    /// rows.
     ///
     /// # Errors
     ///
@@ -148,8 +166,9 @@ impl CordKinds {
     ) -> Result<(), CellError> {
         match space.kind {
             CordSpaceKind::Line => Ok(()),
-            // delete finds no space of an unmounted kind, so chat is mounted here
+            // delete finds no space of an unmounted kind, so its kind is mounted here
             CordSpaceKind::Chat => query_cord_chat_space_delete(client, space.id).await,
+            CordSpaceKind::Forum => query_cord_forum_space_delete(client, space.id).await,
         }
     }
 
@@ -157,7 +176,8 @@ impl CordKinds {
     /// into the cord `cord_id`, after their grant lands, set what the
     /// mounted kinds keep of a member: chat moves their read marker in each
     /// live chat space up to its newest message, so they start with nothing
-    /// unread ([`query_cord_chat_read_all`]). Lines keep nothing.
+    /// unread ([`query_cord_chat_read_all`]). Lines and the forum keep
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -180,8 +200,10 @@ impl CordKinds {
     /// waits on them (`crate::cord_chat_queries` §Locks). A write that
     /// commits before the change reads its audience before it, and one after
     /// reads it after, so no message that commits after a change reaches
-    /// someone it closed the space to. A line holds no audience in the
-    /// database: its seats and watches are evicted after commit
+    /// someone it closed the space to. A forum space's counter is locked the
+    /// same way ([`query_cord_forum_space_audience_lock`]), so the forum's
+    /// writes can read their audience under it as chat's do. A line holds no
+    /// audience in the database: its seats and watches are evicted after commit
     /// ([`Self::queue_space_viewers_lost`]).
     ///
     /// # Errors
@@ -195,6 +217,7 @@ impl CordKinds {
         match space.kind {
             CordSpaceKind::Line => Ok(()),
             CordSpaceKind::Chat => query_cord_chat_space_audience_lock(client, space.id).await,
+            CordSpaceKind::Forum => query_cord_forum_space_audience_lock(client, space.id).await,
         }
     }
 
@@ -203,7 +226,8 @@ impl CordKinds {
     /// what the space's kind keeps of a viewer: chat moves their read marker
     /// up to the space's newest message, so they start with nothing unread
     /// there
-    /// ([`query_cord_chat_read_through`]). A line keeps nothing.
+    /// ([`query_cord_chat_read_through`]). A line and a forum space keep
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -215,7 +239,7 @@ impl CordKinds {
         actor_ids: &[Uuid],
     ) -> Result<(), CellError> {
         match space.kind {
-            CordSpaceKind::Line => Ok(()),
+            CordSpaceKind::Line | CordSpaceKind::Forum => Ok(()),
             // a space of an unmounted kind is no space to the verbs that
             // change who sees it, so chat is mounted here
             CordSpaceKind::Chat => query_cord_chat_read_through(client, space.id, actor_ids).await,
@@ -246,6 +270,7 @@ impl CordKinds {
     /// flight, and watch on it, ending them with `access_ended`
     /// ([`queue_cord_line_access_ended`]). A chat space holds nothing of a
     /// viewer in memory: its pushes read their audience as they're written.
+    /// Nor does a forum space.
     pub(crate) fn queue_space_viewers_lost(
         &self,
         effects: &PostCommitEffects,
@@ -258,14 +283,14 @@ impl CordKinds {
                     queue_cord_line_access_ended(effects, &lines.registry, space.id, actor_ids);
                 }
             }
-            CordSpaceKind::Chat => {}
+            CordSpaceKind::Chat | CordSpaceKind::Forum => {}
         }
     }
 
     /// Once the request's transaction commits, or its commit step fails, tell
     /// the space's kind that `space` was deleted: a line closes its room. A
-    /// chat space has nothing in memory; its rows went in the delete's
-    /// transaction ([`Self::delete_space_rows`]).
+    /// chat or forum space has nothing in memory; its rows went in the
+    /// delete's transaction ([`Self::delete_space_rows`]).
     pub(crate) fn queue_space_deleted(&self, effects: &PostCommitEffects, space: &CordSpaceRow) {
         match space.kind {
             CordSpaceKind::Line => {
@@ -273,7 +298,7 @@ impl CordKinds {
                     queue_cord_line_close(effects, &lines.registry, space.id);
                 }
             }
-            CordSpaceKind::Chat => {}
+            CordSpaceKind::Chat | CordSpaceKind::Forum => {}
         }
     }
 }
@@ -317,8 +342,10 @@ mod tests {
     fn the_mounts_round_trip() {
         for line in [true, false] {
             for chat in [true, false] {
-                let mounts = CordKindMounts { line, chat };
-                assert_eq!(kinds(mounts).mounts(), mounts);
+                for forum in [true, false] {
+                    let mounts = CordKindMounts { line, chat, forum };
+                    assert_eq!(kinds(mounts).mounts(), mounts);
+                }
             }
         }
     }
@@ -340,11 +367,13 @@ mod tests {
         let lines = methods(CordKindMounts {
             line: true,
             chat: false,
+            forum: false,
         });
         assert!(lines.iter().all(|method| method.starts_with("room_")));
         let chat = methods(CordKindMounts {
             line: false,
             chat: true,
+            forum: false,
         });
         assert_eq!(
             chat,
@@ -359,12 +388,16 @@ mod tests {
                 "cord_chat_unread_list",
             ]
         );
-        assert!(
-            methods(CordKindMounts {
-                line: false,
-                chat: false
-            })
-            .is_empty()
-        );
+        // the forum has no verbs yet
+        for forum in [true, false] {
+            assert!(
+                methods(CordKindMounts {
+                    line: false,
+                    chat: false,
+                    forum,
+                })
+                .is_empty()
+            );
+        }
     }
 }

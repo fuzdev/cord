@@ -1083,7 +1083,7 @@ mod tests {
             json!({ "cord_id": "not-a-uuid", "kind": "line", "name": "" }),
             json!({ "cord_id": CORD_ID, "name": "x" }),
             json!({ "cord_id": CORD_ID, "kind": null, "name": "x" }),
-            json!({ "cord_id": CORD_ID, "kind": "forum", "name": "x" }),
+            json!({ "cord_id": CORD_ID, "kind": "board", "name": "x" }),
             json!({ "cord_id": CORD_ID, "kind": "Line", "name": "" }),
             json!({ "cord_id": CORD_ID, "kind": 1, "name": "x" }),
         ] {
@@ -1166,14 +1166,21 @@ mod tests {
                 "line",
                 CordKindMounts {
                     line: false,
-                    chat: true,
+                    ..CordKindMounts::ALL
                 },
             ),
             (
                 "chat",
                 CordKindMounts {
-                    line: true,
                     chat: false,
+                    ..CordKindMounts::ALL
+                },
+            ),
+            (
+                "forum",
+                CordKindMounts {
+                    forum: false,
+                    ..CordKindMounts::ALL
                 },
             ),
         ] {

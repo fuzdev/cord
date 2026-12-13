@@ -104,7 +104,7 @@ use crate::cord_member_queries::{live_cord_grant_sql, query_cord_lock, query_cor
 use crate::cord_queries::{
     CORD_CELL_KIND, CORD_STAMPED_GRANTS, CordNameError, validate_name_under_cord_rules,
 };
-use crate::migrations::{CORD_CHAT_SCHEMA, CordKindSchema};
+use crate::migrations::{CORD_CHAT_SCHEMA, CORD_FORUM_SCHEMA, CordKindSchema};
 use crate::roles::{CORD_MEMBER, CORD_OWNER, CORD_ROLES, CORD_SCOPE_KIND, CORD_STEWARD};
 
 /// The `cell.kind` of a space.
@@ -141,6 +141,11 @@ pub enum CordSpaceKind {
     /// Messages kept in order, read and written by the cord's members
     /// ([`crate::cord_chat_queries`]).
     Chat,
+    /// For threads of posts, each thread a tree of comments
+    /// ([`crate::cord_forum_queries`]). Mounted with no verbs yet: a forum
+    /// space is made, listed, restricted, and deleted like any other, and
+    /// holds nothing.
+    Forum,
 }
 
 /// Which space kinds a binary mounts: one field per [`CordSpaceKind`], so a
@@ -160,6 +165,8 @@ pub struct CordKindMounts {
     pub line: bool,
     /// Chat spaces, their messages' tables, and the chat verbs.
     pub chat: bool,
+    /// Forum spaces and their tables.
+    pub forum: bool,
 }
 
 impl CordKindMounts {
@@ -167,6 +174,7 @@ impl CordKindMounts {
     pub const ALL: Self = Self {
         line: true,
         chat: true,
+        forum: true,
     };
 
     /// Whether `kind` is mounted.
@@ -175,19 +183,28 @@ impl CordKindMounts {
         match kind {
             CordSpaceKind::Line => self.line,
             CordSpaceKind::Chat => self.chat,
+            CordSpaceKind::Forum => self.forum,
         }
     }
 
     /// The mounted kinds' own tables, which migrate and which `/ready` expects
     /// only while their kind is mounted
     /// ([`crate::migrations`] §Kind namespaces): chat's
-    /// ([`CORD_CHAT_SCHEMA`]). Lines have none: their rooms live in memory.
+    /// ([`CORD_CHAT_SCHEMA`]) and the forum's ([`CORD_FORUM_SCHEMA`]). Lines
+    /// have none: their rooms live in memory.
     #[must_use]
     pub fn schemas(self) -> Vec<CordKindSchema> {
-        let Self { line: _, chat } = self;
+        let Self {
+            line: _,
+            chat,
+            forum,
+        } = self;
         let mut schemas = Vec::new();
         if chat {
             schemas.push(CORD_CHAT_SCHEMA);
+        }
+        if forum {
+            schemas.push(CORD_FORUM_SCHEMA);
         }
         schemas
     }
@@ -1297,7 +1314,7 @@ mod tests {
         assert_eq!(chat.kind, CordSpaceKind::Chat);
         assert!(!chat.restricted);
         for unknown in [
-            serde_json::json!({ "kind": "forum", "name": "x" }),
+            serde_json::json!({ "kind": "board", "name": "x" }),
             serde_json::json!({ "kind": "Line", "name": "x" }),
             serde_json::json!({ "name": "x" }),
         ] {

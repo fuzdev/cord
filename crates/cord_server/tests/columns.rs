@@ -5,8 +5,8 @@
 //! Composes the spine chains' exported registries (the `fuz_db` tracker,
 //! `fuz_auth`, `fuz_cell`, and `fuz_fact`) with cord's own
 //! (`cord_server::migrations::CORD_COLUMN_PROJECTIONS`, and each kind's, as
-//! `CORD_CHAT_COLUMN_PROJECTIONS`), so a new cord table fails here until
-//! it's registered there. The assertion over them is the spine's shared
+//! `CORD_CHAT_COLUMN_PROJECTIONS` and `CORD_FORUM_COLUMN_PROJECTIONS`), so a
+//! new cord table fails here until it's registered there. The assertion over them is the spine's shared
 //! `fuz_testing::assert_column_projections`.
 //!
 //! It runs over a database of its own, over the full chain `cordd` runs,
@@ -16,7 +16,9 @@
 mod common;
 
 use common::full_chain_db;
-use cord_server::migrations::{CORD_CHAT_COLUMN_PROJECTIONS, CORD_COLUMN_PROJECTIONS};
+use cord_server::migrations::{
+    CORD_CHAT_COLUMN_PROJECTIONS, CORD_COLUMN_PROJECTIONS, CORD_FORUM_COLUMN_PROJECTIONS,
+};
 use fuz_auth::AUTH_COLUMN_PROJECTIONS;
 use fuz_cell::CELL_COLUMN_PROJECTIONS;
 use fuz_db::DB_COLUMN_PROJECTIONS;
@@ -35,6 +37,7 @@ async fn columns_match_live_schema() {
             FACT_COLUMN_PROJECTIONS,
             CORD_COLUMN_PROJECTIONS,
             CORD_CHAT_COLUMN_PROJECTIONS,
+            CORD_FORUM_COLUMN_PROJECTIONS,
         ],
     )
     .await;

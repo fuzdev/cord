@@ -543,36 +543,55 @@ mod tests {
         expected_schema_json: r#"{"cord_testing_kind_probe": ["id"], "cell": ["note"]}"#,
     };
 
-    /// A mount set without chat runs the base chain and expects the base
-    /// fixture; one with chat appends chat's namespace and its fragment.
+    /// A mount set runs the base chain, then chat's namespace when chat is
+    /// mounted, then the forum's when it is, and expects the base fixture
+    /// merged with each mounted kind's fragment.
     #[test]
-    fn the_chain_follows_the_chat_mount() {
+    fn the_chain_follows_the_kind_mounts() {
         let base = fuz_actions::server::parse_expected_schema(CORD_BASE_EXPECTED_SCHEMA_JSON)
             .expect("the base fixture parses");
         for line in [true, false] {
             for chat in [true, false] {
-                let mounts = CordKindMounts { line, chat };
-                let spec = cord_backend_spec(&mounts.schemas()).expect("the spec builds");
-                let names: Vec<&str> = spec.migration_namespaces.iter().map(|ns| ns.name).collect();
-                let expected = fuz_actions::server::parse_expected_schema(
-                    spec.expected_schema_json.expect("a fixture"),
-                )
-                .expect("parses");
-                if chat {
-                    assert_eq!(
-                        names,
-                        ["fuz_auth", "fuz_cell", "fuz_facts", "cord", "cord_chat"]
-                    );
-                    assert!(expected.contains_key("cord_chat_message"));
-                    assert!(expected.contains_key("cord_chat_space"));
-                    assert!(expected.contains_key("cord_chat_revision"));
-                    assert!(expected.contains_key("cord_chat_mention"));
-                    assert!(expected.contains_key("cord_chat_reaction"));
-                    assert!(expected.contains_key("cord_chat_attachment"));
-                    assert_eq!(expected.len(), base.len() + 6);
-                } else {
-                    assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
-                    assert_eq!(expected, base);
+                for forum in [true, false] {
+                    let mounts = CordKindMounts { line, chat, forum };
+                    let spec = cord_backend_spec(&mounts.schemas()).expect("the spec builds");
+                    let names: Vec<&str> =
+                        spec.migration_namespaces.iter().map(|ns| ns.name).collect();
+                    let expected = fuz_actions::server::parse_expected_schema(
+                        spec.expected_schema_json.expect("a fixture"),
+                    )
+                    .expect("parses");
+                    let mut expected_names = vec!["fuz_auth", "fuz_cell", "fuz_facts", "cord"];
+                    let mut expected_len = base.len();
+                    if chat {
+                        expected_names.push("cord_chat");
+                        for table in [
+                            "cord_chat_message",
+                            "cord_chat_space",
+                            "cord_chat_revision",
+                            "cord_chat_mention",
+                            "cord_chat_reaction",
+                            "cord_chat_attachment",
+                        ] {
+                            assert!(expected.contains_key(table), "{table}");
+                        }
+                        expected_len += 6;
+                    } else {
+                        assert!(!expected.contains_key("cord_chat_space"));
+                    }
+                    if forum {
+                        expected_names.push("cord_forum");
+                        assert!(expected.contains_key("cord_forum_space"));
+                        expected_len += 1;
+                    } else {
+                        assert!(!expected.contains_key("cord_forum_space"));
+                    }
+                    assert_eq!(names, expected_names);
+                    assert_eq!(expected.len(), expected_len);
+                    if !chat && !forum {
+                        assert_eq!(spec.migration_namespaces, cord_base_migration_namespaces());
+                        assert_eq!(expected, base);
+                    }
                 }
             }
         }
@@ -833,8 +852,8 @@ mod tests {
             fuz_testing::UNREACHABLE_DATABASE_URL,
             RateLimiterMode::Enforced,
             CordKindMounts {
-                line: true,
                 chat: false,
+                ..CordKindMounts::ALL
             },
         ));
         for req in [

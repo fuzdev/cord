@@ -24,7 +24,7 @@
 //! [`app::CordApp`] holds the long-lived handles — the spine's
 //! `fuz_actions::server::AppBackend`, the cord sets (every cord's presence
 //! set, whatever the kinds), and the mounted space kinds' state (the
-//! lines' room registry, and chat); [`router`] carves narrow route states
+//! lines' room registry, and chat; the forum holds none); [`router`] carves narrow route states
 //! out of it; [`runtime::run_app`] owns the process lifecycle, over the
 //! spine's server toolkit (`fuz_actions::server`, whose boot refuses a
 //! database not at READ COMMITTED, which the membership serialization relies
@@ -55,7 +55,8 @@
 //! text a member writes in [`cord_text`], and the files they carry in
 //! [`cord_chat_attachment_queries`], over the spine's fact store
 //! (`fuz_fact`), whose bytes [`cord_chat_attachment_sweep`] erases once no
-//! message carries them; and each actor's place in a space, in
+//! message carries them; its forum spaces, in [`cord_forum_queries`], over
+//! the `cord_forum` tables; and each actor's place in a space, in
 //! [`cord_read_marker_queries`].
 
 pub mod app;
@@ -68,6 +69,7 @@ pub mod cord_chat_attachment_queries;
 pub mod cord_chat_attachment_routes;
 pub mod cord_chat_attachment_sweep;
 pub mod cord_chat_queries;
+pub mod cord_forum_queries;
 pub mod cord_kinds;
 pub mod cord_lines;
 pub mod cord_member_actions;

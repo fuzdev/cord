@@ -8,10 +8,10 @@
 //! `/ready` expects. `/ready`'s check is the spine's drift check over the
 //! spec's expected map, run here directly.
 //!
-//! Chat, the first kind with tables, is checked through `build_router`
-//! itself: mounted, its tables migrate and `GET /ready` answers `503` once
-//! one of its columns is gone; unmounted, they don't migrate and `/ready`
-//! stays `200`.
+//! Chat and the forum, the kinds with tables, are checked through
+//! `build_router` itself: mounted, their tables migrate and `GET /ready`
+//! answers `503` once one of their columns is gone; unmounted, they don't
+//! migrate and `/ready` stays `200`.
 
 #![expect(
     clippy::expect_used,
@@ -247,6 +247,7 @@ async fn build_router_with_chat_migrates_and_expects_its_tables() {
     let (router, pool) = build(&db, CordKindMounts::ALL).await;
     assert!(table_exists(&pool, "cord_chat_message").await);
     assert!(table_exists(&pool, "cord_chat_space").await);
+    assert!(table_exists(&pool, "cord_forum_space").await);
     assert_eq!(ready_status(&router).await, StatusCode::OK);
 
     pool.get()
@@ -269,29 +270,73 @@ async fn build_router_with_chat_migrates_and_expects_its_tables() {
 }
 
 #[tokio::test]
+async fn build_router_with_the_forum_expects_its_counter() {
+    let db = bare_db().await;
+    let (router, pool) = build(&db, CordKindMounts::ALL).await;
+    assert!(table_exists(&pool, "cord_forum_space").await);
+    assert_eq!(ready_status(&router).await, StatusCode::OK);
+
+    pool.get()
+        .await
+        .expect("pool.get")
+        .batch_execute(
+            "ALTER TABLE cord_forum_space DROP CONSTRAINT cord_forum_space_last_seq_nonnegative;
+             ALTER TABLE cord_forum_space DROP COLUMN last_seq",
+        )
+        .await
+        .expect("drop a column");
+    assert_eq!(
+        ready_status(&router).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a missing forum column fails readiness"
+    );
+}
+
+/// How many of `namespace`'s migrations the tracker records.
+async fn applied(pool: &Pool, namespace: &str) -> i64 {
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM schema_version WHERE namespace = $1",
+            &[&namespace],
+        )
+        .await
+        .expect("read the tracker")
+        .get(0)
+}
+
+#[tokio::test]
 async fn build_router_without_chat_leaves_its_tables_out() {
     let db = bare_db().await;
     let (router, pool) = build(
         &db,
         CordKindMounts {
-            line: true,
             chat: false,
+            ..CordKindMounts::ALL
         },
     )
     .await;
     assert!(!table_exists(&pool, "cord_chat_message").await);
     assert!(!table_exists(&pool, "cord_chat_space").await);
-    let applied: i64 = pool
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM schema_version WHERE namespace = 'cord_chat'",
-            &[],
-        )
-        .await
-        .expect("read the tracker")
-        .get(0);
-    assert_eq!(applied, 0);
+    assert!(table_exists(&pool, "cord_forum_space").await);
+    assert_eq!(applied(&pool, "cord_chat").await, 0);
+    assert_eq!(ready_status(&router).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn build_router_without_the_forum_leaves_its_tables_out() {
+    let db = bare_db().await;
+    let (router, pool) = build(
+        &db,
+        CordKindMounts {
+            forum: false,
+            ..CordKindMounts::ALL
+        },
+    )
+    .await;
+    assert!(!table_exists(&pool, "cord_forum_space").await);
+    assert!(table_exists(&pool, "cord_chat_space").await);
+    assert_eq!(applied(&pool, "cord_forum").await, 0);
     assert_eq!(ready_status(&router).await, StatusCode::OK);
 }

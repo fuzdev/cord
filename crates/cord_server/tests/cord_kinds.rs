@@ -1,5 +1,5 @@
 //! Database tests for the space kinds a binary mounts
-//! (`cord_server::cord_kinds`), with lines left out.
+//! (`cord_server::cord_kinds`), with a kind left out.
 //!
 //! What a lines-unmounted binary shows, over the same database a binary
 //! with every kind mounted wrote: its specs are every-kind's minus the room
@@ -14,13 +14,18 @@
 //! deleted as any space is, and the hidden lines still count toward the
 //! cord's cap, so a chat create is refused at it.
 //!
+//! A forum space keeps a counter row in `cord_forum_space` from its create
+//! to its delete, through a restrict and an open, which lock it; with the
+//! forum unmounted, it reads as no space and creating one is refused as an
+//! unknown kind is.
+//!
 //! With chat unmounted, an invite accept commits and sets the joiner no
 //! read marker, so the history they joined over reads unread once chat is
 //! mounted again.
 //!
 //! The scenarios run in order from one test function each, over a database
-//! of their own (`common::DB`, or `common::full_chain_db` for chat's
-//! tables).
+//! of their own (`common::DB`, or `common::full_chain_db` for the chat and
+//! forum tables).
 
 #![expect(
     clippy::expect_used,
@@ -54,7 +59,12 @@ use uuid::Uuid;
 
 const LINES_UNMOUNTED: CordKindMounts = CordKindMounts {
     line: false,
-    chat: true,
+    ..CordKindMounts::ALL
+};
+
+const FORUM_UNMOUNTED: CordKindMounts = CordKindMounts {
+    forum: false,
+    ..CordKindMounts::ALL
 };
 
 /// `cordd`'s specs with the kinds in `mounts`.
@@ -420,8 +430,8 @@ async fn an_accept_commits_with_chat_unmounted() {
         specs(
             &pool,
             CordKindMounts {
-                line: true,
                 chat: false,
+                ..CordKindMounts::ALL
             },
         ),
     );
@@ -489,4 +499,129 @@ async fn an_accept_commits_with_chat_unmounted() {
     );
     assert_eq!(unread["spaces"][0]["read_seq"], json!(0));
     assert_eq!(unread["spaces"][0]["unread"], json!(1));
+}
+
+/// How many counter rows `cord_forum_space` holds for `space`.
+async fn forum_counters(pool: &Pool, space: &Value) -> i64 {
+    let space: Uuid = serde_json::from_value(space.clone()).expect("a space id");
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM cord_forum_space WHERE space_id = $1",
+            &[&space],
+        )
+        .await
+        .expect("count the counters")
+        .get(0)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forum_space_keeps_its_counter_while_it_lives() {
+    let db = full_chain_db().await;
+    let pool = db.pool().clone();
+    let all = dispatch_options(&pool, specs(&pool, CordKindMounts::ALL));
+    let forum_unmounted = dispatch_options(&pool, specs(&pool, FORUM_UNMOUNTED));
+    let call = async |options: &PerformActionOptions, actor: Uuid, method: &str, params: Value| {
+        let account = account_of(&pool, actor).await;
+        perform_as(options, method, params, account, CredentialType::Session).await
+    };
+    let names = async |options: &PerformActionOptions, actor: Uuid, cord: Uuid| -> Vec<String> {
+        let listed = assert_rpc_ok(
+            call(
+                options,
+                actor,
+                "cord_space_list",
+                json!({ "cord_id": cord }),
+            )
+            .await,
+        );
+        listed["spaces"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|space| space["name"].as_str().expect("a name").to_owned())
+            .collect()
+    };
+
+    let owner = seed_account_actor(&pool, "study_owner").await.1;
+    let cord = create_cord(&pool, "study", owner).await.id;
+
+    // created where the forum is mounted, with its counter
+    let created = assert_rpc_ok(
+        call(
+            &all,
+            owner,
+            "cord_space_create",
+            json!({ "cord_id": cord, "kind": "forum", "name": "the board" }),
+        )
+        .await,
+    );
+    assert_eq!(created["space"]["kind"], json!("forum"));
+    let board = created["space"]["id"].clone();
+    assert_eq!(forum_counters(&pool, &board).await, 1);
+    assert_eq!(names(&all, owner, cord).await, ["the board"]);
+
+    // restricting and opening it lock its counter and keep it
+    for restricted in [true, false] {
+        assert_rpc_ok(
+            call(
+                &all,
+                owner,
+                "cord_space_update",
+                json!({ "cord_id": cord, "space_id": board, "restricted": restricted }),
+            )
+            .await,
+        );
+        assert_eq!(forum_counters(&pool, &board).await, 1);
+    }
+
+    // with the forum unmounted, it reads as no space
+    assert!(names(&forum_unmounted, owner, cord).await.is_empty());
+    assert_rpc_err(
+        &call(
+            &forum_unmounted,
+            owner,
+            "cord_space_delete",
+            json!({ "cord_id": cord, "space_id": board }),
+        )
+        .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_SPACE_NOT_FOUND,
+    );
+    // and creating one is refused as an unknown kind is
+    let refused = call(
+        &forum_unmounted,
+        owner,
+        "cord_space_create",
+        json!({ "cord_id": cord, "kind": "forum", "name": "x" }),
+    )
+    .await
+    .expect_err("refused");
+    let unknown = call(
+        &all,
+        owner,
+        "cord_space_create",
+        json!({ "cord_id": cord, "kind": "nope", "name": "x" }),
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(
+        (refused.code, refused.message, refused.data),
+        (unknown.code, unknown.message, unknown.data)
+    );
+    assert_eq!(forum_counters(&pool, &board).await, 1);
+
+    // deleted where the forum is mounted, its counter goes with it
+    assert_rpc_ok(
+        call(
+            &all,
+            owner,
+            "cord_space_delete",
+            json!({ "cord_id": cord, "space_id": board }),
+        )
+        .await,
+    );
+    assert_eq!(forum_counters(&pool, &board).await, 0);
+    assert!(names(&all, owner, cord).await.is_empty());
 }

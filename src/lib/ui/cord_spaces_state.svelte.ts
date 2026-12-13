@@ -325,7 +325,8 @@ export const CORD_SPACE_AUDIENCE_EVERYONE: CordSpaceAudienceChoice = Object.free
  */
 export const CORD_SPACE_KIND_DESCRIPTIONS: Readonly<Record<CordSpaceKind, string | null>> = {
 	line: 'a live room for voice, video, and screenshare, with text that isn’t kept',
-	chat: 'messages that are kept, for everyone who sees it to read back through'
+	chat: 'messages that are kept, for everyone who sees it to read back through',
+	forum: null
 };
 
 /**

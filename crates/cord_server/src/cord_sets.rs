@@ -561,7 +561,11 @@ mod tests {
     /// The test cords' kinds, a line mounted or not.
     fn kinds(sets: &CordSets, connections: &Arc<ConnectionRegistry>, line: bool) -> CordKinds {
         CordKinds::new(
-            crate::cord_space_queries::CordKindMounts { line, chat: false },
+            crate::cord_space_queries::CordKindMounts {
+                line,
+                chat: false,
+                forum: false,
+            },
             Arc::clone(connections),
             fuz_actions::room::IceEnv::default(),
             sets,

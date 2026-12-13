@@ -576,9 +576,11 @@ export type CordBanJson = Infer<typeof CordBanJson>;
 /**
  * What a space is; the twin of the server's `CordSpaceKind`. A `line` is a
  * live room: voice, video, screenshare, and text that isn't kept. A `chat`
- * keeps its messages in order, for the cord's members to read and write.
+ * keeps its messages in order, for the cord's members to read and write. A
+ * `forum` is for threads of posts; it has no verbs yet, so a forum space
+ * holds nothing.
  */
-export const CordSpaceKind = literals(['line', 'chat']);
+export const CordSpaceKind = literals(['line', 'chat', 'forum']);
 export type CordSpaceKind = Infer<typeof CordSpaceKind>;
 
 /**
@@ -591,7 +593,11 @@ export type CordSpaceKind = Infer<typeof CordSpaceKind>;
 export type CordKindMounts = Readonly<Record<CordSpaceKind, boolean>>;
 
 /** Every kind, as `cordd` mounts them and cord's own build shows them. */
-export const CORD_KIND_MOUNTS_ALL: CordKindMounts = Object.freeze({ line: true, chat: true });
+export const CORD_KIND_MOUNTS_ALL: CordKindMounts = Object.freeze({
+	line: true,
+	chat: true,
+	forum: true
+});
 
 /**
  * A space in a cord, as the cord's members see it. A `restricted` one is seen

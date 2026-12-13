@@ -1,5 +1,5 @@
 //! Cord's own migration namespace (`cord`), the shape of a space kind's, and
-//! the kinds' own namespaces (`cord_chat`).
+//! the kinds' own namespaces (`cord_chat`, `cord_forum`).
 //!
 //! The `cord` namespace is chained after the spine's auth, cell, and fact
 //! namespaces in [`crate::router::cord_base_migration_namespaces`]: the cord
@@ -54,6 +54,7 @@ use crate::cord_chat_queries::{
     CORD_CHAT_MENTION_COLUMNS, CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REACTION_COLUMNS,
     CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
 };
+use crate::cord_forum_queries::CORD_FORUM_SPACE_COLUMNS;
 use crate::cord_presence_queries::{CORD_PRESENCE_COLUMNS, CORD_PRESENCE_CORD_COLUMNS};
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::cord_space_queries::CORD_SPACE_MEMBER_COLUMNS;
@@ -596,13 +597,58 @@ pub const CORD_CHAT_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
     exempt: &[],
 };
 
+// -- Forum --------------------------------------------------------------------
+
+/// The forum kind's namespace key in `schema_version`.
+pub const CORD_FORUM_MIGRATIONS_NAMESPACE: &str = "cord_forum";
+
+/// `cord_forum_space`: a forum space's counter, one row per live forum
+/// space, inserted with the space and deleted with it
+/// ([`crate::cord_kinds::CordKinds`]'s create and delete hooks), the shape of
+/// [`CORD_CHAT_SPACE_SCHEMA`]'s.
+///
+/// - `space_id` is the space's cell; the row goes with it.
+/// - `last_seq` is the newest number the space has given out, `0` before the
+///   first: it will number the space's threads and posts, so the row's lock
+///   orders them as chat's orders its messages; nothing takes a number yet.
+const CORD_FORUM_SPACE_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_forum_space (
+    space_id UUID PRIMARY KEY REFERENCES cell(id) ON DELETE CASCADE,
+    last_seq BIGINT NOT NULL DEFAULT 0,
+    CONSTRAINT cord_forum_space_last_seq_nonnegative CHECK (last_seq >= 0)
+);
+";
+
+const FORUM_MIGRATIONS: &[Migration] = &[Migration {
+    name: "cord_forum_space_schema",
+    sql: CORD_FORUM_SPACE_SCHEMA,
+}];
+
+/// The forum kind's tables ([`crate::cord_forum_queries`]), which migrate and
+/// which `/ready` expects only while the forum is mounted.
+pub const CORD_FORUM_SCHEMA: CordKindSchema = CordKindSchema {
+    namespace: MigrationNamespace::new(CORD_FORUM_MIGRATIONS_NAMESPACE, FORUM_MIGRATIONS),
+    expected_schema_json: include_str!("../expected_schema.cord_forum.json"),
+};
+
+/// The `cord_forum` namespace's columns registry, composed with the others
+/// by the column-projection guard (`tests/columns.rs`).
+pub const CORD_FORUM_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
+    projections: &[("cord_forum_space", &CORD_FORUM_SPACE_COLUMNS)],
+    exempt: &[],
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_namespaces_are_not_reserved() {
-        fuz_db::assert_migration_namespaces(&[CORD_MIGRATIONS, CORD_CHAT_SCHEMA.namespace])
-            .unwrap();
+        fuz_db::assert_migration_namespaces(&[
+            CORD_MIGRATIONS,
+            CORD_CHAT_SCHEMA.namespace,
+            CORD_FORUM_SCHEMA.namespace,
+        ])
+        .unwrap();
     }
 }

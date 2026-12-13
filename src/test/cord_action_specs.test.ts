@@ -660,6 +660,7 @@ describe('the server twins', () => {
 		assert.deepEqual(requests('chat'), methods_built_in('cord_chat_actions.rs'));
 		// a line's are the spine's room verbs, which `cord_lines.rs` mounts
 		assert.deepEqual(requests('line'), all_room_action_specs.map((spec) => spec.method).sort());
+		assert.deepEqual(requests('forum'), []);
 	});
 });
 
@@ -731,7 +732,11 @@ describe('the presence verbs', () => {
 		for (const spec of all_presence_action_specs) {
 			assert.notInclude(all_cord_domain_action_specs, spec, spec.method);
 			assert.include(all_cord_action_specs, spec, spec.method);
-			assert.include(to_cord_action_specs({ line: false, chat: false }), spec, spec.method);
+			assert.include(
+				to_cord_action_specs({ line: false, chat: false, forum: false }),
+				spec,
+				spec.method
+			);
 			assert.isFalse(spec.side_effects, spec.method);
 		}
 	});
@@ -756,7 +761,11 @@ describe('the presence verbs', () => {
 			assert.strictEqual(spec.initiator, 'backend', spec.method);
 			assert.include(cord_kind_action_specs.chat, spec, spec.method);
 			assert.include(all_cord_action_specs, spec, spec.method);
-			assert.notInclude(to_cord_action_specs({ line: true, chat: false }), spec, spec.method);
+			assert.notInclude(
+				to_cord_action_specs({ ...CORD_KIND_MOUNTS_ALL, chat: false }),
+				spec,
+				spec.method
+			);
 		}
 	});
 });
@@ -770,14 +779,15 @@ describe('to_cord_action_specs', () => {
 		for (const kind of CordSpaceKind.def) {
 			const mounts = { ...CORD_KIND_MOUNTS_ALL, [kind]: false };
 			const own = cord_kind_action_specs[kind];
-			assert.ok(own.length > 0, kind);
+			// the forum has no verbs yet; every other kind brings some
+			assert.strictEqual(own.length > 0, kind !== 'forum', kind);
 			assert.deepEqual(
 				to_cord_action_specs(mounts),
 				all_cord_action_specs.filter((spec) => !own.includes(spec)),
 				kind
 			);
 		}
-		const none = to_cord_action_specs({ line: false, chat: false });
+		const none = to_cord_action_specs({ line: false, chat: false, forum: false });
 		assert.ok(none.some((spec) => spec.method === 'cord_space_list'));
 		// the room verbs and notifications are a line's alone, and the cords'
 		// presence sets everyone's
@@ -930,13 +940,13 @@ describe('the output shapes', () => {
 		]) {
 			assert.ok(!is(CordInviteJson, { ...invite, ...bad }), JSON.stringify(bad));
 		}
-		for (const kind of ['line', 'chat']) {
+		for (const kind of ['line', 'chat', 'forum']) {
 			assert.ok(
 				is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT }),
 				kind
 			);
 		}
-		for (const kind of ['forum', 'Line', '']) {
+		for (const kind of ['board', 'Line', '']) {
 			assert.ok(
 				!is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT }),
 				JSON.stringify(kind)
@@ -1170,7 +1180,7 @@ describe('the input contracts', () => {
 	});
 
 	test('owe no reason for a bad space kind, which comes before the name', () => {
-		const input = { cord_id: '11111111-1111-4111-8111-111111111111', kind: 'forum', name: '' };
+		const input = { cord_id: '11111111-1111-4111-8111-111111111111', kind: 'board', name: '' };
 		const parsed = parse(CordSpaceCreateInput, input);
 		assert.ok(!parsed.ok);
 		assert.strictEqual(

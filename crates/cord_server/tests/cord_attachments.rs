@@ -1535,6 +1535,7 @@ async fn the_sweep_keeps_attached_files_with_chat_unmounted() {
         CordKindMounts {
             line: false,
             chat: false,
+            forum: false,
         },
         fuz_actions::room::IceEnv::default(),
         &CordFactsDir::At(w.facts_dir.clone()),

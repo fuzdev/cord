@@ -201,6 +201,9 @@ Skill(fuz-stack).
 - `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages,
   their reactions, and read state, through the gate pair, and `CordChat`,
   the chat kind's state on `CordKinds`
+- `cord_forum_queries.rs` — forum spaces: the `cord_forum_space`
+  counter, made and dropped with the space and locked by a visibility
+  change; the forum mounts no verbs yet
 - `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs` — a
   chat message's files: the `cord_chat_attachment` table, and the upload
   and read routes
@@ -229,8 +232,8 @@ Skill(fuz-stack).
   session-only, the authorizer, and the evictions
 - `invite/` — `queries.rs` (links), `redemption_queries.rs` (newcomer
   redemptions), `sweep.rs` (the invite sweep), `actions.rs` (the verbs)
-- `migrations.rs` — the `cord` namespace, the kinds' own (`cord_chat`), and
-  their column projections
+- `migrations.rs` — the `cord` namespace, the kinds' own (`cord_chat`,
+  `cord_forum`), and their column projections
 
 ## Invariants
 
@@ -270,7 +273,7 @@ The load-bearing rules. Each module named holds the full reasoning.
 - **Spaces are cells too.** A space is a cell with `kind = "space"`, a
   private child of the cord's cell (`parent_id` and `root_id` the cord),
   `created_by = NULL`, its own kind and name in `data` (`kind` a closed
-  set: `line` and `chat`). A space names no actor, as its cord doesn't:
+  set: `line`, `chat`, and `forum`). A space names no actor, as its cord doesn't:
   `updated_by` stays `NULL` through rename and delete, and the audit
   events are the record, so no purge reaches the row. The cord's three
   role-shaped grants are stamped on it, scoped to the cord, the member one
@@ -336,8 +339,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   (`RunAppOptions.kinds`, a `CordKindMounts` with a field per kind;
   `cordd` mounts every kind, and `testing_cordd` every kind unless
   `CORD_TESTING_KINDS` names fewer), and `CordApp` holds each
-  mounted kind's state in `CordKinds`, none for a kind left out. A kind's
-  own verbs mount with it. The member, invite, and space verbs name no kind:
+  mounted kind's state in `CordKinds`, none for a kind left out (the
+  forum holds no state in memory, so only a flag says it's mounted). A
+  kind's own verbs mount with it; the forum has none yet. The member, invite, and space verbs name no kind:
   they call `CordKinds`' hooks (in their transaction, a space created or
   deleted and a member joined by accept; after commit, members left a cord and
   a space deleted), which reach only the mounted kinds. On the wire an
@@ -353,7 +357,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   unmounted kind's own (`cord_kind_action_specs`: a line's room verbs and
   the room notifications only lines send (`room_member_state`,
   `room_message`), chat's verbs, `cord_chat_event`, and
-  `cord_chat_reaction_event`; a line's room verbs and every room
+  `cord_chat_reaction_event`, and none yet for the forum; a line's room verbs and every room
   notification are a line's alone, and the presence verbs and
   notifications, a cord's set's, mount whatever the kinds), while the
   generated typed surface stays the full list. The handle carries them as `CordRpc.mounts`.
@@ -364,8 +368,21 @@ The load-bearing rules. Each module named holds the full reasoning.
   passed to the add form), and no form when there are none. Without lines
   the root layout makes no `CordCallState` (`cord_call_state_context` is
   unset) and passes no room handlers, so the rail has no call bar and watches
-  nothing. (`cord_kinds.rs`, `cord_space_queries.rs`, `action_specs.ts`,
-  `ui/rpc.ts`, `ui/cord_spaces_state.svelte.ts`)
+  nothing. The forum is mounted but not yet shown: its description is
+  `null` in `CORD_SPACE_KIND_DESCRIPTIONS`, so the add form doesn't offer
+  it, and a forum space made through the API shows in the rail and on its
+  page with its header and audience only. (`cord_kinds.rs`,
+  `cord_space_queries.rs`, `action_specs.ts`, `ui/rpc.ts`,
+  `ui/cord_spaces_state.svelte.ts`)
+- **Forum spaces.** A forum space is a space of kind `forum` with a
+  counter row in `cord_forum_space` (the `cord_forum` namespace, the shape
+  of chat's counter), made in the transaction that creates the space and
+  dropped in the one that deletes it (`CordKinds::create_space_rows`,
+  `delete_space_rows`); a visibility change locks it `FOR UPDATE` after
+  the space's row, as it locks a chat space's (`lock_space_audience`).
+  It keeps nothing of a member or a new viewer. Nothing reads or takes a
+  number from the counter yet: the forum has no verbs. (`cord_kinds.rs`,
+  `cord_forum_queries.rs`)
 - **Chat spaces.** A chat space is a space of kind `chat` with a counter
   row in `cord_chat_space`, made in the transaction that creates the space
   (`CordKinds::create_space_rows`, the in-transaction hook the space
@@ -1178,7 +1195,8 @@ schedule shape, where `cordd` names its production value.
 **A space kind**: a `CordSpaceKind` variant and a `CordKindMounts` field
 (`ALL` mounts it, every binary that names its mounts says whether it
 does, and `testing_cordd`'s `CORD_TESTING_KINDS` parse gains its arm); its
-state as an `Option` on `CordKinds`, built in `CordKinds::new`; its verbs
+state as an `Option` on `CordKinds` (or a `bool` while it holds nothing in
+memory), built in `CordKinds::new`; its verbs
 in `CordKinds::action_specs`; and its arms in the hooks, for whatever it holds
 of a member or a space (`create_space_rows` for the rows a new space of it
 needs, in the create's transaction, and `member_joined_rows` for what it sets
@@ -1558,6 +1576,13 @@ What's cord-specific, beyond the stock fuz_app recipes:
   so it shows no one.
   `cord_chat_attachment_schema` isn't among them: an older binary shows a
   message of files alone as empty and serves none of its files.
+  The `cord_forum` namespace fences nothing: the spine checks only the
+  namespaces a binary declares, so a binary from before the forum boots
+  over a database where `cord_forum_space_schema` ran, leaving its table
+  alone (`/ready` ignores a table it doesn't expect); it reads a forum
+  space as a kind it doesn't know, no space at all, which still counts
+  toward the cord's cap. Once a binary declares `cord_forum`, each of its
+  migrations fences as the others do.
 
 ## The static site
 
@@ -1588,8 +1613,8 @@ binary kit (`testing_spine_run_options`, `testing_standard_specs`,
 `testing_action_manifest_factory`): the fast hasher, disabled rate limiters
 (the room limiter aside), a daemon token under `CORD_DAEMON_TOKEN_DIR`
 (required), `_testing_reset` (a fresh keeper, then a
-truncate of cord's tables, the mounted kinds' (chat's), the cell tables, and
-the fact tables, and every line's seats and watches and every cord's
+truncate of cord's tables, the mounted kinds' (chat's and the forum's),
+the cell tables, and the fact tables, and every line's seats and watches and every cord's
 presence set, its watches and holds, dropped unannounced),
 `_testing_drain_effects` (a real barrier, since every spine audit emitter
 tracks its in-flight writes), `_testing_db_invariants` (the auth schema's
@@ -1726,7 +1751,7 @@ with `CORD_TESTING_KINDS=none` over a database of its own (under
 verbs answer `method_not_found` over every transport, space create refuses
 every kind as unknown, subscriptions still work, the registry equals
 `to_cord_action_specs` for no kinds, and `/ready` passes with no `cord_chat`
-table.
+or `cord_forum` table.
 
 ```bash
 npm run test:cross   # FUZ_TEST_CROSS_BACKEND=1 vitest run --project 'cross_backend_rust*'

@@ -87,6 +87,7 @@ impl World {
                 &CordKinds {
                     line: Some(lines.clone()),
                     chat: None,
+                    forum: false,
                 },
                 &CordSets::new(Arc::clone(&connections)),
             )

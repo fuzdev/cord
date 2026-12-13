@@ -96,7 +96,7 @@ describe('CordSpacesState', () => {
 	test('a space of a kind the build leaves out reads as no space', async () => {
 		const table: CordSpaceJson = { ...space(YARD, 'table'), kind: 'chat' };
 		const { api } = create_spaces_api({ [PORCH]: [space(HEARTH, 'hearth'), table] });
-		const state = new CordSpacesState({ mounts: { line: true, chat: false }, api });
+		const state = new CordSpacesState({ mounts: { ...CORD_KIND_MOUNTS_ALL, chat: false }, api });
 		await state.fetch(PORCH);
 		assert.deepEqual(
 			state.loaded_spaces(PORCH)?.map((s) => s.name),
@@ -514,12 +514,22 @@ describe('CordSpacesState', () => {
 
 describe('cord_space_addable_kinds', () => {
 	test('offers the kinds the build mounts and this frontend shows, in order', () => {
+		// the forum is mounted but not shown yet, so it isn't offered
 		assert.deepEqual(cord_space_addable_kinds(CORD_KIND_MOUNTS_ALL), ['line', 'chat']);
-		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: true }), ['chat']);
-		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: false }), []);
+		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: true, forum: true }), ['chat']);
+		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: false, forum: true }), []);
 		// a mounted kind not shown yet isn't offered, so a build of only it offers none
-		const unshown = { line: 'a room', chat: null };
-		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: true }, unshown), []);
+		const unshown = { line: 'a room', chat: null, forum: null };
+		assert.deepEqual(
+			cord_space_addable_kinds({ line: false, chat: true, forum: false }, unshown),
+			[]
+		);
 		assert.deepEqual(cord_space_addable_kinds(CORD_KIND_MOUNTS_ALL, unshown), ['line']);
+		const shown = { line: 'a room', chat: 'messages', forum: 'threads' };
+		assert.deepEqual(cord_space_addable_kinds(CORD_KIND_MOUNTS_ALL, shown), [
+			'line',
+			'chat',
+			'forum'
+		]);
 	});
 });

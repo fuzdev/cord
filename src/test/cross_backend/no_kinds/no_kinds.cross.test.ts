@@ -34,7 +34,7 @@ const handle = inject_backend_handle();
 const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
 
 /** What this backend mounts (`CORD_NO_KINDS_TESTING_KINDS`), as the frontend names it. */
-const MOUNTS: CordKindMounts = { line: false, chat: false };
+const MOUNTS: CordKindMounts = { line: false, chat: false, forum: false };
 
 /** A method no server mounts, the control every unmounted verb is held to. */
 const ABSENT_METHOD = 'cord_kind_absent_probe';
@@ -187,11 +187,13 @@ describe('a build with no space kinds', () => {
 				)
 			).map((row) => row.table_name);
 			assert.include(tables, 'cord_ban', 'the base chain migrated');
-			assert.deepEqual(
-				tables.filter((table) => table.startsWith('cord_chat')),
-				[],
-				"chat's namespace didn't migrate"
-			);
+			for (const prefix of ['cord_chat', 'cord_forum']) {
+				assert.deepEqual(
+					tables.filter((table) => table.startsWith(prefix)),
+					[],
+					`the ${prefix} namespace didn't migrate`
+				);
+			}
 		} finally {
 			await close();
 		}
