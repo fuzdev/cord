@@ -22,8 +22,8 @@ Think of the coiled telephone cord stretched from the kitchen wall into
 your bedroom, or everyone on the party line at once. Cord is meant to feel
 like that: warm, low-key, a room you already know.
 
-Cord is part of the Fuz stack
-([fuz.dev](https://www.fuz.dev/), [@fuzdev](https://github.com/fuzdev)).
+Cord is part of the [Fuz stack](https://www.fuz.dev/stack)
+([intro post](https://www.fuz.dev/blog/1-fuz-is-a-free-software-stack-for-human-agency), [@fuzdev](https://github.com/fuzdev)).
 
 AI disclosure: this codebase is LLM-generated with uneven human review.
 
