@@ -1,8 +1,11 @@
 /**
- * The draft in a text form (`CordMessageForm.svelte`), a line's and a chat
- * space's alike, apart from the component so its round trip can be tested;
- * and the shape every send it hands the draft to answers in
- * (`CordTextSent`), `CordCallState.send_text`'s and `CordChatState.send`'s.
+ * The draft in a text form (`CordMessageForm.svelte`), a line's, a chat
+ * space's, and a forum reply's alike (and the post of a forum's thread form,
+ * `CordForumThreadForm.svelte`), apart from the component so its round trip
+ * can be tested; and the shape every send it hands the draft to answers in
+ * (`CordTextSent`), `CordCallState.send_text`'s, `CordChatState.send`'s, and
+ * the forum's `CordForumThreadState.reply` and
+ * `CordForumThreadsState.start_thread`.
  *
  * A submit hands the draft to `send`, which answers at once: a text it took
  * is in the log, so the draft clears then and the next Enter starts the next
@@ -19,9 +22,9 @@
  * `pending` until the send settles, refusing another submit meanwhile, and
  * a failure's words, `unknown` included, become its `refusal`, the text
  * still there to try again. A send may ask the same of one submit (its
- * answer's `keep`, as a chat message carrying files does): the draft is
- * kept and `pending` the same way, and once it lands the text clears,
- * unless it was changed meanwhile.
+ * answer's `keep`, as a chat message carrying files and a forum reply do):
+ * the draft is kept and `pending` the same way, and once it lands the text
+ * clears, unless it was changed meanwhile.
  *
  * @module
  */
@@ -89,7 +92,8 @@ export class CordTextDraft {
 	/**
 	 * Hand the draft to `send`.
 	 *
-	 * @param send - `CordCallState.send_text`, or `CordChatState.send`
+	 * @param send - `CordCallState.send_text`, `CordChatState.send`, or a
+	 * forum's reply or thread start
 	 * @returns whether `send` took it; `false` too while a kept draft's last submit is pending
 	 */
 	submit(send: (text: string) => CordTextSent): boolean {

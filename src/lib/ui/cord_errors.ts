@@ -218,6 +218,26 @@ export const CORD_CHAT_EDIT_GONE_MESSAGE = "That message isn't here anymore.";
 export const CORD_CHAT_EDIT_UNKNOWN_MESSAGE =
 	'The connection dropped while this was on its way, so it may or may not have been saved. Saving it again is safe.';
 
+/** A thread page's words for a thread its space doesn't hold. */
+export const CORD_FORUM_THREAD_NOT_FOUND_MESSAGE = 'This thread is gone, or was never here.';
+
+/** What a forum's thread form says for a thread with no title. */
+export const CORD_FORUM_THREAD_TITLE_EMPTY_MESSAGE = 'A thread needs a title.';
+
+/** What a forum's forms say for a post with nothing in it. */
+export const CORD_FORUM_POST_EMPTY_MESSAGE = "There's nothing to post.";
+
+/** What a forum's forms say for a post over `CORD_FORUM_POST_MAX`. */
+export const CORD_FORUM_POST_TOO_LONG_MESSAGE = `That's too long to post. A post is up to ${CORD_FORUM_POST_MAX} characters.`;
+
+/** What a forum's forms say for a post written before its space or thread has loaded. */
+export const CORD_FORUM_NOT_OPEN_MESSAGE =
+	"This hasn't finished loading yet, so nothing was posted.";
+
+/** What a forum's forms say for a thread or reply on the wire when the connection dropped. */
+export const CORD_FORUM_POST_UNKNOWN_MESSAGE =
+	"The connection dropped while this was on its way, so it may or may not have been posted. Posting it again won't post it twice.";
+
 /** The words for a request with no session behind it, whichever action it was. */
 export const CORD_SIGNED_OUT_MESSAGE = "You're signed out now, so this didn't go through.";
 
@@ -572,6 +592,28 @@ export const to_cord_chat_edit_failure = (error: unknown): CordTextFailure =>
 	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
 		? { status: 'unknown', message: CORD_CHAT_EDIT_UNKNOWN_MESSAGE }
 		: { status: 'failed', message: to_cord_send_failure_message(error) };
+
+/**
+ * How a forum thread or reply the server refused, or that the connection
+ * lost, shows in its form: `unknown` for one on the wire when the connection
+ * dropped, else `failed`, with the shared words for its reason. The form
+ * keeps what was written either way, and posting it again unchanged repeats
+ * its nonce, so the server answers what it first wrote rather than writing
+ * it twice.
+ */
+export const to_cord_forum_send_failure = (error: unknown): CordTextFailure =>
+	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
+		? { status: 'unknown', message: CORD_FORUM_POST_UNKNOWN_MESSAGE }
+		: { status: 'failed', message: to_cord_send_failure_message(error) };
+
+/**
+ * Whether a refused read or write says the space isn't there for the reader:
+ * deleted, closed to them, or its cord no longer theirs.
+ */
+export const is_cord_space_gone = (error: unknown): boolean => {
+	const reason = rpc_error_reason(error);
+	return reason === ERROR_CORD_SPACE_NOT_FOUND || reason === ERROR_CORD_NOT_FOUND;
+};
 
 /**
  * Whether a send failed for the connection rather than the message: lost on

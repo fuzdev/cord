@@ -37,7 +37,7 @@ A **cord** is your group ("join our cord"). Inside it, everything is a
   off until you turn them on.
 - **chat**: messages that stay, with unread markers so you can catch up.
 - **forum**: threads with nested comments and reactions, sorted by
-  activity, newest, or top.
+  activity or newest first.
 - **feed**: a source the cord pins so everyone sees the same thing: a
   Bluesky or ActivityPub feed, list, or account, or an RSS, Atom, or JSON
   Feed source. Read it as a list of posts that each open into their
@@ -78,7 +78,7 @@ database.
   ones that welcome someone new to the instance, and the cord's members
   can be given roles, removed, banned and unbanned, or leave, as long as
   the cord keeps an owner
-- spaces: a cord's owners and stewards add spaces to it (lines and chats),
+- spaces: a cord's owners and stewards add spaces to it (lines, chats, and forums),
   rename them, and delete them; its members see them in the rail and open
   them as tabs on the cord's page, a preview tab and the ones they keep
   (remembered in the browser)
@@ -122,6 +122,13 @@ database.
   to pick from, and a message mentioning you is marked, as is its count in
   the rail; members react to messages from a small set of emoji, each
   reaction showing who it's from
+- forums: a cord's members start threads in a forum space, each with a
+  title and an opening post, and reply to any post, the replies nesting
+  under what they answer; the threads list by recent activity or newest
+  first, and each opens on a page of its own; they're kept on the
+  instance, where its operator can read them too. Nothing in a forum
+  arrives live yet: a thread's page shows what's been written since when
+  you come back to it
 - who's online: each member chooses whether the members of their cords
   can see when they have Cord open, off until they turn it on, and can
   choose differently for any cord; the rail lists who's online in the cord
@@ -137,13 +144,14 @@ database.
   sessions, invite-gated signup, first-account bootstrap, the cord, invite,
   member, and space actions, the chat actions (writing, paging, editing,
   deleting, reacting, and read state), the upload and serving of chat
-  messages' files, the subscriptions that push a cord's
+  messages' files, the forum actions (starting threads, replying, and
+  listing threads and their posts), the subscriptions that push a cord's
   chat to its members' open tabs, the online roster and its setting, the room actions a line's call
   runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 
 The live room came first, since hanging out is the point; chat layers on it,
-and forums and feeds come after.
+then forums, and feeds come after.
 
 ## Planned shape
 

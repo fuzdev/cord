@@ -25,6 +25,12 @@ import { cord_role_can_manage, type CordRole } from '../cord_roles.ts';
 import { rpc_error_reason } from './cord_errors.ts';
 import { CordMembersState } from './cord_members_state.svelte.ts';
 import { CordState, type CordStateOptions } from './cords_state.svelte.ts';
+import {
+	CORD_ACTOR_NAME_YOU,
+	to_cord_actor_name,
+	to_cord_placeholder_name,
+	type CordActorName
+} from './cord_reactions.ts';
 
 /**
  * Options for `CordPageState`: the RPC client, readers of its reactive
@@ -111,6 +117,19 @@ export class CordPageState {
 		this.members_state = new CordMembersState(options);
 		this.#get_cord_id = options.get_cord_id;
 		this.#get_self_actor_id = options.get_self_actor_id;
+	}
+
+	/**
+	 * An actor as a log or a thread names them: "you" for the viewer, a
+	 * member by their name, and a stand-in for anyone else (`someone` before
+	 * the member list loads, a former member, a deleted account for `null`).
+	 */
+	actor_name(actor_id: Uuid | null): CordActorName {
+		if (actor_id === null) return to_cord_placeholder_name('deleted');
+		if (actor_id === this.self_actor_id) return CORD_ACTOR_NAME_YOU;
+		if (!this.members_loaded) return to_cord_placeholder_name('someone');
+		const member = this.members_state.get_member(actor_id);
+		return member ? to_cord_actor_name(member) : to_cord_placeholder_name('former');
 	}
 
 	/**

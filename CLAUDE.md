@@ -16,8 +16,10 @@ state and unread counts, edit and delete (moderated by the member tiers),
 `@username` mentions with a picker, reactions, and files (images inline,
 anything else a download; a deleted message's bytes are erased by a
 scheduled sweep once no message carries them); an opt-in online roster, per cord, in the
-rail and on the members tab; and, on the server alone with no page yet, a
-forum space's threads and their trees of replies. The README's "What's here
+rail and on the members tab; and in a forum, threads by recent activity or
+newest, each on a page of its own with its replies nested under what they
+answer, read whole as it opens and again as the page comes back into view
+(nothing in a forum arrives live yet). The README's "What's here
 today" is the user-facing list. Don't describe planned features as working.
 
 ## Vocabulary and voice
@@ -91,6 +93,13 @@ Skill(fuz-stack).
   restricted spaces' lists in view, their changes by deltas, and the
   cord's members the cord layout lends the rail to name them),
   `cord_message_log.ts` (how a message log keeps the reader's place),
+  `cord_forum_tree.ts` (a thread's posts as a tree: merged by id, each
+  post's replies in `seq` order, where the next page reads from, and the
+  replies laid out to the indent cap), `cord_forum_threads_state.svelte.ts`
+  (an open forum's thread list and starting a thread, and
+  `CordForumNonces`, the nonces a forum's forms send under) and
+  `cord_forum_thread_state.svelte.ts` (an open thread: every page of its
+  posts, the catch-up past its tail, and replying),
   `cord_attachments.ts` (a chat message's files on the client: the checks
   a file passes as it's added, its declared content type, whether it shows
   inline, and its size in words) and `cord_attachment_uploads.svelte.ts`
@@ -119,9 +128,12 @@ Skill(fuz-stack).
   boxes it and the add form share, and `CordAudienceGlyph`, the figure a
   restricted space carries beside its words; `CordMembers`,
   `CordFormerMembers`, `CordBans`, `CordInvites`, `CordInviteForm`,
-  `CordNewcomerForm`; `CordLineSpace` and `CordChatSpace`, each kind's
-  part of a space's page; `CordMessageLog` and `CordMessageForm`, the
-  log and the form a line's text and a chat space share, and
+  `CordNewcomerForm`; `CordLineSpace`, `CordChatSpace`, and
+  `CordForumSpace`, each kind's part of a space's page; `CordForumThread`,
+  a thread's page, and `CordForumThreadForm`, starting a thread;
+  `CordMessageLog` and `CordMessageForm`, the log and the form a line's
+  text and a chat space share (the form a forum's replies too, with Enter
+  a new line), and
   `CordMentionPicker`, the members a chat form offers for an `@`;
   `CordAttachmentPicker`, a chat form's files before they're sent, and
   `CordMessageAttachments`, a chat message's files in the log;
@@ -376,11 +388,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   passed to the add form), and no form when there are none. Without lines
   the root layout makes no `CordCallState` (`cord_call_state_context` is
   unset) and passes no room handlers, so the rail has no call bar and watches
-  nothing. The forum is mounted but not yet shown: its description is
-  `null` in `CORD_SPACE_KIND_DESCRIPTIONS`, so the add form doesn't offer
-  it, and a forum space made through the API shows in the rail and on its
-  page with its header and audience only; its verbs are registered, and
-  no page calls them yet. (`cord_kinds.rs`,
+  nothing. (`cord_kinds.rs`,
   `cord_space_queries.rs`, `action_specs.ts`, `ui/rpc.ts`,
   `ui/cord_spaces_state.svelte.ts`)
 - **Forum spaces.** A forum space is a space of kind `forum` with a
@@ -1449,6 +1457,29 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   unread counts, and its held lists, so a space closed to you leaves the
   rail and its page turns not-found, live; it never ends the cord's
   subscription.
+- **A forum** — `ui/cord_forum_threads_state.svelte.ts`, built per open
+  forum space by `CordForumSpace` (keyed by the space): the thread list in
+  the URL's order (`?order=new`, recent activity without it), paged by the
+  order's keyset cursor, and starting a thread (`CordForumThreadForm`),
+  which opens its page once it lands. A thread's page
+  (`s/[space_id]/t/[thread_id]`, `CordForumThread`, keyed by the space and
+  the thread) builds `ui/cord_forum_thread_state.svelte.ts`: every page of
+  the thread's posts read before any shows, the tree by `parent_id`
+  (`ui/cord_forum_tree.ts`, whose cursor only a page moves, never an own
+  reply), nested lists through one recursive snippet down to
+  `CORD_FORUM_INDENT_MAX` levels (`CORD_FORUM_INDENT_MAX_NARROW` in the app
+  shell's narrow mode), past which replies sit flat, each "in reply to"
+  what it answers, as is any post at the cap that follows them in its
+  list (`names_parent`). One inline reply form at a time, and one at the
+  foot for the opening post; while a reply is on its way its form stays
+  open and no other opens. Forum forms take Enter as a new line and
+  Ctrl+Enter or Cmd+Enter to post (`CordMessageForm`'s `enter_sends` off,
+  `is_key_send`), and keep their text until the server answers (a reply's
+  send answers `CordTextSent`'s `keep`; the thread form's draft is built
+  with `keep`), each send under a nonce kept while the form holds the
+  same words (`CordForumNonces`), so posting again after an unknown
+  outcome repeats it. Nothing in a forum is pushed yet: the thread reads
+  past its tail as the page comes back into view (`set_visible`).
 - **A cord's pages** — the `c/[cord_id]` layout owns `CordPageState`
   (`ui/cord_page_state.svelte.ts`), holds the session gates, the not-found
   view, and loading and error states, and mounts a tab page only once the
@@ -1484,9 +1515,10 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
 - **Owed, not yet done:** a real screen-reader, bidi, input-method, and
   touch pass over the chat log, its controls, the mention picker, a
   chat form's files (the picker, its drop and paste, the chips, a message's
-  images and downloads), and the roster (the rail's list, the members
-  tab's marks, and the two settings forms). Don't describe these as
-  verified.
+  images and downloads), the roster (the rail's list, the members
+  tab's marks, and the two settings forms), and a forum (the thread list,
+  a thread's nested replies and their flat run past the cap, and its
+  forms, their Ctrl+Enter included). Don't describe these as verified.
 - The invites and settings tabs, and a space's settings page, show only to
   owners and stewards, and their pages guard themselves too, fetching
   nothing for anyone else.
@@ -1521,8 +1553,14 @@ Routes, prerendered anonymous and filled in client-side:
   full), and once on it, the call's status, the mic, the camera, sharing
   your screen, leave, the stage while someone else shares, a tile for each
   camera on, the call's text, and who's speaking; a chat space's page: its
-  messages, earlier ones as you scroll up, and the form to write one; an id
-  the loaded list lacks shows the not-found view), and under each
+  messages, earlier ones as you scroll up, and the form to write one; a
+  forum's page: its threads by recent activity or newest, "more threads",
+  and "start a thread"; an id the loaded list lacks shows the not-found
+  view), under a forum space each `/c/[cord_id]/s/[space_id]/t/[thread_id]`,
+  a thread's page ("back to {space}", its title, the opening post, the
+  replies nested, and the reply forms; a space that isn't a forum of the
+  cord shows the space's not-found view, and a thread the space doesn't
+  hold, or a malformed id, the thread's), and under each
   `/c/[cord_id]/s/[space_id]/settings`, the space's settings for owners and
   stewards (who sees it, at `#who-sees-it`, the name, and delete; anyone
   else gets a quiet line, and a space they can't see the not-found view),

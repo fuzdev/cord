@@ -45,8 +45,8 @@
 		the RSS, Atom, and JSON Feed sources you follow, in one instance you run yourself.
 	</p>
 	<p>
-		Cord is pre-alpha and not ready to use: cords and their spaces exist, and a line carries voice.
-		Its video, screenshare, and text are still to come, as are chat, forums, and feeds.
+		Cord is pre-alpha and not ready to use yet. A line carries voice, video, screenshare, and text;
+		chat and forums keep what's written there; feeds are still to come.
 	</p>
 	{#if PUBLIC_CORD_SITE}
 		<p>

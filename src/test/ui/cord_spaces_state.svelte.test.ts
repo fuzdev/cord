@@ -541,10 +541,9 @@ describe('CordSpacesState', () => {
 
 describe('cord_space_addable_kinds', () => {
 	test('offers the kinds the build mounts and this frontend shows, in order', () => {
-		// the forum is mounted but not shown yet, so it isn't offered
-		assert.deepEqual(cord_space_addable_kinds(CORD_KIND_MOUNTS_ALL), ['line', 'chat']);
-		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: true, forum: true }), ['chat']);
-		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: false, forum: true }), []);
+		assert.deepEqual(cord_space_addable_kinds(CORD_KIND_MOUNTS_ALL), ['line', 'chat', 'forum']);
+		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: true, forum: false }), ['chat']);
+		assert.deepEqual(cord_space_addable_kinds({ line: false, chat: false, forum: false }), []);
 		// a mounted kind not shown yet isn't offered, so a build of only it offers none
 		const unshown = { line: 'a room', chat: null, forum: null };
 		assert.deepEqual(

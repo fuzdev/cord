@@ -185,8 +185,6 @@ import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	CORD_REACTION_EMOJIS,
-	ERROR_CORD_NOT_FOUND,
-	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatAttachmentInput,
 	type CordChatEventParams,
 	type CordChatMessageDeleteOutput,
@@ -207,7 +205,7 @@ import {
 	CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE,
 	CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE,
 	is_cord_connection_failure,
-	rpc_error_reason,
+	is_cord_space_gone,
 	to_cord_chat_edit_failure,
 	to_cord_chat_send_failure
 } from './cord_errors.ts';
@@ -1600,15 +1598,6 @@ export class CordChatState {
 		}
 	}
 }
-
-/**
- * Whether a refused read says the space isn't there for the reader: deleted,
- * closed to them, or its cord no longer theirs.
- */
-const is_cord_space_gone = (error: unknown): boolean => {
-	const reason = rpc_error_reason(error);
-	return reason === ERROR_CORD_SPACE_NOT_FOUND || reason === ERROR_CORD_NOT_FOUND;
-};
 
 /**
  * The log of a chat space: `messages` in `seq` order with a `gap` wherever

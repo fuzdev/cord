@@ -137,13 +137,7 @@
 		type CordChatLogEntry,
 		type CordChatMessageEntry
 	} from './cord_chat_state.svelte.ts';
-	import {
-		CORD_ACTOR_NAME_YOU,
-		to_cord_actor_label,
-		to_cord_actor_name,
-		to_cord_placeholder_name,
-		type CordActorName
-	} from './cord_reactions.ts';
+	import { to_cord_actor_label, type CordActorName } from './cord_reactions.ts';
 	import { to_cord_isolated } from './cord_names.ts';
 	import CordReactionChips from './CordReactionChips.svelte';
 	import CordReactionPalette from './CordReactionPalette.svelte';
@@ -264,13 +258,7 @@
 	});
 
 	/** An actor as the log names them, and which stand-in that is, if any. */
-	const actor_name = (actor_id: Uuid | null): CordActorName => {
-		if (actor_id === null) return to_cord_placeholder_name('deleted');
-		if (actor_id === cord_page.self_actor_id) return CORD_ACTOR_NAME_YOU;
-		if (!cord_page.members_loaded) return to_cord_placeholder_name('someone');
-		const member = cord_page.members_state.get_member(actor_id);
-		return member ? to_cord_actor_name(member) : to_cord_placeholder_name('former');
-	};
+	const actor_name = (actor_id: Uuid | null): CordActorName => cord_page.actor_name(actor_id);
 
 	const author_name = (author_id: Uuid | null): string => actor_name(author_id).text;
 

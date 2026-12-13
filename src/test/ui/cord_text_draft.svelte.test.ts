@@ -152,4 +152,22 @@ describe('CordTextDraft', () => {
 		await flush();
 		assert.strictEqual(draft.text, 'again, and more');
 	});
+	test('a send that asks to keep the draft keeps it through an unknown outcome, for the retry', async () => {
+		const draft = new CordTextDraft();
+		const { sent, send } = create_send();
+		const keep = (text: string): CordTextSent => {
+			const taken = send(text);
+			return taken.ok ? { ...taken, keep: true } : taken;
+		};
+		draft.text = 'a reply';
+		draft.submit(keep);
+		sent[0]!.settle({ ok: false, status: 'unknown', message: 'may have gone' });
+		await flush();
+		assert.isFalse(draft.pending);
+		assert.strictEqual(draft.text, 'a reply');
+		assert.strictEqual(draft.refusal, 'may have gone');
+		// the retry sends the same text
+		draft.submit(keep);
+		assert.strictEqual(sent[1]!.text, 'a reply');
+	});
 });

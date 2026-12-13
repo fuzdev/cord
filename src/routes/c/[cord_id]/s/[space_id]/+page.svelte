@@ -6,8 +6,9 @@
 	 * "manage {space}"), who sees it (`CordSpaceAudience`, with a "change"
 	 * link to the settings page's who-sees-it section for owners and
 	 * stewards), then the kind's own part (`CordLineSpace` for a line,
-	 * `CordChatSpace` for a chat space, keyed by the space so each opens
-	 * fresh). Changing who sees it, renaming, and deleting live on the
+	 * `CordChatSpace` for a chat space, `CordForumSpace` for a forum, the last
+	 * two keyed by the space so each opens fresh; a forum's threads open on
+	 * pages of their own, `s/[space_id]/t/[thread_id]`). Changing who sees it, renaming, and deleting live on the
 	 * settings page (`s/[space_id]/settings`), so nothing below the kind's part
 	 * manages the space.
 	 * A space id the cord's loaded list doesn't have, or a malformed one,
@@ -35,6 +36,7 @@
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import CordLineSpace from '#lib/ui/CordLineSpace.svelte';
 	import CordChatSpace from '#lib/ui/CordChatSpace.svelte';
+	import CordForumSpace from '#lib/ui/CordForumSpace.svelte';
 	import CordSpaceAudience from '#lib/ui/CordSpaceAudience.svelte';
 	import CordAudienceGlyph from '#lib/ui/CordAudienceGlyph.svelte';
 	import { CORD_SPACE_AUDIENCE_SECTION_ID } from '#lib/ui/cord_space_audience.ts';
@@ -133,6 +135,10 @@
 		{:else if space.kind === 'chat'}
 			{#key space.id}
 				<CordChatSpace {space} />
+			{/key}
+		{:else if space.kind === 'forum'}
+			{#key space.id}
+				<CordForumSpace {space} />
 			{/key}
 		{/if}
 	</section>

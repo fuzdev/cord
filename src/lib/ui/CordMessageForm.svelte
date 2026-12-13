@@ -1,7 +1,10 @@
 <script lang="ts">
 	/**
-	 * The form for writing a message, a line's text and a chat space's alike.
-	 * Enter sends and Shift+Enter starts a new line. The draft is a
+	 * The form for writing a message, a line's text, a chat space's, and a
+	 * forum's reply alike. Enter sends and Shift+Enter starts a new line. With
+	 * `enter_sends` off, as a forum's longer posts have it, Enter starts a new
+	 * line and Ctrl+Enter (Cmd+Enter on a Mac) sends (`is_key_send`), and the
+	 * field says so (`aria-keyshortcuts`). The draft is a
 	 * `CordTextDraft`: it clears once `send` takes the text, a refusal that
 	 * never reached the log keeps it with the words for why, and a send that
 	 * fails gives it back while the field is empty. A counter shows only near
@@ -46,7 +49,7 @@
 		type CordMentionCandidate,
 		type CordMentionQuery
 	} from './cord_mention_picker.ts';
-	import { is_key_composing } from './keyboard.ts';
+	import { is_key_composing, is_key_send } from './keyboard.ts';
 	import CordMentionPicker from './CordMentionPicker.svelte';
 
 	const {
@@ -64,7 +67,9 @@
 		mention_candidates,
 		onfiles,
 		attachments,
-		pending_label = 'saving…'
+		pending_label = 'saving…',
+		enter_sends = true,
+		rows = 2
 	}: {
 		draft: CordTextDraft;
 		/** Takes the text or refuses it at once (`CordTextSent`). */
@@ -97,6 +102,13 @@
 		attachments?: Snippet;
 		/** The words while a kept send is on its way. */
 		pending_label?: string;
+		/**
+		 * Whether Enter sends (Shift+Enter a new line); off, Enter is a new line
+		 * and Ctrl+Enter or Cmd+Enter sends.
+		 */
+		enter_sends?: boolean;
+		/** The field's height in lines. */
+		rows?: number;
 	} = $props();
 
 	/** Whether a drag over the form carries files. */
@@ -243,7 +255,7 @@
 			oncancel();
 			return;
 		}
-		if (e.key !== 'Enter' || e.shiftKey) return;
+		if (!is_key_send(e, enter_sends)) return;
 		e.preventDefault();
 		submit();
 	};
@@ -283,7 +295,8 @@
 >
 	<textarea
 		{name}
-		rows="2"
+		{rows}
+		aria-keyshortcuts={enter_sends ? undefined : 'Control+Enter Meta+Enter'}
 		aria-label={label}
 		{placeholder}
 		bind:value={draft.text}
