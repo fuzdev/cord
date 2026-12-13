@@ -161,6 +161,8 @@ export class CordSubscriptionsState {
 		this.#log = options.log ?? null;
 		this.client = new PresenceClient(options.rpc, {
 			log: this.#log,
+			max_watches_per_connection: CORD_SUBSCRIPTION_MAX,
+			max_holds_per_connection: CORD_SUBSCRIPTION_MAX,
 			set_timeout: options.timers?.set_timeout,
 			clear_timeout: options.timers?.clear_timeout
 		});

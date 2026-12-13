@@ -507,8 +507,10 @@ async fn query_cord_space_lock<C: GenericClient + ?Sized>(
         return Ok(None);
     };
     let data: String = row.get(col!(CORD_SPACE_CELL_COLUMNS, "data"));
-    let data: Value =
-        serde_json::from_str(&data).map_err(|e| CellError::Decode(format!("data: {e}")))?;
+    let data: Value = serde_json::from_str(&data).map_err(|source| CellError::DecodeJson {
+        column: "data",
+        source,
+    })?;
     Ok(Some((space, data)))
 }
 
