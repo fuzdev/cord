@@ -1,7 +1,8 @@
 /**
  * The rules for text a member writes: where it's trimmed, how its length
- * counts, and when it's blank. A line's text and a chat message follow the
- * same rules, so a text one accepts the other does too. The twin of the
+ * counts, and when it's blank. A line's text, a chat message, and a forum
+ * post follow the same rules, so a text one accepts the others do too, up to
+ * each one's longest (`create_cord_text_body_schema`). The twin of the
  * server's `cord_text.rs`.
  *
  * - **Trim**: white space (Unicode `White_Space`) and U+FEFF, the byte order
@@ -27,6 +28,7 @@
  * @module
  */
 
+import { check, message, pipe, string, transform, type Schema } from '@fuzdev/fuz_schema/schema.ts';
 import { USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import { CORD_TEXT_WORD_CHAR_RANGES } from './cord_text_word_chars.ts';
@@ -203,3 +205,42 @@ export const cord_text_mentions = (text: string): Array<CordTextMention> => {
 	}
 	return mentions;
 };
+
+/**
+ * A text a member writes, whatever the kind, validated as the server does and
+ * in the same order: no lone surrogate (the server's JSON parser can't
+ * receive one), then trimmed (`cord_text_trim`), the empty string when blank
+ * (`cord_text_is_blank`), then at most `length_max` code points. The twin of
+ * the server's `validate_cord_text_body` where a blank text is allowed: it's
+ * kept as the empty string here, and a kind that refuses one says so in its
+ * own schema (`CordForumPostBody`) or its input's check
+ * (`CordChatMessageCreateInput`). U+0000 is refused before either runs, as
+ * `params_nul`, by both spines' dispatchers.
+ *
+ * @param length_max - the longest the kind takes, in code points once trimmed
+ * @param noun - what the text is, in its refusals' words (`'a message'`)
+ * @returns the schema
+ */
+export const create_cord_text_body_schema = (length_max: number, noun: string): Schema<string> =>
+	pipe(
+		pipe(
+			string,
+			message(
+				check((s: string) =>
+					Array.from(s).every((c) => {
+						const code = c.codePointAt(0)!;
+						return code < 0xd800 || code > 0xdfff;
+					})
+				),
+				`${noun} must not contain a lone surrogate`
+			),
+			transform((s: string) => {
+				const trimmed = cord_text_trim(s);
+				return cord_text_is_blank(trimmed) ? '' : trimmed;
+			})
+		),
+		message(
+			check((s: string) => cord_text_length(s) <= length_max),
+			`${noun} must be at most ${length_max} characters`
+		)
+	);

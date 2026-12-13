@@ -120,7 +120,7 @@
 		ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
 		CORD_REACTION_EMOJIS,
 		type CordReactionEmoji,
-		type CordSpaceJson
+		type CordKnownSpace
 	} from '../cord_action_specs.ts';
 	import { cord_role_can_delete_message } from '../cord_roles.ts';
 	import { cord_rpc_context } from './rpc.ts';
@@ -174,7 +174,7 @@
 		space
 	}: {
 		/** The chat space; the page keys this component by its id. */
-		space: CordSpaceJson;
+		space: CordKnownSpace;
 	} = $props();
 
 	/** How often the relative times catch up, in milliseconds. */

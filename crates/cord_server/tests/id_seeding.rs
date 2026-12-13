@@ -7,7 +7,8 @@
 //! One world per call, a cord owned by an invited non-admin: an instance admin
 //! creates it, brings the owner in through a link and makes them `cord_owner`,
 //! then adds a member, a banned former member, a line, a chat space with a
-//! message of the owner's, an unredeemed link, and a file the owner holds. The
+//! message of the owner's, a forum space with a thread of the owner's, an
+//! unredeemed link, and a file the owner holds. The
 //! admin stays in the cord, which is no reach of the owner's: an instance admin
 //! has no implicit cord access, and the runner calls as the owner.
 
@@ -60,8 +61,8 @@ async fn join(
 }
 
 /// A cord owned by a fresh non-admin, with a member, a banned former member,
-/// a line, a chat space with a message of the owner's, an unredeemed link,
-/// and a file the owner holds.
+/// a line, a chat space with a message of the owner's, a forum space with a
+/// thread of the owner's, an unredeemed link, and a file the owner holds.
 fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
     Box::pin(async move {
         let admin = ctx.account("seeded_admin", &[fuz_auth::ROLE_ADMIN]).await;
@@ -113,6 +114,26 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
                 }),
             )
             .await;
+        let forum = ctx
+            .call(
+                &admin,
+                "cord_space_create",
+                json!({"cord_id": cord_id, "kind": "forum", "name": "a seeded forum"}),
+            )
+            .await;
+        let thread = ctx
+            .call(
+                &owner,
+                "cord_forum_thread_create",
+                json!({
+                    "cord_id": cord_id,
+                    "space_id": text(&forum, "/space/id"),
+                    "title": "a seeded thread",
+                    "body": "a seeded post",
+                    "nonce": "a-seeded-thread",
+                }),
+            )
+            .await;
         let invite = ctx
             .call(&admin, "cord_invite_create", json!({"cord_id": cord_id}))
             .await;
@@ -128,6 +149,9 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
                 ("space_id", text(&space, "/space/id")),
                 ("chat_space_id", text(&chat, "/space/id")),
                 ("chat_message_id", text(&message, "/message/id")),
+                ("forum_space_id", text(&forum, "/space/id")),
+                ("forum_thread_id", text(&thread, "/thread/id")),
+                ("forum_post_id", text(&thread, "/post/id")),
                 ("invite_id", text(&invite, "/invite/id")),
                 ("chat_attachment_hash", file),
             ]
@@ -306,6 +330,42 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     (
         "cord_chat_unread_list",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_forum_thread_create",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "title": "another thread",
+            "body": "another post",
+            "nonce": "a-seeded-nonce",
+        })]),
+    ),
+    (
+        "cord_forum_thread_list",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "order": "activity",
+        })]),
+    ),
+    (
+        "cord_forum_post_create",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "parent_id": w.row("forum_post_id"),
+            "body": "a seeded reply",
+            "nonce": "a-seeded-nonce",
+        })]),
+    ),
+    (
+        "cord_forum_post_list",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "thread_id": w.row("forum_thread_id"),
+        })]),
     ),
     (
         "cord_presence_set",

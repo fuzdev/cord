@@ -1,6 +1,35 @@
 {
+  "cord_forum_post": [
+    "author_id",
+    "body",
+    "created_at",
+    "deleted_at",
+    "deleted_by",
+    "deleted_by_author",
+    "depth",
+    "edited_at",
+    "id",
+    "nonce",
+    "parent_id",
+    "revision",
+    "seq",
+    "space_id",
+    "thread_id"
+  ],
   "cord_forum_space": [
     "last_seq",
     "space_id"
+  ],
+  "cord_forum_thread": [
+    "activity_at",
+    "activity_seq",
+    "created_at",
+    "id",
+    "locked",
+    "pinned",
+    "reply_count",
+    "seq",
+    "space_id",
+    "title"
   ]
 }

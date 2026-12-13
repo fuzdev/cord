@@ -2,14 +2,15 @@
  * Action specs for the cord actions `cordd` defines: creating, listing,
  * reading, and renaming cords, the instance admins' ops list, a cord's invite
  * links (including newcomer links and their redemption), its members, its
- * spaces, and its chat spaces' messages and read state.
+ * spaces, its chat spaces' messages and read state, and its forum spaces'
+ * threads and posts.
  *
  * The server's handlers are in `crates/cord_server/src/cord_actions.rs`,
- * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`, and
- * `cord_chat_actions.rs`; these specs are their wire contract, which the
- * frontend RPC client and the generated action types read. Authorization
- * beyond the spec-level gates (cord membership and role, the global admin
- * grant) is the server's.
+ * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`,
+ * `cord_chat_actions.rs`, and `cord_forum_actions.rs`; these specs are their
+ * wire contract, which the frontend RPC client and the generated action types
+ * read. Authorization beyond the spec-level gates (cord membership and role,
+ * the global admin grant) is the server's.
  *
  * @module
  */
@@ -60,7 +61,7 @@ import type {
 } from '@fuzdev/fuz_app/actions/action_spec.ts';
 
 import { CordRole } from './cord_roles.ts';
-import { cord_text_is_blank, cord_text_length, cord_text_trim } from './cord_text.ts';
+import { create_cord_text_body_schema } from './cord_text.ts';
 
 /** Error reason: no such cord, or the caller isn't in it. */
 export const ERROR_CORD_NOT_FOUND = 'cord_not_found';
@@ -169,6 +170,22 @@ export const ERROR_CORD_CHAT_MESSAGE_NOT_FOUND = 'cord_chat_message_not_found';
  * in the cord is beyond the caller's to delete.
  */
 export const ERROR_CORD_CHAT_MESSAGE_FORBIDDEN = 'cord_chat_message_forbidden';
+/**
+ * Error reason: the thread title is missing, not a string, empty, too long,
+ * or has a forbidden or misplaced character — every refusal of `title` on
+ * `cord_forum_thread_create`.
+ */
+export const ERROR_CORD_FORUM_THREAD_TITLE_INVALID = 'cord_forum_thread_title_invalid';
+/**
+ * Error reason: the post body is missing, not a string, blank, or too long —
+ * every refusal of `body` on `cord_forum_thread_create` and
+ * `cord_forum_post_create`.
+ */
+export const ERROR_CORD_FORUM_POST_BODY_INVALID = 'cord_forum_post_body_invalid';
+/** Error reason: no thread of the forum space has that id. */
+export const ERROR_CORD_FORUM_THREAD_NOT_FOUND = 'cord_forum_thread_not_found';
+/** Error reason: no post of the forum space has that id. */
+export const ERROR_CORD_FORUM_POST_NOT_FOUND = 'cord_forum_post_not_found';
 
 /** The shortest expiry an invite link may be given, in seconds; the twin of the server's constant. */
 export const CORD_INVITE_EXPIRES_IN_SECONDS_MIN = 60;
@@ -288,6 +305,27 @@ export const CORD_NONCE_LENGTH_MAX = 64;
  * past it, a count reads as this many. The twin of the server's constant.
  */
 export const CORD_CHAT_UNREAD_COUNT_MAX = 100;
+
+/** The longest thread title, in characters, under the cord name rules; the twin of the server's constant. */
+export const CORD_FORUM_THREAD_TITLE_LENGTH_MAX = 200;
+
+/**
+ * The longest forum post, in code points after trimming (`cord_text.ts`);
+ * the twin of the server's constant.
+ */
+export const CORD_FORUM_POST_MAX = 10000;
+
+/** How many threads `cord_forum_thread_list` answers by default; the twin of the server's constant. */
+export const CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT = 50;
+
+/** The most threads one `cord_forum_thread_list` answers; the twin of the server's constant. */
+export const CORD_FORUM_THREAD_LIST_LIMIT_MAX = 100;
+
+/** How many posts `cord_forum_post_list` answers by default; the twin of the server's constant. */
+export const CORD_FORUM_POST_LIST_LIMIT_DEFAULT = 100;
+
+/** The most posts one `cord_forum_post_list` answers; the twin of the server's constant. */
+export const CORD_FORUM_POST_LIST_LIMIT_MAX = 200;
 
 /**
  * The most cords one socket watches at once (`presence_watch`), and the most
@@ -459,6 +497,14 @@ export const CordAttachmentName = create_cord_name_schema(CORD_ATTACHMENT_NAME_M
 export type CordAttachmentName = Infer<typeof CordAttachmentName>;
 
 /**
+ * A thread's title: the cord name rules, at most
+ * `CORD_FORUM_THREAD_TITLE_LENGTH_MAX` characters. The twin of the server's
+ * `validate_cord_forum_thread_title`.
+ */
+export const CordForumThreadTitle = create_cord_name_schema(CORD_FORUM_THREAD_TITLE_LENGTH_MAX);
+export type CordForumThreadTitle = Infer<typeof CordForumThreadTitle>;
+
+/**
  * A file's declared content type: a lowercase `type/subtype`, each a token
  * of ASCII letters, digits, and `!#$&^_.+-` starting with a letter or digit,
  * no parameters, at most `CORD_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX`
@@ -577,8 +623,13 @@ export type CordBanJson = Infer<typeof CordBanJson>;
  * What a space is; the twin of the server's `CordSpaceKind`. A `line` is a
  * live room: voice, video, screenshare, and text that isn't kept. A `chat`
  * keeps its messages in order, for the cord's members to read and write. A
- * `forum` is for threads of posts; it has no verbs yet, so a forum space
- * holds nothing.
+ * `forum` holds threads, each a tree of posts below its opening one.
+ *
+ * Closed on what a client sends (`cord_space_create`), and open on what it
+ * reads: a space answered carries its kind as any string
+ * (`CordSpaceJson`), so a client built before a kind existed parses a list
+ * holding one and drops it, as it drops a kind it doesn't mount
+ * (`is_cord_known_space`).
  */
 export const CordSpaceKind = literals(['line', 'chat', 'forum']);
 export type CordSpaceKind = Infer<typeof CordSpaceKind>;
@@ -603,51 +654,64 @@ export const CORD_KIND_MOUNTS_ALL: CordKindMounts = Object.freeze({
  * A space in a cord, as the cord's members see it. A `restricted` one is seen
  * only by the members listed on it (`cord_space_member_list`) and by the
  * cord's owners and stewards, always; anyone else is never answered it.
+ * Its `kind` is any string, so a server with a kind this client doesn't know
+ * can still answer it (`CordSpaceKind`); a client keeps only the spaces of
+ * the kinds it knows and mounts (`is_cord_known_space`), as
+ * `CordKnownSpace`, and no view meets another kind.
  */
 export const CordSpaceJson = object({
 	id: Uuid,
 	cord_id: Uuid,
-	kind: CordSpaceKind,
+	kind: string,
 	name: string,
 	restricted: boolean,
 	created_at: Timestamp
 });
 export type CordSpaceJson = Infer<typeof CordSpaceJson>;
 
+/** A space of a kind this client knows: what the views are given. */
+export type CordKnownSpace = Omit<CordSpaceJson, 'kind'> & { readonly kind: CordSpaceKind };
+
 /**
- * A chat message's body, validated as the server does and in the same
- * order: no lone surrogate (the server's JSON parser can't receive one),
- * then trimmed (`cord_text_trim`), the empty string when blank
- * (`cord_text_is_blank`), then at most `CORD_CHAT_MESSAGE_MAX` code points.
- * The twin of the server's `validate_cord_chat_message_body` for a message
- * that carries a file: a blank body is the empty string here, which
- * `CordChatMessageCreateInput` refuses with no file, and the server refuses
- * on an edit of a message with none. U+0000 is refused before either runs,
- * as `params_nul`, by both spines' dispatchers.
+ * Whether `space` is of a kind this client knows and `mounts` mounts: the
+ * one test a space answered passes before a view meets it.
+ *
+ * @param space - a space as the server answered it
+ * @param mounts - the space kinds the build mounts
+ * @returns whether `space` is a `CordKnownSpace` the build shows
  */
-export const CordChatMessageBody = pipe(
-	pipe(
-		string,
-		message(
-			check((s: string) =>
-				Array.from(s).every((c) => {
-					const code = c.codePointAt(0)!;
-					return code < 0xd800 || code > 0xdfff;
-				})
-			),
-			'a message must not contain a lone surrogate'
-		),
-		transform((s: string) => {
-			const trimmed = cord_text_trim(s);
-			return cord_text_is_blank(trimmed) ? '' : trimmed;
-		})
-	),
+export const is_cord_known_space = (
+	space: CordSpaceJson,
+	mounts: CordKindMounts
+): space is CordKnownSpace =>
+	(CordSpaceKind.def as ReadonlyArray<string>).includes(space.kind) &&
+	mounts[space.kind as CordSpaceKind];
+
+/**
+ * A chat message's body: the rules every written text keeps
+ * (`create_cord_text_body_schema`), at most `CORD_CHAT_MESSAGE_MAX` code
+ * points. The twin of the server's `validate_cord_chat_message_body` for a
+ * message that carries a file: a blank body is the empty string here, which
+ * `CordChatMessageCreateInput` refuses with no file, and the server refuses
+ * on an edit of a message with none.
+ */
+export const CordChatMessageBody = create_cord_text_body_schema(CORD_CHAT_MESSAGE_MAX, 'a message');
+export type CordChatMessageBody = Infer<typeof CordChatMessageBody>;
+
+/**
+ * A forum post's body: the rules every written text keeps
+ * (`create_cord_text_body_schema`), at most `CORD_FORUM_POST_MAX` code
+ * points, and never blank. The twin of the server's
+ * `validate_cord_forum_post_body`.
+ */
+export const CordForumPostBody = pipe(
+	create_cord_text_body_schema(CORD_FORUM_POST_MAX, 'a post'),
 	message(
-		check((s: string) => cord_text_length(s) <= CORD_CHAT_MESSAGE_MAX),
-		`a message must be at most ${CORD_CHAT_MESSAGE_MAX} characters`
+		check((s: string) => s !== ''),
+		'a post needs something to show'
 	)
 );
-export type CordChatMessageBody = Infer<typeof CordChatMessageBody>;
+export type CordForumPostBody = Infer<typeof CordForumPostBody>;
 
 /**
  * A nonce: the key its author's client mints for each thing it sends, 1 to
@@ -1420,6 +1484,205 @@ export const CordChatReactionEventParams = object({
 });
 export type CordChatReactionEventParams = Infer<typeof CordChatReactionEventParams>;
 
+/**
+ * A forum thread as the space's readers see it. `seq` is its number in the
+ * space, from 1, which its opening post shares; `author_id` is its opening
+ * post's author, `null` once their account is purged. `activity_seq` and
+ * `activity_at` are its newest post's number and time, its own until a reply,
+ * and `reply_count` counts every reply written below its opening post.
+ * `pinned` threads list first in the activity order; no verb sets `pinned`
+ * or `locked` yet.
+ */
+export const CordForumThreadJson = object({
+	id: Uuid,
+	space_id: Uuid,
+	seq: pipe(number, safe_integer, min_value(1)),
+	title: string,
+	author_id: nullable(Uuid),
+	created_at: Timestamp,
+	activity_seq: pipe(number, safe_integer, min_value(1)),
+	activity_at: Timestamp,
+	reply_count: pipe(number, safe_integer, min_value(0)),
+	pinned: boolean,
+	locked: boolean
+});
+export type CordForumThreadJson = Infer<typeof CordForumThreadJson>;
+
+/**
+ * A forum post as the space's readers see it: a thread's opening post
+ * (`parent_id` `null`, `depth` 0) or a reply, `parent_id` the post it
+ * answers, in the same thread, and `depth` one past its parent's. `seq` is
+ * its number in the space, from 1, so a thread's posts in `seq` order have a
+ * parent before its replies. `author_id` is the actor who wrote it, `null`
+ * once their account is purged. The edit and delete fields are a chat
+ * message's (`CordChatMessageJson`): `edited_at` and `deleted_at` `null`
+ * until then, `revision` counting its changes from 0, `deleted_by_author`
+ * `null` while it stands. `nonce` is its author's client's key for it, shown
+ * to everyone, opaque.
+ */
+export const CordForumPostJson = object({
+	id: Uuid,
+	space_id: Uuid,
+	thread_id: Uuid,
+	parent_id: nullable(Uuid),
+	depth: pipe(number, safe_integer, min_value(0)),
+	seq: pipe(number, safe_integer, min_value(1)),
+	author_id: nullable(Uuid),
+	body: string,
+	created_at: Timestamp,
+	edited_at: nullable(Timestamp),
+	deleted_at: nullable(Timestamp),
+	nonce: CordNonce,
+	revision: pipe(number, safe_integer, min_value(0)),
+	deleted_by_author: nullable(boolean)
+});
+export type CordForumPostJson = Infer<typeof CordForumPostJson>;
+
+export const CordForumThreadCreateInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The forum space to start the thread in.'
+	}),
+	title: meta(CordForumThreadTitle, {
+		description: "The thread's title.",
+		invalid_reason: ERROR_CORD_FORUM_THREAD_TITLE_INVALID
+	}),
+	body: meta(CordForumPostBody, {
+		description: "The thread's opening post.",
+		invalid_reason: ERROR_CORD_FORUM_POST_BODY_INVALID
+	}),
+	nonce: meta(CordNonce, {
+		description:
+			"The sending client's key for the thread, fresh per thread: repeated, it answers the thread it first started."
+	}),
+	acting: ActingActor
+});
+export type CordForumThreadCreateInput = Infer<typeof CordForumThreadCreateInput>;
+
+export const CordForumThreadCreateOutput = object({
+	thread: CordForumThreadJson,
+	post: CordForumPostJson
+});
+export type CordForumThreadCreateOutput = Infer<typeof CordForumThreadCreateOutput>;
+
+/** The orders a thread list reads in: by activity, pins first, or the newest first. */
+export const CordForumThreadOrder = literals(['activity', 'new']);
+export type CordForumThreadOrder = Infer<typeof CordForumThreadOrder>;
+
+/** A thread's or a post's number in its space, as a list's cursor. */
+const CordForumSeqBound = optional(pipe(number, safe_integer, min_value(0)));
+
+/**
+ * `cord_forum_thread_list`'s input. The activity order's cursor is
+ * `before_pinned` and `before_activity_seq`, both or neither, the last thread
+ * of the page before; the new order's is `before_seq`; neither takes the
+ * other's. Checked once every field has passed, as the server's check is.
+ */
+export const CordForumThreadListInput = pipe(
+	object({
+		cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+		space_id: meta(Uuid, {
+			id_access: { kind: 'bound', to: 'cord_id' },
+			description: 'The forum space to read.'
+		}),
+		order: meta(CordForumThreadOrder, {
+			description:
+				'`activity`: pinned threads first, then the most recently active; `new`: the newest first.'
+		}),
+		before_pinned: meta(optional(boolean), {
+			description: "In the activity order, the last listed thread's `pinned`."
+		}),
+		before_activity_seq: meta(CordForumSeqBound, {
+			description: "In the activity order, the last listed thread's `activity_seq`."
+		}),
+		before_seq: meta(CordForumSeqBound, {
+			description: 'In the new order, only threads before this `seq`.'
+		}),
+		limit: meta(
+			optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_THREAD_LIST_LIMIT_MAX))),
+			{
+				description: `The most threads to answer; absent, ${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT}.`
+			}
+		),
+		acting: ActingActor
+	}),
+	message(
+		check_at('before_seq', (input) =>
+			input.order === 'activity'
+				? input.before_seq === undefined &&
+					(input.before_pinned === undefined) === (input.before_activity_seq === undefined)
+				: input.before_pinned === undefined && input.before_activity_seq === undefined
+		),
+		'each order takes its own cursor: the activity order before_pinned and before_activity_seq together, the new order before_seq'
+	)
+);
+export type CordForumThreadListInput = Infer<typeof CordForumThreadListInput>;
+
+export const CordForumThreadListOutput = object({
+	threads: array(CordForumThreadJson),
+	/** Whether more threads lie past the last one, in the page's order. */
+	has_more: boolean
+});
+export type CordForumThreadListOutput = Infer<typeof CordForumThreadListOutput>;
+
+export const CordForumPostCreateInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The post's forum space."
+	}),
+	parent_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The post to reply to; the reply joins its thread.'
+	}),
+	body: meta(CordForumPostBody, {
+		description: "The reply's text.",
+		invalid_reason: ERROR_CORD_FORUM_POST_BODY_INVALID
+	}),
+	nonce: meta(CordNonce, {
+		description:
+			"The sending client's key for the reply, fresh per reply: repeated, it answers the reply it first wrote."
+	}),
+	acting: ActingActor
+});
+export type CordForumPostCreateInput = Infer<typeof CordForumPostCreateInput>;
+
+export const CordForumPostCreateOutput = object({ post: CordForumPostJson });
+export type CordForumPostCreateOutput = Infer<typeof CordForumPostCreateOutput>;
+
+export const CordForumPostListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The thread's forum space."
+	}),
+	thread_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The thread to read.'
+	}),
+	after_seq: meta(CordForumSeqBound, {
+		description: 'Only posts after this `seq`.'
+	}),
+	limit: meta(
+		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_POST_LIST_LIMIT_MAX))),
+		{
+			description: `The most posts to answer; absent, ${CORD_FORUM_POST_LIST_LIMIT_DEFAULT}.`
+		}
+	),
+	acting: ActingActor
+});
+export type CordForumPostListInput = Infer<typeof CordForumPostListInput>;
+
+export const CordForumPostListOutput = object({
+	thread: CordForumThreadJson,
+	/** The thread's posts, oldest first: a parent before its replies. */
+	posts: array(CordForumPostJson),
+	/** Whether more posts lie past the last one. */
+	has_more: boolean
+});
+export type CordForumPostListOutput = Infer<typeof CordForumPostListOutput>;
+
 /** A cord's override, as the setting answers it. */
 export const CordPresenceCordJson = object({
 	cord_id: Uuid,
@@ -2016,6 +2279,60 @@ export const cord_spaces_changed_action_spec = {
 		"A cord's spaces, or who sees them, changed, to every socket subscribed to the cord: fetch them again."
 } satisfies RemoteNotificationActionSpec;
 
+export const cord_forum_thread_create_action_spec = {
+	method: 'cord_forum_thread_create',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordForumThreadCreateInput,
+	output: CordForumThreadCreateOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered. A `nonce` its author already used in the space for a thread answers that thread and post, writing nothing; one used for a reply is refused. A cookie session only, since it speaks in its author's name."
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_thread_list_action_spec = {
+	method: 'cord_forum_thread_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordForumThreadListInput,
+	output: CordForumThreadListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one. Members who see the space.`
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_post_create_action_spec = {
+	method: 'cord_forum_post_create',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordForumPostCreateInput,
+	output: CordForumPostCreateOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Reply to a post in a forum space, below it in its thread. Any member who sees the space. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered. A `nonce` its author already used in the space for a reply answers that reply, writing nothing; one used for a thread is refused. A cookie session only, since it speaks in its author's name."
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_post_list_action_spec = {
+	method: 'cord_forum_post_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordForumPostListInput,
+	output: CordForumPostListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one. Members who see the space.`
+} satisfies RequestResponseActionSpec;
+
 /** Read the caller's roster setting. Private to the caller. */
 export const cord_presence_get_action_spec = {
 	method: 'cord_presence_get',
@@ -2080,6 +2397,14 @@ export const cord_chat_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_unread_list_action_spec
 ];
 
+/** The forum verbs, which mount with the forum kind. */
+export const cord_forum_action_specs: Array<ActionSpecUnion> = [
+	cord_forum_thread_create_action_spec,
+	cord_forum_thread_list_action_spec,
+	cord_forum_post_create_action_spec,
+	cord_forum_post_list_action_spec
+];
+
 /** The notifications chat pushes, which mount with the chat kind. */
 export const cord_chat_notification_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_event_action_spec,
@@ -2127,5 +2452,6 @@ export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_space_member_remove_action_spec,
 	cord_space_member_list_action_spec,
 	...cord_presence_action_specs,
-	...cord_chat_action_specs
+	...cord_chat_action_specs,
+	...cord_forum_action_specs
 ];

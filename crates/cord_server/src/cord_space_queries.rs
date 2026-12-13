@@ -141,10 +141,8 @@ pub enum CordSpaceKind {
     /// Messages kept in order, read and written by the cord's members
     /// ([`crate::cord_chat_queries`]).
     Chat,
-    /// For threads of posts, each thread a tree of comments
-    /// ([`crate::cord_forum_queries`]). Mounted with no verbs yet: a forum
-    /// space is made, listed, restricted, and deleted like any other, and
-    /// holds nothing.
+    /// For threads of posts, each thread a tree of replies below its opening
+    /// post ([`crate::cord_forum_queries`]).
     Forum,
 }
 
@@ -165,7 +163,7 @@ pub struct CordKindMounts {
     pub line: bool,
     /// Chat spaces, their messages' tables, and the chat verbs.
     pub chat: bool,
-    /// Forum spaces and their tables.
+    /// Forum spaces, their threads' and posts' tables, and the forum verbs.
     pub forum: bool,
 }
 

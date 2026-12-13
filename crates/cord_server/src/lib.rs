@@ -69,6 +69,7 @@ pub mod cord_chat_attachment_queries;
 pub mod cord_chat_attachment_routes;
 pub mod cord_chat_attachment_sweep;
 pub mod cord_chat_queries;
+pub mod cord_forum_actions;
 pub mod cord_forum_queries;
 pub mod cord_kinds;
 pub mod cord_lines;

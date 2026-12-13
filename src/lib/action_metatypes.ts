@@ -85,6 +85,10 @@ export const ActionMethod = literals([
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
+	'cord_forum_thread_create',
+	'cord_forum_thread_list',
+	'cord_forum_post_create',
+	'cord_forum_post_list',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
@@ -184,6 +188,10 @@ export const RequestResponseActionMethod = literals([
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
+	'cord_forum_thread_create',
+	'cord_forum_thread_list',
+	'cord_forum_post_create',
+	'cord_forum_post_list',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -304,6 +312,10 @@ export const FrontendActionMethod = literals([
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
+	'cord_forum_thread_create',
+	'cord_forum_thread_list',
+	'cord_forum_post_create',
+	'cord_forum_post_list',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
@@ -410,6 +422,10 @@ export const BackendActionMethod = literals([
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
+	'cord_forum_thread_create',
+	'cord_forum_thread_list',
+	'cord_forum_post_create',
+	'cord_forum_post_list',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_spaces_changed',
@@ -507,6 +523,10 @@ export const BackendRequestResponseMethod = literals([
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
 	'cord_chat_unread_list',
+	'cord_forum_thread_create',
+	'cord_forum_thread_list',
+	'cord_forum_post_create',
+	'cord_forum_post_list',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -921,6 +941,30 @@ export interface FrontendActionsApi {
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_chat_unread_list'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_thread_create: (
+		input: ActionCallInputs['cord_forum_thread_create'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_thread_create'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_thread_list: (
+		input: ActionCallInputs['cord_forum_thread_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_thread_list'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_post_create: (
+		input: ActionCallInputs['cord_forum_post_create'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_post_create'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_post_list: (
+		input: ActionCallInputs['cord_forum_post_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_post_list'] }, { error: JsonrpcErrorObject }>
 	>;
 	presence_watch: (
 		input: ActionCallInputs['presence_watch'],

@@ -97,6 +97,10 @@ export const ActionSpecs: ActionSpecs = {
 	cord_chat_reaction_remove: cord_specs.cord_chat_reaction_remove_action_spec,
 	cord_chat_read_set: cord_specs.cord_chat_read_set_action_spec,
 	cord_chat_unread_list: cord_specs.cord_chat_unread_list_action_spec,
+	cord_forum_thread_create: cord_specs.cord_forum_thread_create_action_spec,
+	cord_forum_thread_list: cord_specs.cord_forum_thread_list_action_spec,
+	cord_forum_post_create: cord_specs.cord_forum_post_create_action_spec,
+	cord_forum_post_list: cord_specs.cord_forum_post_list_action_spec,
 	cord_chat_event: cord_specs.cord_chat_event_action_spec,
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
 	cord_spaces_changed: cord_specs.cord_spaces_changed_action_spec,
@@ -198,6 +202,10 @@ export type ActionSpecs = {
 	readonly cord_chat_reaction_remove: typeof cord_specs.cord_chat_reaction_remove_action_spec;
 	readonly cord_chat_read_set: typeof cord_specs.cord_chat_read_set_action_spec;
 	readonly cord_chat_unread_list: typeof cord_specs.cord_chat_unread_list_action_spec;
+	readonly cord_forum_thread_create: typeof cord_specs.cord_forum_thread_create_action_spec;
+	readonly cord_forum_thread_list: typeof cord_specs.cord_forum_thread_list_action_spec;
+	readonly cord_forum_post_create: typeof cord_specs.cord_forum_post_create_action_spec;
+	readonly cord_forum_post_list: typeof cord_specs.cord_forum_post_list_action_spec;
 	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
 	readonly cord_spaces_changed: typeof cord_specs.cord_spaces_changed_action_spec;
@@ -332,6 +340,10 @@ export interface ActionInputs {
 	cord_chat_reaction_remove: Infer<typeof cord_specs.cord_chat_reaction_remove_action_spec.input>;
 	cord_chat_read_set: Infer<typeof cord_specs.cord_chat_read_set_action_spec.input>;
 	cord_chat_unread_list: Infer<typeof cord_specs.cord_chat_unread_list_action_spec.input>;
+	cord_forum_thread_create: Infer<typeof cord_specs.cord_forum_thread_create_action_spec.input>;
+	cord_forum_thread_list: Infer<typeof cord_specs.cord_forum_thread_list_action_spec.input>;
+	cord_forum_post_create: Infer<typeof cord_specs.cord_forum_post_create_action_spec.input>;
+	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.input>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.input>;
@@ -478,6 +490,12 @@ export interface ActionCallInputs {
 	>;
 	cord_chat_read_set: InferInput<typeof cord_specs.cord_chat_read_set_action_spec.input>;
 	cord_chat_unread_list: InferInput<typeof cord_specs.cord_chat_unread_list_action_spec.input>;
+	cord_forum_thread_create: InferInput<
+		typeof cord_specs.cord_forum_thread_create_action_spec.input
+	>;
+	cord_forum_thread_list: InferInput<typeof cord_specs.cord_forum_thread_list_action_spec.input>;
+	cord_forum_post_create: InferInput<typeof cord_specs.cord_forum_post_create_action_spec.input>;
+	cord_forum_post_list: InferInput<typeof cord_specs.cord_forum_post_list_action_spec.input>;
 	cord_chat_event: InferInput<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: InferInput<
 		typeof cord_specs.cord_chat_reaction_event_action_spec.input
@@ -612,6 +630,10 @@ export interface ActionOutputs {
 	cord_chat_reaction_remove: Infer<typeof cord_specs.cord_chat_reaction_remove_action_spec.output>;
 	cord_chat_read_set: Infer<typeof cord_specs.cord_chat_read_set_action_spec.output>;
 	cord_chat_unread_list: Infer<typeof cord_specs.cord_chat_unread_list_action_spec.output>;
+	cord_forum_thread_create: Infer<typeof cord_specs.cord_forum_thread_create_action_spec.output>;
+	cord_forum_thread_list: Infer<typeof cord_specs.cord_forum_thread_list_action_spec.output>;
+	cord_forum_post_create: Infer<typeof cord_specs.cord_forum_post_create_action_spec.output>;
+	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.output>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.output>;
@@ -1008,6 +1030,26 @@ export interface ActionEventDatas {
 		'cord_chat_unread_list',
 		ActionInputs['cord_chat_unread_list'],
 		ActionOutputs['cord_chat_unread_list']
+	>;
+	cord_forum_thread_create: ActionEventRequestResponseData<
+		'cord_forum_thread_create',
+		ActionInputs['cord_forum_thread_create'],
+		ActionOutputs['cord_forum_thread_create']
+	>;
+	cord_forum_thread_list: ActionEventRequestResponseData<
+		'cord_forum_thread_list',
+		ActionInputs['cord_forum_thread_list'],
+		ActionOutputs['cord_forum_thread_list']
+	>;
+	cord_forum_post_create: ActionEventRequestResponseData<
+		'cord_forum_post_create',
+		ActionInputs['cord_forum_post_create'],
+		ActionOutputs['cord_forum_post_create']
+	>;
+	cord_forum_post_list: ActionEventRequestResponseData<
+		'cord_forum_post_list',
+		ActionInputs['cord_forum_post_list'],
+		ActionOutputs['cord_forum_post_list']
 	>;
 	cord_chat_event: ActionEventRemoteNotificationData<
 		'cord_chat_event',

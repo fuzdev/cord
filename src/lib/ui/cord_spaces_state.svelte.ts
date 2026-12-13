@@ -10,10 +10,15 @@
  * `get_space`, `list_error_for`), so a list left from another cord answers
  * for none.
  *
- * Only the spaces of the kinds the build mounts (`mounts`) are kept: one of
- * a kind left out reads as no space, as the server reads a kind it doesn't
- * mount, so no view meets a kind it can't show, even from a server that
- * mounts more than the build does.
+ * Only the spaces of the kinds the build knows and mounts (`mounts`) are
+ * kept, typed `CordKnownSpace` (`is_cord_known_space`): one of a kind left
+ * out reads as no space, as the server reads a kind it doesn't mount, and so
+ * does one of a kind this build doesn't know at all, which a server's answer
+ * carries as any string. So no view meets a kind the build doesn't mount or
+ * know, even from a server that mounts more or knows kinds the build
+ * doesn't; a kind it mounts but can't show yet
+ * (`CORD_SPACE_KIND_DESCRIPTIONS` `null`) still reaches the rail and the
+ * space page.
  *
  * `fetch` reads no reactive state trackably, so a page may call it from an
  * `$effect`. A response for a cord the state has since moved off is
@@ -37,9 +42,11 @@ import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
 	CordSpaceKind,
 	ERROR_CORD_SPACE_NOT_FOUND,
+	is_cord_known_space,
+	type CordKnownSpace,
 	type CordSpaceCreateOutput,
-	type CordSpaceDeleteOutput,
 	type CordSpaceJson,
+	type CordSpaceDeleteOutput,
 	type CordKindMounts,
 	type CordSpaceUpdateOutput
 } from '../cord_action_specs.ts';
@@ -47,7 +54,7 @@ import { rpc_error_reason } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
 export interface CordSpacesStateOptions extends CordsStateOptions {
-	/** The space kinds the build mounts; a space of another kind is left out. */
+	/** The space kinds the build mounts; a space of another kind, or of one it doesn't know, is left out. */
 	mounts: CordKindMounts;
 }
 
@@ -72,8 +79,8 @@ export class CordSpacesState {
 	 * before then. A failed refresh keeps it, since the list it loaded stands.
 	 */
 	loaded_cord_id: Uuid | null = $state.raw(null);
-	/** The spaces, oldest first. */
-	spaces: ReadonlyArray<CordSpaceJson> = $state.raw([]);
+	/** The spaces of the kinds the build knows and mounts, oldest first. */
+	spaces: ReadonlyArray<CordKnownSpace> = $state.raw([]);
 
 	/** The reload on its way, and whether it's asked again (`reload`). */
 	#reloading: { cord_id: Uuid; again: boolean; promise: Promise<void> } | null = null;
@@ -104,7 +111,7 @@ export class CordSpacesState {
 			const { spaces } = await this.#api.cord_space_list({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;
-			this.spaces = spaces.filter((space) => this.#mounts[space.kind]);
+			this.spaces = spaces.filter((space) => is_cord_known_space(space, this.#mounts));
 			this.loaded_cord_id = cord_id;
 		});
 	}
@@ -167,7 +174,7 @@ export class CordSpacesState {
 	}
 
 	/** The spaces of `cord_id` once loaded, else `null`. */
-	loaded_spaces(cord_id: Uuid): ReadonlyArray<CordSpaceJson> | null {
+	loaded_spaces(cord_id: Uuid): ReadonlyArray<CordKnownSpace> | null {
 		return this.loaded_cord_id === cord_id ? this.spaces : null;
 	}
 
@@ -186,12 +193,12 @@ export class CordSpacesState {
 	 * (a seat's `moved_to`, which may be another cord's line) without knowing
 	 * its cord.
 	 */
-	find_loaded_space(space_id: string): CordSpaceJson | undefined {
+	find_loaded_space(space_id: string): CordKnownSpace | undefined {
 		return this.loaded_cord_id ? this.spaces.find((s) => s.id === space_id) : undefined;
 	}
 
 	/** The space `space_id` of `cord_id`, if the loaded list has it. */
-	get_space(cord_id: Uuid, space_id: Uuid): CordSpaceJson | undefined {
+	get_space(cord_id: Uuid, space_id: Uuid): CordKnownSpace | undefined {
 		return this.loaded_spaces(cord_id)?.find((s) => s.id === space_id);
 	}
 
@@ -200,13 +207,15 @@ export class CordSpacesState {
 	 * to everyone in the cord, or with `audience`, restricted to the members
 	 * it names and the cord's owners and stewards.
 	 *
-	 * @returns the new space, or `undefined` when adding failed (the error is on `create`)
+	 * @returns the new space, or `undefined` when adding failed (the error is on `create`) or
+	 *   the server answered a kind the build doesn't know or mount, which the add form never
+	 *   reaches since it offers only the kinds both mounted and shown here
 	 */
 	async create_space(
 		kind: CordSpaceKind,
 		name: string,
 		audience: CordSpaceAudienceChoice = CORD_SPACE_AUDIENCE_EVERYONE
-	): Promise<CordSpaceJson | undefined> {
+	): Promise<CordKnownSpace | undefined> {
 		const cord_id = this.cord_id;
 		if (!cord_id) return undefined;
 		const input = audience.restricted
@@ -222,15 +231,12 @@ export class CordSpacesState {
 		const result = await this.create.run(() => this.#api.cord_space_create(input));
 		if (result === undefined || this.cord_id !== cord_id) return undefined;
 		const { space } = result;
-		if (
-			this.loaded_cord_id === cord_id &&
-			this.#mounts[space.kind] &&
-			!this.spaces.some((s) => s.id === space.id)
-		) {
-			this.spaces = [...this.spaces, space];
-		}
 		// a refresh in flight may have read the list before this space existed
 		if (this.list.loading) void this.fetch(cord_id);
+		if (!is_cord_known_space(space, this.#mounts)) return undefined;
+		if (this.loaded_cord_id === cord_id && !this.spaces.some((s) => s.id === space.id)) {
+			this.spaces = [...this.spaces, space];
+		}
 		return space;
 	}
 
@@ -252,8 +258,7 @@ export class CordSpacesState {
 			if (reason === ERROR_CORD_SPACE_NOT_FOUND) void this.fetch(cord_id);
 			return false;
 		}
-		const { space } = result;
-		this.spaces = this.spaces.map((s) => (s.id === space.id ? space : s));
+		this.#replace(result.space);
 		// a refresh in flight may have read the list before the rename
 		if (this.list.loading) void this.fetch(cord_id);
 		return true;
@@ -278,10 +283,16 @@ export class CordSpacesState {
 			if (reason === ERROR_CORD_SPACE_NOT_FOUND) void this.fetch(cord_id);
 			return false;
 		}
-		const { space } = result;
-		this.spaces = this.spaces.map((s) => (s.id === space.id ? space : s));
+		this.#replace(result.space);
 		if (this.list.loading) void this.fetch(cord_id);
 		return true;
+	}
+
+	/** Put `space`, as a write answered it, in place of the list's copy, if it shows. */
+	#replace(space: CordSpaceJson): void {
+		this.spaces = this.spaces.flatMap((s) =>
+			s.id !== space.id ? [s] : is_cord_known_space(space, this.#mounts) ? [space] : []
+		);
 	}
 
 	/**

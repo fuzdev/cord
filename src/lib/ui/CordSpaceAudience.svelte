@@ -15,7 +15,7 @@
 	 * @module
 	 */
 
-	import type { CordSpaceJson } from '../cord_action_specs.ts';
+	import type { CordKnownSpace } from '../cord_action_specs.ts';
 	import { CORD_ROLE_LABELS } from '../cord_roles.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
@@ -26,7 +26,7 @@
 		space,
 		change_href = null
 	}: {
-		space: CordSpaceJson;
+		space: CordKnownSpace;
 		/**
 		 * Where changing who sees it happens (the settings page's section),
 		 * for the cord's owners and stewards; `null`, no link.

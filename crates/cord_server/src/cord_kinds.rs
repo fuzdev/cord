@@ -6,10 +6,11 @@
 //! `None` for a kind left out, so an unmounted kind has no state and no
 //! verbs. A kind's own verbs mount with it ([`CordKinds::action_specs`]):
 //! lines bring the spine's room verbs, so a binary without lines mounts
-//! none of them, and chat its message verbs ([`crate::cord_chat_actions`]).
-//! The forum has no verbs and holds no state in memory: what it keeps is
-//! its tables ([`crate::cord_forum_queries`]), so [`CordKinds`] records only
-//! whether it's mounted.
+//! none of them, chat its message verbs ([`crate::cord_chat_actions`]), and
+//! the forum its thread and post verbs ([`crate::cord_forum_actions`]). The
+//! forum holds no state in memory: what it keeps is its tables
+//! ([`crate::cord_forum_queries`]), and it pushes nothing yet, so
+//! [`CordKinds`] records only whether it's mounted.
 //!
 //! The core verbs know no kind. A space create tells
 //! `CordKinds::create_space_rows` which space it made, and a space delete
@@ -56,6 +57,7 @@ use crate::cord_chat_queries::{
     query_cord_chat_read_all, query_cord_chat_read_through, query_cord_chat_space_audience_lock,
     query_cord_chat_space_create, query_cord_chat_space_delete,
 };
+use crate::cord_forum_actions::cord_forum_action_specs;
 use crate::cord_forum_queries::{
     query_cord_forum_space_audience_lock, query_cord_forum_space_create,
     query_cord_forum_space_delete,
@@ -77,8 +79,8 @@ pub struct CordKinds {
     /// Chat ([`crate::cord_chat_actions`]), when chat is mounted.
     pub chat: Option<CordChat>,
     /// Whether the forum is mounted. A flag, not an `Option` of state: the
-    /// forum has no verbs and holds nothing in memory, only its tables
-    /// ([`crate::cord_forum_queries`]).
+    /// forum's verbs ([`crate::cord_forum_actions`]) hold nothing in memory,
+    /// only its tables ([`crate::cord_forum_queries`]).
     pub forum: bool,
 }
 
@@ -111,7 +113,7 @@ impl CordKinds {
     }
 
     /// The mounted kinds' own verbs: the room verbs, when lines are mounted,
-    /// then the chat verbs, when chat is. The forum has none.
+    /// then the chat verbs, when chat is, then the forum's, when it is.
     ///
     /// # Errors
     ///
@@ -124,6 +126,9 @@ impl CordKinds {
         }
         if let Some(chat) = &self.chat {
             specs.extend(chat.action_specs());
+        }
+        if self.forum {
+            specs.extend(cord_forum_action_specs());
         }
         Ok(specs)
     }
@@ -202,7 +207,7 @@ impl CordKinds {
     /// reads it after, so no message that commits after a change reaches
     /// someone it closed the space to. A forum space's counter is locked the
     /// same way ([`query_cord_forum_space_audience_lock`]), so the forum's
-    /// writes can read their audience under it as chat's do. A line holds no
+    /// writes read their audience under it as chat's do. A line holds no
     /// audience in the database: its seats and watches are evicted after commit
     /// ([`Self::queue_space_viewers_lost`]).
     ///
@@ -388,16 +393,26 @@ mod tests {
                 "cord_chat_unread_list",
             ]
         );
-        // the forum has no verbs yet
-        for forum in [true, false] {
-            assert!(
-                methods(CordKindMounts {
-                    line: false,
-                    chat: false,
-                    forum,
-                })
-                .is_empty()
-            );
-        }
+        assert_eq!(
+            methods(CordKindMounts {
+                line: false,
+                chat: false,
+                forum: true,
+            }),
+            [
+                "cord_forum_thread_create",
+                "cord_forum_thread_list",
+                "cord_forum_post_create",
+                "cord_forum_post_list",
+            ]
+        );
+        assert!(
+            methods(CordKindMounts {
+                line: false,
+                chat: false,
+                forum: false,
+            })
+            .is_empty()
+        );
     }
 }

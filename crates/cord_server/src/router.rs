@@ -581,8 +581,10 @@ mod tests {
                     }
                     if forum {
                         expected_names.push("cord_forum");
-                        assert!(expected.contains_key("cord_forum_space"));
-                        expected_len += 1;
+                        for table in ["cord_forum_space", "cord_forum_thread", "cord_forum_post"] {
+                            assert!(expected.contains_key(table), "{table}");
+                        }
+                        expected_len += 3;
                     } else {
                         assert!(!expected.contains_key("cord_forum_space"));
                     }

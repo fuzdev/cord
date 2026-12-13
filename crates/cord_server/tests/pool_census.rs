@@ -105,6 +105,22 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             json!({"cord_id": id, "space_id": id, "seq": 1}),
         ),
         ("cord_chat_unread_list", json!({"cord_id": id})),
+        (
+            "cord_forum_thread_create",
+            json!({"cord_id": id, "space_id": id, "title": "pool census", "body": "pool census", "nonce": "pool_census"}),
+        ),
+        (
+            "cord_forum_thread_list",
+            json!({"cord_id": id, "space_id": id, "order": "activity"}),
+        ),
+        (
+            "cord_forum_post_create",
+            json!({"cord_id": id, "space_id": id, "parent_id": id, "body": "pool census", "nonce": "pool_census"}),
+        ),
+        (
+            "cord_forum_post_list",
+            json!({"cord_id": id, "space_id": id, "thread_id": id}),
+        ),
         // the presence verbs over the cords' sets, a cord's id, so cord's
         // authorizer reads the database on a watch and a hold
         ("presence_watch", json!({"set_ids": [id]})),

@@ -36,6 +36,7 @@ import {
 	all_cord_domain_action_specs,
 	cord_chat_action_specs,
 	cord_chat_notification_action_specs,
+	cord_forum_action_specs,
 	cord_notification_action_specs,
 	CordSpaceKind,
 	type CordKindMounts
@@ -80,16 +81,16 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 
 /**
  * Each space kind's own specs, which a server mounts only with the kind: a
- * line's room verbs and the room notifications, and chat's verbs and its
- * notifications; the forum has none yet. Every other spec in `all_cord_action_specs` mounts whatever
- * the kinds.
+ * line's room verbs and the room notifications, chat's verbs and its
+ * notifications, and the forum's verbs. Every other spec in
+ * `all_cord_action_specs` mounts whatever the kinds.
  */
 export const cord_kind_action_specs: Readonly<
 	Record<CordSpaceKind, ReadonlyArray<ActionSpecUnion>>
 > = {
 	line: [...all_room_action_specs, ...room_notification_action_specs],
 	chat: [...cord_chat_action_specs, ...cord_chat_notification_action_specs],
-	forum: []
+	forum: cord_forum_action_specs
 };
 
 /**

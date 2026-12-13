@@ -22,6 +22,7 @@ import {
 	CORD_REACTION_EMOJIS,
 	CordChatAttachmentUploadOutput,
 	CordChatMessageCreateOutput,
+	CordForumThreadCreateOutput,
 	CordInviteAcceptOutput,
 	CordMemberBanOutput,
 	CordMemberRoleSetOutput,
@@ -42,8 +43,9 @@ const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Pr
 
 /**
  * A cord owned by a fresh non-admin, with a member, a banned former member, a
- * line, a chat space with a message of the owner's, an unredeemed link, and a
- * file the owner uploaded to the chat space.
+ * line, a chat space with a message of the owner's, a forum space with a
+ * thread of the owner's, an unredeemed link, and a file the owner uploaded to
+ * the chat space.
  */
 const cord_world: IdWorldSeeder = async (fixture) => {
 	const cord = await create_cord(fixture, 'a seeded cord');
@@ -93,6 +95,24 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 		}),
 		CordChatMessageCreateOutput
 	);
+	const { space: forum } = expect_output(
+		await call(fixture, fixture, 'cord_space_create', {
+			cord_id: cord.id,
+			kind: 'forum',
+			name: 'a seeded forum'
+		}),
+		CordSpaceCreateOutput
+	);
+	const thread = expect_output(
+		await call(fixture, owner, 'cord_forum_thread_create', {
+			cord_id: cord.id,
+			space_id: forum.id,
+			title: 'a seeded thread',
+			body: 'a seeded post',
+			nonce: 'a-seeded-thread'
+		}),
+		CordForumThreadCreateOutput
+	);
 	const { invite } = await mint(fixture, fixture, cord.id);
 	const uploaded = await fixture.fresh_transport()(
 		`${CORD_CHAT_ATTACHMENTS_PATH}?${new URLSearchParams({
@@ -117,6 +137,9 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 			space_id: space.id,
 			chat_space_id: chat.id,
 			chat_message_id: message.id,
+			forum_space_id: forum.id,
+			forum_thread_id: thread.thread.id,
+			forum_post_id: thread.post.id,
 			invite_id: invite.id,
 			chat_attachment_hash: file.hash
 		}
@@ -206,5 +229,29 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 	})),
 	cord_chat_read_set: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, seq: 1 })),
 	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_forum_thread_create: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.forum_space_id,
+		title: 'another thread',
+		body: 'another post',
+		nonce: 'a-seeded-nonce'
+	})),
+	cord_forum_thread_list: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.forum_space_id,
+		order: 'activity'
+	})),
+	cord_forum_post_create: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.forum_space_id,
+		parent_id: r.forum_post_id,
+		body: 'a seeded reply',
+		nonce: 'a-seeded-nonce'
+	})),
+	cord_forum_post_list: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.forum_space_id,
+		thread_id: r.forum_thread_id
+	})),
 	cord_presence_set: seed((r) => ({ cords: [{ cord_id: r.cord_id, visible: true }] }))
 };

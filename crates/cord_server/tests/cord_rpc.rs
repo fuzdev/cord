@@ -42,6 +42,14 @@ use cord_server::cord_chat_actions::{
 use cord_server::cord_chat_queries::{
     CordChatMessageDraft, query_cord_chat_message_create, query_cord_chat_space_create,
 };
+use cord_server::cord_forum_actions::{
+    ERROR_CORD_FORUM_POST_BODY_INVALID, ERROR_CORD_FORUM_POST_NOT_FOUND,
+    ERROR_CORD_FORUM_THREAD_NOT_FOUND, ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+};
+use cord_server::cord_forum_queries::{
+    CordForumAuthor, CordForumThreadDraft, query_cord_forum_space_create,
+    query_cord_forum_thread_create,
+};
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_NAME_INVALID, ERROR_CORD_SPACE_NOT_FOUND};
 use cord_server::cord_space_queries::{CordSpaceAudience, CordSpaceKind, query_cord_space_create};
 use cord_server::invite::actions::{
@@ -269,6 +277,39 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     .id
     .to_string();
     let chat = chat.to_string();
+    // a forum space, as `cord_space_create` makes one, and a thread of the
+    // admin's in it, which the reply and post-list cases name
+    let forum = in_tx!(db, |tx| async {
+        let space = query_cord_space_create(
+            &tx,
+            cord,
+            admin,
+            CordSpaceKind::Forum,
+            "the board",
+            &CordSpaceAudience::Everyone,
+        )
+        .await?;
+        query_cord_forum_space_create(&tx, space.id).await?;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(space.id)
+    })
+    .expect("a forum space");
+    let thread = in_tx!(db, |tx| query_cord_forum_thread_create(
+        &tx,
+        &CordForumThreadDraft {
+            author: CordForumAuthor {
+                cord_id: cord,
+                space_id: forum,
+                author_id: admin,
+                author_account_id: admin_account,
+            },
+            title: "the plan",
+            body: "to be answered",
+            nonce: "to-be-answered",
+        }
+    ))
+    .expect("a thread");
+    let (thread_id, post_id) = (thread.thread.id.to_string(), thread.post.id.to_string());
+    let forum = forum.to_string();
     let keyring = testing_keyring();
     let cookie = |account| mint_session_cookie(&db, &keyring, account, CORD_SESSION_COOKIE_NAME);
     let credentials = Credentials {
@@ -489,6 +530,37 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_chat_unread_list",
             Admits::Actors,
             json!({ "cord_id": "not-a-uuid" }),
+            None,
+        ),
+        // the forum (`cord_forum_actions.rs`)
+        (
+            "cord_forum_thread_create",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "title": "", "body": "x", "nonce": "n" }),
+            Some(ERROR_CORD_FORUM_THREAD_TITLE_INVALID),
+        ),
+        (
+            "cord_forum_thread_create",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "title": "t", "body": " ", "nonce": "n" }),
+            Some(ERROR_CORD_FORUM_POST_BODY_INVALID),
+        ),
+        (
+            "cord_forum_thread_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "order": "top" }),
+            None,
+        ),
+        (
+            "cord_forum_post_create",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "parent_id": post_id, "body": 7 }),
+            Some(ERROR_CORD_FORUM_POST_BODY_INVALID),
+        ),
+        (
+            "cord_forum_post_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "limit": 0 }),
             None,
         ),
         // the roster setting (`cord_presence_actions.rs`)
@@ -977,6 +1049,100 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
                 StatusCode::NOT_FOUND,
                 NOT_FOUND,
                 Some(json!({ "reason": ERROR_CORD_SPACE_NOT_FOUND })),
+            ),
+        ),
+        // the forum: members, writing over a cookie session only, reading
+        // over any credential, and masked outside
+        (
+            "cord_forum_thread_create",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": forum, "title": "another", "body": "b", "nonce": "another" }),
+            Expect::Ok(&["post", "thread"]),
+        ),
+        (
+            "cord_forum_thread_list",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": forum, "order": "activity" }),
+            Expect::Ok(&["has_more", "threads"]),
+        ),
+        (
+            "cord_forum_post_create",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": forum, "parent_id": post_id, "body": "b", "nonce": "a-reply" }),
+            Expect::Ok(&["post"]),
+        ),
+        (
+            "cord_forum_post_list",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id }),
+            Expect::Ok(&["has_more", "posts", "thread"]),
+        ),
+        (
+            "cord_forum_thread_create",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_forum_post_create",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_forum_thread_create",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": forum, "title": "t", "body": "b", "nonce": "n" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_forum_thread_list",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": forum, "order": "new" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_forum_post_create",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": forum, "parent_id": post_id, "body": "b", "nonce": "n" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_forum_post_list",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id }),
+            cord_not_found(),
+        ),
+        // a space that isn't a forum space of the cord, and a thread or post
+        // the space doesn't hold
+        (
+            "cord_forum_thread_list",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "order": "new" }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_SPACE_NOT_FOUND })),
+            ),
+        ),
+        (
+            "cord_forum_post_list",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": other }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_FORUM_THREAD_NOT_FOUND })),
+            ),
+        ),
+        (
+            "cord_forum_post_create",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": forum, "parent_id": other, "body": "b", "nonce": "orphan" }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_FORUM_POST_NOT_FOUND })),
             ),
         ),
         // the roster setting: the get any credential, the set a session

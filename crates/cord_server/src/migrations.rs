@@ -54,7 +54,9 @@ use crate::cord_chat_queries::{
     CORD_CHAT_MENTION_COLUMNS, CORD_CHAT_MESSAGE_COLUMNS, CORD_CHAT_REACTION_COLUMNS,
     CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
 };
-use crate::cord_forum_queries::CORD_FORUM_SPACE_COLUMNS;
+use crate::cord_forum_queries::{
+    CORD_FORUM_POST_COLUMNS, CORD_FORUM_SPACE_COLUMNS, CORD_FORUM_THREAD_COLUMNS,
+};
 use crate::cord_presence_queries::{CORD_PRESENCE_COLUMNS, CORD_PRESENCE_CORD_COLUMNS};
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::cord_space_queries::CORD_SPACE_MEMBER_COLUMNS;
@@ -609,8 +611,9 @@ pub const CORD_FORUM_MIGRATIONS_NAMESPACE: &str = "cord_forum";
 ///
 /// - `space_id` is the space's cell; the row goes with it.
 /// - `last_seq` is the newest number the space has given out, `0` before the
-///   first: it will number the space's threads and posts, so the row's lock
-///   orders them as chat's orders its messages; nothing takes a number yet.
+///   first: it numbers the space's threads and posts
+///   ([`CORD_FORUM_THREAD_SCHEMA`], [`CORD_FORUM_POST_SCHEMA`]), so the
+///   row's lock orders them as chat's orders its messages.
 const CORD_FORUM_SPACE_SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS cord_forum_space (
     space_id UUID PRIMARY KEY REFERENCES cell(id) ON DELETE CASCADE,
@@ -619,10 +622,131 @@ CREATE TABLE IF NOT EXISTS cord_forum_space (
 );
 ";
 
-const FORUM_MIGRATIONS: &[Migration] = &[Migration {
-    name: "cord_forum_space_schema",
-    sql: CORD_FORUM_SPACE_SCHEMA,
-}];
+/// `cord_forum_thread`: a forum space's threads, one row per thread
+/// ([`crate::cord_forum_queries`]).
+///
+/// - `space_id` is the space's cell; the row goes with it. Never the counter,
+///   which a space delete drops while the threads stay.
+/// - `seq` is the thread's number from the space's counter, the number its
+///   opening post shares ([`CORD_FORUM_POST_SCHEMA`]); unique per space.
+/// - No author: the opening post holds it, so a purge of the author nulls it
+///   there and never writes a thread's row.
+/// - `title` is as written, under the cord name rules.
+/// - `activity_seq` and `activity_at` are the thread's newest post's number
+///   and time, its own at first; `reply_count` counts the posts below its
+///   opening one. A reply moves all three under the thread row's lock.
+/// - `pinned` and `locked` are the thread's managers' to set; nothing sets
+///   them yet.
+/// - `(space_id, id)` is unique so a post names its thread within its space.
+/// - The activity order is one keyset, pins first:
+///   `(space_id, pinned DESC, activity_seq DESC)`; the new order reads the
+///   `(space_id, seq)` unique index backwards.
+const CORD_FORUM_THREAD_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_forum_thread (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    space_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    seq BIGINT NOT NULL,
+    title TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    activity_seq BIGINT NOT NULL,
+    activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    reply_count INTEGER NOT NULL DEFAULT 0,
+    pinned BOOLEAN NOT NULL DEFAULT false,
+    locked BOOLEAN NOT NULL DEFAULT false,
+    CONSTRAINT cord_forum_thread_space_seq_unique UNIQUE (space_id, seq),
+    CONSTRAINT cord_forum_thread_space_id_unique UNIQUE (space_id, id),
+    CONSTRAINT cord_forum_thread_seq_positive CHECK (seq > 0),
+    CONSTRAINT cord_forum_thread_activity_from_seq CHECK (activity_seq >= seq),
+    CONSTRAINT cord_forum_thread_reply_count_nonnegative CHECK (reply_count >= 0)
+);
+CREATE INDEX IF NOT EXISTS cord_forum_thread_activity_idx
+    ON cord_forum_thread (space_id, pinned DESC, activity_seq DESC);
+";
+
+/// `cord_forum_post`: a forum space's posts, a thread's opening post and
+/// every reply below it, one row per post ([`crate::cord_forum_queries`]).
+///
+/// - `space_id` is the space's cell; the row goes with it. `(space_id,
+///   thread_id)` names the thread within the same space, and `(thread_id,
+///   parent_id)` the post it replies to within the same thread, so no post
+///   reaches into another space or thread; both cascade, so a thread's posts
+///   and a post's replies go with it.
+/// - `parent_id` is null on the opening post alone, one per thread (a
+///   partial unique index); `depth` is its distance from the opening post,
+///   `0` there and its parent's plus one below, so a reader indents without
+///   walking the tree.
+/// - `seq` is the post's number from the space's counter, unique per space;
+///   an opening post shares its thread's. Reads page by it, a parent always
+///   before its replies.
+/// - `author_id` is the actor who wrote it, null once their actor is purged:
+///   a purge keeps the post, and the tree under it.
+/// - `nonce` is the author's client's key for it, unique per author and
+///   space across threads and replies (`(space_id, author_id, nonce)`; null
+///   authors never collide), so a retried send finds what it wrote.
+/// - The edit and delete state is chat's (`edited_at`, `deleted_at`,
+///   `deleted_by`, `revision`, `deleted_by_author`, with its CHECKs), held
+///   now so a post's shape doesn't grow later; nothing writes it yet.
+/// - `author_id` and `deleted_by` are indexed for the purge's cascade that
+///   nulls them; `(thread_id, seq)` serves a thread's pages.
+/// - The tables hold `depth` at `0` exactly when `parent_id` is null; the
+///   rest of the tree's shape is the create's rules
+///   ([`crate::cord_forum_queries`]), not the tables': a reply's depth is
+///   its parent's plus one, no post is its own parent, an opening post's
+///   `seq` is its thread's, and every thread has an opening post.
+const CORD_FORUM_POST_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_forum_post (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    space_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    thread_id UUID NOT NULL,
+    parent_id UUID,
+    depth INTEGER NOT NULL,
+    seq BIGINT NOT NULL,
+    author_id UUID REFERENCES actor(id) ON DELETE SET NULL,
+    body TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    edited_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ,
+    deleted_by UUID REFERENCES actor(id) ON DELETE SET NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    deleted_by_author BOOLEAN,
+    CONSTRAINT cord_forum_post_thread_fk FOREIGN KEY (space_id, thread_id)
+        REFERENCES cord_forum_thread (space_id, id) ON DELETE CASCADE,
+    CONSTRAINT cord_forum_post_thread_id_unique UNIQUE (thread_id, id),
+    CONSTRAINT cord_forum_post_parent_fk FOREIGN KEY (thread_id, parent_id)
+        REFERENCES cord_forum_post (thread_id, id) ON DELETE CASCADE,
+    CONSTRAINT cord_forum_post_space_seq_unique UNIQUE (space_id, seq),
+    CONSTRAINT cord_forum_post_seq_positive CHECK (seq > 0),
+    CONSTRAINT cord_forum_post_depth_nonnegative CHECK (depth >= 0),
+    CONSTRAINT cord_forum_post_depth_from_parent CHECK ((parent_id IS NULL) = (depth = 0)),
+    CONSTRAINT cord_forum_post_revision_nonnegative CHECK (revision >= 0),
+    CONSTRAINT cord_forum_post_deleted_body_empty CHECK (deleted_at IS NULL OR body = ''),
+    CONSTRAINT cord_forum_post_deleted_by_author_paired
+        CHECK ((deleted_at IS NULL) = (deleted_by_author IS NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cord_forum_post_opening_unique
+    ON cord_forum_post (thread_id) WHERE parent_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS cord_forum_post_space_author_nonce_unique
+    ON cord_forum_post (space_id, author_id, nonce);
+CREATE INDEX IF NOT EXISTS cord_forum_post_thread_seq_idx ON cord_forum_post (thread_id, seq);
+CREATE INDEX IF NOT EXISTS cord_forum_post_author_idx ON cord_forum_post (author_id);
+CREATE INDEX IF NOT EXISTS cord_forum_post_deleted_by_idx ON cord_forum_post (deleted_by);
+";
+
+const FORUM_MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "cord_forum_space_schema",
+        sql: CORD_FORUM_SPACE_SCHEMA,
+    },
+    Migration {
+        name: "cord_forum_thread_schema",
+        sql: CORD_FORUM_THREAD_SCHEMA,
+    },
+    Migration {
+        name: "cord_forum_post_schema",
+        sql: CORD_FORUM_POST_SCHEMA,
+    },
+];
 
 /// The forum kind's tables ([`crate::cord_forum_queries`]), which migrate and
 /// which `/ready` expects only while the forum is mounted.
@@ -634,7 +758,11 @@ pub const CORD_FORUM_SCHEMA: CordKindSchema = CordKindSchema {
 /// The `cord_forum` namespace's columns registry, composed with the others
 /// by the column-projection guard (`tests/columns.rs`).
 pub const CORD_FORUM_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
-    projections: &[("cord_forum_space", &CORD_FORUM_SPACE_COLUMNS)],
+    projections: &[
+        ("cord_forum_space", &CORD_FORUM_SPACE_COLUMNS),
+        ("cord_forum_thread", &CORD_FORUM_THREAD_COLUMNS),
+        ("cord_forum_post", &CORD_FORUM_POST_COLUMNS),
+    ],
     exempt: &[],
 };
 

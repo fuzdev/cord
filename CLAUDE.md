@@ -15,8 +15,9 @@ relayed and never stored; in a chat, persisted messages arriving live, read
 state and unread counts, edit and delete (moderated by the member tiers),
 `@username` mentions with a picker, reactions, and files (images inline,
 anything else a download; a deleted message's bytes are erased by a
-scheduled sweep once no message carries them); and an opt-in online roster, per cord, in the
-rail and on the members tab. The README's "What's here
+scheduled sweep once no message carries them); an opt-in online roster, per cord, in the
+rail and on the members tab; and, on the server alone with no page yet, a
+forum space's threads and their trees of replies. The README's "What's here
 today" is the user-facing list. Don't describe planned features as working.
 
 ## Vocabulary and voice
@@ -60,8 +61,8 @@ Skill(fuz-stack).
 - `src/routes/` — SvelteKit routes (see Frontend)
 - `src/lib/` — `cord_action_specs.ts` (the cord wire's TS twin),
   `cord_roles.ts` (the roles and member rules' twin), `cord_text.ts` (the
-  rules for text a member writes, a line's and a chat message's, and
-  their twin; `cord_text_word_chars.ts` holds the letters, marks, and
+  rules for text a member writes, a line's, a chat message's, and a forum
+  post's, and their twin; `cord_text_word_chars.ts` holds the letters, marks, and
   digits its mentions read), `action_specs.ts` and the generated `action_*` and
   `frontend_action_types` modules; `ui/` holds `rpc.ts`,
   `cord_socket.svelte.ts` (the signed-in account's WebSocket),
@@ -201,9 +202,10 @@ Skill(fuz-stack).
 - `cord_chat_queries.rs`, `cord_chat_actions.rs` — chat spaces' messages,
   their reactions, and read state, through the gate pair, and `CordChat`,
   the chat kind's state on `CordKinds`
-- `cord_forum_queries.rs` — forum spaces: the `cord_forum_space`
-  counter, made and dropped with the space and locked by a visibility
-  change; the forum mounts no verbs yet
+- `cord_forum_queries.rs`, `cord_forum_actions.rs` — forum spaces: the
+  `cord_forum_space` counter, made and dropped with the space and locked by
+  a visibility change, and the threads and posts it numbers, through the
+  gate; the thread and post verbs
 - `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs` — a
   chat message's files: the `cord_chat_attachment` table, and the upload
   and read routes
@@ -213,7 +215,8 @@ Skill(fuz-stack).
 - `cord_read_marker_queries.rs` — the `cord_read_marker` table, each
   actor's place in each space
 - `cord_text.rs` — the rules for text a member writes (trim, length,
-  blank, and the `@username` tokenizer), the TS `cord_text.ts`'s twin;
+  blank, `validate_cord_text_body`, the one body rule each kind bounds,
+  and the `@username` tokenizer), the TS `cord_text.ts`'s twin;
   `cord_text_word_chars.rs`, the Unicode letters, marks, and digits a
   username can't sit beside, the TS `cord_text_word_chars.ts`'s twin
 - `cord_kinds.rs` — `CordKinds`, the mounted kinds' state on `CordApp`,
@@ -341,7 +344,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   `CORD_TESTING_KINDS` names fewer), and `CordApp` holds each
   mounted kind's state in `CordKinds`, none for a kind left out (the
   forum holds no state in memory, so only a flag says it's mounted). A
-  kind's own verbs mount with it; the forum has none yet. The member, invite, and space verbs name no kind:
+  kind's own verbs mount with it. The member, invite, and space verbs name no kind:
   they call `CordKinds`' hooks (in their transaction, a space created or
   deleted and a member joined by accept; after commit, members left a cord and
   a space deleted), which reach only the mounted kinds. On the wire an
@@ -357,13 +360,18 @@ The load-bearing rules. Each module named holds the full reasoning.
   unmounted kind's own (`cord_kind_action_specs`: a line's room verbs and
   the room notifications only lines send (`room_member_state`,
   `room_message`), chat's verbs, `cord_chat_event`, and
-  `cord_chat_reaction_event`, and none yet for the forum; a line's room verbs and every room
+  `cord_chat_reaction_event`, and the forum's verbs; a line's room verbs and every room
   notification are a line's alone, and the presence verbs and
   notifications, a cord's set's, mount whatever the kinds), while the
   generated typed surface stays the full list. The handle carries them as `CordRpc.mounts`.
-  `CordSpacesState` keeps only mounted kinds' spaces, so a space of
-  another kind is no space to the rail, the tabs, and the space page (its
-  not-found view), even from a server that mounts more; the overview
+  A space's `kind` is closed on the way in (`cord_space_create` takes a
+  `CordSpaceKind`) and any string on the way out (`CordSpaceJson`), so a
+  client parses a list holding a kind it has never heard of.
+  `CordSpacesState` keeps only the spaces of kinds it knows and mounts
+  (`is_cord_known_space`, narrowing to `CordKnownSpace`, the type the
+  views take), so a space of another kind, known or not, is no space to the
+  rail, the tabs, and the space page (its not-found view), even from a
+  server that mounts more or knows kinds this build doesn't; the overview
   offers the kinds both mounted and shown here (`cord_space_addable_kinds`,
   passed to the add form), and no form when there are none. Without lines
   the root layout makes no `CordCallState` (`cord_call_state_context` is
@@ -371,7 +379,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   nothing. The forum is mounted but not yet shown: its description is
   `null` in `CORD_SPACE_KIND_DESCRIPTIONS`, so the add form doesn't offer
   it, and a forum space made through the API shows in the rail and on its
-  page with its header and audience only. (`cord_kinds.rs`,
+  page with its header and audience only; its verbs are registered, and
+  no page calls them yet. (`cord_kinds.rs`,
   `cord_space_queries.rs`, `action_specs.ts`, `ui/rpc.ts`,
   `ui/cord_spaces_state.svelte.ts`)
 - **Forum spaces.** A forum space is a space of kind `forum` with a
@@ -380,9 +389,55 @@ The load-bearing rules. Each module named holds the full reasoning.
   dropped in the one that deletes it (`CordKinds::create_space_rows`,
   `delete_space_rows`); a visibility change locks it `FOR UPDATE` after
   the space's row, as it locks a chat space's (`lock_space_audience`).
-  It keeps nothing of a member or a new viewer. Nothing reads or takes a
-  number from the counter yet: the forum has no verbs. (`cord_kinds.rs`,
-  `cord_forum_queries.rs`)
+  It keeps nothing of a member or a new viewer. Its threads are
+  `cord_forum_thread` rows (a title under the cord name rules, at most
+  `CORD_FORUM_THREAD_TITLE_LENGTH_MAX`), and what's written in them
+  `cord_forum_post` rows: each thread's opening post, which the thread's
+  create writes with it, and every reply, naming the post it answers
+  (`parent_id`, the opening post's alone null) and carrying its `depth`
+  (`0` there, one past its parent's below), so a thread is a tree of any
+  depth and a reader indents without walking it. A reply names only its
+  parent; its thread is the parent's. The tables hold the tree by their
+  keys: a post names its thread within its space (`(space_id, thread_id)`)
+  and its parent within its thread (`(thread_id, parent_id)`), one opening
+  post per thread (a partial unique index), the depth agreeing with the
+  parent's nullness (a CHECK), and every key into a thread or post
+  cascades, so a thread's posts and a post's replies go with it; the
+  space's cell, never the counter, is what they reference, so a space
+  delete keeps them. The thread holds no author: its opening post's is
+  the thread's (`author_id` on the wire), so a purge, which nulls a post's
+  `author_id` and keeps the post and the tree under it, never writes a
+  thread's row. The counter numbers threads and posts alike (`seq`, by
+  `UPDATE … RETURNING`, so in commit order with no gap), a thread and its
+  opening post sharing one number, so a thread's posts in `seq` order have
+  a parent before its replies. A reply moves its thread's `activity_seq`
+  and `activity_at` to its own and bumps `reply_count`, which counts every
+  reply written. `pinned` and `locked` are columns no verb writes yet.
+  Posts carry chat's edit and delete state (`edited_at`, `deleted_at`,
+  `deleted_by`, `revision`, `deleted_by_author`, with chat's CHECKs), which
+  no verb writes yet. Any live member who sees the space starts threads
+  (`cord_forum_thread_create`) and replies (`cord_forum_post_create`);
+  bodies follow `cord_text`'s rules, never blank, at most
+  `CORD_FORUM_POST_MAX` (`validate_cord_text_body`, which chat's bodies
+  go through too). Threads list by activity, pinned ones first, then the
+  most recently active, one keyset over `(pinned, activity_seq)`, or newest
+  first by `seq`; a thread's posts list oldest first after a cursor
+  (`cord_forum_thread_list`, `cord_forum_post_list`). Every read and write
+  goes through the gate (`cord_space_gate.rs`, with `CordSpaceKind::Forum`):
+  outside the cord is `cord_not_found`, a space that isn't a live forum
+  space of the cord the caller sees is `cord_space_not_found`, and a thread
+  or post the space doesn't hold (missing, another space's, another cord's)
+  is `cord_forum_thread_not_found` or `cord_forum_post_not_found`, after the
+  space's mask. Each post carries its author's client's `nonce`, unique per
+  (space, author) across threads and replies: a thread create repeating
+  its author's nonce in the space answers the thread and opening post it
+  first wrote, and a reply's the reply, whatever else either names,
+  writing nothing and taking no number; a nonce its author used for the
+  other shape is plain `invalid_params`. The lookup runs under the
+  counter's lock, as chat's. A write re-checks its author against the
+  space's audience under the counter (`query_cord_space_write_audience`),
+  as chat's writes do. Nothing is audited, and nothing is pushed yet.
+  (`cord_kinds.rs`, `cord_forum_queries.rs`, `cord_forum_actions.rs`)
 - **Chat spaces.** A chat space is a space of kind `chat` with a counter
   row in `cord_chat_space`, made in the transaction that creates the space
   (`CordKinds::create_space_rows`, the in-transaction hook the space
@@ -886,6 +941,32 @@ The load-bearing rules. Each module named holds the full reasoning.
   order). Its leftover-row delete reads only deleted messages, whose rows
   no verb touches (a delete of a tombstone writes nothing), and no purge
   cascade reaches `cord_chat_attachment`. No edge is added.
+  A forum write (a thread create or a reply) takes no cord lock and adds
+  no edge, in chat's order: the author's account `FOR KEY SHARE` first,
+  then the gate, then the space's counter (`cord_forum_space`, `FOR NO KEY
+  UPDATE`), which only forum writes, a visibility change (`FOR UPDATE`,
+  through `lock_space_audience`), and a space delete lock, then the
+  author re-checked against the audience read there, then the nonce's
+  lookup. A thread create then bumps the counter and inserts the thread and
+  its opening post, rows of its own. A reply reads its parent unlocked (a
+  post's row is never deleted but with its space's cell), then locks its
+  thread's row `FOR NO KEY UPDATE`, then bumps the counter, inserts, and
+  moves the thread's activity. The rule for every write to a thread's
+  tree, today's and any later one's (a lock, a pin, a delete): the thread's
+  row after the counter, and before any post's row. Only a writer holding
+  the counter takes a thread's row, so it closes no cycle; a purge, whose
+  cascade nulls a post's `author_id` and writes no thread, meets a write
+  at the author's account, waited out one way or the other as for chat,
+  and meets a reply at its parent's row too: `author_id` is in the nonce's
+  unique index, so the purge's null is a key update (`FOR UPDATE`) and
+  conflicts with the reply's foreign-key `KEY SHARE` on its parent.
+  Whichever comes first, the other waits it out; the reply holds nothing
+  else a purge takes, so the wait closes no cycle. A write and a space delete meet at the counter as chat's do: one
+  that holds it first lands before the delete, and one after finds no
+  counter, `cord_space_not_found`; one that waited there on a visibility
+  change that closed the space to its author is refused
+  `cord_space_not_found`. The forum's lists read under the gate with no
+  lock. (`cord_forum_queries.rs`)
   A chat read set takes the reader's account `FOR KEY SHARE` first, as a
   create does, then reads the gate and the counter unlocked, then upserts
   the marker, whose row only its own actor's sets lock: no new edge. An
@@ -1033,14 +1114,18 @@ The load-bearing rules. Each module named holds the full reasoning.
   calls; `CordKindMounts` in `cord_action_specs.ts` twins the server's, and
   `cord_action_specs.test.ts` holds its flags to the Rust struct's fields
   and `CordSpaceKind`'s variants, `ALL` to `ALL`, and chat's specs to the
-  verbs `cord_chat_actions.rs` builds and a line's to the spine's room
-  verbs (the `cross_backend_rust_no_kinds` project holds both to what the
-  server leaves out); `cord_text.ts` twins `cord_text.rs`, and
+  verbs `cord_chat_actions.rs` builds, the forum's to those
+  `cord_forum_actions.rs` builds, and a line's to the spine's room verbs
+  (the `cross_backend_rust_no_kinds` project holds them to what the server
+  leaves out); `cord_text.ts` twins `cord_text.rs`, and
   `src/test/cord_text.test.ts` holds the two invisible-character lists and
   the two word-character lists identical and to their Unicode properties,
   and replays the server's mention cases (`MENTION_CASES`) against
   `cord_text_mentions`, while `cord_action_specs.test.ts` replays the server's
-  message-body cases (`BODY_CASES`) against `CordChatMessageBody`;
+  body cases (`BODY_CASES`, in `cord_text.rs`, every kind's written text)
+  against `CordChatMessageBody`, the chat create input's check, and
+  `CordForumPostBody`; `CordForumThreadTitle` keeps the cord name rules'
+  twin with its own length;
   `CordNonce` twins
   `is_cord_nonce`, each side testing the same cases;
   `CordAttachmentContentType` twins `is_cord_attachment_content_type`,
@@ -1092,6 +1177,19 @@ The load-bearing rules. Each module named holds the full reasoning.
   answering `{hash, size}`) and `GET
   /api/attachments/<cord_id>/<space_id>/<message_id>/<ordinal>` (the read,
   any credential whose scope reaches beyond RPC)
+- `cord_forum_actions.rs`, mounted with the forum:
+  `cord_forum_thread_create` (`{cord_id, space_id, title, body, nonce}`,
+  answering `{thread, post}`, the thread and its opening post),
+  `cord_forum_thread_list` (`{cord_id, space_id, order, ...}`: `order`
+  `activity`, past `before_pinned` and `before_activity_seq` together,
+  or `new`, below `before_seq`; `limit` up to
+  `CORD_FORUM_THREAD_LIST_LIMIT_MAX`; answering `{threads, has_more}`),
+  `cord_forum_post_create` (`{cord_id, space_id, parent_id, body, nonce}`,
+  answering `{post}`), and `cord_forum_post_list` (`{cord_id, space_id,
+  thread_id, after_seq?, limit?}`, oldest first, `limit` up to
+  `CORD_FORUM_POST_LIST_LIMIT_MAX`, answering `{thread, posts,
+  has_more}`); a thread answered carries its opening post's `author_id`,
+  and a post its `parent_id`, `depth`, and the edit and delete fields
 - the spine's room verbs, over `/api/ws` only (`cord_lines.rs`):
   `room_join`, `room_leave`, `room_send`, `room_state_set`, `room_watch`,
   `room_unwatch`
@@ -1131,7 +1229,8 @@ The verbs that confer or strip a role or mint a credential
 sees a space (`cord_space_create`, `cord_space_update`, whose flag restricts
 or opens it, `cord_space_member_add`, `cord_space_member_remove`),
 `cord_chat_message_create`, `cord_chat_message_update`,
-`cord_chat_reaction_add`, and `cord_chat_reaction_remove` (each speaks in
+`cord_chat_reaction_add`, `cord_chat_reaction_remove`,
+`cord_forum_thread_create`, and `cord_forum_post_create` (each speaks in
 its author's or reactor's name to everyone in the space),
 `cord_chat_message_delete` (a moderator's takes down another member's
 words), `presence_watch` (it hears every message written in the cord),
@@ -1158,11 +1257,13 @@ set nothing, and each new hold is at most one event, bounded by the cords
 the caller is shown in and the per-account budget. `cord_presence_set` draws
 on the mutation budget. `cord_chat_message_create`,
 `cord_chat_message_update`, `cord_chat_message_delete`,
-`cord_chat_reaction_add`, `cord_chat_reaction_remove`, and
-`cord_chat_read_set` draw on the mutation budget, as the space writes (the
-list writes among them) do, and `cord_chat_message_list`,
-`cord_chat_unread_list`, and `cord_space_member_list` on the per-account
-one, since a client pages and repeats them as it scrolls. The attachment
+`cord_chat_reaction_add`, `cord_chat_reaction_remove`,
+`cord_chat_read_set`, `cord_forum_thread_create`, and
+`cord_forum_post_create` draw on the mutation budget, as the space writes
+(the list writes among them) do, and `cord_chat_message_list`,
+`cord_chat_unread_list`, `cord_forum_thread_list`, `cord_forum_post_list`,
+and `cord_space_member_list` on the per-account one, since a client pages
+and repeats them as it scrolls. The attachment
 upload takes a cookie session only too (it stores bytes in the uploader's
 name), and has its own per-account budget
 (`CORD_ATTACHMENT_UPLOAD_RATE_LIMIT` and a daily one), one upload at a time
@@ -1576,13 +1677,14 @@ What's cord-specific, beyond the stock fuz_app recipes:
   so it shows no one.
   `cord_chat_attachment_schema` isn't among them: an older binary shows a
   message of files alone as empty and serves none of its files.
-  The `cord_forum` namespace fences nothing: the spine checks only the
-  namespaces a binary declares, so a binary from before the forum boots
-  over a database where `cord_forum_space_schema` ran, leaving its table
-  alone (`/ready` ignores a table it doesn't expect); it reads a forum
-  space as a kind it doesn't know, no space at all, which still counts
-  toward the cord's cap. Once a binary declares `cord_forum`, each of its
-  migrations fences as the others do.
+  The `cord_forum` namespace fences nothing against a binary from before
+  the forum: the spine checks only the namespaces a binary declares, so it
+  boots over a database where the forum's migrations ran, leaving their
+  tables alone (`/ready` ignores a table it doesn't expect); it reads a
+  forum space as a kind it doesn't know, no space at all, which still
+  counts toward the cord's cap. Once a binary declares `cord_forum`, each
+  of its migrations fences as the others do, so a binary that knows only
+  the counter refuses to boot over the threads' and posts' tables.
 
 ## The static site
 
@@ -1669,8 +1771,9 @@ naming a PostgreSQL server and a role with `CREATEDB`, a database created and
 dropped there per test. Rust unit tests live in `#[cfg(test)]` modules; the
 suites in `crates/cord_server/tests/` are one per module family (`cords.rs`,
 `cord_members.rs`, `cord_invites.rs`, `cord_newcomers.rs`, `cord_spaces.rs`,
-`cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_sets.rs`,
-`cord_roster.rs`, the roster's setting and holds, `cord_attachments.rs`,
+`cord_lines.rs`, `cord_kinds.rs`, `cord_chat.rs`, `cord_forum.rs`,
+`cord_sets.rs`, `cord_roster.rs`, the roster's setting and holds,
+`cord_attachments.rs`,
 the files' routes through `build_router` and the attachment sweep), plus
 `cord_rpc.rs` (every verb through `build_router`'s assembled router),
 `schema_ready.rs` and `kind_schemas.rs` (the `/ready` fixtures and the kinds'

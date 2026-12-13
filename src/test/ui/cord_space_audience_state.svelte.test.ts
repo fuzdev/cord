@@ -7,7 +7,7 @@ import {
 	ERROR_CORD_MEMBER_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordMemberJson,
-	type CordSpaceJson,
+	type CordKnownSpace,
 	type CordSpaceMemberListOutput
 } from '#lib/cord_action_specs.ts';
 import { CORD_MEMBER, CORD_OWNER } from '#lib/cord_roles.ts';
@@ -63,7 +63,7 @@ const restricted = (...actor_ids: Array<Uuid>): CordSpaceMemberListOutput => ({
 	actor_ids
 });
 
-const space = (id: Uuid, is_restricted = true): CordSpaceJson => ({
+const space = (id: Uuid, is_restricted = true): CordKnownSpace => ({
 	id,
 	cord_id: PORCH,
 	kind: 'chat',

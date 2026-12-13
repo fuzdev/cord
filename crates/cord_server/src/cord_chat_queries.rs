@@ -284,12 +284,11 @@ use crate::cord_mention_queries::query_cord_mention_resolve;
 use crate::cord_reactions::CORD_REACTION_EMOJIS;
 use crate::cord_read_marker_queries::query_cord_read_marker_advance;
 use crate::cord_space_gate::{
-    CordSpaceGateError, query_cord_space_for_member, query_cord_spaces_for_member,
+    CordSpaceGateError, query_cord_space_for_member, query_cord_space_write_audience,
+    query_cord_spaces_for_member,
 };
-use crate::cord_space_queries::{
-    CORD_SPACE_CELL_KIND, CordSpaceKind, LIVE_SPACES_OF_CORD, query_cord_space_audience,
-};
-use crate::cord_text::{cord_text_is_blank, cord_text_length, cord_text_trim};
+use crate::cord_space_queries::{CORD_SPACE_CELL_KIND, CordSpaceKind, LIVE_SPACES_OF_CORD};
+use crate::cord_text::{CordTextBodyError, validate_cord_text_body};
 
 /// The longest message body, in code points after trimming
 /// (`crate::cord_text`). The TS twin is `CORD_CHAT_MESSAGE_MAX` in
@@ -426,16 +425,12 @@ pub enum CordChatBodyError {
 /// Validate and normalize a message body, for a message that carries files
 /// (`attached`) or doesn't.
 ///
-/// In this order: trimmed ([`cord_text_trim`]), then, when blank
-/// ([`cord_text_is_blank`]), the empty string if `attached` and refused if
-/// not, so a blank body is stored as `''`, never as the invisible characters
-/// it held; then at most [`CORD_CHAT_MESSAGE_MAX`] code points. The TS twin
-/// is `CordChatMessageBody` in `cord_action_specs.ts`, which keeps a blank
-/// body as the empty string, as `attached` does here, and the create input's
-/// check refuses one with no file.
-///
-/// U+0000, which a text column can't store, never gets here: the spine's
-/// dispatcher refuses it anywhere in a request's params (`params_nul`).
+/// The rules every written text keeps ([`validate_cord_text_body`]), at most
+/// [`CORD_CHAT_MESSAGE_MAX`] code points, a blank body allowed (as `''`) only
+/// on a message that carries a file. The TS twin is `CordChatMessageBody` in
+/// `cord_action_specs.ts`, which keeps a blank body as the empty string, as
+/// `attached` does here, and the create input's check refuses one with no
+/// file.
 ///
 /// # Errors
 ///
@@ -444,18 +439,10 @@ pub fn validate_cord_chat_message_body(
     body: &str,
     attached: bool,
 ) -> Result<String, CordChatBodyError> {
-    let body = cord_text_trim(body);
-    if cord_text_is_blank(body) {
-        return if attached {
-            Ok(String::new())
-        } else {
-            Err(CordChatBodyError::Blank)
-        };
-    }
-    if cord_text_length(body) > CORD_CHAT_MESSAGE_MAX {
-        return Err(CordChatBodyError::TooLong);
-    }
-    Ok(body.to_owned())
+    validate_cord_text_body(body, CORD_CHAT_MESSAGE_MAX, attached).map_err(|e| match e {
+        CordTextBodyError::Blank => CordChatBodyError::Blank,
+        CordTextBodyError::TooLong => CordChatBodyError::TooLong,
+    })
 }
 
 /// Why a chat read or write was refused.
@@ -720,32 +707,6 @@ pub async fn query_cord_chat_space_delete<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// Who a chat write's push may reach, read holding the space's counter
-/// ([`query_cord_space_audience`]), refusing the writing actor `actor_id`
-/// when the space is restricted and they aren't among its viewers.
-///
-/// The write's gate read came before the counter, so a change to who sees
-/// the space (a list removal, restricting it, a demotion) that committed
-/// while the write waited at the counter isn't in the gate's read; this is
-/// where the write sees it, and the actor then reads the space as missing
-/// (`SpaceNotFound`), as the gate would have answered after the change. An
-/// open space has no audience to check.
-async fn query_cord_chat_write_audience<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    space_id: Uuid,
-    actor_id: Uuid,
-) -> Result<Option<Vec<Uuid>>, CordChatError> {
-    let audience = query_cord_space_audience(client, cord_id, space_id).await?;
-    if audience
-        .as_ref()
-        .is_some_and(|viewers| !viewers.contains(&actor_id))
-    {
-        return Err(CordChatError::SpaceNotFound);
-    }
-    Ok(audience)
-}
-
 /// Keep of `mentions` only the actors in `audience`, when the space is
 /// restricted: the mentions were resolved before the counter, and a change
 /// that committed since may have closed the space to one of them.
@@ -860,7 +821,7 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     // before this read, or waits for this write to commit; one that
     // committed since the gate's read may have closed the space to the
     // author, who then reads it as missing, a repeat of a nonce included
-    let audience = query_cord_chat_write_audience(client, cord_id, space_id, author_id).await?;
+    let audience = query_cord_space_write_audience(client, cord_id, space_id, author_id).await?;
     retain_audience(&mut mentions, audience.as_deref());
     // under the counter's lock, a create with this nonce before this one has
     // committed, so its message is seen here
@@ -1041,7 +1002,7 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         return Err(CordChatError::SpaceNotFound);
     }
     // under the counter's lock, as a create reads and checks it
-    let audience = query_cord_chat_write_audience(client, cord_id, space_id, actor_id).await?;
+    let audience = query_cord_space_write_audience(client, cord_id, space_id, actor_id).await?;
     retain_audience(&mut mentions, audience.as_deref());
     let sql = format!(
         "SELECT {} FROM cord_chat_message m
@@ -1640,90 +1601,4 @@ pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
         .collect();
     unread.sort_by_key(|u| space_ids.iter().position(|id| *id == u.space_id));
     Ok(unread)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Bodies and what [`validate_cord_chat_message_body`] makes of each, for
-    /// a message with no file and for one carrying a file: the body it keeps,
-    /// or `None` when it refuses. The TS twin's test reads this table out of
-    /// this file and holds `CordChatMessageBody` (the second column) and the
-    /// create input's check (the first) to it, so keep each entry one
-    /// `(input, Some(kept) or None, Some(kept) or None)` of plain string
-    /// literals.
-    const BODY_CASES: &[(&str, Option<&str>, Option<&str>)] = &[
-        ("hello", Some("hello"), Some("hello")),
-        ("  hello there\n", Some("hello there"), Some("hello there")),
-        (
-            "\u{FEFF}line one\n\nline two\u{85}",
-            Some("line one\n\nline two"),
-            Some("line one\n\nline two"),
-        ),
-        ("\u{3000}\u{2028}hi\u{205F}\t", Some("hi"), Some("hi")),
-        ("\u{200B}hi", Some("\u{200B}hi"), Some("\u{200B}hi")),
-        ("hi\u{200B}", Some("hi\u{200B}"), Some("hi\u{200B}")),
-        (
-            "👩\u{200D}👩\u{200D}👧",
-            Some("👩\u{200D}👩\u{200D}👧"),
-            Some("👩\u{200D}👩\u{200D}👧"),
-        ),
-        ("\u{0600}", Some("\u{0600}"), Some("\u{0600}")),
-        (
-            "a \"quoted\" \\ word",
-            Some("a \"quoted\" \\ word"),
-            Some("a \"quoted\" \\ word"),
-        ),
-        ("", None, Some("")),
-        ("   ", None, Some("")),
-        ("\n\t\r", None, Some("")),
-        ("\u{200B}\u{3000}\u{AD}", None, Some("")),
-        ("\u{FE0F}\u{200D}", None, Some("")),
-        ("\u{E0001}\u{2060}\u{180E}", None, Some("")),
-        ("\u{FEFF}", None, Some("")),
-        ("\u{85}\u{115F}", None, Some("")),
-    ];
-
-    #[test]
-    fn every_body_case_holds() {
-        for (body, kept, kept_attached) in BODY_CASES {
-            assert_eq!(
-                validate_cord_chat_message_body(body, false).ok().as_deref(),
-                *kept,
-                "{body:?}"
-            );
-            assert_eq!(
-                validate_cord_chat_message_body(body, true).ok().as_deref(),
-                *kept_attached,
-                "{body:?} with a file"
-            );
-        }
-    }
-
-    #[test]
-    fn a_blank_body_is_refused_as_blank_without_a_file() {
-        for (body, ..) in BODY_CASES.iter().filter(|(_, kept, _)| kept.is_none()) {
-            assert_eq!(
-                validate_cord_chat_message_body(body, false),
-                Err(CordChatBodyError::Blank),
-                "{body:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_body_is_bounded_after_trimming() {
-        let longest = "🌊".repeat(CORD_CHAT_MESSAGE_MAX);
-        for attached in [false, true] {
-            assert_eq!(
-                validate_cord_chat_message_body(&format!(" {longest} "), attached).unwrap(),
-                longest
-            );
-            assert_eq!(
-                validate_cord_chat_message_body(&"x".repeat(CORD_CHAT_MESSAGE_MAX + 1), attached),
-                Err(CordChatBodyError::TooLong)
-            );
-        }
-    }
 }

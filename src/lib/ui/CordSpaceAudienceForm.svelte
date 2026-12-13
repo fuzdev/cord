@@ -16,7 +16,7 @@
 
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
-	import type { CordSpaceJson } from '../cord_action_specs.ts';
+	import type { CordKnownSpace } from '../cord_action_specs.ts';
 	import { cord_role_can_manage } from '../cord_roles.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
@@ -31,7 +31,7 @@
 	const {
 		space
 	}: {
-		space: CordSpaceJson;
+		space: CordKnownSpace;
 	} = $props();
 
 	const format_error = use_format_cord_error();

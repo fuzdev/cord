@@ -1,9 +1,11 @@
 //! The rules for text a member writes: where it's trimmed, how its length
 //! counts, and when it's blank.
 //!
-//! A line's text (sent client to client, never through this server) and a
-//! chat message ([`crate::cord_chat_queries`]) follow the same rules, so a
-//! text that one accepts the other does too. The TS twin is
+//! A line's text (sent client to client, never through this server), a
+//! chat message ([`crate::cord_chat_queries`]), and a forum post
+//! ([`crate::cord_forum_queries`]) follow the same rules, so a text that one
+//! accepts the others do too, up to each one's longest
+//! ([`validate_cord_text_body`]). The TS twin is
 //! `src/lib/cord_text.ts`; a TS test reads [`CORD_TEXT_INVISIBLE_CHAR_RANGES`]
 //! out of this file and holds the two lists identical.
 //!
@@ -107,6 +109,56 @@ pub fn cord_text_is_blank(text: &str) -> bool {
         .all(|c| c.is_whitespace() || is_cord_text_invisible_char(c))
 }
 
+/// Why a written text was refused ([`validate_cord_text_body`]); each kind
+/// words it as its own (a chat message's, a forum post's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CordTextBodyError {
+    /// It's empty, or only white space and invisible characters, where a
+    /// blank text isn't allowed.
+    #[error("the text has nothing to show")]
+    Blank,
+    /// It's over the longest the kind takes, in code points once trimmed.
+    #[error("the text is too long")]
+    TooLong,
+}
+
+/// Validate and normalize a text a member writes, whatever the kind: a chat
+/// message's body, a forum post's.
+///
+/// In this order: trimmed ([`cord_text_trim`]), then, when blank
+/// ([`cord_text_is_blank`]), the empty string if `blank_allowed` and refused
+/// if not, so a blank text is stored as `''`, never as the invisible
+/// characters it held; then at most `length_max` code points
+/// ([`cord_text_length`]). The TS twin is `create_cord_text_body_schema` in
+/// `cord_text.ts`, which keeps a blank text as the empty string, as
+/// `blank_allowed` does here, leaving the refusal of one to the kind's own
+/// schema.
+///
+/// U+0000, which a text column can't store, never gets here: the spine's
+/// dispatcher refuses it anywhere in a request's params (`params_nul`).
+///
+/// # Errors
+///
+/// [`CordTextBodyError`] naming the first rule the text breaks.
+pub fn validate_cord_text_body(
+    body: &str,
+    length_max: usize,
+    blank_allowed: bool,
+) -> Result<String, CordTextBodyError> {
+    let body = cord_text_trim(body);
+    if cord_text_is_blank(body) {
+        return if blank_allowed {
+            Ok(String::new())
+        } else {
+            Err(CordTextBodyError::Blank)
+        };
+    }
+    if cord_text_length(body) > length_max {
+        return Err(CordTextBodyError::TooLong);
+    }
+    Ok(body.to_owned())
+}
+
 /// Whether `c` can be in a username: an ASCII letter, digit, `_`, or `-`.
 const fn is_username_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '-'
@@ -176,6 +228,127 @@ pub fn cord_text_mention_usernames(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cord_chat_queries::{CORD_CHAT_MESSAGE_MAX, validate_cord_chat_message_body};
+    use crate::cord_forum_queries::{CORD_FORUM_POST_MAX, validate_cord_forum_post_body};
+
+    /// Texts and what [`validate_cord_text_body`] makes of each, where a blank
+    /// text is refused and where it's allowed: the text it keeps, or `None`
+    /// when it refuses. Every kind's written text is replayed against it: a
+    /// chat message with no file and a forum post (the second column), and a
+    /// chat message carrying a file (the third). The TS twin's test reads this
+    /// table out of this file and holds `CordForumPostBody` and the chat
+    /// create input's check (the second column) and `CordChatMessageBody`
+    /// (the third) to it, so keep each entry one
+    /// `(input, Some(kept) or None, Some(kept) or None)` of plain string
+    /// literals.
+    const BODY_CASES: &[(&str, Option<&str>, Option<&str>)] = &[
+        ("hello", Some("hello"), Some("hello")),
+        ("  hello there\n", Some("hello there"), Some("hello there")),
+        (
+            "\u{FEFF}line one\n\nline two\u{85}",
+            Some("line one\n\nline two"),
+            Some("line one\n\nline two"),
+        ),
+        ("\u{3000}\u{2028}hi\u{205F}\t", Some("hi"), Some("hi")),
+        ("\u{200B}hi", Some("\u{200B}hi"), Some("\u{200B}hi")),
+        ("hi\u{200B}", Some("hi\u{200B}"), Some("hi\u{200B}")),
+        (
+            "👩\u{200D}👩\u{200D}👧",
+            Some("👩\u{200D}👩\u{200D}👧"),
+            Some("👩\u{200D}👩\u{200D}👧"),
+        ),
+        ("\u{0600}", Some("\u{0600}"), Some("\u{0600}")),
+        (
+            "a \"quoted\" \\ word",
+            Some("a \"quoted\" \\ word"),
+            Some("a \"quoted\" \\ word"),
+        ),
+        ("", None, Some("")),
+        ("   ", None, Some("")),
+        ("\n\t\r", None, Some("")),
+        ("\u{200B}\u{3000}\u{AD}", None, Some("")),
+        ("\u{FE0F}\u{200D}", None, Some("")),
+        ("\u{E0001}\u{2060}\u{180E}", None, Some("")),
+        ("\u{FEFF}", None, Some("")),
+        ("\u{85}\u{115F}", None, Some("")),
+    ];
+
+    #[test]
+    fn every_body_case_holds_for_every_kind() {
+        for (body, kept, kept_blank_allowed) in BODY_CASES {
+            for length_max in [CORD_CHAT_MESSAGE_MAX, CORD_FORUM_POST_MAX] {
+                assert_eq!(
+                    validate_cord_text_body(body, length_max, false)
+                        .ok()
+                        .as_deref(),
+                    *kept,
+                    "{body:?}"
+                );
+                assert_eq!(
+                    validate_cord_text_body(body, length_max, true)
+                        .ok()
+                        .as_deref(),
+                    *kept_blank_allowed,
+                    "{body:?} where blank is allowed"
+                );
+            }
+            assert_eq!(
+                validate_cord_chat_message_body(body, false).ok().as_deref(),
+                *kept,
+                "{body:?}, a message"
+            );
+            assert_eq!(
+                validate_cord_chat_message_body(body, true).ok().as_deref(),
+                *kept_blank_allowed,
+                "{body:?}, a message with a file"
+            );
+            assert_eq!(
+                validate_cord_forum_post_body(body).ok().as_deref(),
+                *kept,
+                "{body:?}, a post"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_body_is_refused_as_blank() {
+        for (body, ..) in BODY_CASES.iter().filter(|(_, kept, _)| kept.is_none()) {
+            assert_eq!(
+                validate_cord_text_body(body, 1, false),
+                Err(CordTextBodyError::Blank),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_is_bounded_after_trimming() {
+        for length_max in [1, CORD_CHAT_MESSAGE_MAX, CORD_FORUM_POST_MAX] {
+            let longest = "🌊".repeat(length_max);
+            for blank_allowed in [false, true] {
+                assert_eq!(
+                    validate_cord_text_body(&format!(" {longest} "), length_max, blank_allowed),
+                    Ok(longest.clone())
+                );
+                assert_eq!(
+                    validate_cord_text_body(&"x".repeat(length_max + 1), length_max, blank_allowed),
+                    Err(CordTextBodyError::TooLong)
+                );
+            }
+        }
+        assert_eq!(
+            validate_cord_chat_message_body(&"x".repeat(CORD_CHAT_MESSAGE_MAX + 1), true),
+            Err(crate::cord_chat_queries::CordChatBodyError::TooLong)
+        );
+        assert_eq!(
+            validate_cord_forum_post_body(&"x".repeat(CORD_FORUM_POST_MAX + 1)),
+            Err(crate::cord_forum_queries::CordForumBodyError::TooLong)
+        );
+        assert_eq!(
+            validate_cord_forum_post_body(" \u{200B} "),
+            Err(crate::cord_forum_queries::CordForumBodyError::Blank)
+        );
+    }
 
     /// Texts and the usernames [`cord_text_mention_usernames`] reads in
     /// each. The TS twin's test reads this table out of this file and holds

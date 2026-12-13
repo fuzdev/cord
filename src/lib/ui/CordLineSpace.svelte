@@ -20,7 +20,7 @@
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 	import { fuz_app_texts_context } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
 
-	import { CORD_LINE_MEMBER_MAX, type CordSpaceJson } from '../cord_action_specs.ts';
+	import { CORD_LINE_MEMBER_MAX, type CordKnownSpace } from '../cord_action_specs.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_call_state_context, type CordCallPhase } from './cord_call_state.svelte.ts';
@@ -40,7 +40,7 @@
 		space
 	}: {
 		/** The line. */
-		space: CordSpaceJson;
+		space: CordKnownSpace;
 	} = $props();
 
 	const cord_page = cord_page_state_context.get();

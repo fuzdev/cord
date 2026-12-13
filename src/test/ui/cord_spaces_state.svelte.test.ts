@@ -1,4 +1,5 @@
 import { assert, describe, test } from 'vitest';
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
@@ -8,6 +9,7 @@ import {
 	ERROR_CORD_SPACE_FORBIDDEN,
 	ERROR_CORD_SPACE_NAME_INVALID,
 	ERROR_CORD_SPACE_NOT_FOUND,
+	CordSpaceListOutput,
 	type CordSpaceJson
 } from '#lib/cord_action_specs.ts';
 import { CORD_SPACE_NAME_RULE } from '#lib/ui/cord_errors.ts';
@@ -109,6 +111,22 @@ describe('CordSpacesState', () => {
 		assert.strictEqual(all.get_space(PORCH, YARD)?.kind, 'chat');
 	});
 
+	test('a space of a kind the build doesn’t know parses, and reads as no space', async () => {
+		// a server newer than the build answers a kind the build has never heard of
+		const { spaces } = parse_or_throw(CordSpaceListOutput, {
+			spaces: [space(HEARTH, 'hearth'), { ...space(YARD, 'gallery'), kind: 'gallery' }]
+		});
+		const { api } = create_spaces_api({ [PORCH]: spaces });
+		const state = new CordSpacesState({ mounts: CORD_KIND_MOUNTS_ALL, api });
+		await state.fetch(PORCH);
+		assert.deepEqual(
+			state.loaded_spaces(PORCH)?.map((s) => s.name),
+			['hearth']
+		);
+		assert.isUndefined(state.get_space(PORCH, YARD));
+		assert.isUndefined(state.find_loaded_space(YARD));
+	});
+
 	test('find_loaded_space looks in whichever cord’s list is loaded', async () => {
 		const { api } = create_spaces_api({ [PORCH]: [space(HEARTH, 'hearth')] });
 		const state = new CordSpacesState({ mounts: CORD_KIND_MOUNTS_ALL, api });
@@ -185,6 +203,15 @@ describe('CordSpacesState', () => {
 			['hearth', 'loft']
 		);
 		assert.deepEqual(calls, [`list:${PORCH}`, 'create:loft']);
+	});
+
+	test('create_space answers undefined for a space of a kind the build doesn’t mount', async () => {
+		const { api } = create_spaces_api({ [PORCH]: [] });
+		const state = new CordSpacesState({ mounts: { ...CORD_KIND_MOUNTS_ALL, line: false }, api });
+		await state.fetch(PORCH);
+		assert.isUndefined(await state.create_space('line', 'loft'));
+		assert.isTrue(state.create.succeeded);
+		assert.deepEqual(state.spaces, []);
 	});
 
 	test('a refused create maps its reason to words and changes nothing', async () => {

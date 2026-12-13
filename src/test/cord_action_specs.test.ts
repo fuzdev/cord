@@ -80,7 +80,23 @@ import {
 	CordChatAttachmentJson,
 	CordAttachmentName,
 	CordChatAttachmentUploadOutput,
-	to_cord_chat_attachment_path
+	to_cord_chat_attachment_path,
+	CORD_FORUM_POST_LIST_LIMIT_MAX,
+	CORD_FORUM_POST_MAX,
+	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+	CORD_FORUM_THREAD_TITLE_LENGTH_MAX,
+	CordForumPostBody,
+	CordForumPostCreateInput,
+	CordForumPostJson,
+	CordForumPostListInput,
+	CordForumThreadCreateInput,
+	CordForumThreadJson,
+	CordForumThreadListInput,
+	CordForumThreadTitle,
+	CordSpaceListOutput,
+	ERROR_CORD_FORUM_POST_BODY_INVALID,
+	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+	is_cord_known_space
 } from '#lib/cord_action_specs.ts';
 import * as cord_action_specs from '#lib/cord_action_specs.ts';
 import {
@@ -281,7 +297,9 @@ describe('cord action specs', () => {
 			'cord_chat_message_delete',
 			'cord_chat_reaction_add',
 			'cord_chat_reaction_remove',
-			'cord_chat_read_set'
+			'cord_chat_read_set',
+			'cord_forum_thread_create',
+			'cord_forum_post_create'
 		]);
 	});
 
@@ -297,6 +315,8 @@ describe('cord action specs', () => {
 			'cord_chat_message_delete',
 			'cord_chat_reaction_add',
 			'cord_chat_reaction_remove',
+			'cord_forum_thread_create',
+			'cord_forum_post_create',
 			'cord_invite_create',
 			'cord_invite_accept',
 			'cord_member_role_set',
@@ -338,6 +358,8 @@ describe('cord action specs', () => {
 			'cord_space_member_list',
 			'cord_chat_message_list',
 			'cord_chat_unread_list',
+			'cord_forum_thread_list',
+			'cord_forum_post_list',
 			'cord_create',
 			'cord_invite_create',
 			'cord_invite_revoke',
@@ -660,7 +682,7 @@ describe('the server twins', () => {
 		assert.deepEqual(requests('chat'), methods_built_in('cord_chat_actions.rs'));
 		// a line's are the spine's room verbs, which `cord_lines.rs` mounts
 		assert.deepEqual(requests('line'), all_room_action_specs.map((spec) => spec.method).sort());
-		assert.deepEqual(requests('forum'), []);
+		assert.deepEqual(requests('forum'), methods_built_in('cord_forum_actions.rs'));
 	});
 });
 
@@ -779,8 +801,7 @@ describe('to_cord_action_specs', () => {
 		for (const kind of CordSpaceKind.def) {
 			const mounts = { ...CORD_KIND_MOUNTS_ALL, [kind]: false };
 			const own = cord_kind_action_specs[kind];
-			// the forum has no verbs yet; every other kind brings some
-			assert.strictEqual(own.length > 0, kind !== 'forum', kind);
+			assert.isNotEmpty(own, kind);
 			assert.deepEqual(
 				to_cord_action_specs(mounts),
 				all_cord_action_specs.filter((spec) => !own.includes(spec)),
@@ -807,6 +828,7 @@ describe('to_cord_action_specs', () => {
 		);
 		assert.ok(none.some((spec) => spec.method === 'cord_presence_changed'));
 		assert.ok(!none.some((spec) => spec.method.startsWith('cord_chat_')));
+		assert.ok(!none.some((spec) => spec.method.startsWith('cord_forum_')));
 	});
 
 	test("every kind's specs are in the full list", () => {
@@ -892,6 +914,43 @@ describe('the output shapes', () => {
 			nullable: none
 		},
 		{
+			schema: CordForumThreadJson,
+			value: {
+				id,
+				space_id: id,
+				seq: 1,
+				title: 'the plan',
+				author_id: id,
+				created_at: AT,
+				activity_seq: 3,
+				activity_at: AT,
+				reply_count: 2,
+				pinned: false,
+				locked: true
+			},
+			nullable: ['author_id']
+		},
+		{
+			schema: CordForumPostJson,
+			value: {
+				id,
+				space_id: id,
+				thread_id: id,
+				parent_id: id,
+				depth: 1,
+				seq: 2,
+				author_id: id,
+				body: 'hi',
+				created_at: AT,
+				edited_at: AT,
+				deleted_at: AT,
+				nonce: 'n-1',
+				revision: 1,
+				deleted_by_author: false
+			},
+			nullable: ['parent_id', 'author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
+		},
+		{
 			schema: CordChatAttachmentUploadOutput,
 			value: { hash: `blake3:${'a'.repeat(64)}`, size: 1 },
 			nullable: none
@@ -940,17 +999,76 @@ describe('the output shapes', () => {
 		]) {
 			assert.ok(!is(CordInviteJson, { ...invite, ...bad }), JSON.stringify(bad));
 		}
-		for (const kind of ['line', 'chat', 'forum']) {
-			assert.ok(
-				is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT }),
+		// a space's kind is any string on the way out, so a kind this client
+		// doesn't know parses, and is no known space
+		for (const kind of ['line', 'chat', 'forum', 'board', 'Line', '']) {
+			const space = { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT };
+			assert.ok(is(CordSpaceJson, space), kind);
+			assert.strictEqual(
+				is_cord_known_space(parse_or_throw(CordSpaceJson, space), CORD_KIND_MOUNTS_ALL),
+				(CordSpaceKind.def as ReadonlyArray<string>).includes(kind),
 				kind
 			);
 		}
-		for (const kind of ['board', 'Line', '']) {
+		const { spaces } = parse_or_throw(CordSpaceListOutput, {
+			spaces: [{ id, cord_id: id, kind: 'gallery', name: 'n', restricted: false, created_at: AT }]
+		});
+		assert.strictEqual(spaces[0]!.kind, 'gallery');
+		for (const kind of [null, 1, undefined]) {
 			assert.ok(
 				!is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT }),
 				JSON.stringify(kind)
 			);
+		}
+		// a known kind the build doesn't mount is no space either
+		assert.isFalse(
+			is_cord_known_space(
+				parse_or_throw(CordSpaceJson, {
+					id,
+					cord_id: id,
+					kind: 'chat',
+					name: 'n',
+					restricted: false,
+					created_at: AT
+				}),
+				{ ...CORD_KIND_MOUNTS_ALL, chat: false }
+			)
+		);
+		const thread = {
+			id,
+			space_id: id,
+			seq: 1,
+			title: 't',
+			author_id: null,
+			created_at: AT,
+			activity_seq: 1,
+			activity_at: AT,
+			reply_count: 0,
+			pinned: false,
+			locked: false
+		};
+		for (const bad of [{ seq: 0 }, { reply_count: -1 }, { reply_count: 0.5 }, { pinned: 'no' }]) {
+			assert.ok(!is(CordForumThreadJson, { ...thread, ...bad }), JSON.stringify(bad));
+		}
+		const post = {
+			id,
+			space_id: id,
+			thread_id: id,
+			parent_id: null,
+			depth: 0,
+			seq: 1,
+			author_id: null,
+			body: 'b',
+			created_at: AT,
+			edited_at: null,
+			deleted_at: null,
+			nonce: 'n',
+			revision: 0,
+			deleted_by_author: null
+		};
+		assert.ok(is(CordForumPostJson, post));
+		for (const bad of [{ depth: -1 }, { seq: 0 }, { revision: -1 }, { nonce: 'a b' }]) {
+			assert.ok(!is(CordForumPostJson, { ...post, ...bad }), JSON.stringify(bad));
 		}
 		const message = {
 			id,
@@ -1098,6 +1216,39 @@ describe('the input contracts', () => {
 					attachments: []
 				},
 				ERROR_CORD_CHAT_ATTACHMENT_INVALID
+			],
+			[
+				CordForumThreadCreateInput,
+				{
+					cord_id: '11111111-1111-4111-8111-111111111111',
+					space_id: '11111111-1111-4111-8111-111111111111',
+					title: ' ',
+					body: ' ',
+					nonce: 'n'
+				},
+				ERROR_CORD_FORUM_THREAD_TITLE_INVALID
+			],
+			[
+				CordForumThreadCreateInput,
+				{
+					cord_id: '11111111-1111-4111-8111-111111111111',
+					space_id: '11111111-1111-4111-8111-111111111111',
+					title: 't',
+					body: ' \u200B ',
+					nonce: '?'
+				},
+				ERROR_CORD_FORUM_POST_BODY_INVALID
+			],
+			[
+				CordForumPostCreateInput,
+				{
+					cord_id: '11111111-1111-4111-8111-111111111111',
+					space_id: '11111111-1111-4111-8111-111111111111',
+					parent_id: '11111111-1111-4111-8111-111111111111',
+					body: 'x'.repeat(CORD_FORUM_POST_MAX + 1),
+					nonce: 'n'
+				},
+				ERROR_CORD_FORUM_POST_BODY_INVALID
 			]
 		] as const) {
 			const parsed = parse(schema, input);
@@ -1234,7 +1385,7 @@ describe('CordChatMessageBody', () => {
 	test('agrees with the server on every case of its table', () => {
 		// the server's validator's cases, read out of its source: keep the two
 		// in step
-		const rust_source = readFileSync('crates/cord_server/src/cord_chat_queries.rs', 'utf8');
+		const rust_source = readFileSync('crates/cord_server/src/cord_text.rs', 'utf8');
 		const start = rust_source.indexOf('const BODY_CASES');
 		const table = rust_source.slice(start, rust_source.indexOf('];', start));
 		const literal = String.raw`"((?:[^"\\]|\\.)*)"`;
@@ -1270,6 +1421,9 @@ describe('CordChatMessageBody', () => {
 			// with none: the create input's check refuses a blank one
 			const without = parse(CordChatMessageCreateInput, { ...ids, body });
 			assert.strictEqual(without.ok ? without.value.body : null, kept, JSON.stringify(body));
+			// a forum post: never blank
+			const post = parse(CordForumPostBody, body);
+			assert.strictEqual(post.ok ? post.value : null, kept, JSON.stringify(body));
 		}
 	});
 });
@@ -1375,6 +1529,104 @@ describe('CordChatMessageListInput', () => {
 			{ limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX + 1 }
 		]) {
 			assert.ok(!is(CordChatMessageListInput, { ...ids, ...page }), JSON.stringify(page));
+		}
+	});
+});
+
+describe('the forum inputs', () => {
+	const ids = {
+		cord_id: '11111111-1111-4111-8111-111111111111',
+		space_id: '11111111-1111-4111-8111-111111111111'
+	};
+
+	test('a title keeps the cord name rules, bounded by its own length', () => {
+		assert.strictEqual(parse_or_throw(CordForumThreadTitle, '  the plan '), 'the plan');
+		assert.ok(is(CordForumThreadTitle, '🌙'.repeat(CORD_FORUM_THREAD_TITLE_LENGTH_MAX)));
+		for (const title of [
+			'',
+			' ',
+			'a\nb',
+			'\u202Eevil',
+			'x'.repeat(CORD_FORUM_THREAD_TITLE_LENGTH_MAX + 1)
+		]) {
+			assert.ok(!is(CordForumThreadTitle, title), JSON.stringify(title));
+		}
+	});
+
+	test('a post body is never blank, and counts code points after trimming', () => {
+		const longest = '🌊'.repeat(CORD_FORUM_POST_MAX);
+		assert.strictEqual(parse_or_throw(CordForumPostBody, ` ${longest} `), longest);
+		assert.isFalse(is(CordForumPostBody, 'x'.repeat(CORD_FORUM_POST_MAX + 1)));
+		for (const body of ['', ' ', '\u200B', 'a\ud800']) {
+			assert.isFalse(is(CordForumPostBody, body), JSON.stringify(body));
+		}
+	});
+
+	test('each thread order takes its own cursor', () => {
+		for (const page of [
+			{ order: 'activity' },
+			{ order: 'activity', before_pinned: true, before_activity_seq: 4 },
+			{ order: 'new' },
+			{ order: 'new', before_seq: 4, limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX }
+		]) {
+			assert.ok(is(CordForumThreadListInput, { ...ids, ...page }), JSON.stringify(page));
+		}
+		for (const page of [
+			{},
+			{ order: 'top' },
+			{ order: 'activity', before_pinned: true },
+			{ order: 'activity', before_activity_seq: 4 },
+			{ order: 'activity', before_seq: 4 },
+			{ order: 'activity', before_pinned: null, before_activity_seq: 4 },
+			{ order: 'new', before_pinned: false },
+			{ order: 'new', before_activity_seq: 4 },
+			{ order: 'new', before_seq: -1 },
+			{ order: 'new', limit: 0 },
+			{ order: 'new', limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX + 1 }
+		]) {
+			const input = { ...ids, ...page };
+			const parsed = parse(CordForumThreadListInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(page));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordForumThreadListInput, parsed.issues, input),
+				undefined,
+				JSON.stringify(page)
+			);
+		}
+	});
+
+	test('a post list takes a thread, an optional cursor, and a bounded limit', () => {
+		const thread = { ...ids, thread_id: ids.cord_id };
+		assert.ok(is(CordForumPostListInput, thread));
+		assert.ok(
+			is(CordForumPostListInput, { ...thread, after_seq: 0, limit: CORD_FORUM_POST_LIST_LIMIT_MAX })
+		);
+		for (const page of [
+			{ after_seq: -1 },
+			{ after_seq: null },
+			{ limit: 0 },
+			{ limit: CORD_FORUM_POST_LIST_LIMIT_MAX + 1 },
+			{ before_seq: 1 }
+		]) {
+			assert.ok(!is(CordForumPostListInput, { ...thread, ...page }), JSON.stringify(page));
+		}
+		assert.ok(!is(CordForumPostListInput, ids));
+	});
+
+	test('owe no reason for a missing or bad nonce or parent behind a good body', () => {
+		for (const [schema, input] of [
+			[CordForumThreadCreateInput, { ...ids, title: 't', body: 'b', nonce: 'a b' }],
+			[CordForumThreadCreateInput, { ...ids, title: 't', body: 'b' }],
+			[CordForumPostCreateInput, { ...ids, parent_id: 'x', body: 'b', nonce: 'n' }],
+			[CordForumPostCreateInput, { ...ids, parent_id: ids.cord_id, body: 'b' }]
+		] as const) {
+			const parsed = parse(schema, input);
+			assert.ok(!parsed.ok, JSON.stringify(input));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(schema, parsed.issues, input),
+				undefined,
+				JSON.stringify(input)
+			);
 		}
 	});
 });

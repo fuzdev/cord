@@ -48,7 +48,7 @@ import {
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordMemberJson,
-	type CordSpaceJson,
+	type CordKnownSpace,
 	type CordSpaceMemberListOutput
 } from '../cord_action_specs.ts';
 import { rpc_error_reason } from './cord_errors.ts';
@@ -165,7 +165,7 @@ export class CordSpaceAudienceState {
 	 * (`cord_space_audience.ts`): its names once its list and the cord's
 	 * members are loaded.
 	 */
-	parts(space: CordSpaceJson, self_actor_id: Uuid | null): Array<CordSpaceAudiencePart> {
+	parts(space: CordKnownSpace, self_actor_id: Uuid | null): Array<CordSpaceAudiencePart> {
 		return to_cord_space_audience(
 			space,
 			this.lists.get(space.id)?.actor_ids ?? null,
@@ -178,7 +178,7 @@ export class CordSpaceAudienceState {
 	 * `parts` as one string; with `isolate`, each name between U+2068 and
 	 * U+2069, for an accessible name.
 	 */
-	phrase(space: CordSpaceJson, self_actor_id: Uuid | null, isolate = false): string {
+	phrase(space: CordKnownSpace, self_actor_id: Uuid | null, isolate = false): string {
 		return to_cord_space_audience_phrase(this.parts(space, self_actor_id), isolate);
 	}
 

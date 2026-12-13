@@ -55,6 +55,8 @@ import {
 	CORD_ATTACHMENT_MAX,
 	CORD_ATTACHMENT_SIZE_MAX,
 	CORD_CHAT_MESSAGE_MAX,
+	CORD_FORUM_POST_MAX,
+	CORD_FORUM_THREAD_TITLE_LENGTH_MAX,
 	CORD_LINE_MEMBER_MAX,
 	CORD_NAME_LENGTH_MAX,
 	CORD_SPACE_COUNT_MAX,
@@ -69,6 +71,10 @@ import {
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+	ERROR_CORD_FORUM_POST_BODY_INVALID,
+	ERROR_CORD_FORUM_POST_NOT_FOUND,
+	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
+	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
 	ERROR_CORD_INVITE_FORBIDDEN,
@@ -265,6 +271,12 @@ export const CORD_INVITE_DEAD_MESSAGE = "This link doesn't work anymore.";
 /** The chat message rules, in words, for the server's refusal of a body. */
 export const CORD_CHAT_MESSAGE_RULE = `A message needs something to show, words or a file, and is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
 
+/** The thread title rules, in words, for the server's refusal of a title. */
+export const CORD_FORUM_THREAD_TITLE_RULE = `A thread title is 1 to ${CORD_FORUM_THREAD_TITLE_LENGTH_MAX} characters, with no invisible, control, or line-breaking characters, and no joining character at an edge, by a space, or doubled.`;
+
+/** The forum post rules, in words, for the server's refusal of a body. */
+export const CORD_FORUM_POST_RULE = `A post needs something to show, and is up to ${CORD_FORUM_POST_MAX} characters.`;
+
 /** The rules for a chat message's files, in words, for the server's refusal of one. */
 export const CORD_CHAT_ATTACHMENT_RULE = `A message carries up to ${CORD_ATTACHMENT_MAX} files of up to ${CORD_ATTACHMENT_SIZE_MAX / (1024 * 1024)} MB each, each named with no invisible, control, or line-breaking characters.`;
 
@@ -308,6 +320,10 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_CHAT_MESSAGE_NOT_FOUND]: () => "That message isn't here anymore.",
 	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to change.",
 	[ERROR_CORD_CHAT_ATTACHMENT_INVALID]: () => CORD_CHAT_ATTACHMENT_RULE,
+	[ERROR_CORD_FORUM_THREAD_TITLE_INVALID]: () => CORD_FORUM_THREAD_TITLE_RULE,
+	[ERROR_CORD_FORUM_POST_BODY_INVALID]: () => CORD_FORUM_POST_RULE,
+	[ERROR_CORD_FORUM_THREAD_NOT_FOUND]: () => "That thread isn't here anymore.",
+	[ERROR_CORD_FORUM_POST_NOT_FOUND]: () => "That post isn't here anymore.",
 	[ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD]: () =>
 		"One of those files didn't finish uploading here. Try adding it again.",
 	[ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND]: () =>
