@@ -32,9 +32,9 @@
 	 * closes the form, focus going back to its "reply" button, except while
 	 * a send is on its way, when neither does anything and no other post's
 	 * form opens, so its outcome and its words aren't lost. The back link
-	 * keeps the thread list's order (`?order=new`). Nothing is pushed yet:
-	 * when the page comes back into view, the thread reads what was written
-	 * since.
+	 * keeps the thread list's order (`?order=new`). The page doesn't hear the
+	 * server's pushes (`cord_forum_event`) yet: when it comes back into view,
+	 * the thread reads what was written since.
 	 *
 	 * @module
 	 */

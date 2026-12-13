@@ -146,7 +146,8 @@ database.
   deleting, reacting, and read state), the upload and serving of chat
   messages' files, the forum actions (starting threads, replying, and
   listing threads and their posts), the subscriptions that push a cord's
-  chat to its members' open tabs, the online roster and its setting, the room actions a line's call
+  chat and its forums' new threads and replies to its members' open tabs,
+  the online roster and its setting, the room actions a line's call
   runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 

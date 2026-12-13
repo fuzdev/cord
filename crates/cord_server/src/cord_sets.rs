@@ -1,6 +1,8 @@
-//! A cord's presence set: what the server pushes to a cord's members (a
-//! chat message written, edited, or deleted, a reaction, its spaces changed)
-//! and who's online there, whatever kinds are mounted.
+//! A cord's presence set: what the server pushes to a cord's members, and
+//! who's online there, whatever kinds are mounted.
+//!
+//! The pushes are a chat message written, edited, or deleted, a reaction, a
+//! forum's thread or reply written, and a change to the cord's spaces.
 //!
 //! [`CordSets`] sits on [`crate::app::CordApp`] beside the kinds
 //! ([`crate::cord_kinds`]): one [`PresenceRegistry`] over the backend's
@@ -30,13 +32,13 @@
 //!
 //! **Credentials and budgets.** Watch and hold take a cookie session only
 //! ([`fuz_auth::CredentialGate::SESSION_ONLY`], the spine's default): a
-//! watch hears every chat message written in the cord, and a hold shows the
-//! member to the cord in their own name, which a leaked API token mustn't
-//! reach, though a token can open `/api/ws`. Each charges the per-account
-//! budget once per call however many cords it names, for its one read.
-//! Unwatch and release take any credential and no budget: they act only on
-//! what the connection's own watch or hold granted. A call names at most the
-//! spine's [`fuz_actions::presence::PRESENCE_SET_IDS_MAX`] cords, repeats
+//! watch hears every chat message and forum post written in the cord, and a
+//! hold shows the member to the cord in their own name, which a leaked API
+//! token mustn't reach, though a token can open `/api/ws`. Each charges the
+//! per-account budget once per call however many cords it names, for its one
+//! read. Unwatch and release take any credential and no budget: they act only
+//! on what the connection's own watch or hold granted. A call names at most
+//! the spine's [`fuz_actions::presence::PRESENCE_SET_IDS_MAX`] cords, repeats
 //! included (a plain `invalid_params` past it), and a connection holds at most
 //! [`CORD_SUBSCRIPTION_MAX`] watches and as many holds. A batch the
 //! connection's watches or holds can't all take is refused whole
@@ -61,10 +63,11 @@
 //! that landed would leak the cord's messages.
 //!
 //! **Restricted spaces.** One presence set per cord stays the audience for
-//! every space, and a push about a restricted space narrows it: a chat write
-//! in one reads its viewers in its own transaction, under the space's counter
-//! lock (`crate::cord_space_queries::query_cord_space_audience`), and its
-//! publish reaches only the watches admitted as those actors
+//! every space, and a push about a restricted space narrows it: a chat or
+//! forum write in one reads its viewers in its own transaction, under the
+//! space's counter lock
+//! (`crate::cord_space_queries::query_cord_space_audience`), and its publish
+//! reaches only the watches admitted as those actors
 //! ([`queue_presence_publish`] with an audience, over the registry's
 //! `publish_to_actors`). A change to who sees the space takes that counter
 //! `FOR UPDATE` before it writes

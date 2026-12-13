@@ -48,9 +48,9 @@ use cord_server::cord_forum_actions::{
 };
 use cord_server::cord_forum_queries::{
     CORD_FORUM_POST_MAX, CORD_FORUM_THREAD_TITLE_LENGTH_MAX, CordForumAuthor, CordForumError,
-    CordForumReplyDraft, CordForumThreadDraft, query_cord_forum_reply_create,
-    query_cord_forum_space_audience_lock, query_cord_forum_space_delete,
-    query_cord_forum_thread_create,
+    CordForumReplyDraft, CordForumReplyWritten, CordForumThreadDraft,
+    query_cord_forum_reply_create, query_cord_forum_space_audience_lock,
+    query_cord_forum_space_delete, query_cord_forum_thread_create,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_queries::{
@@ -1469,7 +1469,7 @@ async fn a_repeated_forum_nonce_waits_at_the_counter_and_finds_the_first() {
     let held = write_reply(&first, author, parent, "echo-reply")
         .await
         .expect("the first reply");
-    assert!(held.created);
+    assert!(held.written.is_some());
     let repeat = tokio::spawn({
         let pool = pool.clone();
         async move { in_tx!(pool, |tx| write_reply(&tx, author, parent, "echo-reply")) }
@@ -1477,7 +1477,7 @@ async fn a_repeated_forum_nonce_waits_at_the_counter_and_finds_the_first() {
     until_blocked_by(pool, first_pid, "the repeated reply waits at the counter").await;
     first.commit().await.expect("the first commits");
     let repeated = repeat.await.expect("the task").expect("the repeat commits");
-    assert!(!repeated.created);
+    assert_eq!(repeated.written, None);
     assert_eq!(repeated.post, held.post);
     assert_eq!(post_count(pool, board).await, 2);
     assert_eq!(last_seq(pool, board).await, Some(2));
@@ -1509,6 +1509,13 @@ async fn two_replies_to_one_thread_both_count() {
     first.commit().await.expect("the first commits");
     let second = second.await.expect("the task").expect("the second commits");
     assert!(second.post.seq > held.post.seq);
+    // each answers its thread as it left it, the second counting the first
+    let counts = |written: Option<CordForumReplyWritten>| {
+        let thread = written.expect("a new reply").thread;
+        (thread.reply_count, thread.activity_seq)
+    };
+    assert_eq!(counts(held.written), (1, held.post.seq));
+    assert_eq!(counts(second.written), (2, second.post.seq));
     let (threads, _) = world
         .threads(owner, cord, board, json!({ "order": "new" }))
         .await;

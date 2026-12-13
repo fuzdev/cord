@@ -5,11 +5,13 @@ import { create_db } from '@fuzdev/fuz_app/db/create_db.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
+import { is_notification_with } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import { PresenceWatchOutput } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 import { assert_frontend_specs_registered } from '@fuzdev/fuz_app/testing/cross_backend/action_manifest_parity.ts';
 
 import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.ts';
 import {
+	CordForumEventParams,
 	CordForumPostCreateOutput,
 	CordForumPostListOutput,
 	CordForumThreadCreateOutput,
@@ -38,7 +40,8 @@ import {
  * server mounts does, over HTTP and over `/api/ws`; chat's file routes
  * aren't there, answering as an unrouted path; space create refuses a line
  * and a chat as kinds it doesn't know, and makes a forum; a subscription to
- * a cord and its roster work; the registry is the frontend's specs for the
+ * a cord and its roster work, and it hears a thread and a reply as they're
+ * written (`cord_forum_event`); the registry is the frontend's specs for the
  * forum alone (`to_cord_action_specs`); and `/ready` passes with the
  * forum's tables and none of chat's in the database.
  */
@@ -204,10 +207,22 @@ describe('a forum-only build', () => {
 		);
 	});
 
-	test('a subscription to a cord and its roster work, and the frontend expects no chat or line push', async () => {
+	test('a subscription to a cord and its roster work, the forum pushes to it, and the frontend expects no chat or line push', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
 		const socket = await open_session_ws(ws_target, fixture, { admitted: true });
+		/** The push of the post `post_id`, once it comes. */
+		const pushed = async (post_id: string): Promise<CordForumEventParams> => {
+			const frame = await socket.wait_for(
+				is_notification_with<CordForumEventParams>(
+					'cord_forum_event',
+					(p) => p.post.id === post_id
+				),
+				5000
+			);
+			return parse_or_throw(CordForumEventParams, frame.params);
+		};
 		try {
 			const answered = await socket.request('presence_watch', {
 				set_ids: [cord.id, crypto.randomUUID()]
@@ -220,6 +235,32 @@ describe('a forum-only build', () => {
 			await socket.request('cord_presence_set', { visible: true });
 			const held = await socket.request('presence_hold', { set_ids: [cord.id] });
 			assert.deepEqual(held, { set_ids: [cord.id] });
+
+			const where = { cord_id: cord.id, space_id: board };
+			const { thread, post: opening } = expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_create', {
+					...where,
+					title: 'the picnic',
+					body: 'who brings what?',
+					nonce: crypto.randomUUID()
+				}),
+				CordForumThreadCreateOutput
+			);
+			assert.deepEqual(await pushed(opening.id), { ...where, thread, post: opening });
+			const { post } = expect_output(
+				await call(fixture, fixture, 'cord_forum_post_create', {
+					...where,
+					parent_id: opening.id,
+					body: 'plates',
+					nonce: crypto.randomUUID()
+				}),
+				CordForumPostCreateOutput
+			);
+			const replied = await pushed(post.id);
+			assert.deepEqual(replied.post, post);
+			assert.strictEqual(replied.thread.id, thread.id);
+			assert.strictEqual(replied.thread.reply_count, 1);
+			assert.strictEqual(replied.thread.activity_seq, post.seq);
 		} finally {
 			await socket.close();
 		}
@@ -227,7 +268,12 @@ describe('a forum-only build', () => {
 		for (const method of ['cord_chat_event', 'cord_chat_reaction_event', 'room_watch_ended']) {
 			assert.notInclude(methods, method);
 		}
-		for (const method of ['presence_joined', 'presence_left', 'cord_spaces_changed']) {
+		for (const method of [
+			'presence_joined',
+			'presence_left',
+			'cord_spaces_changed',
+			'cord_forum_event'
+		]) {
 			assert.include(methods, method);
 		}
 		assert.include(methods, 'cord_forum_thread_create');

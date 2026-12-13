@@ -5,15 +5,18 @@
 //!   cookie session only. Starts a thread (`title`, under the cord name
 //!   rules) with its opening post (`body`, under `cord_text`'s rules), both
 //!   numbered next in the space ([`crate::cord_forum_queries`]), and answers
-//!   `{thread, post}`. It takes the client's `nonce`: a create repeating a
-//!   nonce its author already used in the space for a thread answers that
-//!   thread and post, writing nothing; one its author used for a reply is
-//!   refused as invalid params, with no reason.
+//!   `{thread, post}`; once it commits, publishes them as
+//!   [`CORD_FORUM_EVENT_METHOD`] (§Pushes). It takes the client's `nonce`: a
+//!   create repeating a nonce its author already used in the space for a
+//!   thread answers that thread and post, writing and publishing nothing; one
+//!   its author used for a reply is refused as invalid params, with no reason.
 //! - `cord_forum_post_create`: any member who sees the space, over a cookie
 //!   session only. Replies to a post of the space (`parent_id`), below it in
 //!   its thread, moving the thread's activity and reply count, and answers
-//!   `{post}`. A nonce its author already used for a reply answers that
-//!   reply; one used for a thread is refused as invalid params.
+//!   `{post}`; once it commits, publishes the post with its thread as it now
+//!   stands, as a thread create does. A nonce its author already used for a
+//!   reply answers that reply, writing and publishing nothing; one used for a
+//!   thread is refused as invalid params.
 //! - `cord_forum_thread_list`: any member who sees the space, any
 //!   credential. A page of the space's threads, each with its opening post's
 //!   author: by `order` `activity` (pinned threads first, then the most
@@ -46,11 +49,25 @@
 //! **Budgets.** The writes charge the per-account mutation budget, the lists
 //! the per-account budget, as chat's do.
 //!
+//! **Pushes.** A thread create and a reply each publish one
+//! [`CORD_FORUM_EVENT_METHOD`], `{cord_id, space_id, thread, post}`: the
+//! thread as the write left it and the post it wrote, each as the lists
+//! answer it. It goes to the cord's presence set, behind its publish fence,
+//! so every tab subscribed to the cord hears it, the author's included, and
+//! a restricted space's only to the viewers read under the space's counter
+//! lock ([`crate::cord_sets`] §Restricted spaces). Two writes' pushes may
+//! arrive out of order, so a reader keeps, of two copies of a thread, the one
+//! with the higher `activity_seq`, which every reply moves and `reply_count`
+//! moves with, and of two copies of a post the one with the higher
+//! `revision`. A purge that nulls an author moves neither: a push written
+//! before it names them still, as a page read before it does. A purge only
+//! ever nulls an author, so of two copies of one thread or post a null
+//! `author_id` wins, whichever is newer.
+//!
 //! Nothing here is audited: a post is the record of itself, with its author.
-//! Nothing is pushed yet: a reader lists again.
 
 use deadpool_postgres::GenericClient;
-use fuz_actions::{ActionSpec, action_handler};
+use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_http::{
     InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, not_found,
@@ -72,6 +89,7 @@ use crate::cord_forum_queries::{
 };
 use crate::cord_member_actions::require_member;
 use crate::cord_nonce::{CORD_NONCE_LENGTH_MAX, is_cord_nonce};
+use crate::cord_sets::CordSets;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 
 /// Error reason: the thread title is missing, not a string, empty, too long,
@@ -89,6 +107,40 @@ pub const ERROR_CORD_FORUM_THREAD_NOT_FOUND: &str = "cord_forum_thread_not_found
 
 /// Error reason: no post of the forum space has that id.
 pub const ERROR_CORD_FORUM_POST_NOT_FOUND: &str = "cord_forum_post_not_found";
+
+/// The notification a new thread or a reply publishes to its cord's presence
+/// set.
+///
+/// Its params are `{cord_id, space_id, thread, post}`: the thread as it now
+/// stands and the post just written, a new thread's its opening post. The TS
+/// twin is `cord_forum_event_action_spec` in `cord_action_specs.ts`.
+pub const CORD_FORUM_EVENT_METHOD: &str = "cord_forum_event";
+
+/// The forum kind's state on [`crate::cord_kinds::CordKinds`], present when
+/// the forum is mounted: the cords' presence sets its posts publish to.
+///
+/// Its tables are the database's ([`crate::cord_forum_queries`]), and its
+/// verbs ([`Self::action_specs`]) mount with it.
+///
+/// `Clone` is cheap ([`CordSets`]).
+#[derive(Clone, Debug)]
+pub struct CordForum {
+    sets: CordSets,
+}
+
+impl CordForum {
+    /// The forum, publishing to `sets`.
+    #[must_use]
+    pub const fn new(sets: CordSets) -> Self {
+        Self { sets }
+    }
+
+    /// The forum verbs.
+    #[must_use]
+    pub fn action_specs(&self) -> Vec<ActionSpec> {
+        cord_forum_action_specs(&self.sets)
+    }
+}
 
 // -- Wire inputs --------------------------------------------------------------
 
@@ -221,6 +273,21 @@ fn to_cord_forum_post_json(post: &CordForumPostRow) -> Value {
         "nonce": post.nonce,
         "revision": post.revision,
         "deleted_by_author": post.deleted_by_author,
+    })
+}
+
+/// The params of [`CORD_FORUM_EVENT_METHOD`]: `CordForumEventParams` in
+/// `cord_action_specs.ts`, the thread and the post as the lists answer them.
+fn to_cord_forum_event_params(
+    cord_id: Uuid,
+    thread: &CordForumThreadRow,
+    post: &CordForumPostRow,
+) -> Value {
+    json!({
+        "cord_id": cord_id,
+        "space_id": post.space_id,
+        "thread": to_cord_forum_thread_json(thread),
+        "post": to_cord_forum_post_json(post),
     })
 }
 
@@ -433,8 +500,10 @@ fn parse_cord_forum_post_list_params(
 
 async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
     client: &C,
+    ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordForumThreadCreateInput,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let created = query_cord_forum_thread_create(
@@ -453,6 +522,16 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| forum_error("cord_forum_thread_create", e))?;
+    // a repeat was published when it was written
+    if created.created {
+        sets.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            created.audience,
+            CORD_FORUM_EVENT_METHOD,
+            to_cord_forum_event_params(input.cord_id, &created.thread, &created.post),
+        );
+    }
     Ok(json!({
         "thread": to_cord_forum_thread_json(&created.thread),
         "post": to_cord_forum_post_json(&created.post),
@@ -461,8 +540,10 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
 
 async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
     client: &C,
+    ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
     input: &CordForumPostCreateInput,
+    sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let created = query_cord_forum_reply_create(
@@ -481,6 +562,16 @@ async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| forum_error("cord_forum_post_create", e))?;
+    // a repeat was published when it was written
+    if let Some(written) = created.written {
+        sets.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            written.audience,
+            CORD_FORUM_EVENT_METHOD,
+            to_cord_forum_event_params(input.cord_id, &written.thread, &created.post),
+        );
+    }
     Ok(json!({ "post": to_cord_forum_post_json(&created.post) }))
 }
 
@@ -530,9 +621,10 @@ async fn handle_cord_forum_post_list<C: GenericClient + ?Sized>(
 
 // -- Specs --------------------------------------------------------------------
 
-/// The forum's action specs.
-#[must_use]
-pub fn cord_forum_action_specs() -> Vec<ActionSpec> {
+/// The forum's action specs, its writes publishing to `sets`.
+fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
+    let reply_sets = sets.clone();
+    let sets = sets.clone();
     let space_access: &[(&str, IdAccess)] = &[
         ("cord_id", IdAccess::Member),
         ("space_id", IdAccess::Bound { to: "cord_id" }),
@@ -542,11 +634,15 @@ pub fn cord_forum_action_specs() -> Vec<ActionSpec> {
             "cord_forum_thread_create",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            action_handler(|params, ctx| {
+            action_handler(move |params, ctx| {
+                let sets = sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_forum_thread_create_params(&params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_forum_thread_create(auth, &input))
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_forum_thread_create(auth, &input, &sets)
+                    )
                 })
             }),
         )
@@ -570,11 +666,15 @@ pub fn cord_forum_action_specs() -> Vec<ActionSpec> {
             "cord_forum_post_create",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
-            action_handler(|params, ctx| {
+            action_handler(move |params, ctx| {
+                let sets = reply_sets.clone();
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input = parse_cord_forum_post_create_params(&params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_forum_post_create(auth, &input))
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_forum_post_create(auth, &input, &sets)
+                    )
                 })
             }),
         )
@@ -618,7 +718,7 @@ mod tests {
 
     #[test]
     fn specs_declare_their_auth_effects_and_budgets() {
-        let specs = cord_forum_action_specs();
+        let specs = CordForum::new(CordSets::detached()).action_specs();
         let methods: Vec<&str> = specs.iter().map(|s| s.method).collect();
         assert_eq!(
             methods,
@@ -1019,6 +1119,16 @@ mod tests {
                 "nonce": "n",
                 "revision": 0,
                 "deleted_by_author": null,
+            })
+        );
+        // the push carries each as its list answers it
+        assert_eq!(
+            to_cord_forum_event_params(Uuid::from_u128(9), &thread, &post),
+            json!({
+                "cord_id": Uuid::from_u128(9),
+                "space_id": Uuid::from_u128(2),
+                "thread": to_cord_forum_thread_json(&thread),
+                "post": to_cord_forum_post_json(&post),
             })
         );
     }

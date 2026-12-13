@@ -33,6 +33,10 @@ import {
 	CordChatReactionEventParams,
 	CordChatReactionOutput,
 	CORD_REACTION_EMOJIS,
+	CordForumEventParams,
+	CordForumPostCreateOutput,
+	CordForumPostListOutput,
+	CordForumThreadCreateOutput,
 	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	CordSpacesChangedParams,
@@ -65,7 +69,10 @@ import { CordSubscriptionsState } from '#lib/ui/cord_subscriptions_state.svelte.
  * message they left, a higher revision each, and an edit to the body it has
  * pushes nothing; a reaction reaches every subscriber once as
  * `cord_chat_reaction_event`, the message's whole set, and a repeat pushes
- * nothing; a restricted space's messages reach its viewers alone, someone
+ * nothing; a thread started and a reply in a forum reach every subscriber
+ * once as `cord_forum_event`, the post with its thread as it then stands, a
+ * repeated nonce pushing nothing and a restricted forum's reaching its
+ * viewers alone; a restricted space's messages reach its viewers alone, someone
  * taken off its list hearing nothing written there after while keeping the
  * cord, and every change to who sees it tells every subscriber
  * `cord_spaces_changed`; an unwatch stops the stream; and the client's own
@@ -101,6 +108,18 @@ const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Pr
 const create_chat = async (fixture: Fixture, cord_id: string, name: string): Promise<string> =>
 	expect_output(
 		await call(fixture, fixture, 'cord_space_create', { cord_id, kind: 'chat', name }),
+		CordSpaceCreateOutput
+	).space.id;
+
+/** Create a forum space in `cord_id` as the keeper, with `extra` params, returning its id. */
+const create_forum = async (
+	fixture: Fixture,
+	cord_id: string,
+	name: string,
+	extra: { restricted?: true; actor_ids?: Array<string> } = {}
+): Promise<string> =>
+	expect_output(
+		await call(fixture, fixture, 'cord_space_create', { cord_id, kind: 'forum', name, ...extra }),
 		CordSpaceCreateOutput
 	).space.id;
 
@@ -158,6 +177,12 @@ const reaction_events = (socket: WsTransportClient): Array<CordChatReactionEvent
 		.map((frame) =>
 			parse_or_throw(CordChatReactionEventParams, (frame as { params: unknown }).params)
 		);
+
+/** The `cord_forum_event` params `socket` has heard so far. */
+const forum_events = (socket: WsTransportClient): Array<CordForumEventParams> =>
+	socket.messages
+		.filter(is_notification('cord_forum_event'))
+		.map((frame) => parse_or_throw(CordForumEventParams, (frame as { params: unknown }).params));
 
 /** Wait until `done` holds, polling, failing after `WAIT_MS`. */
 const until = async (done: () => boolean, what: string): Promise<void> => {
@@ -346,6 +371,115 @@ describe("a cord's presence set over the WebSocket", () => {
 				const heard = chat_events(socket).sort((a, b) => a.message.revision - b.message.revision);
 				assert.deepEqual(heard, expected);
 			}
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test('a thread and a reply reach every subscriber once, each with its thread as it then stands', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = await create_forum(fixture, cord.id, 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+		const sockets = [await open(ada), await open(fixture)];
+		try {
+			for (const socket of sockets) {
+				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+			}
+			const where = { cord_id: cord.id, space_id: board };
+			const start = async () =>
+				expect_output(
+					await call(fixture, ada, 'cord_forum_thread_create', {
+						...where,
+						title: 'the picnic',
+						body: 'who brings what?',
+						nonce: 'n-thread'
+					}),
+					CordForumThreadCreateOutput
+				);
+			const started = await start();
+			const reply = async () =>
+				expect_output(
+					await call(fixture, fixture, 'cord_forum_post_create', {
+						...where,
+						parent_id: started.post.id,
+						body: 'plates',
+						nonce: 'n-reply'
+					}),
+					CordForumPostCreateOutput
+				);
+			const { post } = await reply();
+			const { thread } = expect_output(
+				await call(fixture, ada, 'cord_forum_post_list', {
+					...where,
+					thread_id: started.thread.id
+				}),
+				CordForumPostListOutput
+			);
+			assert.strictEqual(thread.reply_count, 1);
+			// a repeated nonce answers what it wrote and pushes nothing more
+			assert.deepEqual((await start()).post, started.post);
+			assert.deepEqual((await reply()).post, post);
+			const expected = [
+				{ ...where, thread: started.thread, post: started.post },
+				{ ...where, thread, post }
+			];
+			for (const socket of sockets) {
+				await socket.wait_for(
+					is_notification_with<CordForumEventParams>(
+						'cord_forum_event',
+						(p) => p.post.id === post.id
+					),
+					WAIT_MS
+				);
+				await settle(socket);
+				// pushes may arrive out of order; the thread's activity says which is newest
+				assert.deepEqual(
+					forum_events(socket).sort((a, b) => a.thread.activity_seq - b.thread.activity_seq),
+					expected
+				);
+			}
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test("a restricted forum's threads reach its viewers alone", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const board = await create_forum(fixture, cord.id, 'the inner board', {
+			restricted: true,
+			actor_ids: [ada.actor.id]
+		});
+		const sockets = [await open(ada), await open(bea)];
+		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
+		try {
+			await subscribe(ada_socket, [cord.id]);
+			await subscribe(bea_socket, [cord.id]);
+			const started = expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_create', {
+					cord_id: cord.id,
+					space_id: board,
+					title: 'inside',
+					body: 'for the few',
+					nonce: crypto.randomUUID()
+				}),
+				CordForumThreadCreateOutput
+			);
+			await ada_socket.wait_for(
+				is_notification_with<CordForumEventParams>(
+					'cord_forum_event',
+					(p) => p.thread.id === started.thread.id
+				),
+				WAIT_MS
+			);
+			await settle(bea_socket);
+			assert.deepEqual(forum_events(bea_socket), []);
 		} finally {
 			await close_all(sockets);
 		}

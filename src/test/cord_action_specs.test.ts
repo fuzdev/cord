@@ -65,6 +65,7 @@ import {
 	CORD_NONCE_LENGTH_MAX,
 	cord_chat_event_action_spec,
 	cord_chat_reaction_event_action_spec,
+	cord_forum_event_action_spec,
 	CORD_REACTION_EMOJIS,
 	CordChatReactionEventParams,
 	CordChatReactionInput,
@@ -87,6 +88,7 @@ import {
 	CORD_FORUM_THREAD_TITLE_LENGTH_MAX,
 	CordForumPostBody,
 	CordForumPostCreateInput,
+	CordForumEventParams,
 	CordForumPostJson,
 	CordForumPostListInput,
 	CordForumThreadCreateInput,
@@ -644,6 +646,24 @@ describe('the server twins', () => {
 		assert.deepEqual(rust_methods.sort(), ts_methods.sort());
 	});
 
+	test("the pushes' methods are the ones the server publishes", () => {
+		const methods: Array<string> = [];
+		for (const file of readdirSync(RUST_SRC, { recursive: true, encoding: 'utf8' })) {
+			if (!file.endsWith('.rs')) continue;
+			const source = readFileSync(`${RUST_SRC}/${file}`, 'utf8');
+			for (const m of source.matchAll(/pub const CORD_\w+_METHOD: &str =\s*"(\w+)"/g)) {
+				methods.push(m[1]!);
+			}
+		}
+		assert.deepEqual(
+			methods.sort(),
+			all_cord_action_specs
+				.filter((spec) => spec.kind === 'remote_notification' && spec.method.startsWith('cord_'))
+				.map((spec) => spec.method)
+				.sort()
+		);
+	});
+
 	test("the kind mounts are the server's, a flag per space kind", () => {
 		const source = readFileSync(`${RUST_SRC}/cord_space_queries.rs`, 'utf8');
 		const block = (name: string): string => {
@@ -789,6 +809,15 @@ describe('the presence verbs', () => {
 				spec.method
 			);
 		}
+	});
+
+	test('a forum event is a push of the forum kind', () => {
+		const spec = cord_forum_event_action_spec;
+		assert.strictEqual(spec.initiator, 'backend');
+		assert.include(cord_kind_action_specs.forum, spec);
+		assert.include(all_cord_action_specs, spec);
+		assert.include(to_cord_action_specs({ line: false, chat: false, forum: true }), spec);
+		assert.notInclude(to_cord_action_specs({ ...CORD_KIND_MOUNTS_ALL, forum: false }), spec);
 	});
 });
 
@@ -1069,6 +1098,12 @@ describe('the output shapes', () => {
 		assert.ok(is(CordForumPostJson, post));
 		for (const bad of [{ depth: -1 }, { seq: 0 }, { revision: -1 }, { nonce: 'a b' }]) {
 			assert.ok(!is(CordForumPostJson, { ...post, ...bad }), JSON.stringify(bad));
+		}
+		// the push carries the thread and the post whole, as the lists answer them
+		const forum_event = { cord_id: id, space_id: id, thread, post };
+		assert.ok(is(CordForumEventParams, forum_event));
+		for (const bad of [{ thread: null }, { post: undefined }, { thread: { ...thread, seq: 0 } }]) {
+			assert.ok(!is(CordForumEventParams, { ...forum_event, ...bad }), JSON.stringify(bad));
 		}
 		const message = {
 			id,

@@ -27,13 +27,13 @@
  * notifications (`presence_joined`, `presence_left`, `presence_watch_ended`,
  * `presence_hold_lost`) to a socket watching or holding a cord's presence
  * set, and `cord_chat_event`, `cord_chat_reaction_event`,
- * `cord_spaces_changed`, and `cord_presence_changed` to a socket subscribed
- * to a cord, which all go to the subscriptions
+ * `cord_forum_event`, `cord_spaces_changed`, and `cord_presence_changed` to
+ * a socket subscribed to a cord, which all go to the subscriptions
  * (`create_cord_subscription_handlers`; the two maps merged by fuz_app's
  * `merge_frontend_action_handlers`); and the spine's role-grant and offer
- * notifications, which cord lists but doesn't handle.
- * The room verbs don't go through `api`: the call state's room client sends
- * them straight over the socket (fuz_app's `create_room_rpc`).
+ * notifications, which cord lists but doesn't handle. The room verbs don't go
+ * through `api`: the call state's room client sends them straight over the
+ * socket (fuz_app's `create_room_rpc`).
  *
  * The client registers the specs of the space kinds the build mounts
  * (`to_cord_action_specs`), which the handle carries as `mounts` for the

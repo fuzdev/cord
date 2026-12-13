@@ -19,7 +19,8 @@ scheduled sweep once no message carries them); an opt-in online roster, per cord
 rail and on the members tab; and in a forum, threads by recent activity or
 newest, each on a page of its own with its replies nested under what they
 answer, read whole as it opens and again as the page comes back into view
-(nothing in a forum arrives live yet). The README's "What's here
+(the server pushes new threads and replies, but no page shows them live
+yet). The README's "What's here
 today" is the user-facing list. Don't describe planned features as working.
 
 ## Vocabulary and voice
@@ -217,7 +218,8 @@ Skill(fuz-stack).
 - `cord_forum_queries.rs`, `cord_forum_actions.rs` — forum spaces: the
   `cord_forum_space` counter, made and dropped with the space and locked by
   a visibility change, and the threads and posts it numbers, through the
-  gate; the thread and post verbs
+  gate; the thread and post verbs, and `CordForum`, the forum kind's state
+  on `CordKinds`
 - `cord_chat_attachment_queries.rs`, `cord_chat_attachment_routes.rs` — a
   chat message's files: the `cord_chat_attachment` table, and the upload
   and read routes
@@ -338,11 +340,11 @@ The load-bearing rules. Each module named holds the full reasoning.
   actors they changed, ids only, when
   they changed any), and the flag is in `cord_space_create`'s and
   `cord_space_update`'s events. Who sees a space also bounds what reaches
-  them live: a chat write in a restricted space pushes to its viewers alone
-  (§Invariants, the cord sets), a mention reaches only someone who may see
-  the space (§Invariants, chat spaces), and someone a change closes a line
-  to loses their seat and watch on it, told `access_ended` (§Invariants,
-  lines are rooms). A demotion from owner or steward to member closes every
+  them live: a chat or forum write in a restricted space pushes to its
+  viewers alone (§Invariants, the cord sets), a mention reaches only someone
+  who may see the space (§Invariants, chat spaces), and someone a change
+  closes a line to loses their seat and watch on it, told `access_ended`
+  (§Invariants, lines are rooms). A demotion from owner or steward to member closes every
   restricted space the member isn't listed on, as a list removal would. Any
   change to a cord's spaces or to who sees them (create, rename, delete,
   the flag, a list change that changed anyone, a demotion that closed a
@@ -354,8 +356,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   (`RunAppOptions.kinds`, a `CordKindMounts` with a field per kind;
   `cordd` mounts every kind, and `testing_cordd` every kind unless
   `CORD_TESTING_KINDS` names fewer), and `CordApp` holds each
-  mounted kind's state in `CordKinds`, none for a kind left out (the
-  forum holds no state in memory, so only a flag says it's mounted). A
+  mounted kind's state in `CordKinds`, none for a kind left out. A
   kind's own verbs mount with it. The member, invite, and space verbs name no kind:
   they call `CordKinds`' hooks (in their transaction, a space created or
   deleted and a member joined by accept; after commit, members left a cord and
@@ -372,7 +373,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   unmounted kind's own (`cord_kind_action_specs`: a line's room verbs and
   the room notifications only lines send (`room_member_state`,
   `room_message`), chat's verbs, `cord_chat_event`, and
-  `cord_chat_reaction_event`, and the forum's verbs; a line's room verbs and every room
+  `cord_chat_reaction_event`, and the forum's verbs and
+  `cord_forum_event`; a line's room verbs and every room
   notification are a line's alone, and the presence verbs and
   notifications, a cord's set's, mount whatever the kinds), while the
   generated typed surface stays the full list. The handle carries them as `CordRpc.mounts`.
@@ -444,7 +446,20 @@ The load-bearing rules. Each module named holds the full reasoning.
   other shape is plain `invalid_params`. The lookup runs under the
   counter's lock, as chat's. A write re-checks its author against the
   space's audience under the counter (`query_cord_space_write_audience`),
-  as chat's writes do. Nothing is audited, and nothing is pushed yet.
+  as chat's writes do. Nothing is audited. A new thread or a reply is
+  published, once it commits, to its cord's presence set as
+  `cord_forum_event` (`{cord_id, space_id, thread, post}`, the thread as
+  the write left it and the post it wrote, each as the lists answer it),
+  reaching every subscribed socket of the cord, its author's included, or a
+  restricted space's viewers alone (§Invariants, the cord sets); a nonce's
+  repeat publishes nothing. `cord_forum_post_create` still answers only
+  `{post}`: the thread is the push's. Pushes may arrive out of order: of
+  two copies of a thread the higher `activity_seq` is the newer (every
+  reply moves it, and `reply_count` with it), and of a post the higher
+  `revision`. A purge nulls an author without moving either, so a push
+  written before one names them still, and can arrive after a read that
+  doesn't. A purge only ever nulls an author, so of two copies of one thread
+  or post a null `author_id` wins, whichever is newer.
   (`cord_kinds.rs`, `cord_forum_queries.rs`, `cord_forum_actions.rs`)
 - **Chat spaces.** A chat space is a space of kind `chat` with a counter
   row in `cord_chat_space`, made in the transaction that creates the space
@@ -669,12 +684,12 @@ The load-bearing rules. Each module named holds the full reasoning.
   commit, unfenced, so a message that commits between the two can still
   reach them; that is residual, as for the lines. **A restricted space's
   pushes** stay in the cord's one set, filtered: a chat write (create, edit,
-  delete, reaction)
-  reads its space's audience in its transaction, under the counter's lock
+  delete, reaction) or a forum write (a thread, a reply) reads its space's
+  audience in its transaction, under the counter's lock
   (`query_cord_space_audience`: none while the space is open, else its
   viewers), and publishes to the watches admitted as those actors alone
   (the registry's `publish_to_actors`). Every change to who sees a chat
-  space takes its counter `FOR UPDATE` before it writes
+  or forum space takes its counter `FOR UPDATE` before it writes
   (`CordKinds::lock_space_audience`), so a message that commits after the
   change reads the audience after it, and someone it closed the space to
   hears nothing written there after, while their cord subscription, and
@@ -684,7 +699,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   is by actor, and a socket is one account's: another actor of that account
   on it hears what the filter lets through, so visibility is per person in
   effect, as a ban treats an account's actors.
-  (`cord_sets.rs`, `cord_member_actions.rs`, `cord_chat_actions.rs`)
+  (`cord_sets.rs`, `cord_member_actions.rs`, `cord_chat_actions.rs`,
+  `cord_forum_actions.rs`)
 - **The roster.** Who's online in a cord, cord-wide: every subscription of
   the cord sees it. It's opt-in and **hidden by default**: each actor has a
   global flag (`cord_presence`, absent reading as off) and, per cord, an
@@ -851,9 +867,9 @@ The load-bearing rules. Each module named holds the full reasoning.
   (held). `FOR KEY SHARE` meets only a purge's `FOR UPDATE`, and a purge
   never waits on a cord's row, a space's, or a counter, so the wait closes
   no cycle. After the space's row, a visibility change
-  locks the space's audience (`CordKinds::lock_space_audience`: a chat
-  space's counter, `FOR UPDATE`, which conflicts with every chat write's
-  counter lock, the key-share ones included), then writes. A chat write
+  locks the space's audience (`CordKinds::lock_space_audience`: a chat or
+  forum space's counter, `FOR UPDATE`, which conflicts with every one of its
+  writes' counter locks, the key-share ones included), then writes. A chat write
   waiting at the counter holds only accounts `FOR KEY SHARE` and its own
   gate reads, none of which the change wants, so the counter adds no
   cycle: the write then reads the audience the change left. A chat write
@@ -1125,7 +1141,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   verbs `cord_chat_actions.rs` builds, the forum's to those
   `cord_forum_actions.rs` builds, and a line's to the spine's room verbs
   (the `cross_backend_rust_no_kinds` project holds them to what the server
-  leaves out); `cord_text.ts` twins `cord_text.rs`, and
+  leaves out), and the pushes' methods to the server's
+  `CORD_*_METHOD` constants; `cord_text.ts` twins `cord_text.rs`, and
   `src/test/cord_text.test.ts` holds the two invisible-character lists and
   the two word-character lists identical and to their Unicode properties,
   and replays the server's mention cases (`MENTION_CASES`) against
@@ -1218,8 +1235,10 @@ The load-bearing rules. Each module named holds the full reasoning.
   `{cord_id, visible}` in the cords the caller is a live member of
 
 The server pushes, over `/api/ws`: `cord_chat_event` (with chat; a message
-written, edited, or deleted) and `cord_chat_reaction_event` (with chat; a
-message's reactions changed) to a cord's subscribers (a restricted space's
+written, edited, or deleted), `cord_chat_reaction_event` (with chat; a
+message's reactions changed), and `cord_forum_event` (with the forum; a
+thread started or a reply written, the post with its thread as it then
+stands) to a cord's subscribers (a restricted space's
 viewers among them), `cord_spaces_changed` (`{cord_id}`, whatever the kinds;
 a cord's spaces or who sees them changed) to all of them,
 `cord_presence_changed` (`{cord_id}`, whatever the kinds; its actor is now
@@ -1241,7 +1260,8 @@ or opens it, `cord_space_member_add`, `cord_space_member_remove`),
 `cord_forum_thread_create`, and `cord_forum_post_create` (each speaks in
 its author's or reactor's name to everyone in the space),
 `cord_chat_message_delete` (a moderator's takes down another member's
-words), `presence_watch` (it hears every message written in the cord),
+words), `presence_watch` (it hears every message and post written in the
+cord),
 `cord_presence_set` and `presence_hold` (they show the member to the cord in
 their own name; the spine's presence verbs that admit take a session only by
 default, as its specs declare), and the room verbs that seat or watch
@@ -1403,7 +1423,8 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   (`create_presence_rpc`), which follows the connection and converges each
   set's watch and hold one request at a time; the state wants a watch and a
   hold of every cord in the rail, lets go of a cord the rail loses, and
-  routes `cord_chat_event`, `cord_chat_reaction_event`,
+  routes `cord_chat_event`, `cord_chat_reaction_event`, `cord_forum_event`
+  (to the views listening on its space, `listen_forum`; none does yet),
   `cord_spaces_changed`, and `cord_presence_changed`, the presence
   notifications going to the client. A watch the server ended
   (`presence_watch_ended`) lets the cord's hold go and drops the cord from
@@ -1478,8 +1499,9 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   send answers `CordTextSent`'s `keep`; the thread form's draft is built
   with `keep`), each send under a nonce kept while the form holds the
   same words (`CordForumNonces`), so posting again after an unknown
-  outcome repeats it. Nothing in a forum is pushed yet: the thread reads
-  past its tail as the page comes back into view (`set_visible`).
+  outcome repeats it. No forum page takes the server's pushes
+  (`cord_forum_event`) yet: the thread reads past its tail as the page
+  comes back into view (`set_visible`).
 - **A cord's pages** — the `c/[cord_id]` layout owns `CordPageState`
   (`ui/cord_page_state.svelte.ts`), holds the session gates, the not-found
   view, and loading and error states, and mounts a tab page only once the
@@ -1904,9 +1926,9 @@ with `CORD_TESTING_KINDS=forum` over a database of its own (under
 the forum's verbs work, a line's and chat's answer `method_not_found` over
 every transport, chat's `/api/attachments` routes answer as an unrouted path,
 space create refuses `line` and `chat` as unknown, subscriptions and the
-roster still work, the registry equals `to_cord_action_specs` for the forum
-alone, and `/ready` passes with the `cord_forum` tables and no `cord_chat`
-one.
+roster still work, a subscription hears `cord_forum_event`, the registry
+equals `to_cord_action_specs` for the forum alone, and `/ready` passes with
+the `cord_forum` tables and no `cord_chat` one.
 
 ```bash
 npm run test:cross   # FUZ_TEST_CROSS_BACKEND=1 vitest run --project 'cross_backend_rust*', every project

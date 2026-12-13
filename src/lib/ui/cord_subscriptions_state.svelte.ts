@@ -61,6 +61,8 @@
  * (`listen_chat`): an open chat space's page. `receive_chat_reaction_event`
  * hands every `cord_chat_reaction_event` only to the views listening on its
  * space (`listen_chat_reactions`): a reaction is never unread.
+ * `receive_forum_event` hands every `cord_forum_event` to the views listening
+ * on its space (`listen_forum`).
  * `receive_spaces_changed` hands every `cord_spaces_changed` to
  * `on_spaces_changed` (the root's, which loads the cord's spaces, unread
  * counts, and space lists again). A change to who sees a space never ends
@@ -91,6 +93,7 @@ import {
 	CORD_SUBSCRIPTION_MAX,
 	type CordChatEventParams,
 	type CordChatReactionEventParams,
+	type CordForumEventParams,
 	type CordPresenceChangedParams,
 	type CordSpacesChangedParams
 } from '../cord_action_specs.ts';
@@ -125,6 +128,9 @@ export type CordChatEventListener = (params: CordChatEventParams) => void;
 /** A listener for a chat space's pushed reactions. */
 export type CordChatReactionEventListener = (params: CordChatReactionEventParams) => void;
 
+/** A listener for a forum space's pushed threads and replies. */
+export type CordForumEventListener = (params: CordForumEventParams) => void;
+
 /** The cords this tab hears live, and where their pushes go. See the module doc. */
 export class CordSubscriptionsState {
 	/** The presence sets of the rail's cords over the account's socket. */
@@ -152,6 +158,7 @@ export class CordSubscriptionsState {
 	#wanted: ReadonlySet<Uuid> = new Set();
 	readonly #chat_listeners: Map<Uuid, Set<CordChatEventListener>> = new Map();
 	readonly #reaction_listeners: Map<Uuid, Set<CordChatReactionEventListener>> = new Map();
+	readonly #forum_listeners: Map<Uuid, Set<CordForumEventListener>> = new Map();
 
 	constructor(options: CordSubscriptionsStateOptions) {
 		this.#get_cord_ids = options.get_cord_ids;
@@ -263,6 +270,11 @@ export class CordSubscriptionsState {
 		this.#dispatch(this.#reaction_listeners, params.space_id, params, 'reaction listener');
 	}
 
+	/** Hand a pushed thread or reply to the views listening on its space. */
+	receive_forum_event(params: CordForumEventParams): void {
+		this.#dispatch(this.#forum_listeners, params.space_id, params, 'forum listener');
+	}
+
 	/**
 	 * Hand a cord's `cord_spaces_changed` to `on_spaces_changed`, for a cord
 	 * the tab hears; it never touches the cord's subscription.
@@ -301,6 +313,16 @@ export class CordSubscriptionsState {
 	 */
 	listen_chat_reactions(space_id: Uuid, listener: CordChatReactionEventListener): () => void {
 		return listen(this.#reaction_listeners, space_id, listener);
+	}
+
+	/**
+	 * Hear the threads and replies pushed to the forum space `space_id`, each
+	 * a post with its thread as it then stood.
+	 *
+	 * @returns a function that stops listening
+	 */
+	listen_forum(space_id: Uuid, listener: CordForumEventListener): () => void {
+		return listen(this.#forum_listeners, space_id, listener);
 	}
 
 	/** Stop wanting the cord's set, and drop it once nothing of it is owed the server. */
@@ -362,9 +384,10 @@ const listen = <T>(
  * The `receive` handlers the subscriptions take, for `create_cord_rpc`: every
  * presence notification, to the presence client (`presence_joined`,
  * `presence_left`, `presence_watch_ended`, `presence_hold_lost`), and
- * `cord_chat_event`, `cord_chat_reaction_event`, `cord_spaces_changed`, and
- * `cord_presence_changed`. The root layout merges them with the call state's
- * room handlers (`merge_frontend_action_handlers`).
+ * `cord_chat_event`, `cord_chat_reaction_event`, `cord_forum_event`,
+ * `cord_spaces_changed`, and `cord_presence_changed`. The root layout merges
+ * them with the call state's room handlers
+ * (`merge_frontend_action_handlers`).
  */
 export const create_cord_subscription_handlers = (
 	subscriptions: CordSubscriptionsState
@@ -376,6 +399,7 @@ export const create_cord_subscription_handlers = (
 	cord_chat_reaction_event: {
 		receive: ({ data }) => subscriptions.receive_chat_reaction_event(data.input)
 	},
+	cord_forum_event: { receive: ({ data }) => subscriptions.receive_forum_event(data.input) },
 	cord_spaces_changed: {
 		receive: ({ data }) => subscriptions.receive_spaces_changed(data.input)
 	},

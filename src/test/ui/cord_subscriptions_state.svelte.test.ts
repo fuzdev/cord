@@ -30,6 +30,7 @@ import {
 	CORD_SUBSCRIPTION_MAX,
 	type CordChatEventParams,
 	type CordChatReactionEventParams,
+	type CordForumEventParams,
 	type CordChatMessageJson
 } from '#lib/cord_action_specs.ts';
 
@@ -197,6 +198,45 @@ const message = (seq: number, space_id: Uuid = HEARTH): CordChatMessageJson => (
 	reactions: [],
 	attachments: []
 });
+
+/** A push of the post at `seq`, the opening post of a thread of its own, in `space_id`. */
+const forum_event = (seq: number, space_id: Uuid = HEARTH): CordForumEventParams => {
+	const id = `00000000-0000-4000-8000-0000000000${String(seq).padStart(2, '0')}` as Uuid;
+	const at = '2026-01-01T00:00:00Z';
+	return {
+		cord_id: PORCH,
+		space_id,
+		thread: {
+			id,
+			space_id,
+			seq,
+			title: `t${seq}`,
+			author_id: ADA,
+			created_at: at,
+			activity_seq: seq,
+			activity_at: at,
+			reply_count: 0,
+			pinned: false,
+			locked: false
+		},
+		post: {
+			id,
+			space_id,
+			thread_id: id,
+			parent_id: null,
+			depth: 0,
+			seq,
+			author_id: ADA,
+			body: `b${seq}`,
+			created_at: at,
+			edited_at: null,
+			deleted_at: null,
+			nonce: `n${seq}`,
+			revision: 0,
+			deleted_by_author: null
+		}
+	};
+};
 
 describe('CordSubscriptionsState', () => {
 	test('a connection holds and watches the whole rail, each in one call', async () => {
@@ -488,6 +528,28 @@ describe('CordSubscriptionsState', () => {
 		assert.deepEqual(heard, ['reactions 1@1']);
 	});
 
+	test("a forum event goes to its space's forum listeners only, never chat's", () => {
+		const heard: Array<string> = [];
+		const subscriptions = new CordSubscriptionsState({
+			rpc: new FakePresenceRpc(),
+			get_cord_ids: () => [PORCH],
+			on_chat_event: (p) => heard.push(`counted ${p.message.seq}`),
+			timers: new FakeTimers()
+		});
+		subscriptions.listen_chat(HEARTH, (p) => heard.push(`message ${p.message.seq}`));
+		const stop = subscriptions.listen_forum(HEARTH, () => {
+			heard.push('thrower');
+			throw new Error('a listener that fails keeps no one else from hearing');
+		});
+		subscriptions.listen_forum(HEARTH, (p) => heard.push(`post ${p.post.seq}`));
+		subscriptions.listen_forum(YARD, (p) => heard.push(`yard ${p.post.seq}`));
+		subscriptions.receive_forum_event(forum_event(1));
+		stop();
+		subscriptions.receive_forum_event(forum_event(2));
+		subscriptions.receive_forum_event(forum_event(3, YARD));
+		assert.deepEqual(heard, ['thrower', 'post 1', 'post 2', 'yard 3']);
+	});
+
 	test('cord_spaces_changed reaches `on_spaces_changed` for a cord the tab hears, and never ends its subscription', async () => {
 		const changed: Array<Uuid> = [];
 		const rpc = new FakePresenceRpc();
@@ -615,6 +677,12 @@ describe('over the socket', () => {
 		});
 		await settle();
 		assert.deepEqual(heard, [7]);
+
+		const heard_posts: Array<CordForumEventParams> = [];
+		subscriptions.listen_forum(YARD, (p) => heard_posts.push(p));
+		client.push({ jsonrpc: '2.0', method: 'cord_forum_event', params: forum_event(8, YARD) });
+		await settle();
+		assert.deepEqual(heard_posts, [forum_event(8, YARD)]);
 
 		client.push({
 			jsonrpc: '2.0',

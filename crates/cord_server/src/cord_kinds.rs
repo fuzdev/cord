@@ -7,10 +7,7 @@
 //! verbs. A kind's own verbs mount with it ([`CordKinds::action_specs`]):
 //! lines bring the spine's room verbs, so a binary without lines mounts
 //! none of them, chat its message verbs ([`crate::cord_chat_actions`]), and
-//! the forum its thread and post verbs ([`crate::cord_forum_actions`]). The
-//! forum holds no state in memory: what it keeps is its tables
-//! ([`crate::cord_forum_queries`]), and it pushes nothing yet, so
-//! [`CordKinds`] records only whether it's mounted.
+//! the forum its thread and post verbs ([`crate::cord_forum_actions`]).
 //!
 //! The core verbs know no kind. A space create tells
 //! `CordKinds::create_space_rows` which space it made, and a space delete
@@ -34,7 +31,8 @@
 //! tells `CordKinds::queue_space_deleted` which space went; each dispatches,
 //! once the change commits, to the mounted kinds it concerns. The cords'
 //! presence sets are no kind's: they mount whatever the kinds
-//! ([`crate::cord_sets`]), and chat publishes its messages to them.
+//! ([`crate::cord_sets`]), and chat publishes its messages to them, and the
+//! forum its threads and posts.
 //! The space verbs read and write through the mounts, so a space
 //! of an unmounted kind reads as no space ([`CordKindMounts`] holds the
 //! rule).
@@ -57,7 +55,7 @@ use crate::cord_chat_queries::{
     query_cord_chat_read_all, query_cord_chat_read_through, query_cord_chat_space_audience_lock,
     query_cord_chat_space_create, query_cord_chat_space_delete,
 };
-use crate::cord_forum_actions::cord_forum_action_specs;
+use crate::cord_forum_actions::CordForum;
 use crate::cord_forum_queries::{
     query_cord_forum_space_audience_lock, query_cord_forum_space_create,
     query_cord_forum_space_delete,
@@ -78,16 +76,15 @@ pub struct CordKinds {
     pub line: Option<CordLines>,
     /// Chat ([`crate::cord_chat_actions`]), when chat is mounted.
     pub chat: Option<CordChat>,
-    /// Whether the forum is mounted. A flag, not an `Option` of state: the
-    /// forum's verbs ([`crate::cord_forum_actions`]) hold nothing in memory,
-    /// only its tables ([`crate::cord_forum_queries`]).
-    pub forum: bool,
+    /// The forum ([`crate::cord_forum_actions`]), when the forum is mounted.
+    pub forum: Option<CordForum>,
 }
 
 impl CordKinds {
     /// The kinds in `mounts`, the lines' rooms over `connections`, the
     /// registry `/api/ws` serves, their joins answering `ice`'s servers, and
-    /// chat publishing to `sets`, the cord sets over the same registry.
+    /// chat and the forum publishing to `sets`, the cord sets over the same
+    /// registry.
     #[must_use]
     pub fn new(
         mounts: CordKindMounts,
@@ -98,7 +95,7 @@ impl CordKinds {
         Self {
             line: mounts.line.then(|| CordLines::new(connections, ice)),
             chat: mounts.chat.then(|| CordChat::new(sets.clone())),
-            forum: mounts.forum,
+            forum: mounts.forum.then(|| CordForum::new(sets.clone())),
         }
     }
 
@@ -108,7 +105,7 @@ impl CordKinds {
         CordKindMounts {
             line: self.line.is_some(),
             chat: self.chat.is_some(),
-            forum: self.forum,
+            forum: self.forum.is_some(),
         }
     }
 
@@ -127,8 +124,8 @@ impl CordKinds {
         if let Some(chat) = &self.chat {
             specs.extend(chat.action_specs());
         }
-        if self.forum {
-            specs.extend(cord_forum_action_specs());
+        if let Some(forum) = &self.forum {
+            specs.extend(forum.action_specs());
         }
         Ok(specs)
     }
@@ -254,9 +251,9 @@ impl CordKinds {
     /// Once the request's transaction commits, or its commit step fails, tell
     /// the mounted kinds that `actor_ids` left the cord `cord_id`: the lines
     /// evict their seats, joins in flight, and watches under the cord. Chat
-    /// holds nothing of a member beyond the database, whose reads check
-    /// membership afresh, and the cord sets it publishes to, which evict on
-    /// their own (`CordSets::queue_members_left`, the one caller).
+    /// and the forum hold nothing of a member beyond the database, whose reads
+    /// check membership afresh, and the cord sets they publish to, which evict
+    /// on their own (`CordSets::queue_members_left`, the one caller).
     pub(crate) fn queue_members_left(
         &self,
         effects: &PostCommitEffects,
@@ -273,9 +270,9 @@ impl CordKinds {
     /// staying in its cord (taken off its list, the space restricted, or
     /// demoted while unlisted): a line evicts each one's seat, join in
     /// flight, and watch on it, ending them with `access_ended`
-    /// ([`queue_cord_line_access_ended`]). A chat space holds nothing of a
-    /// viewer in memory: its pushes read their audience as they're written.
-    /// Nor does a forum space.
+    /// ([`queue_cord_line_access_ended`]). A chat or forum space holds nothing
+    /// of a viewer in memory: its pushes read their audience as they're
+    /// written.
     pub(crate) fn queue_space_viewers_lost(
         &self,
         effects: &PostCommitEffects,

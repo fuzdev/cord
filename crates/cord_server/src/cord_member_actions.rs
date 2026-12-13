@@ -68,7 +68,7 @@
 //! touches the member's account it takes the cord's scope lock and row
 //! (which the change re-takes), then locks every live restricted space's row
 //! (`FOR NO KEY UPDATE`, in id order) and each one's audience (a chat
-//! space's counter, `FOR UPDATE`), so no message committed after the
+//! or forum space's counter, `FOR UPDATE`), so no message committed after the
 //! demotion is pushed to the member there. Once the change is written it
 //! reads which of those spaces the member can no longer see, through the
 //! visibility predicate, and once it commits the lines among them end the
@@ -84,7 +84,7 @@
 //! the grant revoke. The spaces and counters come
 //! before the member's account and offers (which the grant revoke locks), so
 //! the demotion never waits on a counter while holding a row a purge or
-//! another revoke could be waiting on: a chat write waiting at a counter
+//! another revoke could be waiting on: a kind's write waiting at a counter
 //! holds accounts only `FOR KEY SHARE`, which the revoke's account lock
 //! doesn't meet, and a change to who sees a space queues on the cord's
 //! lock.

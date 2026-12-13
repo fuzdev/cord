@@ -37,6 +37,7 @@ import {
 	cord_chat_action_specs,
 	cord_chat_notification_action_specs,
 	cord_forum_action_specs,
+	cord_forum_notification_action_specs,
 	cord_notification_action_specs,
 	CordSpaceKind,
 	type CordKindMounts
@@ -56,13 +57,14 @@ import {
  * it (`presence_hold_lost`); `cord_presence_changed` the sockets subscribed to
  * a cord its actor is now shown in, `cord_chat_event` and
  * `cord_chat_reaction_event` one subscribed to the cord a message was written
- * in or reacted to (only its viewers, for a restricted space), and
- * `cord_spaces_changed` one subscribed to the cord whose spaces changed. The
- * room notifications reach a socket seated on or watching a line, and
- * `ui/rpc.ts` routes them to the call state's room client. A pushed
- * notification the client lists but has no handler for is parsed and dropped
- * quietly; one it doesn't list logs a method-not-found warning, so every push
- * the server sends is listed here.
+ * in or reacted to, and `cord_forum_event` one subscribed to the cord a
+ * thread was started or replied to in (each only to its viewers, for a
+ * restricted space), and `cord_spaces_changed` one subscribed to the cord
+ * whose spaces changed. The room notifications reach a socket seated on or
+ * watching a line, and `ui/rpc.ts` routes them to the call state's room
+ * client. A pushed notification the client lists but has no handler for is
+ * parsed and dropped quietly; one it doesn't list logs a method-not-found
+ * warning, so every push the server sends is listed here.
  */
 export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...protocol_action_specs,
@@ -72,6 +74,7 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...role_grant_offer_notification_action_specs,
 	...all_cord_domain_action_specs,
 	...cord_chat_notification_action_specs,
+	...cord_forum_notification_action_specs,
 	...cord_notification_action_specs,
 	...all_presence_action_specs,
 	...presence_notification_action_specs,
@@ -82,7 +85,7 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 /**
  * Each space kind's own specs, which a server mounts only with the kind: a
  * line's room verbs and the room notifications, chat's verbs and its
- * notifications, and the forum's verbs. Every other spec in
+ * notifications, and the forum's verbs and its notification. Every other spec in
  * `all_cord_action_specs` mounts whatever the kinds.
  */
 export const cord_kind_action_specs: Readonly<
@@ -90,7 +93,7 @@ export const cord_kind_action_specs: Readonly<
 > = {
 	line: [...all_room_action_specs, ...room_notification_action_specs],
 	chat: [...cord_chat_action_specs, ...cord_chat_notification_action_specs],
-	forum: cord_forum_action_specs
+	forum: [...cord_forum_action_specs, ...cord_forum_notification_action_specs]
 };
 
 /**

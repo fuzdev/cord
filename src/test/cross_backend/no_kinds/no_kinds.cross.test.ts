@@ -87,7 +87,7 @@ describe('a build with no space kinds', () => {
 		assert.deepEqual(spaces, []);
 	});
 
-	test('a subscription to a cord and its roster work without the kinds, and chat pushes nothing', async () => {
+	test('a subscription to a cord and its roster work without the kinds, and the frontend expects no kind’s push', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const socket = await open_session_ws(ws_target, fixture, { admitted: true });
@@ -110,6 +110,7 @@ describe('a build with no space kinds', () => {
 		const pushes = to_cord_action_specs(MOUNTS).map((spec) => spec.method);
 		assert.notInclude(pushes, 'cord_chat_event');
 		assert.notInclude(pushes, 'cord_chat_reaction_event');
+		assert.notInclude(pushes, 'cord_forum_event');
 		for (const method of [
 			'presence_joined',
 			'presence_left',

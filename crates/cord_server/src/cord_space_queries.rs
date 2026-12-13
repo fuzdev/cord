@@ -59,7 +59,7 @@
 //!   then reads the role, then reads the listed actors' membership with no
 //!   lock and locks their accounts `FOR KEY SHARE` in id order, then locks
 //!   the space's row ([`query_cord_space_lock_for_visibility`]); the caller
-//!   then locks the space's audience (a chat space's counter, through
+//!   then locks the space's audience (a chat or forum space's counter, through
 //!   `crate::cord_kinds::CordKinds::lock_space_audience`) before it writes.
 //!   The cord's lock orders it against the membership changes (a member
 //!   removed, banned, or demoted while being listed is seen one way or the
@@ -819,10 +819,11 @@ pub async fn query_cord_space_viewers<C: GenericClient + ?Sized>(
 /// now: `None` while the space is open (everyone in the cord), else its
 /// viewers ([`query_cord_space_viewers`]).
 ///
-/// A chat write calls it holding the space's counter, which a change to who
-/// sees the space holds `FOR UPDATE` (`crate::cord_kinds::CordKinds::lock_space_audience`),
-/// so the answer is exact for the write: a change that commits first is
-/// read, and one after waits for the write.
+/// A chat or forum write calls it holding the space's counter, which a change
+/// to who sees the space holds `FOR UPDATE`
+/// (`crate::cord_kinds::CordKinds::lock_space_audience`), so the answer is
+/// exact for the write: a change that commits first is read, and one after
+/// waits for the write.
 ///
 /// # Errors
 ///

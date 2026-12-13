@@ -12,10 +12,11 @@
  * (`is_cord_space_gone`) is told once (`on_space_gone`), so the page can
  * load the cord's spaces again and show the space as gone.
  *
- * Nothing is pushed yet, so the thread reads what was written since it
- * loaded as the page comes back into view (`set_visible`, a change from
- * hidden to visible), and on `catch_up`: every page after the newest `seq`
- * a page held, merged as each arrives, the posts already held kept once.
+ * The state doesn't take the server's pushes (`cord_forum_event`) yet, so
+ * the thread reads what was written since it loaded as the page comes back
+ * into view (`set_visible`, a change from hidden to visible), and on
+ * `catch_up`: every page after the newest `seq` a page held, merged as each
+ * arrives, the posts already held kept once.
  *
  * `reply` answers at once whether it took a reply to a post
  * (`CordTextSent`), refusing with words what the server would refuse

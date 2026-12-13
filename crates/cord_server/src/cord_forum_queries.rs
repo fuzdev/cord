@@ -98,6 +98,13 @@
 //! membership change that commits after the gate's read doesn't stop the
 //! write; the two serialize as the write first.
 //!
+//! The audience read under the counter is also who the write's push may reach
+//! ([`CordForumThreadCreated::audience`], [`CordForumReplyWritten`]): a change
+//! to who sees the space is wholly before it or wholly after the write, so a
+//! push never reaches someone a change before it closed the space to. A
+//! reply's thread is answered by the activity update itself, under the
+//! thread's lock, its opening post's author read beside it with no lock.
+//!
 //! The lists read with no lock, under the gate.
 //!
 //! Call the write functions inside a transaction; their locks are held until
@@ -502,26 +509,52 @@ pub struct CordForumThreadCreated {
     pub thread: CordForumThreadRow,
     pub post: CordForumPostRow,
     pub created: bool,
+    /// Who the new thread's push may reach, read under the counter's lock
+    /// ([`query_cord_space_write_audience`]): `None` for everyone in the
+    /// cord, an open space's, else the restricted space's viewers. `None` too
+    /// for a repeat, which pushes nothing.
+    pub audience: Option<Vec<Uuid>>,
 }
 
-/// A reply's outcome: the post, and whether this call wrote it, or found it
-/// already written under its nonce.
+/// A reply's outcome: the post this call wrote, with what its push needs, or
+/// the one already written under its nonce.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordForumReplyCreated {
     pub post: CordForumPostRow,
-    pub created: bool,
+    /// What this call wrote besides the post; `None` for a repeat, which
+    /// writes and pushes nothing.
+    pub written: Option<CordForumReplyWritten>,
+}
+
+/// What a new reply changed, and who may hear of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordForumReplyWritten {
+    /// The reply's thread as the reply left it: its activity the reply's, the
+    /// reply counted.
+    pub thread: CordForumThreadRow,
+    /// Who the reply's push may reach, as [`CordForumThreadCreated::audience`].
+    pub audience: Option<Vec<Uuid>>,
+}
+
+/// What [`lock_cord_forum_write`] read under the counter's lock.
+struct CordForumWriteLocked {
+    /// Who the write's push may reach ([`query_cord_space_write_audience`]).
+    audience: Option<Vec<Uuid>>,
+    /// The post the author already wrote in the space under the write's
+    /// nonce, if any.
+    repeated: Option<CordForumPostRow>,
 }
 
 /// The steps every write to a forum space takes before its own (module doc
 /// §Locks): the author's account row, the gate, the space's counter, and the
-/// author re-checked against the space's audience. Answers the post the
-/// author already wrote in the space under `nonce`, if any, read under the
-/// counter's lock.
+/// author re-checked against the space's audience. Answers that audience and
+/// the post the author already wrote in the space under `nonce`, if any, both
+/// read under the counter's lock.
 async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
     client: &C,
     author: &CordForumAuthor,
     nonce: &str,
-) -> Result<Option<CordForumPostRow>, CordForumError> {
+) -> Result<CordForumWriteLocked, CordForumError> {
     let CordForumAuthor {
         cord_id,
         space_id,
@@ -556,7 +589,7 @@ async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
     // before this read, or waits for this write to commit; one that
     // committed since the gate's read may have closed the space to the
     // author, who then reads it as missing, a repeat of a nonce included
-    query_cord_space_write_audience(client, cord_id, space_id, author_id).await?;
+    let audience = query_cord_space_write_audience(client, cord_id, space_id, author_id).await?;
     // under the counter's lock, a write with this nonce before this one has
     // committed, so its post is seen here
     let sql = format!(
@@ -564,11 +597,12 @@ async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
          WHERE p.space_id = $1 AND p.author_id = $2 AND p.nonce = $3",
         post_columns("p"),
     );
-    Ok(client
+    let repeated = client
         .query_opt(&sql, &[&space_id, &author_id, &nonce])
         .await?
         .as_ref()
-        .map(decode_post_row))
+        .map(decode_post_row);
+    Ok(CordForumWriteLocked { audience, repeated })
 }
 
 /// Take the space's next number from its counter, which the caller holds.
@@ -623,7 +657,9 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
         body,
         nonce,
     } = *draft;
-    if let Some(post) = lock_cord_forum_write(client, &author, nonce).await? {
+    let CordForumWriteLocked { audience, repeated } =
+        lock_cord_forum_write(client, &author, nonce).await?;
+    if let Some(post) = repeated {
         if post.parent_id.is_some() {
             return Err(CordForumError::NonceTaken);
         }
@@ -634,6 +670,7 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
             thread,
             post,
             created: false,
+            audience: None,
         });
     }
     let seq = query_cord_forum_next_seq(client, author.space_id).await?;
@@ -672,6 +709,7 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
         thread,
         post,
         created: true,
+        audience,
     })
 }
 
@@ -700,13 +738,15 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
         body,
         nonce,
     } = *draft;
-    if let Some(post) = lock_cord_forum_write(client, &author, nonce).await? {
+    let CordForumWriteLocked { audience, repeated } =
+        lock_cord_forum_write(client, &author, nonce).await?;
+    if let Some(post) = repeated {
         if post.parent_id.is_none() {
             return Err(CordForumError::NonceTaken);
         }
         return Ok(CordForumReplyCreated {
             post,
-            created: false,
+            written: None,
         });
     }
     let parent = client
@@ -749,20 +789,25 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
         )
         .await?;
     let post = decode_post_row(&row);
-    // `NOW()` is the transaction's, the post's `created_at` too
-    client
-        .execute(
-            "UPDATE cord_forum_thread
-             SET activity_seq = GREATEST(activity_seq, $2),
-                 activity_at = CASE WHEN $2 > activity_seq THEN NOW() ELSE activity_at END,
-                 reply_count = reply_count + 1
-             WHERE id = $1",
-            &[&thread_id, &seq],
-        )
-        .await?;
+    // `NOW()` is the transaction's, the post's `created_at` too; the opening
+    // post is only read, for its author, as `thread_select` reads it
+    let sql = format!(
+        "UPDATE cord_forum_thread t
+         SET activity_seq = GREATEST(t.activity_seq, $2),
+             activity_at = CASE WHEN $2 > t.activity_seq THEN NOW() ELSE t.activity_at END,
+             reply_count = t.reply_count + 1
+         FROM cord_forum_post p
+         WHERE t.id = $1 AND p.thread_id = t.id AND p.parent_id IS NULL
+         RETURNING {}, p.author_id",
+        thread_columns("t"),
+    );
+    let row = client.query_one(&sql, &[&thread_id, &seq]).await?;
     Ok(CordForumReplyCreated {
         post,
-        created: true,
+        written: Some(CordForumReplyWritten {
+            thread: decode_thread_row(&row),
+            audience,
+        }),
     })
 }
 

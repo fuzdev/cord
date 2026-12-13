@@ -32,13 +32,13 @@ pub struct CordApp {
     pub backend: AppBackend,
     /// Every cord's presence set and its guard ([`crate::cord_sets`]), over
     /// the backend's WebSocket registry, whatever kinds are mounted: what
-    /// the presence verbs watch and hold, chat publishes to, and the member
-    /// verbs evict from.
+    /// the presence verbs watch and hold, chat and the forum publish to, and
+    /// the member verbs evict from.
     pub sets: CordSets,
     /// The mounted space kinds' state ([`crate::cord_kinds`]): the lines'
     /// rooms over the backend's WebSocket registry, when lines are mounted,
     /// which the room verbs run on and the member and space verbs evict
-    /// from; and chat, publishing to [`Self::sets`].
+    /// from; and chat and the forum, publishing to [`Self::sets`].
     pub kinds: CordKinds,
     /// The fact store chat's files live in
     /// ([`crate::cord_chat_attachment_queries`]).

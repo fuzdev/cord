@@ -1538,6 +1538,19 @@ export const CordForumPostJson = object({
 });
 export type CordForumPostJson = Infer<typeof CordForumPostJson>;
 
+/**
+ * What `cord_forum_event` carries: a post just written in the forum space
+ * `space_id` of the cord `cord_id`, a new thread's opening post or a reply,
+ * and its thread as the write left it, each as the lists answer it.
+ */
+export const CordForumEventParams = object({
+	cord_id: Uuid,
+	space_id: Uuid,
+	thread: CordForumThreadJson,
+	post: CordForumPostJson
+});
+export type CordForumEventParams = Infer<typeof CordForumEventParams>;
+
 export const CordForumThreadCreateInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
 	space_id: meta(Uuid, {
@@ -2290,7 +2303,7 @@ export const cord_forum_thread_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered. A `nonce` its author already used in the space for a thread answers that thread and post, writing nothing; one used for a reply is refused. A cookie session only, since it speaks in its author's name."
+		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered, and once written they're pushed to every socket subscribed to the cord that may see the space as `cord_forum_event`. A `nonce` its author already used in the space for a thread answers that thread and post, writing and pushing nothing; one used for a reply is refused. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_thread_list_action_spec = {
@@ -2317,7 +2330,7 @@ export const cord_forum_post_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Reply to a post in a forum space, below it in its thread. Any member who sees the space. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered. A `nonce` its author already used in the space for a reply answers that reply, writing nothing; one used for a thread is refused. A cookie session only, since it speaks in its author's name."
+		"Reply to a post in a forum space, below it in its thread. Any member who sees the space. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. A `nonce` its author already used in the space for a reply answers that reply, writing and pushing nothing; one used for a thread is refused. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_list_action_spec = {
@@ -2332,6 +2345,33 @@ export const cord_forum_post_list_action_spec = {
 	rate_limit: 'account',
 	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one. Members who see the space.`
 } satisfies RequestResponseActionSpec;
+
+/**
+ * A thread started or a reply written: pushed to every socket subscribed to
+ * its cord (`presence_watch`), its author's included, once it has committed;
+ * a restricted space's only to its viewers. It carries the thread whole
+ * beside the post, so a reader merges it into a thread list or an open
+ * thread without a read. Pushes can arrive out of order: of two copies of a
+ * thread the higher `activity_seq` is the newer, since every reply moves it
+ * and `reply_count` with it, and of two copies of a post the higher
+ * `revision`. A purge only ever nulls an author, and moves neither, so of
+ * two copies of one thread or post a null `author_id` wins, whichever is
+ * newer. A post whose parent a reader of its thread doesn't hold means an
+ * earlier one is still on its way or was missed. It mounts with the forum
+ * kind.
+ */
+export const cord_forum_event_action_spec = {
+	method: 'cord_forum_event',
+	kind: 'remote_notification',
+	initiator: 'backend',
+	auth: null,
+	side_effects: true,
+	input: CordForumEventParams,
+	output: fuz_void,
+	async: true,
+	description:
+		"A thread started or a reply written in a cord's forum space, the post with its thread as it now stands, to every socket subscribed to the cord that may see the space, the author's included. Of two copies of one thread, the higher `activity_seq` is the newer; of one post, the higher `revision`."
+} satisfies RemoteNotificationActionSpec;
 
 /** Read the caller's roster setting. Private to the caller. */
 export const cord_presence_get_action_spec = {
@@ -2409,6 +2449,11 @@ export const cord_forum_action_specs: Array<ActionSpecUnion> = [
 export const cord_chat_notification_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_event_action_spec,
 	cord_chat_reaction_event_action_spec
+];
+
+/** The notifications the forum pushes, which mount with the forum kind. */
+export const cord_forum_notification_action_specs: Array<ActionSpecUnion> = [
+	cord_forum_event_action_spec
 ];
 
 /** The notifications a cord's presence set carries whatever the kinds. */

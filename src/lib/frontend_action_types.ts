@@ -1041,6 +1041,11 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_chat_reaction_event', 'receive', 'handling'>
 		) => void | Promise<void>;
 	};
+	cord_forum_event?: {
+		receive?: (
+			action_event: TypedActionEvent<'cord_forum_event', 'receive', 'handling'>
+		) => void | Promise<void>;
+	};
 	cord_spaces_changed?: {
 		receive?: (
 			action_event: TypedActionEvent<'cord_spaces_changed', 'receive', 'handling'>

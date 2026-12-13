@@ -103,6 +103,7 @@ export const ActionSpecs: ActionSpecs = {
 	cord_forum_post_list: cord_specs.cord_forum_post_list_action_spec,
 	cord_chat_event: cord_specs.cord_chat_event_action_spec,
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
+	cord_forum_event: cord_specs.cord_forum_event_action_spec,
 	cord_spaces_changed: cord_specs.cord_spaces_changed_action_spec,
 	cord_presence_changed: cord_specs.cord_presence_changed_action_spec,
 	presence_watch: presence_specs.presence_watch_action_spec,
@@ -208,6 +209,7 @@ export type ActionSpecs = {
 	readonly cord_forum_post_list: typeof cord_specs.cord_forum_post_list_action_spec;
 	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
+	readonly cord_forum_event: typeof cord_specs.cord_forum_event_action_spec;
 	readonly cord_spaces_changed: typeof cord_specs.cord_spaces_changed_action_spec;
 	readonly cord_presence_changed: typeof cord_specs.cord_presence_changed_action_spec;
 	readonly presence_watch: typeof presence_specs.presence_watch_action_spec;
@@ -346,6 +348,7 @@ export interface ActionInputs {
 	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.input>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
+	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.input>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.input>;
 	presence_watch: Infer<typeof presence_specs.presence_watch_action_spec.input>;
@@ -500,6 +503,7 @@ export interface ActionCallInputs {
 	cord_chat_reaction_event: InferInput<
 		typeof cord_specs.cord_chat_reaction_event_action_spec.input
 	>;
+	cord_forum_event: InferInput<typeof cord_specs.cord_forum_event_action_spec.input>;
 	cord_spaces_changed: InferInput<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_presence_changed: InferInput<typeof cord_specs.cord_presence_changed_action_spec.input>;
 	presence_watch: InferInput<typeof presence_specs.presence_watch_action_spec.input>;
@@ -636,6 +640,7 @@ export interface ActionOutputs {
 	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.output>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
+	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.output>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.output>;
 	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.output>;
 	presence_watch: Infer<typeof presence_specs.presence_watch_action_spec.output>;
@@ -1058,6 +1063,10 @@ export interface ActionEventDatas {
 	cord_chat_reaction_event: ActionEventRemoteNotificationData<
 		'cord_chat_reaction_event',
 		ActionInputs['cord_chat_reaction_event']
+	>;
+	cord_forum_event: ActionEventRemoteNotificationData<
+		'cord_forum_event',
+		ActionInputs['cord_forum_event']
 	>;
 	cord_spaces_changed: ActionEventRemoteNotificationData<
 		'cord_spaces_changed',
