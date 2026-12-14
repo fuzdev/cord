@@ -16,7 +16,6 @@ import {
 	CordForumPostListOutput,
 	CordForumThreadCreateOutput,
 	CordForumThreadListOutput,
-	CordSpaceCreateOutput,
 	CordSpaceKind,
 	CordSpaceListOutput,
 	type CordKindMounts
@@ -27,9 +26,9 @@ import {
 	answers_by_transport,
 	call,
 	create_cord,
+	create_space,
 	setup_test,
-	ws_target,
-	type Fixture
+	ws_target
 } from '../cord_cross_helpers.ts';
 
 /**
@@ -60,18 +59,6 @@ const unmounted_methods = unmounted_kinds.flatMap((kind) =>
 		.filter((spec): spec is RequestResponseActionSpec => spec.kind === 'request_response')
 		.map((spec) => spec.method)
 );
-
-/** Create a space of `kind` in `cord_id` as the keeper, returning its id. */
-const create_space = async (
-	fixture: Fixture,
-	cord_id: string,
-	kind: string,
-	name: string
-): Promise<string> =>
-	expect_output(
-		await call(fixture, fixture, 'cord_space_create', { cord_id, kind, name }),
-		CordSpaceCreateOutput
-	).space.id;
 
 describe('a forum-only build', () => {
 	test('a thread and its replies at depth read back, in both orders', async () => {

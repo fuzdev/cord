@@ -1,5 +1,4 @@
 import { assert, describe, test } from 'vitest';
-import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type { CordForumPostJson } from '#lib/cord_action_specs.ts';
 import {
@@ -14,37 +13,7 @@ import {
 	type CordForumTree
 } from '#lib/ui/cord_forum_tree.ts';
 
-const SPACE = '11111111-1111-4111-8111-111111111111' as Uuid;
-const THREAD = '22222222-2222-4222-8222-222222222222' as Uuid;
-const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
-
-/** A post's id, from its `seq`, so a test can name it. */
-const id = (seq: number): Uuid =>
-	`00000000-0000-4000-8000-${String(seq).padStart(12, '0')}` as Uuid;
-
-/** The post numbered `seq`, answering the post numbered `parent` (`null`: the opening post). */
-const post = (
-	seq: number,
-	parent: number | null,
-	depth: number,
-	overrides: Partial<CordForumPostJson> = {}
-): CordForumPostJson => ({
-	id: id(seq),
-	space_id: SPACE,
-	thread_id: THREAD,
-	parent_id: parent === null ? null : id(parent),
-	depth,
-	seq,
-	author_id: ADA,
-	body: `p${seq}`,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	...overrides
-});
+import { create_forum_post as post, to_row_id as id } from './cord_fixtures.ts';
 
 /** The `seq`s of the replies held under the post numbered `seq`. */
 const replies_of = (tree: CordForumTree, seq: number): Array<number> =>

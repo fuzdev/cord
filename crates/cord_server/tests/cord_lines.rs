@@ -33,72 +33,50 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use axum::http::StatusCode;
-use common::{DB, Remover, account_of, add_member, create_cord};
+use common::{CordCallResult, CordDispatcher, DB, Remover, account_of, add_member, create_cord};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_lines::{CordLineAuthorize, CordLines, cord_line_room_id};
 use cord_server::cord_queries::CordRow;
-use cord_server::cord_sets::{CordSets, cord_scope};
+use cord_server::cord_sets::cord_scope;
 use cord_server::cord_space_queries::{
-    CordSpaceAudience, CordSpaceKind, CordSpaceRow, query_cord_space_create,
+    CordKindMounts, CordSpaceAudience, CordSpaceKind, CordSpaceRow, query_cord_space_create,
 };
-use cord_server::router::cord_server_action_specs;
-use fuz_actions::ActionOutput;
-use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::room::{RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomVerdict};
 use fuz_auth::CredentialType;
 use fuz_db::{ActionDb, Pool};
-use fuz_http::JsonrpcError;
-use fuz_realtime::{
-    ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, RoomId, RoomSeatAdmit,
-    RoomSeatRequest, SignalToken, connection_channel,
-};
-use fuz_testing::{
-    assert_rpc_ok, dispatch_options, in_tx, perform_as, resolve_test_credential, rpc_refusal,
-    seed_account_actor,
-};
+use fuz_realtime::{ConnectionReceiver, RoomId, RoomSeatAdmit, RoomSeatRequest};
+use fuz_testing::{assert_rpc_ok, in_tx, rpc_refusal, seed_account_actor};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// A cord with an owner and a line, and the dispatcher over a room registry.
+/// The dispatcher with lines alone mounted, over the registry the tests'
+/// sockets are in, and its lines.
 struct World {
-    pool: Pool,
-    connections: Arc<ConnectionRegistry>,
+    dispatcher: CordDispatcher,
     lines: CordLines,
-    options: PerformActionOptions,
+}
+
+impl std::ops::Deref for World {
+    type Target = CordDispatcher;
+
+    fn deref(&self) -> &CordDispatcher {
+        &self.dispatcher
+    }
 }
 
 impl World {
     fn new(pool: Pool) -> Self {
-        let connections = Arc::new(ConnectionRegistry::new());
-        let lines = CordLines::new(
-            Arc::clone(&connections),
-            fuz_actions::room::IceEnv::default(),
-        );
-        let options = dispatch_options(
-            &pool,
-            cord_server_action_specs(
-                Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
-                Arc::new(fuz_auth::NoopConnectionCloser),
-                None,
-                &CordKinds {
-                    line: Some(lines.clone()),
-                    chat: None,
-                    forum: None,
-                },
-                &CordSets::new(Arc::clone(&connections)),
-            )
-            .expect("the specs build"),
-        );
-        Self {
+        let dispatcher = CordDispatcher::mounting(
             pool,
-            connections,
-            lines,
-            options,
-        }
+            CordKindMounts {
+                line: true,
+                chat: false,
+                forum: false,
+            },
+        );
+        let lines = dispatcher.kinds.line.clone().expect("lines are mounted");
+        Self { dispatcher, lines }
     }
 
     /// The authorizer's verdict on `room` for `actor`, over a pooled client,
@@ -116,17 +94,6 @@ impl World {
             .authorize(&input, &db)
             .await
             .expect("the authorizer reads")
-    }
-
-    /// A fresh connection, and the channel its frames land on.
-    fn connect(&self) -> (fuz_realtime::ConnectionId, ConnectionReceiver) {
-        let (sender, receiver) = connection_channel(1 << 20);
-        let connection = self.connections.add_connection(
-            sender,
-            ConnectionIdentity::default(),
-            SignalToken::new(),
-        );
-        (connection.id, receiver)
     }
 
     /// Seat `actor` on `space`'s line over a fresh connection, on the
@@ -203,47 +170,13 @@ impl World {
         credential_type: CredentialType,
         method: &str,
         params: Value,
-    ) -> Result<ActionOutput, JsonrpcError> {
-        let account = account_of(&self.pool, actor).await;
-        let auth = resolve_test_credential(&self.pool, account, credential_type).await;
+    ) -> CordCallResult {
         let (connection, _receiver) = self.connect();
-        let request_id = json!(1);
-        let signal = SignalToken::new();
-        let span = tracing::Span::none();
-        let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
-        let output = perform_action(
-            PerformActionInput {
-                method,
-                params,
-                request_id: &request_id,
-                auth: Some(&auth),
-                client_ip: None,
-                connection_id: Some(connection),
-                notify,
-                signal: &signal,
-                log: &span,
-            },
-            &self.options,
-        )
-        .await;
+        let output = self
+            .perform(actor, credential_type, Some(connection), method, params)
+            .await;
         self.connections.remove_connection(connection);
         output
-    }
-
-    /// Dispatch `method` as `actor`'s account over a session, expecting it to
-    /// succeed; the dispatcher has drained the post-commit queue on return.
-    async fn call(&self, actor: Uuid, method: &str, params: Value) -> Value {
-        let account = account_of(&self.pool, actor).await;
-        assert_rpc_ok(
-            perform_as(
-                &self.options,
-                method,
-                params,
-                account,
-                CredentialType::Session,
-            )
-            .await,
-        )
     }
 
     async fn line(&self, cord: &CordRow, owner: Uuid, name: &str) -> CordSpaceRow {
@@ -340,7 +273,7 @@ async fn scenario_restricting_ends_the_unlisted(world: &World) {
     let mut listed_seat = world.sit(listed, line.id).await;
     let mut steward_watch = world.watch(steward, line.id).await;
     world
-        .call(
+        .ok(
             owner,
             "cord_space_member_add",
             json!({ "cord_id": cord.id, "space_id": line.id, "actor_ids": [listed] }),
@@ -351,7 +284,7 @@ async fn scenario_restricting_ends_the_unlisted(world: &World) {
     frames(&mut steward_watch);
 
     world
-        .call(
+        .ok(
             owner,
             "cord_space_update",
             json!({ "cord_id": cord.id, "space_id": line.id, "restricted": true }),
@@ -391,14 +324,14 @@ async fn scenario_taken_off_the_list_ends_access(world: &World) {
     let member = world.member(&cord, "nook_member", CordRole::Member).await;
     let steward = world.member(&cord, "nook_steward", CordRole::Steward).await;
     world
-        .call(
+        .ok(
             owner,
             "cord_space_update",
             json!({ "cord_id": cord.id, "space_id": line.id, "restricted": true }),
         )
         .await;
     world
-        .call(
+        .ok(
             owner,
             "cord_space_member_add",
             json!({ "cord_id": cord.id, "space_id": line.id, "actor_ids": [member, steward] }),
@@ -409,7 +342,7 @@ async fn scenario_taken_off_the_list_ends_access(world: &World) {
     frames(&mut seat);
 
     world
-        .call(
+        .ok(
             owner,
             "cord_space_member_remove",
             json!({ "cord_id": cord.id, "space_id": line.id, "actor_ids": [member, steward] }),
@@ -444,12 +377,12 @@ async fn scenario_a_demotion_ends_unlisted_lines(world: &World) {
     };
     let theirs = space_id(
         world
-            .call(owner, "cord_space_create", restricted(vec![steward]))
+            .ok(owner, "cord_space_create", restricted(vec![steward]))
             .await,
     );
     let others = space_id(
         world
-            .call(owner, "cord_space_create", restricted(Vec::new()))
+            .ok(owner, "cord_space_create", restricted(Vec::new()))
             .await,
     );
     let mut seat = world.sit(steward, others).await;
@@ -457,7 +390,7 @@ async fn scenario_a_demotion_ends_unlisted_lines(world: &World) {
     let mut open_watch = world.watch(steward, open.id).await;
 
     world
-        .call(
+        .ok(
             owner,
             "cord_member_role_set",
             json!({ "cord_id": cord.id, "actor_id": steward, "role": "cord_member" }),
@@ -556,14 +489,14 @@ async fn scenario_the_authorizer(world: &World) {
         );
     }
     world
-        .call(
+        .ok(
             owner,
             "cord_member_remove",
             json!({ "cord_id": cord.id, "actor_id": removed }),
         )
         .await;
     world
-        .call(
+        .ok(
             owner,
             "cord_member_ban",
             json!({ "cord_id": cord.id, "actor_id": banned }),
@@ -616,7 +549,7 @@ async fn scenario_the_authorizer(world: &World) {
     // a deleted space
     let doomed = world.line(&cord, owner, "hearth doomed").await;
     world
-        .call(
+        .ok(
             owner,
             "cord_space_delete",
             json!({ "cord_id": cord.id, "space_id": doomed.id }),
@@ -667,7 +600,7 @@ async fn scenario_remove_evicts(world: &World) {
     frames(&mut bystander_seat);
 
     world
-        .call(
+        .ok(
             owner,
             "cord_member_remove",
             json!({ "cord_id": cord.id, "actor_id": target }),
@@ -701,7 +634,7 @@ async fn scenario_leave_evicts(world: &World) {
     world.sit(owner, line.id).await;
 
     world
-        .call(leaver, "cord_leave", json!({ "cord_id": cord.id }))
+        .ok(leaver, "cord_leave", json!({ "cord_id": cord.id }))
         .await;
 
     assert_eq!(world.seated(line.id), [owner]);
@@ -730,7 +663,7 @@ async fn scenario_ban_evicts_every_actor(world: &World) {
     world.sit(owner, line.id).await;
 
     world
-        .call(
+        .ok(
             owner,
             "cord_member_ban",
             json!({ "cord_id": cord.id, "actor_id": first }),
@@ -766,7 +699,7 @@ async fn scenario_space_delete_closes_the_line(world: &World) {
     world.sit(elsewhere, other_line.id).await;
 
     world
-        .call(
+        .ok(
             owner,
             "cord_space_delete",
             json!({ "cord_id": cord.id, "space_id": line.id }),
@@ -799,7 +732,7 @@ async fn scenario_a_role_change_evicts_no_one(world: &World) {
 
     for role in ["cord_steward", "cord_owner", "cord_member"] {
         world
-            .call(
+            .ok(
                 owner,
                 "cord_member_role_set",
                 json!({ "cord_id": cord.id, "actor_id": member, "role": role }),
@@ -879,7 +812,7 @@ async fn scenario_an_eviction_reaches_a_join_in_flight(world: &World) {
     };
 
     world
-        .call(
+        .ok(
             owner,
             "cord_member_remove",
             json!({ "cord_id": cord.id, "actor_id": target }),

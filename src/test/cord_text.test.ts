@@ -12,6 +12,8 @@ import {
 } from '#lib/cord_text.ts';
 import { CORD_TEXT_WORD_CHAR_RANGES } from '#lib/cord_text_word_chars.ts';
 
+import { RUST_STRING, read_rust_cases, unescape_rust_string } from './rust_cases.ts';
+
 describe('the invisible characters', () => {
 	test('match the server and the Unicode property', () => {
 		// the server's list, copied: keep the two in step
@@ -121,29 +123,18 @@ describe('the word characters', () => {
 
 describe('cord_text_mentions', () => {
 	test('agrees with the server on every case of its table', () => {
-		// the server's cases, read out of its source: keep the two in step
-		const rust_source = readFileSync('crates/cord_server/src/cord_text.rs', 'utf8');
-		const start = rust_source.indexOf('const MENTION_CASES');
-		const table = rust_source.slice(start, rust_source.indexOf('\n    ];', start));
-		const literal = String.raw`"((?:[^"\\]|\\.)*)"`;
-		const unescape = (s: string): string =>
-			s.replace(/\\(u\{([0-9A-Fa-f]+)\}|n|t|r|\\|")/g, (_, esc: string, hex?: string) =>
-				hex
-					? String.fromCodePoint(parseInt(hex, 16))
-					: ({ n: '\n', t: '\t', r: '\r', '\\': '\\', '"': '"' } as Record<string, string>)[esc]!
-			);
-		const cases = Array.from(
-			table.matchAll(new RegExp(String.raw`\(\s*${literal},\s*&\[([^\]]*)\],?\s*\)`, 'g')),
+		const cases = read_rust_cases(
+			'crates/cord_server/src/cord_text.rs',
+			'MENTION_CASES',
+			String.raw`\(\s*${RUST_STRING},\s*&\[([^\]]*)\],?\s*\)`
+		).map(
 			(m) =>
 				[
-					unescape(m[1]!),
-					Array.from(m[2]!.matchAll(new RegExp(literal, 'g')), (n) => unescape(n[1]!))
+					unescape_rust_string(m[1]!),
+					Array.from(m[2]!.matchAll(new RegExp(RUST_STRING, 'g')), (n) =>
+						unescape_rust_string(n[1]!)
+					)
 				] as const
-		);
-		assert.strictEqual(
-			cases.length,
-			(table.match(/^\s*\(/gm) ?? []).length,
-			'the sweep reads every case of the Rust table'
 		);
 		for (const [text, names] of cases) {
 			assert.deepEqual(

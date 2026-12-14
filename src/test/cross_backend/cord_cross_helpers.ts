@@ -23,7 +23,16 @@ import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoi
 import { is_response_for } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 
-import { CordCreateOutput, CordInviteCreateOutput, type CordJson } from '#lib/cord_action_specs.ts';
+import {
+	CordCreateOutput,
+	CordInviteAcceptOutput,
+	CordInviteCreateOutput,
+	CordMemberRoleSetOutput,
+	CordSpaceCreateOutput,
+	type CordJson,
+	type CordSpaceKind
+} from '#lib/cord_action_specs.ts';
+import { CORD_MEMBER, type CordRole } from '#lib/cord_roles.ts';
 
 const handle = inject_backend_handle();
 
@@ -103,6 +112,46 @@ export const mint = async (
 		CordInviteCreateOutput
 	);
 
+/** Bring `account` into the cord through a fresh link of the keeper's, then give them `role`. */
+export const join_cord = async (
+	fixture: Fixture,
+	cord_id: string,
+	account: TestAccount,
+	role: CordRole = CORD_MEMBER
+): Promise<void> => {
+	const { token } = await mint(fixture, fixture, cord_id);
+	expect_output(
+		await call(fixture, account, 'cord_invite_accept', { token }),
+		CordInviteAcceptOutput
+	);
+	if (role !== CORD_MEMBER) {
+		expect_output(
+			await call(fixture, fixture, 'cord_member_role_set', {
+				cord_id,
+				actor_id: account.actor.id,
+				role
+			}),
+			CordMemberRoleSetOutput
+		);
+	}
+};
+
+/**
+ * Create a space of `kind` in `cord_id` as the keeper, restricted to
+ * `actor_ids` when `audience` says so, returning its id.
+ */
+export const create_space = async (
+	fixture: Fixture,
+	cord_id: string,
+	kind: CordSpaceKind,
+	name: string,
+	audience: { restricted?: true; actor_ids?: Array<string> } = {}
+): Promise<string> =>
+	expect_output(
+		await call(fixture, fixture, 'cord_space_create', { cord_id, kind, name, ...audience }),
+		CordSpaceCreateOutput
+	).space.id;
+
 /** Audit events of `event_type`, oldest first, read by the keeper. */
 export const audit_events = async (
 	fixture: Fixture,
@@ -112,6 +161,18 @@ export const audit_events = async (
 		await call(fixture, fixture, 'audit_log_list', { event_type }),
 		AuditLogListOutput
 	).events.reverse();
+
+/** Every wait on a socket a broken case could otherwise turn into a hang. */
+export const WAIT_MS = 5000;
+
+/** Open `account`'s session socket, admitted, so pushes reach it. */
+export const open_socket = (account: Caller): Promise<WsTransportClient> =>
+	open_session_ws(ws_target, account, { admitted: true, default_timeout_ms: WAIT_MS });
+
+/** Close every socket, ignoring the ones already closed. */
+export const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
+	await Promise.all(sockets.map((socket) => socket.close()));
+};
 
 let next_rpc_id = 0;
 
@@ -124,7 +185,7 @@ export const request_rpc = async (
 	socket: WsTransportClient,
 	method: string,
 	params: unknown,
-	timeout_ms = 5000
+	timeout_ms = WAIT_MS
 ): Promise<unknown> => {
 	const id = `rpc_${++next_rpc_id}`;
 	await socket.send({ jsonrpc: '2.0', id, method, params });

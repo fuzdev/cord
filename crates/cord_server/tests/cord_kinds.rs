@@ -37,23 +37,19 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{DB, account_of, add_member, create_cord, full_chain_db, mint};
+use common::{
+    CordDispatcher, DB, add_member, create_cord, full_chain_db, kinds_over, mint, specs_over,
+};
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_LIMIT_REACHED, ERROR_CORD_SPACE_NOT_FOUND};
 use cord_server::cord_space_queries::{
     CORD_SPACE_COUNT_MAX, CordKindMounts, CordSpaceAudience, CordSpaceKind, query_cord_space_create,
 };
-use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionSpec;
-use fuz_actions::perform_action::PerformActionOptions;
-use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_realtime::ConnectionRegistry;
-use fuz_testing::{
-    assert_rpc_err, assert_rpc_ok, dispatch_options, in_tx, perform_as, rpc_refusal,
-    seed_account_actor,
-};
+use fuz_testing::{assert_rpc_err, assert_rpc_ok, in_tx, rpc_refusal, seed_account_actor};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -69,15 +65,8 @@ const FORUM_UNMOUNTED: CordKindMounts = CordKindMounts {
 
 /// `cordd`'s specs with the kinds in `mounts`.
 fn specs(pool: &Pool, mounts: CordKindMounts) -> Vec<ActionSpec> {
-    let (kinds, rooms) = common::kinds_over(mounts, Arc::new(ConnectionRegistry::new()));
-    cord_server_action_specs(
-        Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
-        Arc::new(fuz_auth::NoopConnectionCloser),
-        None,
-        &kinds,
-        &rooms,
-    )
-    .expect("the specs build")
+    let (kinds, sets) = kinds_over(mounts, Arc::new(ConnectionRegistry::new()));
+    specs_over(pool, &kinds, &sets)
 }
 
 fn methods(specs: &[ActionSpec]) -> Vec<&'static str> {
@@ -88,54 +77,31 @@ fn methods(specs: &[ActionSpec]) -> Vec<&'static str> {
 /// out.
 struct World {
     pool: Pool,
-    all: PerformActionOptions,
-    unmounted: PerformActionOptions,
+    all: CordDispatcher,
+    unmounted: CordDispatcher,
 }
 
 impl World {
     fn new(pool: Pool) -> Self {
         Self {
-            all: dispatch_options(&pool, specs(&pool, CordKindMounts::ALL)),
-            unmounted: dispatch_options(&pool, specs(&pool, LINES_UNMOUNTED)),
+            all: CordDispatcher::new(pool.clone()),
+            unmounted: CordDispatcher::mounting(pool.clone(), LINES_UNMOUNTED),
             pool,
         }
     }
+}
 
-    /// Dispatch `method` over `options` as `actor`'s account, on a session.
-    async fn call(
-        &self,
-        options: &PerformActionOptions,
-        actor: Uuid,
-        method: &str,
-        params: Value,
-    ) -> Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError> {
-        let account = account_of(&self.pool, actor).await;
-        perform_as(options, method, params, account, CredentialType::Session).await
-    }
-
-    /// The names of the spaces `options` lists to `actor`.
-    async fn space_names(
-        &self,
-        options: &PerformActionOptions,
-        actor: Uuid,
-        cord: Uuid,
-    ) -> Vec<String> {
-        let listed = assert_rpc_ok(
-            self.call(
-                options,
-                actor,
-                "cord_space_list",
-                json!({ "cord_id": cord }),
-            )
-            .await,
-        );
-        listed["spaces"]
-            .as_array()
-            .expect("a list")
-            .iter()
-            .map(|space| space["name"].as_str().expect("a name").to_owned())
-            .collect()
-    }
+/// The names of the spaces `dispatcher` lists to `actor`.
+async fn space_names(dispatcher: &CordDispatcher, actor: Uuid, cord: Uuid) -> Vec<String> {
+    let listed = dispatcher
+        .ok(actor, "cord_space_list", json!({ "cord_id": cord }))
+        .await;
+    listed["spaces"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|space| space["name"].as_str().expect("a name").to_owned())
+        .collect()
 }
 
 #[test]
@@ -165,8 +131,8 @@ async fn an_unmounted_kind_reads_as_no_space() {
     // a line, created where lines are mounted
     let created = assert_rpc_ok(
         world
+            .all
             .call(
-                &world.all,
                 owner,
                 "cord_space_create",
                 json!({ "cord_id": cord, "kind": "line", "name": "the den" }),
@@ -174,33 +140,19 @@ async fn an_unmounted_kind_reads_as_no_space() {
             .await,
     );
     let den = created["space"]["id"].clone();
-    assert_eq!(
-        world.space_names(&world.all, owner, cord).await,
-        ["the den"]
-    );
+    assert_eq!(space_names(&world.all, owner, cord).await, ["the den"]);
 
     // the room verbs answer as an unknown method does
-    let unknown = world
-        .call(&world.unmounted, owner, "room_nope", json!({}))
-        .await;
+    let unknown = world.unmounted.call(owner, "room_nope", json!({})).await;
     let join = world
-        .call(
-            &world.unmounted,
-            owner,
-            "room_join",
-            json!({ "room_id": den }),
-        )
+        .unmounted
+        .call(owner, "room_join", json!({ "room_id": den }))
         .await;
     assert_eq!(rpc_refusal(&join), rpc_refusal(&unknown));
     assert_eq!(rpc_refusal(&join).0, StatusCode::NOT_FOUND);
 
     // left out of the list, and no space to the verbs that name it
-    assert!(
-        world
-            .space_names(&world.unmounted, owner, cord)
-            .await
-            .is_empty()
-    );
+    assert!(space_names(&world.unmounted, owner, cord).await.is_empty());
     let rename = json!({ "cord_id": cord, "space_id": den, "name": "the nook" });
     let delete = json!({ "cord_id": cord, "space_id": den });
     for (method, params) in [
@@ -208,17 +160,13 @@ async fn an_unmounted_kind_reads_as_no_space() {
         ("cord_space_delete", &delete),
     ] {
         assert_rpc_err(
-            &world
-                .call(&world.unmounted, owner, method, params.clone())
-                .await,
+            &world.unmounted.call(owner, method, params.clone()).await,
             StatusCode::NOT_FOUND,
             ERROR_CORD_SPACE_NOT_FOUND,
         );
         // behind the cord's mask
         assert_rpc_err(
-            &world
-                .call(&world.unmounted, outsider, method, params.clone())
-                .await,
+            &world.unmounted.call(outsider, method, params.clone()).await,
             StatusCode::NOT_FOUND,
             ERROR_CORD_NOT_FOUND,
         );
@@ -226,8 +174,8 @@ async fn an_unmounted_kind_reads_as_no_space() {
 
     // creating one is refused as an unknown kind is
     let refused = world
+        .unmounted
         .call(
-            &world.unmounted,
             owner,
             "cord_space_create",
             json!({ "cord_id": cord, "kind": "line", "name": "x" }),
@@ -235,8 +183,8 @@ async fn an_unmounted_kind_reads_as_no_space() {
         .await
         .expect_err("refused");
     let unknown = world
+        .all
         .call(
-            &world.all,
             owner,
             "cord_space_create",
             json!({ "cord_id": cord, "kind": "nope", "name": "x" }),
@@ -258,8 +206,8 @@ async fn an_unmounted_kind_reads_as_no_space() {
     }
     assert_rpc_ok(
         world
+            .unmounted
             .call(
-                &world.unmounted,
                 owner,
                 "cord_member_remove",
                 json!({ "cord_id": cord, "actor_id": removed }),
@@ -268,18 +216,14 @@ async fn an_unmounted_kind_reads_as_no_space() {
     );
     assert_rpc_ok(
         world
-            .call(
-                &world.unmounted,
-                leaver,
-                "cord_leave",
-                json!({ "cord_id": cord }),
-            )
+            .unmounted
+            .call(leaver, "cord_leave", json!({ "cord_id": cord }))
             .await,
     );
     assert_rpc_ok(
         world
+            .unmounted
             .call(
-                &world.unmounted,
                 owner,
                 "cord_member_ban",
                 json!({ "cord_id": cord, "actor_id": banned }),
@@ -289,12 +233,8 @@ async fn an_unmounted_kind_reads_as_no_space() {
     for actor in [removed, leaver, banned] {
         assert_rpc_err(
             &world
-                .call(
-                    &world.all,
-                    actor,
-                    "cord_space_list",
-                    json!({ "cord_id": cord }),
-                )
+                .all
+                .call(actor, "cord_space_list", json!({ "cord_id": cord }))
                 .await,
             StatusCode::NOT_FOUND,
             ERROR_CORD_NOT_FOUND,
@@ -302,21 +242,10 @@ async fn an_unmounted_kind_reads_as_no_space() {
     }
 
     // the line is untouched where lines are mounted, and its verbs reach it
-    assert_eq!(
-        world.space_names(&world.all, owner, cord).await,
-        ["the den"]
-    );
-    assert_rpc_ok(
-        world
-            .call(&world.all, owner, "cord_space_update", rename)
-            .await,
-    );
-    assert_rpc_ok(
-        world
-            .call(&world.all, owner, "cord_space_delete", delete)
-            .await,
-    );
-    assert!(world.space_names(&world.all, owner, cord).await.is_empty());
+    assert_eq!(space_names(&world.all, owner, cord).await, ["the den"]);
+    assert_rpc_ok(world.all.call(owner, "cord_space_update", rename).await);
+    assert_rpc_ok(world.all.call(owner, "cord_space_delete", delete).await);
+    assert!(space_names(&world.all, owner, cord).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -339,18 +268,13 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
         ))
         .expect("a line");
     }
-    assert!(
-        world
-            .space_names(&world.unmounted, owner, cord)
-            .await
-            .is_empty()
-    );
+    assert!(space_names(&world.unmounted, owner, cord).await.is_empty());
 
     // the cap's last place takes a chat space; the next is refused at the cap
     let created = assert_rpc_ok(
         world
+            .unmounted
             .call(
-                &world.unmounted,
                 owner,
                 "cord_space_create",
                 json!({ "cord_id": cord, "kind": "chat", "name": "the shelf" }),
@@ -359,13 +283,13 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
     );
     let shelf = created["space"]["id"].clone();
     assert_eq!(
-        world.space_names(&world.unmounted, owner, cord).await,
+        space_names(&world.unmounted, owner, cord).await,
         ["the shelf"]
     );
     assert_rpc_err(
         &world
+            .unmounted
             .call(
-                &world.unmounted,
                 owner,
                 "cord_space_create",
                 json!({ "cord_id": cord, "kind": "chat", "name": "one more" }),
@@ -378,8 +302,8 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
     // its messages work, and its delete commits, with no line to close
     assert_rpc_ok(
         world
+            .unmounted
             .call(
-                &world.unmounted,
                 owner,
                 "cord_chat_message_create",
                 json!({ "cord_id": cord, "space_id": shelf, "body": "jam", "nonce": "jam" }),
@@ -388,24 +312,19 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
     );
     assert_rpc_ok(
         world
+            .unmounted
             .call(
-                &world.unmounted,
                 owner,
                 "cord_space_delete",
                 json!({ "cord_id": cord, "space_id": shelf }),
             )
             .await,
     );
-    assert!(
-        world
-            .space_names(&world.unmounted, owner, cord)
-            .await
-            .is_empty()
-    );
+    assert!(space_names(&world.unmounted, owner, cord).await.is_empty());
     assert_rpc_err(
         &world
+            .unmounted
             .call(
-                &world.unmounted,
                 owner,
                 "cord_chat_message_list",
                 json!({ "cord_id": cord, "space_id": shelf }),
@@ -415,7 +334,7 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
         ERROR_CORD_SPACE_NOT_FOUND,
     );
     assert_eq!(
-        world.space_names(&world.all, owner, cord).await.len(),
+        space_names(&world.all, owner, cord).await.len(),
         CORD_SPACE_COUNT_MAX - 1
     );
 }
@@ -424,27 +343,19 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
 async fn an_accept_commits_with_chat_unmounted() {
     let db = full_chain_db().await;
     let pool = db.pool().clone();
-    let all = dispatch_options(&pool, specs(&pool, CordKindMounts::ALL));
-    let chat_unmounted = dispatch_options(
-        &pool,
-        specs(
-            &pool,
-            CordKindMounts {
-                chat: false,
-                ..CordKindMounts::ALL
-            },
-        ),
+    let all = CordDispatcher::new(pool.clone());
+    let chat_unmounted = CordDispatcher::mounting(
+        pool.clone(),
+        CordKindMounts {
+            chat: false,
+            ..CordKindMounts::ALL
+        },
     );
-    let call = async |options: &PerformActionOptions, actor: Uuid, method: &str, params: Value| {
-        let account = account_of(&pool, actor).await;
-        perform_as(options, method, params, account, CredentialType::Session).await
-    };
 
     let owner = seed_account_actor(&pool, "attic_owner").await.1;
     let cord = create_cord(&pool, "attic", owner).await.id;
     let created = assert_rpc_ok(
-        call(
-            &all,
+        all.call(
             owner,
             "cord_space_create",
             json!({ "cord_id": cord, "kind": "chat", "name": "the trunk" }),
@@ -453,9 +364,7 @@ async fn an_accept_commits_with_chat_unmounted() {
     );
     let trunk = created["space"]["id"].clone();
     assert_rpc_ok(
-        call(
-            &all,
-            owner,
+        all.call(owner,
             "cord_chat_message_create",
             json!({ "cord_id": cord, "space_id": trunk, "body": "old letters", "nonce": "letters" }),
         )
@@ -466,13 +375,9 @@ async fn an_accept_commits_with_chat_unmounted() {
     let joiner = seed_account_actor(&pool, "attic_joiner").await.1;
     let (token, _) = mint(&pool, cord, owner, None, None, false).await;
     let accepted = assert_rpc_ok(
-        call(
-            &chat_unmounted,
-            joiner,
-            "cord_invite_accept",
-            json!({ "token": token }),
-        )
-        .await,
+        chat_unmounted
+            .call(joiner, "cord_invite_accept", json!({ "token": token }))
+            .await,
     );
     assert_eq!(accepted["joined"], json!(true));
     let markers: i64 = pool
@@ -489,13 +394,8 @@ async fn an_accept_commits_with_chat_unmounted() {
     assert_eq!(markers, 0);
     // so with chat mounted again, the history they joined over reads unread
     let unread = assert_rpc_ok(
-        call(
-            &all,
-            joiner,
-            "cord_chat_unread_list",
-            json!({ "cord_id": cord }),
-        )
-        .await,
+        all.call(joiner, "cord_chat_unread_list", json!({ "cord_id": cord }))
+            .await,
     );
     assert_eq!(unread["spaces"][0]["read_seq"], json!(0));
     assert_eq!(unread["spaces"][0]["unread"], json!(1));
@@ -520,37 +420,15 @@ async fn forum_counters(pool: &Pool, space: &Value) -> i64 {
 async fn a_forum_space_keeps_its_counter_while_it_lives() {
     let db = full_chain_db().await;
     let pool = db.pool().clone();
-    let all = dispatch_options(&pool, specs(&pool, CordKindMounts::ALL));
-    let forum_unmounted = dispatch_options(&pool, specs(&pool, FORUM_UNMOUNTED));
-    let call = async |options: &PerformActionOptions, actor: Uuid, method: &str, params: Value| {
-        let account = account_of(&pool, actor).await;
-        perform_as(options, method, params, account, CredentialType::Session).await
-    };
-    let names = async |options: &PerformActionOptions, actor: Uuid, cord: Uuid| -> Vec<String> {
-        let listed = assert_rpc_ok(
-            call(
-                options,
-                actor,
-                "cord_space_list",
-                json!({ "cord_id": cord }),
-            )
-            .await,
-        );
-        listed["spaces"]
-            .as_array()
-            .expect("a list")
-            .iter()
-            .map(|space| space["name"].as_str().expect("a name").to_owned())
-            .collect()
-    };
+    let all = CordDispatcher::new(pool.clone());
+    let forum_unmounted = CordDispatcher::mounting(pool.clone(), FORUM_UNMOUNTED);
 
     let owner = seed_account_actor(&pool, "study_owner").await.1;
     let cord = create_cord(&pool, "study", owner).await.id;
 
     // created where the forum is mounted, with its counter
     let created = assert_rpc_ok(
-        call(
-            &all,
+        all.call(
             owner,
             "cord_space_create",
             json!({ "cord_id": cord, "kind": "forum", "name": "the board" }),
@@ -560,13 +438,12 @@ async fn a_forum_space_keeps_its_counter_while_it_lives() {
     assert_eq!(created["space"]["kind"], json!("forum"));
     let board = created["space"]["id"].clone();
     assert_eq!(forum_counters(&pool, &board).await, 1);
-    assert_eq!(names(&all, owner, cord).await, ["the board"]);
+    assert_eq!(space_names(&all, owner, cord).await, ["the board"]);
 
     // restricting and opening it lock its counter and keep it
     for restricted in [true, false] {
         assert_rpc_ok(
-            call(
-                &all,
+            all.call(
                 owner,
                 "cord_space_update",
                 json!({ "cord_id": cord, "space_id": board, "restricted": restricted }),
@@ -577,35 +454,35 @@ async fn a_forum_space_keeps_its_counter_while_it_lives() {
     }
 
     // with the forum unmounted, it reads as no space
-    assert!(names(&forum_unmounted, owner, cord).await.is_empty());
+    assert!(space_names(&forum_unmounted, owner, cord).await.is_empty());
     assert_rpc_err(
-        &call(
-            &forum_unmounted,
-            owner,
-            "cord_space_delete",
-            json!({ "cord_id": cord, "space_id": board }),
-        )
-        .await,
+        &forum_unmounted
+            .call(
+                owner,
+                "cord_space_delete",
+                json!({ "cord_id": cord, "space_id": board }),
+            )
+            .await,
         StatusCode::NOT_FOUND,
         ERROR_CORD_SPACE_NOT_FOUND,
     );
     // and creating one is refused as an unknown kind is
-    let refused = call(
-        &forum_unmounted,
-        owner,
-        "cord_space_create",
-        json!({ "cord_id": cord, "kind": "forum", "name": "x" }),
-    )
-    .await
-    .expect_err("refused");
-    let unknown = call(
-        &all,
-        owner,
-        "cord_space_create",
-        json!({ "cord_id": cord, "kind": "nope", "name": "x" }),
-    )
-    .await
-    .expect_err("refused");
+    let refused = forum_unmounted
+        .call(
+            owner,
+            "cord_space_create",
+            json!({ "cord_id": cord, "kind": "forum", "name": "x" }),
+        )
+        .await
+        .expect_err("refused");
+    let unknown = all
+        .call(
+            owner,
+            "cord_space_create",
+            json!({ "cord_id": cord, "kind": "nope", "name": "x" }),
+        )
+        .await
+        .expect_err("refused");
     assert_eq!(
         (refused.code, refused.message, refused.data),
         (unknown.code, unknown.message, unknown.data)
@@ -614,8 +491,7 @@ async fn a_forum_space_keeps_its_counter_while_it_lives() {
 
     // deleted where the forum is mounted, its counter goes with it
     assert_rpc_ok(
-        call(
-            &all,
+        all.call(
             owner,
             "cord_space_delete",
             json!({ "cord_id": cord, "space_id": board }),
@@ -623,5 +499,5 @@ async fn a_forum_space_keeps_its_counter_while_it_lives() {
         .await,
     );
     assert_eq!(forum_counters(&pool, &board).await, 0);
-    assert!(names(&all, owner, cord).await.is_empty());
+    assert!(space_names(&all, owner, cord).await.is_empty());
 }

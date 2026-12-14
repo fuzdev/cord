@@ -26,6 +26,7 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 
 import { cord_error_text } from './cord_error_text.ts';
+import { create_forum_thread, create_opening_post, to_row_id as id } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -34,46 +35,13 @@ const SHED = '33333333-3333-4333-8333-333333333333' as Uuid;
 const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
 const BEA = '66666666-6666-4666-8666-666666666666' as Uuid;
 
-/** A thread's id, from its `seq`, so a test can name it. */
-const id = (seq: number): Uuid =>
-	`00000000-0000-4000-8000-${String(seq).padStart(12, '0')}` as Uuid;
+/** The thread of `GARDEN` numbered `seq`, by ada. */
+const thread = (seq: number, overrides: Partial<CordForumThreadJson> = {}): CordForumThreadJson =>
+	create_forum_thread(seq, { space_id: GARDEN, author_id: ADA, ...overrides });
 
-/** The thread numbered `seq` of `space_id`, last active at `activity_seq`. */
-const thread = (
-	seq: number,
-	overrides: Partial<CordForumThreadJson> = {}
-): CordForumThreadJson => ({
-	id: id(seq),
-	space_id: GARDEN,
-	seq,
-	title: `t${seq}`,
-	author_id: ADA,
-	created_at: '2026-01-01T00:00:00Z',
-	activity_seq: seq,
-	activity_at: '2026-01-01T00:00:00Z',
-	reply_count: 0,
-	pinned: false,
-	locked: false,
-	...overrides
-});
-
-/** The opening post a create answers for `t`. */
-const opening = (t: CordForumThreadJson, nonce: string): CordForumPostJson => ({
-	id: t.id,
-	space_id: t.space_id,
-	thread_id: t.id,
-	parent_id: null,
-	depth: 0,
-	seq: t.seq,
-	author_id: ADA,
-	body: 'hello',
-	created_at: t.created_at,
-	edited_at: null,
-	deleted_at: null,
-	nonce,
-	revision: 0,
-	deleted_by_author: null
-});
+/** The opening post a create under `nonce` answers for `t`, by ada. */
+const opening = (t: CordForumThreadJson, nonce: string): CordForumPostJson =>
+	create_opening_post(t, { author_id: ADA, nonce });
 
 type Api = ThrowingApi<FrontendActionsApi>;
 type ListInput = Parameters<Api['cord_forum_thread_list']>[0];

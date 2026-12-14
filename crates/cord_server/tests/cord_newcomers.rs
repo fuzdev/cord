@@ -44,8 +44,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::{
-    DB, Remover, accept, account_of, add_member, create_cord, mint, redeem, redemption_list,
-    seed_actor, status_of,
+    DB, Remover, accept, account_of, add_member, create_cord, held_tx, mint, purge_first, redeem,
+    redemption_list, seed_actor, status_of,
 };
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_attachment_sweep::{
@@ -82,7 +82,7 @@ use fuz_db::tokio_postgres::error::SqlState;
 use fuz_db::{ActionDb, Pool};
 use fuz_http::Upkeep;
 use fuz_testing::{
-    RecordingConnectionCloser, backend_pid, grant_role, grant_scoped_role, in_tx, until_blocked_by,
+    RecordingConnectionCloser, grant_role, grant_scoped_role, in_tx, until_blocked_by,
     until_lock_waiters, until_lock_waiters_or,
 };
 use uuid::Uuid;
@@ -357,9 +357,7 @@ async fn scenario_a_signup_claiming_at_the_hold_keeps_its_reservation(
     let newcomer_account = account_of(pool, newcomer).await;
 
     // the stock signup's steps: lock the matching invite, then claim it
-    let mut signup_client = pool.get().await.expect("pool.get");
-    let signup = signup_client.transaction().await.expect("begin");
-    let signup_pid = backend_pid(&signup).await;
+    held_tx!(pool, signup, signup_pid);
     let matched = query_invite_find_unclaimed_match_for_update(&signup, None, "just_in_time")
         .await
         .expect("match")
@@ -413,9 +411,7 @@ async fn scenario_a_redeem_waits_out_a_signup_claiming_at_the_hold(
     let newcomer = seed_actor(pool, "claimed_in_time_account").await;
     let newcomer_account = account_of(pool, newcomer).await;
 
-    let mut signup_client = pool.get().await.expect("pool.get");
-    let signup = signup_client.transaction().await.expect("begin");
-    let signup_pid = backend_pid(&signup).await;
+    held_tx!(pool, signup, signup_pid);
     let matched = query_invite_find_unclaimed_match_for_update(&signup, None, "claimed_in_time")
         .await
         .expect("match")
@@ -457,27 +453,17 @@ async fn scenario_a_revoke_waits_out_a_purge_of_the_minter(pool: &Pool, cord: &C
         .await
         .expect("redeem");
 
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, minter_account)
-        .await
-        .expect("the purge's locks");
-
-    let revoking = tokio::spawn({
-        let pool = pool.clone();
-        let cord_id = cord.id;
-        async move { in_tx!(pool, |tx| query_cord_invite_revoke(&tx, cord_id, link_id)) }
-    });
-    until_blocked_by(pool, purge_pid, "the revoke waits on the minter's account").await;
-    let purged = match remover.cascade(&purge, minter_account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    let revoked = revoking.await.expect("the revoke task");
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
+    let revoked = purge_first(
+        pool,
+        minter_account,
+        "the revoke waits on the minter's account",
+        {
+            let pool = pool.clone();
+            let cord_id = cord.id;
+            async move { in_tx!(pool, |tx| query_cord_invite_revoke(&tx, cord_id, link_id)) }
+        },
+    )
+    .await;
     let revoked = revoked
         .expect("the revoke commits, no deadlock")
         .expect("the link");
@@ -1220,9 +1206,7 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
 
     let remover = Remover::seed(pool).await;
     // the stall: the guard locks the minter's actor row after its account row
-    let mut stall_client = pool.get().await.expect("pool.get");
-    let stall = stall_client.transaction().await.expect("begin");
-    let stall_pid = backend_pid(&stall).await;
+    held_tx!(pool, stall, stall_pid);
     stall
         .execute(
             "SELECT 1 FROM actor WHERE id = $1 FOR NO KEY UPDATE",
@@ -1354,9 +1338,7 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
         NewcomerSignup::Unclaimed => seed_actor(pool, &username).await,
     };
 
-    let mut stall_client = pool.get().await.expect("pool.get");
-    let stall_tx = stall_client.transaction().await.expect("begin");
-    let stall_pid = backend_pid(&stall_tx).await;
+    held_tx!(pool, stall_tx, stall_pid);
     let (sql, id) = match stall {
         AcceptStall::Cord => (
             "SELECT 1 FROM cell WHERE id = $1 FOR NO KEY UPDATE",
@@ -1444,9 +1426,7 @@ async fn scenario_a_purge_a_leave_and_an_accept(pool: &Pool, cord: &CordRow) {
 
     // the purge's locks, held open
     let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
+    held_tx!(pool, purge, purge_pid);
     remover
         .lock(&purge, minter_account)
         .await
@@ -1511,33 +1491,16 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), false).await;
     let joiner = seed_actor(pool, "joining_renamed").await;
 
-    // the purge's locks, the minter's account among them, held open
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, minter_account)
-        .await
-        .expect("the purge's locks");
-
-    let accepting = tokio::spawn({
-        let pool = pool.clone();
-        async move { accept(&pool, &link, joiner).await }
-    });
-    until_blocked_by(
+    let accepted = purge_first(
         pool,
-        purge_pid,
+        minter_account,
         "the accept holds the cord and waits on the minter's account",
+        {
+            let pool = pool.clone();
+            async move { accept(&pool, &link, joiner).await }
+        },
     )
     .await;
-
-    let purged = match remover.cascade(&purge, minter_account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    let accepted = accepting.await.expect("the accept task");
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
     assert!(
         matches!(accepted, Err(CordInviteError::Revoked)),
         "the accept finds the link dead: {accepted:?}"
@@ -1562,33 +1525,16 @@ async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(pool: &Pool, cord:
     let newcomer = seed_actor(pool, "purged_mid_accept_newcomer").await;
     let newcomer_account = account_of(pool, newcomer).await;
 
-    // the purge's locks, the newcomer's account among them, held open
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, newcomer_account)
-        .await
-        .expect("the purge's locks");
-
-    let accepting = tokio::spawn({
-        let pool = pool.clone();
-        async move { accept(&pool, &link, newcomer).await }
-    });
-    until_blocked_by(
+    let accepted = purge_first(
         pool,
-        purge_pid,
+        newcomer_account,
         "the accept waits on the newcomer's account",
+        {
+            let pool = pool.clone();
+            async move { accept(&pool, &link, newcomer).await }
+        },
     )
     .await;
-
-    let purged = match remover.cascade(&purge, newcomer_account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    let accepted = accepting.await.expect("the accept task");
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
     let Err(CordInviteError::Db(CellError::Db(e))) = &accepted else {
         panic!("the accept fails on the removed account: {accepted:?}");
     };
@@ -1936,7 +1882,7 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
     ];
     // the facts directory the orphan-temp sweeper watches: a fresh one, so
     // its startup pass finds nothing
-    let facts_dir = std::env::temp_dir().join(format!("cord_upkeep_facts_{}", Uuid::new_v4()));
+    let facts_dir = fuz_testing::TestDir::new("cord_upkeep_facts");
     tasks.extend(
         extra_upkeep(
             pool.clone(),
@@ -1947,7 +1893,7 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
             CordChatAttachmentSweepSchedule::Every {
                 interval: CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL,
             },
-            facts_dir,
+            facts_dir.path().to_path_buf(),
         )
         .into_iter()
         .map(|task| task(shutdown.clone())),
@@ -2065,9 +2011,7 @@ async fn scenario_a_remove_of_the_minter_races_a_use(
     let username = format!("racing_{suffix}");
     let joiner = seed_actor(pool, &format!("joiner_{suffix}")).await;
 
-    let mut stall_client = pool.get().await.expect("pool.get");
-    let stall = stall_client.transaction().await.expect("begin");
-    let stall_pid = backend_pid(&stall).await;
+    held_tx!(pool, stall, stall_pid);
     stall
         .execute(
             "SELECT 1 FROM cord_invite WHERE id = $1 FOR NO KEY UPDATE",

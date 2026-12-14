@@ -32,7 +32,10 @@
 
 mod common;
 
-use common::{DB, Remover, account_of, add_member, assert_refused, create_cord, mint, seed_actor};
+use common::{
+    DB, Remover, account_of, add_member, assert_refused, create_cord, held_tx, mint, purge_first,
+    seed_actor,
+};
 use cord_server::cord_authz::{CordRole, cord_role_in};
 use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
 use cord_server::cord_member_queries::cord_offer_check;
@@ -49,7 +52,7 @@ use cord_server::invite::queries::{
 use cord_server::roles::{CORD_MEMBER, CORD_SCOPE_KIND};
 use fuz_auth::query_scope_lock_exclusive;
 use fuz_db::{ActionDb, Pool};
-use fuz_testing::{backend_pid, in_tx, until_blocked_by, until_lock_waiters};
+use fuz_testing::{in_tx, until_blocked_by, until_lock_waiters};
 use uuid::Uuid;
 
 /// The members as (actor, role), owners first.
@@ -345,9 +348,7 @@ async fn scenario_a_ban_racing_an_accept(pool: &Pool, ban_first: bool) {
     let (link, link_id) = mint(pool, cord.id, owner, None, None, false).await;
     let target_account = account_of(pool, target).await;
 
-    let mut stall_client = pool.get().await.expect("pool.get");
-    let stall = stall_client.transaction().await.expect("begin");
-    let stall_pid = backend_pid(&stall).await;
+    held_tx!(pool, stall, stall_pid);
     if ban_first {
         stall
             .execute(
@@ -1099,42 +1100,25 @@ async fn scenario_a_purge_of_a_renamer_mid_remove(pool: &Pool) {
     .expect("the cord exists");
     let renamer_account = account_of(pool, renamer).await;
 
-    // the purge's locks, the target's account row among them, held open
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, renamer_account)
-        .await
-        .expect("the purge's locks");
-
-    let removing = tokio::spawn({
-        let pool = pool.clone();
-        let cord_id = cord.id;
-        async move {
-            in_tx!(pool, |tx| query_cord_member_remove(
-                &tx,
-                &cord_offer_check(&ActionDb::Tx(&tx)),
-                cord_id,
-                host,
-                renamer
-            ))
-        }
-    });
-    until_blocked_by(
+    let removed = purge_first(
         pool,
-        purge_pid,
+        renamer_account,
         "the remove holds the cord and waits on the renamer's account",
+        {
+            let pool = pool.clone();
+            let cord_id = cord.id;
+            async move {
+                in_tx!(pool, |tx| query_cord_member_remove(
+                    &tx,
+                    &cord_offer_check(&ActionDb::Tx(&tx)),
+                    cord_id,
+                    host,
+                    renamer
+                ))
+            }
+        },
     )
     .await;
-
-    let purged = match remover.cascade(&purge, renamer_account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    let removed = removing.await.expect("the remove task");
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
     assert!(removed.is_ok(), "the remove commits: {removed:?}");
     assert_eq!(roster(pool, cord.id).await, vec![(host, CordRole::Owner)]);
 }
@@ -1580,15 +1564,7 @@ async fn scenario_a_ban_waits_out_a_purge_of_its_target(pool: &Pool) {
     let cord = create_cord(pool, "purge race", owner).await;
     add_member(pool, cord.id, target, CordRole::Member).await;
 
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, account)
-        .await
-        .expect("the purge's locks");
-    let banning = tokio::spawn({
+    let banned = purge_first(pool, account, "the ban waits on the target's account", {
         let pool = pool.clone();
         let cord_id = cord.id;
         async move {
@@ -1600,14 +1576,8 @@ async fn scenario_a_ban_waits_out_a_purge_of_its_target(pool: &Pool) {
                 target
             ))
         }
-    });
-    until_blocked_by(pool, purge_pid, "the ban waits on the target's account").await;
-    let purged = match remover.cascade(&purge, account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
-    let banned = banning.await.expect("the ban task");
+    })
+    .await;
     assert_refused!(banned, CordMemberError::MemberNotFound);
 }
 
@@ -1623,9 +1593,7 @@ async fn scenario_a_purge_waits_out_a_ban_of_its_target(pool: &Pool) {
     add_member(pool, cord.id, target, CordRole::Steward).await;
     let (_, link_id) = mint(pool, cord.id, target, None, None, false).await;
 
-    let mut stall_client = pool.get().await.expect("pool.get");
-    let stall = stall_client.transaction().await.expect("begin");
-    let stall_pid = backend_pid(&stall).await;
+    held_tx!(pool, stall, stall_pid);
     stall
         .execute(
             "SELECT 1 FROM cord_invite WHERE id = $1 FOR NO KEY UPDATE",

@@ -15,6 +15,7 @@ import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import { CordChatReadState, format_cord_chat_unread } from '#lib/ui/cord_chat_read_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
+import { create_chat_message, to_deleted, to_edited } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
@@ -72,40 +73,7 @@ const message = (
 	seq: number,
 	space_id: Uuid = HEARTH,
 	author_id: Uuid | null = MAL
-): CordChatMessageJson => ({
-	id: `00000000-0000-4000-8000-${space_id.slice(0, 4)}${String(seq).padStart(8, '0')}` as Uuid,
-	space_id,
-	seq,
-	author_id,
-	body: `m${seq}`,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	mentions: [],
-	reaction_revision: 0,
-	reactions: [],
-	attachments: []
-});
-
-/** `m` edited, as its push carries it. */
-const edited = (m: CordChatMessageJson): CordChatMessageJson => ({
-	...m,
-	body: `${m.body} again`,
-	edited_at: '2026-01-01T00:00:02Z',
-	revision: m.revision + 1
-});
-
-/** `m` deleted by its author, as its push carries it. */
-const deleted = (m: CordChatMessageJson): CordChatMessageJson => ({
-	...m,
-	body: '',
-	deleted_at: '2026-01-01T00:00:03Z',
-	deleted_by_author: true,
-	revision: m.revision + 1
-});
+): CordChatMessageJson => create_chat_message(seq, { space_id, author_id });
 
 /** The rail's cords, their subscriptions, and the page's visibility, as the test sets them. */
 const create_read_state = (cord_ids: Array<Uuid> = [PORCH]) => {
@@ -281,7 +249,7 @@ describe('CordChatReadState loading', () => {
 		await fail_last();
 		assert.strictEqual(lists.length, 2);
 		push(read, message(1, TABLE));
-		push(read, deleted(message(4)));
+		push(read, to_deleted(message(4)));
 		read.reload(PORCH);
 		assert.strictEqual(lists.length, 2, 'nothing pushed loads');
 		inputs.subscribed = new Map([[PORCH, 2]]);
@@ -375,7 +343,7 @@ describe('CordChatReadState pushes', () => {
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		// written while the socket was down, so only the load on its way counts it
-		push(read, deleted(message(6)));
+		push(read, to_deleted(message(6)));
 		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
 		await settle();
 		assert.strictEqual(lists.length, 3);
@@ -449,33 +417,33 @@ describe('CordChatReadState pushes', () => {
 		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		push(read, message(6));
 		assert.strictEqual(read.unread(HEARTH), 4);
-		push(read, edited(message(6)));
-		push(read, edited(message(4)));
-		push(read, edited(message(1)));
+		push(read, to_edited(message(6)));
+		push(read, to_edited(message(4)));
+		push(read, to_edited(message(1)));
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [6, 4]);
 		assert.strictEqual(lists.length, 1);
 	});
 
 	test('a delete of a message counted unread loads the counts again', async () => {
 		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
-		push(read, deleted(message(4)));
+		push(read, to_deleted(message(4)));
 		assert.strictEqual(lists.length, 2, 'counted by the load');
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 2)]);
 		await settle();
 		assert.strictEqual(read.unread(HEARTH), 2);
 		push(read, message(6));
-		push(read, deleted(message(6)));
+		push(read, to_deleted(message(6)));
 		assert.strictEqual(lists.length, 3, 'counted by a push');
 	});
 
 	test('a delete of a message not counted unread loads nothing', async () => {
 		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
-		push(read, deleted(message(2)));
-		push(read, deleted(message(1)));
+		push(read, to_deleted(message(2)));
+		push(read, to_deleted(message(1)));
 		assert.strictEqual(lists.length, 1, 'at or below the marker');
-		push(read, deleted(message(5, HEARTH, ME)));
+		push(read, to_deleted(message(5, HEARTH, ME)));
 		assert.strictEqual(lists.length, 1, "the reader's own");
-		push(read, deleted(message(7)));
+		push(read, to_deleted(message(7)));
 		assert.strictEqual(lists.length, 1, 'never counted: its delete is the first heard of it');
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [7, 3]);
 	});
@@ -721,23 +689,23 @@ describe('CordChatReadState mentions', () => {
 	test('an edit that may change a mention loads the counts again; one that cannot, nothing', async () => {
 		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		// no mention counted and none now: nothing can have changed
-		push(read, edited(message(4)));
+		push(read, to_edited(message(4)));
 		assert.strictEqual(lists.length, 1);
 		// an edit naming the reader now
-		push(read, naming(edited(message(4)), ME));
+		push(read, naming(to_edited(message(4)), ME));
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3, 1)]);
 		await settle();
 		assert.strictEqual(read.mentions(HEARTH), 1);
 		// an edit dropping the name: the space counts a mention, maybe this one
-		push(read, edited(edited(message(4))));
+		push(read, to_edited(to_edited(message(4))));
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3, 0)]);
 		await settle();
 		assert.strictEqual(read.mentions(HEARTH), 0);
 		// read already, or the reader's own: nothing
-		push(read, naming(edited(message(2)), ME));
-		push(read, naming(edited(message(5, HEARTH, ME)), ME));
+		push(read, naming(to_edited(message(2)), ME));
+		push(read, naming(to_edited(message(5, HEARTH, ME)), ME));
 		assert.strictEqual(lists.length, 3);
 	});
 

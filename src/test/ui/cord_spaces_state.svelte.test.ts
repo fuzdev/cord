@@ -18,6 +18,7 @@ import { CORD_SPACE_NAME_RULE } from '#lib/ui/cord_errors.ts';
 import { CordSpacesState, cord_space_addable_kinds } from '#lib/ui/cord_spaces_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { cord_error_text } from './cord_error_text.ts';
+import { create_space } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -25,14 +26,8 @@ const YARD = '22222222-2222-4222-8222-222222222222' as Uuid;
 const HEARTH = '33333333-3333-4333-8333-333333333333' as Uuid;
 const LOFT = '44444444-4444-4444-8444-444444444444' as Uuid;
 
-const space = (id: Uuid, name: string, cord_id: Uuid = PORCH): CordSpaceJson => ({
-	id,
-	cord_id,
-	kind: 'line',
-	name,
-	restricted: false,
-	created_at: '2026-01-01T00:00:00Z'
-});
+const space = (id: Uuid, name: string, cord_id: Uuid = PORCH): CordSpaceJson =>
+	create_space(id, { cord_id, name });
 
 /** A space list per cord the stub API keeps, so writes show up on the next fetch. */
 const create_spaces_api = (initial: Record<string, Array<CordSpaceJson>>) => {

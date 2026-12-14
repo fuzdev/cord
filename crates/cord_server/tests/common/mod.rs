@@ -1,6 +1,9 @@
 //! Shared setup for the Postgres-backed integration tests: a freshly
-//! migrated database, seeded actors, and the cord and invite-link steps the
-//! suites take, each run in its own transaction as the actions do.
+//! migrated database, seeded actors, the dispatcher over `cordd`'s specs
+//! ([`CordDispatcher`]), the cord and invite-link steps the suites take, each
+//! run in its own transaction as the actions do, and what a race test holds a
+//! transaction open with ([`held_tx!`], [`commit_once_waited_on`],
+//! [`purge_first`], [`purge_second`]).
 //!
 //! Each test opens a database of its own (`DB.open()`, or
 //! `DB.postgres_only().open()` for a test of what only PostgreSQL has;
@@ -36,13 +39,25 @@ use cord_server::invite::redemption_queries::{
     query_cord_invite_redeem,
 };
 use cord_server::roles::CORD_SCOPE_KIND;
-use cord_server::router::{cord_base_migration_namespaces, cord_migration_namespaces};
+use cord_server::router::{
+    cord_base_migration_namespaces, cord_migration_namespaces, cord_server_action_specs,
+};
+use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::room::IceEnv;
+use fuz_actions::{ActionOutput, ActionSpec};
+use fuz_auth::CredentialType;
 use fuz_db::{Pool, col, iso8601_timestamp_expr, qualify_columns};
-use fuz_realtime::ConnectionRegistry;
+use fuz_http::JsonrpcError;
+use fuz_realtime::{
+    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, SignalToken,
+    connection_channel,
+};
 use fuz_testing::{
     TestDb, TestEngine, TestingDbOptions, grant_scoped_role, in_tx, seed_account_actor,
+    until_blocked_by,
 };
+use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 /// The suites' database: the base chain every mount set runs, no scratch
@@ -117,6 +132,263 @@ pub fn kinds_over(
     let sets = CordSets::new(Arc::clone(&connections));
     let kinds = CordKinds::new(mounts, connections, IceEnv::default(), &sets);
     (kinds, sets)
+}
+
+/// What a dispatched verb answers.
+pub type CordCallResult = Result<ActionOutput, JsonrpcError>;
+
+/// The dispatcher over `cordd`'s specs on `pool`, and what they're built
+/// over: the kinds, the cord sets, and the registry its connections are in.
+///
+/// A suite with verbs of its own wraps one in a `World` that derefs to it.
+pub struct CordDispatcher {
+    pub pool: Pool,
+    pub connections: Arc<ConnectionRegistry>,
+    pub kinds: CordKinds,
+    pub sets: CordSets,
+    pub options: Arc<PerformActionOptions>,
+}
+
+impl CordDispatcher {
+    /// Every kind mounted.
+    pub fn new(pool: Pool) -> Self {
+        Self::mounting(pool, CordKindMounts::ALL)
+    }
+
+    /// The kinds in `mounts` mounted.
+    pub fn mounting(pool: Pool, mounts: CordKindMounts) -> Self {
+        let connections = Arc::new(ConnectionRegistry::new());
+        let (kinds, sets) = kinds_over(mounts, Arc::clone(&connections));
+        let specs = specs_over(&pool, &kinds, &sets);
+        Self {
+            options: Arc::new(fuz_testing::dispatch_options(&pool, specs)),
+            pool,
+            connections,
+            kinds,
+            sets,
+        }
+    }
+
+    /// A fresh connection, and the channel its frames land on.
+    pub fn connect(&self) -> (ConnectionId, ConnectionReceiver) {
+        let (sender, receiver) = connection_channel(1 << 20);
+        let connection = self.connections.add_connection(
+            sender,
+            ConnectionIdentity::default(),
+            SignalToken::new(),
+        );
+        (connection.id, receiver)
+    }
+
+    /// Dispatch `method` as `actor`'s account over `credential_type`, on
+    /// `connection` as a socket's request is, or none, as HTTP's is.
+    pub async fn perform(
+        &self,
+        actor: Uuid,
+        credential_type: CredentialType,
+        connection: Option<ConnectionId>,
+        method: &str,
+        params: Value,
+    ) -> CordCallResult {
+        perform_on(
+            &self.options,
+            &self.pool,
+            actor,
+            credential_type,
+            connection,
+            method,
+            params,
+        )
+        .await
+    }
+
+    /// Dispatch `method` as `actor`'s account, on a session over HTTP.
+    pub async fn call(&self, actor: Uuid, method: &str, params: Value) -> CordCallResult {
+        self.perform(actor, CredentialType::Session, None, method, params)
+            .await
+    }
+
+    /// [`Self::call`], expecting it to succeed.
+    pub async fn ok(&self, actor: Uuid, method: &str, params: Value) -> Value {
+        fuz_testing::assert_rpc_ok(self.call(actor, method, params).await)
+    }
+
+    /// [`Self::call`] in a task of its own, for a test that holds a lock the
+    /// call waits on.
+    pub fn spawn_call(
+        &self,
+        actor: Uuid,
+        method: &'static str,
+        params: Value,
+    ) -> JoinHandle<CordCallResult> {
+        let options = Arc::clone(&self.options);
+        let pool = self.pool.clone();
+        tokio::spawn(async move {
+            perform_on(
+                &options,
+                &pool,
+                actor,
+                CredentialType::Session,
+                None,
+                method,
+                params,
+            )
+            .await
+        })
+    }
+
+    /// Create a space as `owner` from `cord_space_create`'s `params`,
+    /// returning its id.
+    pub async fn create_space(&self, owner: Uuid, params: Value) -> Uuid {
+        let created = self.ok(owner, "cord_space_create", params).await;
+        serde_json::from_value(created["space"]["id"].clone()).expect("a space id")
+    }
+}
+
+/// Dispatch one request as a transport does, on `connection` when given.
+async fn perform_on(
+    options: &PerformActionOptions,
+    pool: &Pool,
+    actor: Uuid,
+    credential_type: CredentialType,
+    connection: Option<ConnectionId>,
+    method: &str,
+    params: Value,
+) -> CordCallResult {
+    let account = account_of(pool, actor).await;
+    let auth = fuz_testing::resolve_test_credential(pool, account, credential_type).await;
+    perform_action(
+        PerformActionInput {
+            method,
+            params,
+            request_id: &json!(1),
+            auth: Some(&auth),
+            client_ip: None,
+            connection_id: connection,
+            notify: &fuz_realtime::http_no_op_notify,
+            signal: &SignalToken::new(),
+            log: &tracing::Span::none(),
+        },
+        options,
+    )
+    .await
+}
+
+/// `cordd`'s specs over `kinds` and `sets`.
+pub fn specs_over(pool: &Pool, kinds: &CordKinds, sets: &CordSets) -> Vec<ActionSpec> {
+    cord_server_action_specs(
+        Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
+        Arc::new(fuz_auth::NoopConnectionCloser),
+        None,
+        kinds,
+        sets,
+    )
+    .expect("the specs build")
+}
+
+/// `params` with `extra`'s fields over its own, both objects.
+pub fn with_params(mut params: Value, extra: Value) -> Value {
+    if let (Some(params), Value::Object(extra)) = (params.as_object_mut(), extra) {
+        params.extend(extra);
+    }
+    params
+}
+
+/// Hold a transaction open on `$pool` as `$tx`, and its backend's pid as
+/// `$pid` when named.
+// `allow`, not `expect`: as for `dead_code` above.
+#[allow(
+    unused_macros,
+    reason = "each test binary uses only part of this module"
+)]
+macro_rules! held_tx {
+    ($pool:expr, $tx:ident) => {
+        let mut client = $pool.get().await.expect("pool.get");
+        let $tx = client.transaction().await.expect("begin");
+    };
+    ($pool:expr, $tx:ident, $pid:ident) => {
+        $crate::common::held_tx!($pool, $tx);
+        let $pid = fuz_testing::backend_pid(&$tx).await;
+    };
+}
+
+// `allow`, not `expect`: as for `dead_code` above; only some binaries call it.
+#[allow(
+    unused_imports,
+    reason = "each test binary uses only part of this module"
+)]
+pub(crate) use held_tx;
+
+/// Wait until `waiting` waits on a lock `held` holds, commit `held`, and
+/// answer what `waiting` then did. PostgreSQL only.
+///
+/// # Panics
+///
+/// Naming `what` when `waiting` never waits on `held`, and when `held`
+/// doesn't commit.
+pub async fn commit_once_waited_on<T>(
+    pool: &Pool,
+    held: deadpool_postgres::Transaction<'_>,
+    waiting: JoinHandle<T>,
+    what: &str,
+) -> T {
+    until_blocked_by(pool, fuz_testing::backend_pid(&held).await, what).await;
+    held.commit().await.expect("the held transaction commits");
+    waiting.await.expect("the waiting task")
+}
+
+/// A purge of `account` that holds its locks first: run `call` until it waits
+/// on them, then cascade and commit, and answer what `call` then did.
+/// PostgreSQL only.
+///
+/// # Panics
+///
+/// Naming `what` when `call` never waits on the purge, and when the purge
+/// doesn't commit, which a deadlock between the two would show.
+pub async fn purge_first<T: Send + 'static>(
+    pool: &Pool,
+    account: Uuid,
+    what: &str,
+    call: impl Future<Output = T> + Send + 'static,
+) -> T {
+    let remover = Remover::seed(pool).await;
+    held_tx!(pool, purge, purge_pid);
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    let waiting = tokio::spawn(call);
+    until_blocked_by(pool, purge_pid, what).await;
+    let purged = match remover.cascade(&purge, account).await {
+        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    let answered = waiting.await.expect("the waiting task");
+    assert!(purged.is_ok(), "the purge commits: {purged:?}");
+    answered
+}
+
+/// A purge of `account` that comes second: it waits on a lock `held` holds,
+/// `held` commits, and the purge commits after it. PostgreSQL only.
+///
+/// # Panics
+///
+/// Naming `what` when the purge never waits on `held`, and when either
+/// doesn't commit.
+pub async fn purge_second(
+    pool: &Pool,
+    held: deadpool_postgres::Transaction<'_>,
+    account: Uuid,
+    what: &str,
+) {
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    commit_once_waited_on(pool, held, purging, what)
+        .await
+        .expect("the purge commits");
 }
 
 /// Create a cord owned by `owner`.

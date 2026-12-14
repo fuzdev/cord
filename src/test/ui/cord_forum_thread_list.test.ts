@@ -8,25 +8,16 @@ import {
 	to_newer_cord_forum_thread
 } from '#lib/ui/cord_forum_thread_list.ts';
 
+import { create_forum_thread } from './cord_fixtures.ts';
+
+/** The thread `id`, its title too, numbered `seq` and last active at `activity_seq`. */
 const thread = (
 	id: string,
 	seq: number,
 	activity_seq: number,
 	overrides: Partial<CordForumThreadJson> = {}
-): CordForumThreadJson => ({
-	id: id as Uuid,
-	space_id: '22222222-2222-4222-8222-222222222222' as Uuid,
-	seq,
-	title: id,
-	author_id: '44444444-4444-4444-8444-444444444444' as Uuid,
-	created_at: '2026-01-01T00:00:00Z',
-	activity_seq,
-	activity_at: '2026-01-01T00:00:00Z',
-	reply_count: 0,
-	pinned: false,
-	locked: false,
-	...overrides
-});
+): CordForumThreadJson =>
+	create_forum_thread(seq, { id: id as Uuid, title: id, activity_seq, ...overrides });
 
 const ids = (...names: Array<string>): Array<Uuid> => names as Array<Uuid>;
 

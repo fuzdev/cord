@@ -42,106 +42,61 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use common::{Remover, account_of, add_member, create_cord, full_chain_db, seed_actor};
+use common::{
+    CordCallResult, CordDispatcher, Remover, account_of, add_member, create_cord, full_chain_db,
+    seed_actor, with_params,
+};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_sets::{CordSets, cord_presence_set_id, cord_scope};
-use cord_server::cord_space_queries::CordKindMounts;
-use cord_server::router::cord_server_action_specs;
-use fuz_actions::ActionOutput;
-use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
+use cord_server::cord_sets::{cord_presence_set_id, cord_scope};
 use fuz_auth::CredentialType;
 use fuz_db::Pool;
-use fuz_http::JsonrpcError;
 use fuz_realtime::{
-    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, PendingPresenceHold,
-    PresenceHeld, PresenceHoldAdmit, PresenceSnapshot, SignalToken, connection_channel,
+    ConnectionId, ConnectionReceiver, PendingPresenceHold, PresenceHeld, PresenceHoldAdmit,
+    PresenceSnapshot,
 };
-use fuz_testing::{assert_rpc_ok, dispatch_options, resolve_test_credential, rpc_refusal};
+use fuz_testing::{assert_rpc_ok, rpc_refusal};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// The dispatcher over `cordd`'s specs, every kind mounted, and the
-/// connection registry the sockets sit on.
-struct World {
-    pool: Pool,
-    connections: Arc<ConnectionRegistry>,
-    sets: CordSets,
-    options: Arc<PerformActionOptions>,
+/// The dispatcher every kind is mounted on, over the registry the tests'
+/// sockets are in, and the roster's verbs through it, each naming its actor
+/// as the acting one, since an account here may hold several.
+struct World(CordDispatcher);
+
+impl std::ops::Deref for World {
+    type Target = CordDispatcher;
+
+    fn deref(&self) -> &CordDispatcher {
+        &self.0
+    }
 }
 
 impl World {
     fn new(pool: Pool) -> Self {
-        let connections = Arc::new(ConnectionRegistry::new());
-        let (kinds, sets) = common::kinds_over(CordKindMounts::ALL, Arc::clone(&connections));
-        let options = dispatch_options(
-            &pool,
-            cord_server_action_specs(
-                Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
-                Arc::new(fuz_auth::NoopConnectionCloser),
-                None,
-                &kinds,
-                &sets,
-            )
-            .expect("the specs build"),
-        );
-        Self {
-            pool,
-            connections,
-            sets,
-            options: Arc::new(options),
-        }
-    }
-
-    /// A fresh connection, and the channel its frames land on.
-    fn connect(&self) -> (ConnectionId, ConnectionReceiver) {
-        let (sender, receiver) = connection_channel(1 << 20);
-        let connection = self.connections.add_connection(
-            sender,
-            ConnectionIdentity::default(),
-            SignalToken::new(),
-        );
-        (connection.id, receiver)
+        Self(CordDispatcher::new(pool))
     }
 
     /// Dispatch `method` as `actor` (named as the acting actor) over
     /// `credential_type`, on `connection` as a socket's request is, or none,
     /// as HTTP's is.
-    async fn perform(
+    async fn perform_acting(
         &self,
         actor: Uuid,
         credential_type: CredentialType,
         connection: Option<ConnectionId>,
-        method: &'static str,
-        mut params: Value,
-    ) -> Result<ActionOutput, JsonrpcError> {
-        params["acting"] = json!(actor);
-        let account = account_of(&self.pool, actor).await;
-        let auth = resolve_test_credential(&self.pool, account, credential_type).await;
-        let request_id = json!(1);
-        let signal = SignalToken::new();
-        let span = tracing::Span::none();
-        let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
-        perform_action(
-            PerformActionInput {
-                method,
-                params,
-                request_id: &request_id,
-                auth: Some(&auth),
-                client_ip: None,
-                connection_id: connection,
-                notify,
-                signal: &signal,
-                log: &span,
-            },
-            &self.options,
-        )
-        .await
+        method: &str,
+        params: Value,
+    ) -> CordCallResult {
+        let params = with_params(params, json!({ "acting": actor }));
+        self.perform(actor, credential_type, connection, method, params)
+            .await
     }
 
-    /// Dispatch `method` as `actor` over a session, expecting it to succeed.
-    async fn call(&self, actor: Uuid, method: &'static str, params: Value) -> Value {
+    /// [`Self::perform_acting`] on a session over HTTP, expecting it to
+    /// succeed.
+    async fn ok_acting(&self, actor: Uuid, method: &str, params: Value) -> Value {
         assert_rpc_ok(
-            self.perform(actor, CredentialType::Session, None, method, params)
+            self.perform_acting(actor, CredentialType::Session, None, method, params)
                 .await,
         )
     }
@@ -156,7 +111,7 @@ impl World {
         cord_ids: &[Uuid],
     ) -> Value {
         assert_rpc_ok(
-            self.perform(
+            self.perform_acting(
                 actor,
                 CredentialType::Session,
                 Some(connection),
@@ -183,7 +138,7 @@ impl World {
 
     /// Set `actor`'s presence to `params`, answering the setting.
     async fn set(&self, actor: Uuid, params: Value) -> Value {
-        self.call(actor, "cord_presence_set", params).await
+        self.ok_acting(actor, "cord_presence_set", params).await
     }
 }
 
@@ -290,7 +245,9 @@ async fn the_roster_shows_whom_its_members_choose() {
 /// hold holds nothing.
 async fn scenario_nobody_is_shown_by_default(world: &World, cord: Uuid, member: Uuid) {
     assert_eq!(
-        world.call(member, "cord_presence_get", json!({})).await,
+        world
+            .ok_acting(member, "cord_presence_get", json!({}))
+            .await,
         json!({ "visible": false, "cords": [] })
     );
     let (connection, _receiver) = world.connect();
@@ -315,7 +272,9 @@ async fn scenario_set_and_get(world: &World, cord: Uuid, owner: Uuid, member: Uu
         json!({ "visible": true, "cords": [{ "cord_id": cord, "visible": false }] })
     );
     assert_eq!(
-        world.call(member, "cord_presence_get", json!({})).await,
+        world
+            .ok_acting(member, "cord_presence_get", json!({}))
+            .await,
         json!({ "visible": true, "cords": [{ "cord_id": cord, "visible": false }] })
     );
     assert_eq!(
@@ -333,7 +292,7 @@ async fn scenario_set_and_get(world: &World, cord: Uuid, owner: Uuid, member: Uu
     let theirs = create_cord(&world.pool, "their porch", stranger).await.id;
     for outside in [theirs, Uuid::new_v4()] {
         let refused = world
-            .perform(
+            .perform_acting(
                 member,
                 CredentialType::Session,
                 None,
@@ -353,14 +312,16 @@ async fn scenario_set_and_get(world: &World, cord: Uuid, owner: Uuid, member: Uu
         );
     }
     assert_eq!(
-        world.call(member, "cord_presence_get", json!({})).await,
+        world
+            .ok_acting(member, "cord_presence_get", json!({}))
+            .await,
         json!({ "visible": false, "cords": [] }),
         "a refused set writes nothing"
     );
 
     // the set shows its caller in their name: a session only
     let token = world
-        .perform(
+        .perform_acting(
             owner,
             CredentialType::ApiToken,
             None,
@@ -374,7 +335,7 @@ async fn scenario_set_and_get(world: &World, cord: Uuid, owner: Uuid, member: Uu
     );
     assert_rpc_ok(
         world
-            .perform(
+            .perform_acting(
                 owner,
                 CredentialType::ApiToken,
                 None,
@@ -385,7 +346,7 @@ async fn scenario_set_and_get(world: &World, cord: Uuid, owner: Uuid, member: Uu
     );
     // the roster verbs ride the socket alone
     let over_http = world
-        .perform(
+        .perform_acting(
             owner,
             CredentialType::Session,
             None,
@@ -395,7 +356,7 @@ async fn scenario_set_and_get(world: &World, cord: Uuid, owner: Uuid, member: Uu
         .await;
     assert_eq!(rpc_refusal(&over_http), (StatusCode::NOT_FOUND, None));
     let token_hold = world
-        .perform(
+        .perform_acting(
             owner,
             CredentialType::ApiToken,
             Some(world.connect().0),
@@ -440,7 +401,7 @@ async fn scenario_a_hold_holds_only_where_shown(world: &World, owner: Uuid) {
     // a cord the caller is shown in, named in another form, names no set
     let (other_form, _other_rx) = world.connect();
     let held = world
-        .perform(
+        .perform_acting(
             owner,
             CredentialType::Session,
             Some(other_form),
@@ -619,7 +580,7 @@ async fn scenario_a_removal_ends_the_holds(world: &World, cord: Uuid, owner: Uui
     frames(&mut receiver);
 
     world
-        .call(
+        .ok_acting(
             owner,
             "cord_member_remove",
             json!({ "cord_id": cord, "actor_id": removed }),
@@ -631,7 +592,9 @@ async fn scenario_a_removal_ends_the_holds(world: &World, cord: Uuid, owner: Uui
     assert_eq!(of(&heard, "presence_watch_ended").len(), 1);
     // the override row stays, read by nothing: the get lists member cords only
     assert_eq!(
-        world.call(removed, "cord_presence_get", json!({})).await,
+        world
+            .ok_acting(removed, "cord_presence_get", json!({}))
+            .await,
         json!({ "visible": true, "cords": [] })
     );
 }

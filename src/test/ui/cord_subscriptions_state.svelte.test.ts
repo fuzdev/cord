@@ -34,6 +34,7 @@ import {
 	type CordChatMessageJson
 } from '#lib/cord_action_specs.ts';
 
+import { create_chat_message, create_forum_thread, create_opening_post } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 import { install_socket_clients, type SocketClients } from './socket_clients.ts';
 
@@ -181,23 +182,8 @@ const create = (cord_ids: Array<Uuid> = [PORCH, BARN]) => {
 	return { rpc, timers, rail, ended, subscriptions, connect };
 };
 
-const message = (seq: number, space_id: Uuid = HEARTH): CordChatMessageJson => ({
-	id: `00000000-0000-4000-8000-0000000000${String(seq).padStart(2, '0')}` as Uuid,
-	space_id,
-	seq,
-	author_id: ADA,
-	body: `m${seq}`,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	mentions: [],
-	reaction_revision: 0,
-	reactions: [],
-	attachments: []
-});
+const message = (seq: number, space_id: Uuid = HEARTH): CordChatMessageJson =>
+	create_chat_message(seq, { space_id, author_id: ADA });
 
 /** A push of the message at `seq` of `space_id`. */
 const chat_event = (seq: number, space_id: Uuid = HEARTH): CordChatEventParams => ({
@@ -218,41 +204,8 @@ const reaction_event = (seq: number, reaction_revision: number): CordChatReactio
 
 /** A push of the post at `seq`, the opening post of a thread of its own, in `space_id`. */
 const forum_event = (seq: number, space_id: Uuid = HEARTH): CordForumEventParams => {
-	const id = `00000000-0000-4000-8000-0000000000${String(seq).padStart(2, '0')}` as Uuid;
-	const at = '2026-01-01T00:00:00Z';
-	return {
-		cord_id: PORCH,
-		space_id,
-		thread: {
-			id,
-			space_id,
-			seq,
-			title: `t${seq}`,
-			author_id: ADA,
-			created_at: at,
-			activity_seq: seq,
-			activity_at: at,
-			reply_count: 0,
-			pinned: false,
-			locked: false
-		},
-		post: {
-			id,
-			space_id,
-			thread_id: id,
-			parent_id: null,
-			depth: 0,
-			seq,
-			author_id: ADA,
-			body: `b${seq}`,
-			created_at: at,
-			edited_at: null,
-			deleted_at: null,
-			nonce: `n${seq}`,
-			revision: 0,
-			deleted_by_author: null
-		}
-	};
+	const thread = create_forum_thread(seq, { space_id, author_id: ADA });
+	return { cord_id: PORCH, space_id, thread, post: create_opening_post(thread) };
 };
 
 describe('CordSubscriptionsState', () => {

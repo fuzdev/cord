@@ -2,8 +2,6 @@ import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
-import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
-import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 import { is_notification } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
@@ -19,7 +17,6 @@ import {
 } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 
 import {
-	CordInviteAcceptOutput,
 	CordPresenceChangedParams,
 	CordPresenceGetOutput,
 	CordPresenceSetOutput
@@ -33,9 +30,12 @@ import { CordPresenceState } from '#lib/ui/cord_presence_state.svelte.ts';
 import {
 	assert_refused,
 	call,
+	close_all,
 	create_cord,
-	mint,
+	join_cord,
+	open_socket,
 	setup_test,
+	WAIT_MS,
 	type Fixture
 } from './cord_cross_helpers.ts';
 
@@ -58,29 +58,6 @@ import {
  * Each test starts from a fresh keeper and no cords (`_testing_reset`, which
  * drops every hold and watch too).
  */
-
-const handle = inject_backend_handle();
-const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
-
-/** Every wait a broken case could otherwise turn into a hang. */
-const WAIT_MS = 5000;
-
-/** Bring `account` into the cord through a fresh link. */
-const join_cord = async (
-	fixture: Fixture,
-	cord_id: string,
-	account: TestAccount
-): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-};
-
-/** Open `account`'s session socket, admitted, so pushes reach it. */
-const open = (account: Fixture | TestAccount): Promise<WsTransportClient> =>
-	open_session_ws(target, account, { admitted: true, default_timeout_ms: WAIT_MS });
 
 /** Watch `cord_ids`' sets from `socket`, answering the whole output. */
 const subscribe = async (
@@ -132,11 +109,6 @@ const heard = (socket: WsTransportClient, method: string): Array<unknown> =>
 		.filter(is_notification(method))
 		.map((frame) => (frame as { params: unknown }).params);
 
-/** Close every socket, ignoring the ones already closed. */
-const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
-	await Promise.all(sockets.map((socket) => socket.close()));
-};
-
 /**
  * One tab's client states over `socket`, through fuz_app's `SocketTab`, the
  * pushes it has heard handed to them, as the root layout routes them, on
@@ -185,7 +157,7 @@ describe("a cord's online roster over the WebSocket", () => {
 			expect_output(await call(fixture, ada, 'cord_presence_get', {}), CordPresenceGetOutput),
 			{ visible: false, cords: [] }
 		);
-		const socket = await open(ada);
+		const socket = await open_socket(ada);
 		try {
 			const subscribed = await subscribe(socket, [cord.id]);
 			assert.deepEqual(
@@ -206,7 +178,7 @@ describe("a cord's online roster over the WebSocket", () => {
 		const bea = await fixture.create_account({ username: 'bea' });
 		await join_cord(fixture, cord.id, ada);
 		await join_cord(fixture, cord.id, bea);
-		const sockets = [await open(ada), await open(bea)];
+		const sockets = [await open_socket(ada), await open_socket(bea)];
 		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
 			await subscribe(ada_socket, [cord.id]);
@@ -240,7 +212,7 @@ describe("a cord's online roster over the WebSocket", () => {
 			);
 
 			// a socket subscribing later has the roster from the start
-			const late = await open(bea);
+			const late = await open_socket(bea);
 			sockets.push(late);
 			const { snapshots } = await subscribe(late, [cord.id]);
 			assert.deepEqual(
@@ -303,7 +275,7 @@ describe("a cord's online roster over the WebSocket", () => {
 		const ada = await fixture.create_account({ username: 'ada' });
 		await join_cord(fixture, cord.id, ada);
 		await presence_set(fixture, ada, { visible: true });
-		const sockets = [await open(ada), await open(ada), await open(fixture)];
+		const sockets = [await open_socket(ada), await open_socket(ada), await open_socket(fixture)];
 		const [first, second, keeper] = sockets as [
 			WsTransportClient,
 			WsTransportClient,
@@ -350,7 +322,7 @@ describe("a cord's online roster over the WebSocket", () => {
 		const bea = await fixture.create_account({ username: 'bea' });
 		await join_cord(fixture, cord.id, ada);
 		await join_cord(fixture, cord.id, bea);
-		const sockets = [await open(ada), await open(ada), await open(bea)];
+		const sockets = [await open_socket(ada), await open_socket(ada), await open_socket(bea)];
 		const [ada_first, ada_second, bea_socket] = sockets as [
 			WsTransportClient,
 			WsTransportClient,

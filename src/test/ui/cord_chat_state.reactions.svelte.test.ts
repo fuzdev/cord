@@ -19,6 +19,7 @@ import {
 } from '#lib/ui/cord_chat_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
+import { create_chat_message, to_deleted, to_edited, to_row_id } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -32,28 +33,12 @@ const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
 const THUMBS: CordReactionEmoji = '\u{1F44D}';
 const HEART: CordReactionEmoji = '\u{2764}\u{FE0F}';
 
-/** The id of the message numbered `seq`. */
-const id_of = (seq: number): Uuid =>
-	`00000000-0000-4000-8000-${String(seq).padStart(12, '0')}` as Uuid;
+/** The id of `HEARTH`'s message numbered `seq`. */
+const id_of = (seq: number): Uuid => to_row_id(seq, HEARTH);
 
 /** A message of `HEARTH` numbered `seq`. */
-const message = (seq: number, author_id: Uuid | null = ADA): CordChatMessageJson => ({
-	id: id_of(seq),
-	space_id: HEARTH,
-	seq,
-	author_id,
-	body: `m${seq}`,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	mentions: [],
-	reaction_revision: 0,
-	reactions: [],
-	attachments: []
-});
+const message = (seq: number, author_id: Uuid | null = ADA): CordChatMessageJson =>
+	create_chat_message(seq, { space_id: HEARTH, author_id });
 
 /** `m` with `reactions` at `reaction_revision`. */
 const reacted = (
@@ -61,23 +46,6 @@ const reacted = (
 	reaction_revision: number,
 	reactions: Array<CordChatReactionJson>
 ): CordChatMessageJson => ({ ...m, reaction_revision, reactions });
-
-/** `m` edited, its reactions as they were. */
-const edited = (m: CordChatMessageJson): CordChatMessageJson => ({
-	...m,
-	body: `${m.body} again`,
-	edited_at: '2026-01-01T00:00:02Z',
-	revision: m.revision + 1
-});
-
-/** `m` deleted by its author. */
-const deleted = (m: CordChatMessageJson): CordChatMessageJson => ({
-	...m,
-	body: '',
-	deleted_at: '2026-01-01T00:00:03Z',
-	deleted_by_author: true,
-	revision: m.revision + 1
-});
 
 /** A snapshot of `seq`'s reactions at `reaction_revision`. */
 const snapshot = (
@@ -191,7 +159,7 @@ describe('CordChatState reactions merge', () => {
 		const key = entry_of(chat, 1).key;
 		push_reactions(chat, snapshot(1, 2, TWO));
 		// the edit was published before the reactions changed, and came after
-		push(chat, edited(message(1)));
+		push(chat, to_edited(message(1)));
 		const entry = entry_of(chat, 1);
 		assert.strictEqual(entry.key, key);
 		assert.strictEqual(entry.body, 'm1 again');
@@ -202,7 +170,7 @@ describe('CordChatState reactions merge', () => {
 
 	test('a copy with an older body and newer reactions brings only the reactions', async () => {
 		const { chat } = await open([message(2), message(1)]);
-		push(chat, edited(message(2)));
+		push(chat, to_edited(message(2)));
 		// copied before the edit committed, after a reaction did
 		push(chat, reacted(message(2), 1, ONE));
 		const entry = entry_of(chat, 2);
@@ -213,14 +181,14 @@ describe('CordChatState reactions merge', () => {
 	test('a deleted message shows no reactions, whatever a copy carries', async () => {
 		const { chat } = await open([reacted(message(1), 2, TWO)]);
 		// a delete that dropped no rows keeps the reaction_revision, so a stale snapshot ties it
-		push(chat, { ...deleted(message(1)), reaction_revision: 2, reactions: TWO });
+		push(chat, { ...to_deleted(message(1)), reaction_revision: 2, reactions: TWO });
 		assert.deepEqual(entry_of(chat, 1).message.reactions, []);
 		push_reactions(chat, snapshot(1, 5, THREE));
 		assert.deepEqual(entry_of(chat, 1).message.reactions, [], 'a push for a tombstone drops');
 	});
 
 	test('a tombstone loaded in a page shows none', async () => {
-		const { chat } = await open([reacted(deleted(message(1)), 3, ONE)]);
+		const { chat } = await open([reacted(to_deleted(message(1)), 3, ONE)]);
 		assert.deepEqual(entry_of(chat, 1).message.reactions, []);
 	});
 
@@ -402,14 +370,14 @@ describe('CordChatState react', () => {
 		await done;
 		assert.isTrue(chat.reaction.failed(slot_key));
 		// an edit's push at the same reactions leaves it
-		push(chat, edited(message(1)));
+		push(chat, to_edited(message(1)));
 		assert.isTrue(chat.reaction.failed(slot_key), 'kept while the reactions stand');
-		push(chat, reacted(edited(message(1)), 1, ONE));
+		push(chat, reacted(to_edited(message(1)), 1, ONE));
 		assert.isFalse(chat.reaction.failed(slot_key));
 	});
 
 	test('a deleted message, a missing one, and no signed-in actor ask nothing', async () => {
-		const { chat, reactions } = await open([deleted(message(1))]);
+		const { chat, reactions } = await open([to_deleted(message(1))]);
 		assert.isFalse(await chat.react(entry_of(chat, 1).key, THUMBS));
 		assert.isFalse(await chat.react('nope', THUMBS));
 		const anon = new CordChatState({

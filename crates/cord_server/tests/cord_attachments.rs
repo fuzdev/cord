@@ -54,8 +54,9 @@ use fuz_actions::server::SpineBackendOptions;
 use fuz_auth::{ROLE_ADMIN, TokenScopeDocument};
 use fuz_http::GatedRouter;
 use fuz_testing::{
-    TESTING_ALLOWED_ORIGIN, TestDb, TestEngine, TestingDbOptions, fresh_test_db, grant_role, in_tx,
-    mint_api_token, mint_session_cookie, narrowed_scope, seed_account_actor, testing_keyring,
+    TESTING_ALLOWED_ORIGIN, TestDb, TestDir, TestEngine, TestingDbOptions, fresh_test_db,
+    grant_role, in_tx, mint_api_token, mint_session_cookie, narrowed_scope, seed_account_actor,
+    testing_keyring,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -94,13 +95,14 @@ struct World {
     other_cord: Uuid,
     other_table: Uuid,
     other_cookie: String,
-    /// Where the fact store keeps the files past its embedded threshold.
-    facts_dir: PathBuf,
+    /// Where the fact store keeps the files past its embedded threshold; the
+    /// last field, so it's removed once the router and the database are gone.
+    facts_dir: TestDir,
 }
 
-/// A fresh directory for the facts, under the test run's temp dir.
-fn facts_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("cord_attachments_facts_{}", Uuid::new_v4()))
+/// A fresh directory for the facts.
+fn facts_dir() -> TestDir {
+    TestDir::new("cord_attachments_facts")
 }
 
 async fn chat_space(db: &TestDb, cord: Uuid, by: Uuid, audience: CordSpaceAudience) -> Uuid {
@@ -153,7 +155,7 @@ impl World {
             &env,
             CordKindMounts::ALL,
             fuz_actions::room::IceEnv::default(),
-            &CordFactsDir::At(facts_dir.clone()),
+            &CordFactsDir::At(facts_dir.path().to_path_buf()),
             options,
             None,
             None,
@@ -1260,7 +1262,7 @@ async fn the_sweep_erases_a_deleted_messages_file_past_the_grace() {
     let hash = w
         .upload(member, "a.bin", "application/octet-stream", &disk_file(1))
         .await;
-    let path = disk_path(&w.facts_dir, &hash);
+    let path = disk_path(w.facts_dir.path(), &hash);
     assert!(path.is_file(), "the bytes land on disk");
     let message = w
         .create(
@@ -1281,15 +1283,15 @@ async fn the_sweep_erases_a_deleted_messages_file_past_the_grace() {
     assert_eq!(deleted["result"]["message"]["attachments"], json!([]));
 
     // fresh, and then a day less an hour old: within the grace
-    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    assert!(sweep(&w.db, w.facts_dir.path()).await.facts.is_empty());
     age_fact(&w.db, &hash, 23).await;
-    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    assert!(sweep(&w.db, w.facts_dir.path()).await.facts.is_empty());
     assert!(fact_exists(&w.db, &hash).await);
     assert!(path.is_file());
 
     // past it
     age_fact(&w.db, &hash, 25).await;
-    let swept = sweep(&w.db, &w.facts_dir).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
     assert_eq!(swept_hashes(&swept), [hash.as_str()]);
     assert_eq!(swept.leftover_rows, 0);
     assert_eq!(swept.files_unlinked, 1);
@@ -1300,7 +1302,7 @@ async fn the_sweep_erases_a_deleted_messages_file_past_the_grace() {
     assert!(!fact_exists(&w.db, &hash).await);
     assert!(!path.exists(), "the disk file is unlinked");
     // and nothing is left for the next pass
-    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    assert!(sweep(&w.db, w.facts_dir.path()).await.facts.is_empty());
 }
 
 /// A file a live message carries stays however old it is, served as ever,
@@ -1326,12 +1328,12 @@ async fn the_sweep_keeps_an_attached_file() {
     age_fact(&w.db, &hash, 24 * 30).await;
     age_fact(&w.db, &loose, 24 * 30).await;
 
-    let swept = sweep(&w.db, &w.facts_dir).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
     // the loose one is embedded: its row held its bytes, no file to unlink
     assert_eq!(swept_hashes(&swept), [loose.as_str()]);
     assert_eq!(swept.files_unlinked, 0);
     assert!(fact_exists(&w.db, &hash).await);
-    assert!(disk_path(&w.facts_dir, &hash).is_file());
+    assert!(disk_path(w.facts_dir.path(), &hash).is_file());
     let (status, _, body) = w.read(member, &w.path(&message, 0), None).await;
     assert_eq!((status, body.len()), (StatusCode::OK, bytes.len()));
 }
@@ -1346,13 +1348,13 @@ async fn the_sweep_erases_an_upload_never_sent_past_the_grace() {
     let hash = w
         .upload(member, "a.bin", "application/octet-stream", &disk_file(3))
         .await;
-    let path = disk_path(&w.facts_dir, &hash);
+    let path = disk_path(w.facts_dir.path(), &hash);
     age_fact(&w.db, &hash, 23).await;
-    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
+    assert!(sweep(&w.db, w.facts_dir.path()).await.facts.is_empty());
     assert!(path.is_file());
 
     age_fact(&w.db, &hash, 25).await;
-    let swept = sweep(&w.db, &w.facts_dir).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
     assert_eq!(swept_hashes(&swept), [hash.as_str()]);
     assert_eq!(swept.files_unlinked, 1);
     assert!(!path.exists());
@@ -1388,8 +1390,8 @@ async fn a_file_put_again_stays_a_grace_longer() {
             .await,
         hash
     );
-    assert!(sweep(&w.db, &w.facts_dir).await.facts.is_empty());
-    assert!(disk_path(&w.facts_dir, &hash).is_file());
+    assert!(sweep(&w.db, w.facts_dir.path()).await.facts.is_empty());
+    assert!(disk_path(w.facts_dir.path(), &hash).is_file());
 }
 
 /// Rows a binary from before a delete dropped them left on a deleted
@@ -1444,7 +1446,7 @@ async fn the_sweep_drops_leftover_rows_and_erases_their_file() {
     assert_eq!(w.attachment_rows().await, 2);
 
     // within the grace the row goes and the file waits
-    let swept = sweep(&w.db, &w.facts_dir).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
     assert_eq!(swept.leftover_rows, 1);
     assert!(swept.facts.is_empty());
     assert_eq!(w.attachment_rows().await, 1);
@@ -1452,10 +1454,10 @@ async fn the_sweep_drops_leftover_rows_and_erases_their_file() {
 
     age_fact(&w.db, &hash, 25).await;
     age_fact(&w.db, &live, 25).await;
-    let swept = sweep(&w.db, &w.facts_dir).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
     assert_eq!(swept.leftover_rows, 0);
     assert_eq!(swept_hashes(&swept), [hash.as_str()]);
-    assert!(!disk_path(&w.facts_dir, &hash).exists());
+    assert!(!disk_path(w.facts_dir.path(), &hash).exists());
     assert!(fact_exists(&w.db, &live).await);
     assert_eq!(w.attachment_rows().await, 1);
 }
@@ -1478,7 +1480,7 @@ async fn the_sweep_without_a_chat_table_sweeps_by_the_cells_alone() {
     assert!(!has_table, "the base chain has no chat tables");
     drop(client);
     let dir = facts_dir();
-    let store = fuz_fact::PgFactStore::new((*db).clone()).with_disk_root(dir.clone());
+    let store = fuz_fact::PgFactStore::new((*db).clone()).with_disk_root(dir.path().to_path_buf());
     let (_, holder) = seed_account_actor(&db, "holder").await;
     let hash = fuz_fact::FactStore::put(
         &store,
@@ -1494,11 +1496,11 @@ async fn the_sweep_without_a_chat_table_sweeps_by_the_cells_alone() {
     .to_prefixed();
     age_fact(&db, &hash, 25).await;
 
-    let swept = sweep(&db, &dir).await;
+    let swept = sweep(&db, dir.path()).await;
     assert_eq!(swept_hashes(&swept), [hash.as_str()]);
     assert_eq!(swept.leftover_rows, 0);
     assert_eq!(swept.files_unlinked, 1);
-    assert!(!disk_path(&dir, &hash).exists());
+    assert!(!disk_path(dir.path(), &hash).exists());
 }
 
 /// A binary that doesn't mount chat, over a database where chat migrated,
@@ -1540,7 +1542,7 @@ async fn the_sweep_keeps_attached_files_with_chat_unmounted() {
             forum: false,
         },
         fuz_actions::room::IceEnv::default(),
-        &CordFactsDir::At(w.facts_dir.clone()),
+        &CordFactsDir::At(w.facts_dir.path().to_path_buf()),
         SpineBackendOptions::production(
             Arc::new(fuz_testing::TestingArgon2idHasher::new()),
             fuz_auth::AuthCleanupSchedule::Off,
@@ -1557,7 +1559,7 @@ async fn the_sweep_keeps_attached_files_with_chat_unmounted() {
     let swept = sweep(&app.backend.pool, &app.facts.dir).await;
     assert_eq!(swept_hashes(&swept), [loose.as_str()]);
     assert!(fact_exists(&w.db, &hash).await);
-    assert!(disk_path(&w.facts_dir, &hash).is_file());
+    assert!(disk_path(w.facts_dir.path(), &hash).is_file());
     assert_eq!(w.attachment_rows().await, 1);
 }
 
@@ -1622,13 +1624,13 @@ async fn the_sweep_skips_a_file_a_create_in_flight_holds() {
     // past the grace, the create's possession already read
     age_fact(pool, &hash, 25).await;
 
-    let swept = sweep(pool, &w.facts_dir).await;
+    let swept = sweep(pool, w.facts_dir.path()).await;
     assert!(swept.facts.is_empty(), "{:?}", swept.facts);
     counter.rollback().await.expect("release the counter");
     let created = create.await.expect("the task").expect("the create commits");
     assert_eq!(created.message.attachments.len(), 1);
-    assert!(disk_path(&w.facts_dir, &hash).is_file());
-    assert!(sweep(pool, &w.facts_dir).await.facts.is_empty());
+    assert!(disk_path(w.facts_dir.path(), &hash).is_file());
+    assert!(sweep(pool, w.facts_dir.path()).await.facts.is_empty());
 }
 
 /// An orphan whose `external_url` names another fact's file (corruption, or
@@ -1670,9 +1672,9 @@ async fn the_sweep_never_unlinks_a_file_another_fact_owns() {
     drop(client);
     age_fact(&w.db, &orphan, 25).await;
 
-    let swept = sweep(&w.db, &w.facts_dir).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
     assert_eq!(swept_hashes(&swept), [orphan.as_str()]);
     assert_eq!(swept.files_unlinked, 0);
-    assert!(disk_path(&w.facts_dir, &attached).is_file());
+    assert!(disk_path(w.facts_dir.path(), &attached).is_file());
     assert!(fact_exists(&w.db, &attached).await);
 }

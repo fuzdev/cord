@@ -42,6 +42,7 @@ import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import type { CordTextSent, CordTextSettled } from '#lib/ui/cord_text_draft.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
+import { create_chat_message } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -60,24 +61,9 @@ const mine = (m: CordChatMessageJson, nonce: string): CordChatMessageJson => ({
 	nonce
 });
 
-/** A message of `space_id` numbered `seq`, its id derived from both so a test can name it. */
-const message = (seq: number, space_id: Uuid = HEARTH, body = `m${seq}`): CordChatMessageJson => ({
-	id: `00000000-0000-4000-8000-${space_id.slice(0, 4)}${String(seq).padStart(8, '0')}` as Uuid,
-	space_id,
-	seq,
-	author_id: ADA,
-	body,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	mentions: [],
-	reaction_revision: 0,
-	reactions: [],
-	attachments: []
-});
+/** A message of `space_id` numbered `seq`, by ada. */
+const message = (seq: number, space_id: Uuid = HEARTH, body = `m${seq}`): CordChatMessageJson =>
+	create_chat_message(seq, { space_id, author_id: ADA, body });
 
 /** `count` messages ending at `newest`, newest first, as a page answers them. */
 const newest_first = (newest: number, count: number, space_id: Uuid = HEARTH) =>

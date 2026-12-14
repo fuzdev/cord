@@ -1,5 +1,4 @@
 import { assert, describe, test } from 'vitest';
-import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
@@ -10,7 +9,7 @@ import {
 	audit_events,
 	call,
 	create_cord,
-	mint,
+	join_cord,
 	setup_test,
 	type Caller,
 	type Fixture
@@ -19,8 +18,6 @@ import {
 	CORD_SPACE_COUNT_MAX,
 	CORD_SPACE_MEMBER_IDS_MAX,
 	CORD_SPACE_NAME_LENGTH_MAX,
-	CordInviteAcceptOutput,
-	CordMemberRoleSetOutput,
 	CordSpaceCreateOutput,
 	CordSpaceDeleteOutput,
 	CordSpaceListOutput,
@@ -34,7 +31,7 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordSpaceJson
 } from '#lib/cord_action_specs.ts';
-import { CORD_MEMBER, CORD_STEWARD, type CordRole } from '#lib/cord_roles.ts';
+import { CORD_STEWARD } from '#lib/cord_roles.ts';
 
 /**
  * A cord's spaces end to end against a spawned `testing_cordd`: the cord's
@@ -44,30 +41,6 @@ import { CORD_MEMBER, CORD_STEWARD, type CordRole } from '#lib/cord_roles.ts';
  * they name. Each test starts from a fresh keeper and no cords
  * (`_testing_reset`).
  */
-
-/** Bring `account` into the cord through a fresh link, then give them `role`. */
-const join_as = async (
-	fixture: Fixture,
-	cord_id: string,
-	account: TestAccount,
-	role: CordRole = CORD_MEMBER
-): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-	if (role !== CORD_MEMBER) {
-		expect_output(
-			await call(fixture, fixture, 'cord_member_role_set', {
-				cord_id,
-				actor_id: account.actor.id,
-				role
-			}),
-			CordMemberRoleSetOutput
-		);
-	}
-};
 
 /** Create a line in `cord_id` as `caller`. */
 const create_space = async (
@@ -186,8 +159,8 @@ describe('cord spaces', () => {
 		const cord = await create_cord(fixture);
 		const steward = await fixture.create_account({ username: 'steward' });
 		const member = await fixture.create_account({ username: 'member' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, member);
 
 		const space = await create_space(fixture, steward, cord.id, 'the hearth');
 		assert.deepEqual(await list_spaces(fixture, member, cord.id), [space]);
@@ -316,9 +289,9 @@ describe('cord spaces', () => {
 		const listed = await fixture.create_account({ username: 'listed' });
 		const unlisted = await fixture.create_account({ username: 'unlisted' });
 		const stranger = await fixture.create_account({ username: 'stranger' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, listed);
-		await join_as(fixture, cord.id, unlisted);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, listed);
+		await join_cord(fixture, cord.id, unlisted);
 
 		const open = await create_space(fixture, fixture, cord.id, 'the hearth');
 		const closed = expect_output(

@@ -1,10 +1,8 @@
 import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
-import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { cross_rpc_call, expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
-import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 
 import {
@@ -12,9 +10,11 @@ import {
 	assert_refused,
 	call,
 	create_cord,
-	mint,
+	create_space,
+	join_cord,
 	rpc_path,
 	setup_test,
+	ws_target,
 	type Caller,
 	type Fixture
 } from './cord_cross_helpers.ts';
@@ -27,14 +27,11 @@ import {
 	CordChatReadSetOutput,
 	CORD_REACTION_EMOJIS,
 	CordChatUnreadListOutput,
-	CordInviteAcceptOutput,
-	CordSpaceCreateOutput,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	ERROR_CORD_NOT_FOUND,
-	ERROR_CORD_SPACE_NOT_FOUND,
-	type CordSpaceKind
+	ERROR_CORD_SPACE_NOT_FOUND
 } from '#lib/cord_action_specs.ts';
 
 /**
@@ -55,30 +52,6 @@ import {
  * member who joins starting at the newest message. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`).
  */
-
-const handle = inject_backend_handle();
-const target_ws = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
-
-/** Bring `account` into the cord through a fresh link. */
-const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-};
-
-/** Create a space of `kind` in `cord_id` as the keeper, returning its id. */
-const create_space = async (
-	fixture: Fixture,
-	cord_id: string,
-	kind: CordSpaceKind,
-	name: string
-): Promise<string> =>
-	expect_output(
-		await call(fixture, fixture, 'cord_space_create', { cord_id, kind, name }),
-		CordSpaceCreateOutput
-	).space.id;
 
 /** Write `body` to `space_id` as `caller`. */
 const send = async (
@@ -104,7 +77,7 @@ describe('cord chat', () => {
 		const cord = await create_cord(fixture);
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 
 		const message = await send(fixture, ada, cord.id, table, '  hello, table\n');
 		assert.strictEqual(message.space_id, table);
@@ -164,7 +137,7 @@ describe('cord chat', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
-		const socket = await open_session_ws(target_ws, fixture, { admitted: false });
+		const socket = await open_session_ws(ws_target, fixture, { admitted: false });
 		try {
 			const { message } = parse_or_throw(
 				CordChatMessageCreateOutput,
@@ -194,7 +167,7 @@ describe('cord chat', () => {
 		const cord = await create_cord(fixture);
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const bearer = (method: string, params: unknown) =>
 			cross_rpc_call(
 				fixture.fresh_transport({ origin: null }),
@@ -226,8 +199,8 @@ describe('cord chat', () => {
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
 		const message = await send(fixture, ada, cord.id, table, 'a first try');
 		const target = { cord_id: cord.id, space_id: table, message_id: message.id };
 
@@ -287,7 +260,7 @@ describe('cord chat', () => {
 		);
 
 		// bea deletes her own, over the socket
-		const socket = await open_session_ws(target_ws, bea, { admitted: false });
+		const socket = await open_session_ws(ws_target, bea, { admitted: false });
 		try {
 			const own = await send(fixture, bea, cord.id, table, 'never mind');
 			const { message: gone } = parse_or_throw(
@@ -310,7 +283,7 @@ describe('cord chat', () => {
 		const cord = await create_cord(fixture);
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const message = await send(fixture, ada, cord.id, table, 'mine');
 		const target = { cord_id: cord.id, space_id: table, message_id: message.id };
 		const bearer = (method: string, params: unknown) =>
@@ -342,8 +315,8 @@ describe('cord chat', () => {
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
 		const message = await send(fixture, ada, cord.id, table, 'who is coming?');
 		assert.deepEqual(message.reactions, []);
 		assert.strictEqual(message.reaction_revision, 0);
@@ -351,7 +324,7 @@ describe('cord chat', () => {
 		const [thumbs_up, heart, , , , , eyes] = CORD_REACTION_EMOJIS;
 
 		// bea reacts over the socket, ada over HTTP
-		const socket = await open_session_ws(target_ws, bea, { admitted: false });
+		const socket = await open_session_ws(ws_target, bea, { admitted: false });
 		try {
 			const answered = parse_or_throw(
 				CordChatReactionOutput,
@@ -448,7 +421,7 @@ describe('cord chat', () => {
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		await create_space(fixture, cord.id, 'line', 'the den');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		for (let i = 1; i <= 3; i++) {
 			await send(fixture, fixture, cord.id, table, `note ${i}`);
 		}
@@ -523,8 +496,8 @@ describe('cord chat', () => {
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
 		await send(fixture, ada, cord.id, table, 'hi');
 		const bea_id = (await send(fixture, bea, cord.id, table, 'hi')).author_id!;
 
@@ -580,7 +553,7 @@ describe('cord chat', () => {
 			await send(fixture, fixture, cord.id, table, `before ${i}`);
 		}
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, bea);
 		const unread = async (): Promise<CordChatUnreadListOutput['spaces']> =>
 			expect_output(
 				await call(fixture, bea, 'cord_chat_unread_list', { cord_id: cord.id }),
@@ -608,7 +581,7 @@ describe('cord chat', () => {
 		const elsewhere = await create_cord(fixture, 'elsewhere');
 		const foreign = await create_space(fixture, elsewhere.id, 'chat', 'their table');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const stranger = await fixture.create_account({ username: 'stranger' });
 
 		const both = (space_id: string): Array<[string, Record<string, string | number>]> => [

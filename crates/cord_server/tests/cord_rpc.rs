@@ -59,8 +59,8 @@ use fuz_actions::server::SpineBackendOptions;
 use fuz_auth::{ROLE_ADMIN, TokenScopeDocument};
 use fuz_http::GatedRouter;
 use fuz_testing::{
-    TESTING_ALLOWED_ORIGIN, TestingDbOptions, fresh_test_db, grant_role, in_tx, mint_api_token,
-    mint_session_cookie, seed_account_actor, testing_keyring,
+    TESTING_ALLOWED_ORIGIN, TestDir, TestingDbOptions, fresh_test_db, grant_role, in_tx,
+    mint_api_token, mint_session_cookie, seed_account_actor, testing_keyring,
 };
 use serde_json::{Value, json};
 
@@ -194,6 +194,7 @@ async fn check(
 
 #[tokio::test]
 async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
+    let facts_dir = TestDir::new("cord_rpc_facts");
     // bare: the boot under test runs the chain
     let db = fresh_test_db(TestingDbOptions {
         migrations: &[],
@@ -223,9 +224,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         &env,
         cord_server::cord_space_queries::CordKindMounts::ALL,
         fuz_actions::room::IceEnv::default(),
-        &cord_server::runtime::CordFactsDir::At(
-            std::env::temp_dir().join("cord_server_test_facts"),
-        ),
+        &cord_server::runtime::CordFactsDir::At(facts_dir.path().to_path_buf()),
         options,
         None,
         None,

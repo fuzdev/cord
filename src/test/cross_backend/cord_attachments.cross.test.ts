@@ -7,7 +7,7 @@ import {
 	assert_refused,
 	call,
 	create_cord,
-	mint,
+	join_cord,
 	setup_test,
 	type Fixture
 } from './cord_cross_helpers.ts';
@@ -17,7 +17,6 @@ import {
 	CordChatMessageCreateOutput,
 	CordChatMessageDeleteOutput,
 	CordChatMessageListOutput,
-	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND,
 	ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
@@ -32,15 +31,6 @@ import {
  * never uploaded are refused, and a delete stops the file at once. Each test
  * starts from a fresh keeper and no cords (`_testing_reset`).
  */
-
-/** Bring `account` into the cord through a fresh link. */
-const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-};
 
 /** Upload `bytes` to a chat space as `caller`, answering the raw response. */
 const upload = (
@@ -85,8 +75,8 @@ describe('cord chat attachments', () => {
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
 		const outsider = await fixture.create_account({ username: 'outsider' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
 
 		// an upload answers the stored file's hash and size
 		const png_res = await upload(fixture, ada, cord.id, table, 'photo.png', 'image/png', PNG);

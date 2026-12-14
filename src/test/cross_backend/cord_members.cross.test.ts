@@ -1,5 +1,4 @@
 import { assert, describe, test } from 'vitest';
-import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { cross_rpc_call, expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
@@ -11,6 +10,7 @@ import {
 	audit_events,
 	call,
 	create_cord,
+	join_cord,
 	mint,
 	rpc_path,
 	setup_test,
@@ -62,30 +62,6 @@ import {
  * `cord_not_found` from every verb that names it. Each test starts from a
  * fresh keeper and no cords (`_testing_reset`).
  */
-
-/** Bring `account` into the cord through a fresh link, then give them `role`. */
-const join_as = async (
-	fixture: Fixture,
-	cord_id: string,
-	account: TestAccount,
-	role: CordRole = CORD_MEMBER
-): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-	if (role !== CORD_MEMBER) {
-		expect_output(
-			await call(fixture, fixture, 'cord_member_role_set', {
-				cord_id,
-				actor_id: account.actor.id,
-				role
-			}),
-			CordMemberRoleSetOutput
-		);
-	}
-};
 
 /** The cord's members as `[actor_id, role]`, read by `caller`. */
 const roster = async (
@@ -437,8 +413,8 @@ describe('invite links', () => {
 		const cord = await create_cord(fixture);
 		const steward = await fixture.create_account({ username: 'cord_steward' });
 		const member = await fixture.create_account({ username: 'member' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, member);
 
 		const by_steward = await mint(fixture, steward, cord.id);
 		assert.strictEqual(by_steward.invite.created_by, steward.actor.id);
@@ -519,7 +495,7 @@ describe('invite links', () => {
 		const cord = await create_cord(fixture);
 		const steward = await fixture.create_account({ username: 'cord_steward' });
 		const guest = await fixture.create_account({ username: 'guest' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
 		const by_steward = await mint(fixture, steward, cord.id);
 		const by_owner = await mint(fixture, fixture, cord.id);
 
@@ -601,8 +577,8 @@ describe('members', () => {
 		const steward = await fixture.create_account({ username: 'cord_steward' });
 		const member = await fixture.create_account({ username: 'member' });
 		const outsider = await fixture.create_account({ username: 'outsider' });
-		await join_as(fixture, cord.id, steward);
-		await join_as(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, steward);
+		await join_cord(fixture, cord.id, member);
 
 		// the owner promotes
 		const promoted = expect_output(
@@ -681,7 +657,7 @@ describe('members', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const second = await fixture.create_account({ username: 'second' });
-		await join_as(fixture, cord.id, second);
+		await join_cord(fixture, cord.id, second);
 
 		// the only owner can't leave, be removed, or step down
 		assert_refused(
@@ -751,10 +727,10 @@ describe('members', () => {
 		const other_steward = await fixture.create_account({ username: 'other_steward' });
 		const member = await fixture.create_account({ username: 'member' });
 		const other = await fixture.create_account({ username: 'other' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, other_steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, member);
-		await join_as(fixture, cord.id, other);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, other_steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, other);
 
 		const remove = (caller: Caller, target: { actor: { id: string } }) =>
 			call(fixture, caller, 'cord_member_remove', { cord_id: cord.id, actor_id: target.actor.id });
@@ -795,7 +771,7 @@ describe('members', () => {
 		const list = await call(fixture, member, 'cord_list', {});
 		assert.deepEqual(expect_output(list, CordListOutput).cords, []);
 		// and a fresh link brings them back
-		await join_as(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, member);
 		assert.strictEqual(
 			expect_output(await call(fixture, member, 'cord_get', { cord_id: cord.id }), CordGetOutput)
 				.cord.role,
@@ -808,8 +784,8 @@ describe('members', () => {
 		const cord = await create_cord(fixture);
 		const steward = await fixture.create_account({ username: 'cord_steward' });
 		const member = await fixture.create_account({ username: 'member' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, member);
 
 		for (const leaver of [member, steward]) {
 			expect_output(
@@ -845,7 +821,7 @@ describe('bans', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const guest = await fixture.create_account({ username: 'guest' });
-		await join_as(fixture, cord.id, guest);
+		await join_cord(fixture, cord.id, guest);
 		const { token } = await mint(fixture, fixture, cord.id);
 
 		const banned = expect_output(
@@ -896,8 +872,8 @@ describe('bans', () => {
 		const cord = await create_cord(fixture);
 		const steward = await fixture.create_account({ username: 'cord_steward' });
 		const guest = await fixture.create_account({ username: 'guest' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, guest);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, guest);
 		expect_output(
 			await call(fixture, fixture, 'cord_member_ban', {
 				cord_id: cord.id,
@@ -931,10 +907,10 @@ describe('bans', () => {
 		const leaver = await fixture.create_account({ username: 'leaver' });
 		const former_steward = await fixture.create_account({ username: 'former_steward' });
 		const stays = await fixture.create_account({ username: 'stays' });
-		await join_as(fixture, cord.id, steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, leaver);
-		await join_as(fixture, cord.id, former_steward, CORD_STEWARD);
-		await join_as(fixture, cord.id, stays);
+		await join_cord(fixture, cord.id, steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, leaver);
+		await join_cord(fixture, cord.id, former_steward, CORD_STEWARD);
+		await join_cord(fixture, cord.id, stays);
 		expect_output(await call(fixture, leaver, 'cord_leave', { cord_id: cord.id }), CordLeaveOutput);
 		expect_output(
 			await call(fixture, fixture, 'cord_member_remove', {
@@ -992,8 +968,8 @@ describe('bans', () => {
 		const cord = await create_cord(fixture);
 		const member = await fixture.create_account({ username: 'member' });
 		const other = await fixture.create_account({ username: 'other' });
-		await join_as(fixture, cord.id, member);
-		await join_as(fixture, cord.id, other);
+		await join_cord(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, other);
 		assert_refused(
 			await call(fixture, member, 'cord_member_ban', {
 				cord_id: cord.id,
@@ -1023,7 +999,7 @@ describe('the IDOR mask', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const member = await fixture.create_account({ username: 'member' });
-		await join_as(fixture, cord.id, member);
+		await join_cord(fixture, cord.id, member);
 		const { invite } = await mint(fixture, fixture, cord.id);
 
 		// a plain account, and a second instance admin who isn't in the cord

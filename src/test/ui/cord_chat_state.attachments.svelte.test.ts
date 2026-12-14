@@ -26,6 +26,7 @@ import {
 import { CordTextDraft, type CordTextSent } from '#lib/ui/cord_text_draft.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
+import { create_chat_message } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -40,23 +41,8 @@ const FILE: CordChatAttachmentInput = {
 	content_type: 'image/png'
 };
 
-const message = (seq: number, body = `m${seq}`): CordChatMessageJson => ({
-	id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}` as Uuid,
-	space_id: HEARTH,
-	seq,
-	author_id: ADA,
-	body,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	mentions: [],
-	reaction_revision: 0,
-	reactions: [],
-	attachments: []
-});
+const message = (seq: number, body = `m${seq}`): CordChatMessageJson =>
+	create_chat_message(seq, { space_id: HEARTH, author_id: ADA, body });
 
 /** `m` as the signed-in actor wrote it with `FILE`, under `NONCE`. */
 const mine_with_file = (m: CordChatMessageJson): CordChatMessageJson => ({

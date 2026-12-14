@@ -30,6 +30,7 @@ import {
 } from '#lib/ui/cord_catch_up.svelte.ts';
 
 import { cord_error_text } from './cord_error_text.ts';
+import { create_forum_post, create_forum_thread, to_row_id as id } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -42,47 +43,26 @@ const BEA = '66666666-6666-4666-8666-666666666666' as Uuid;
 /** The thread every state here is for. */
 const IDS = { cord_id: PORCH, space_id: GARDEN, thread_id: THREAD };
 
-/** A post's id, from its `seq`, so a test can name it. */
-const id = (seq: number): Uuid =>
-	`00000000-0000-4000-8000-${String(seq).padStart(12, '0')}` as Uuid;
-
-/** The post numbered `seq`, answering the post numbered `parent` (`null`: the opening post). */
+/** The post of `THREAD` numbered `seq`, answering the post numbered `parent`. */
 const post = (
 	seq: number,
 	parent: number | null,
 	depth: number,
 	overrides: Partial<CordForumPostJson> = {}
-): CordForumPostJson => ({
-	id: id(seq),
-	space_id: GARDEN,
-	thread_id: THREAD,
-	parent_id: parent === null ? null : id(parent),
-	depth,
-	seq,
-	author_id: ADA,
-	body: `p${seq}`,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	...overrides
-});
+): CordForumPostJson =>
+	create_forum_post(seq, parent, depth, {
+		space_id: GARDEN,
+		thread_id: THREAD,
+		author_id: ADA,
+		...overrides
+	});
 
-const THREAD_JSON: CordForumThreadJson = {
+const THREAD_JSON = create_forum_thread(1, {
 	id: THREAD,
 	space_id: GARDEN,
-	seq: 1,
 	title: 'the garden',
-	author_id: ADA,
-	created_at: '2026-01-01T00:00:00Z',
-	activity_seq: 1,
-	activity_at: '2026-01-01T00:00:00Z',
-	reply_count: 0,
-	pinned: false,
-	locked: false
-};
+	author_id: ADA
+});
 
 type Api = ThrowingApi<FrontendActionsApi>;
 type ListInput = Parameters<Api['cord_forum_post_list']>[0];

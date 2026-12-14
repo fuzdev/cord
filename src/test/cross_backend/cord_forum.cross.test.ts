@@ -1,10 +1,8 @@
 import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
-import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { cross_rpc_call, expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
-import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
@@ -17,11 +15,14 @@ import {
 	assert_invalid_params,
 	assert_refused,
 	call,
+	close_all,
 	create_cord,
-	mint,
+	create_space,
+	join_cord,
 	request_rpc,
 	rpc_path,
 	setup_test,
+	ws_target,
 	type Caller,
 	type Fixture
 } from './cord_cross_helpers.ts';
@@ -30,8 +31,6 @@ import {
 	CordForumPostListOutput,
 	CordForumThreadCreateOutput,
 	CordForumThreadListOutput,
-	CordInviteAcceptOutput,
-	CordSpaceCreateOutput,
 	CordSpaceListOutput,
 	CordSpaceUpdateOutput,
 	ERROR_CORD_FORUM_POST_BODY_INVALID,
@@ -39,8 +38,7 @@ import {
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	ERROR_CORD_NOT_FOUND,
-	ERROR_CORD_SPACE_NOT_FOUND,
-	type CordSpaceKind
+	ERROR_CORD_SPACE_NOT_FOUND
 } from '#lib/cord_action_specs.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CordForumThreadsState } from '#lib/ui/cord_forum_threads_state.svelte.ts';
@@ -74,30 +72,6 @@ import {
  * the connection was down. Each test starts from a fresh
  * keeper and no cords (`_testing_reset`).
  */
-
-const handle = inject_backend_handle();
-const target_ws = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
-
-/** Bring `account` into the cord through a fresh link. */
-const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-};
-
-/** Create a space of `kind` in `cord_id` as the keeper, returning its id. */
-const create_space = async (
-	fixture: Fixture,
-	cord_id: string,
-	kind: CordSpaceKind,
-	name: string
-): Promise<string> =>
-	expect_output(
-		await call(fixture, fixture, 'cord_space_create', { cord_id, kind, name }),
-		CordSpaceCreateOutput
-	).space.id;
 
 /** Start a thread titled `title` in `space_id` as `caller`. */
 const start = async (
@@ -143,7 +117,7 @@ describe('cord forum', () => {
 		const cord = await create_cord(fixture);
 		const board = await create_space(fixture, cord.id, 'forum', 'the board');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 
 		const { thread, post } = expect_output(
 			await call(fixture, ada, 'cord_forum_thread_create', {
@@ -269,7 +243,7 @@ describe('cord forum', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const board = await create_space(fixture, cord.id, 'forum', 'the board');
-		const socket = await open_session_ws(target_ws, fixture, { admitted: false });
+		const socket = await open_session_ws(ws_target, fixture, { admitted: false });
 		try {
 			const { thread, post } = parse_or_throw(
 				CordForumThreadCreateOutput,
@@ -398,7 +372,7 @@ describe('cord forum', () => {
 		const cord = await create_cord(fixture);
 		const board = await create_space(fixture, cord.id, 'forum', 'the board');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const { thread, post } = await start(fixture, fixture, cord.id, board, 'hello');
 		const bearer = (method: string, params: unknown) =>
 			cross_rpc_call(
@@ -458,7 +432,7 @@ describe('cord forum', () => {
 		const sibling = await create_space(fixture, cord.id, 'forum', 'the sibling');
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const outsider = await fixture.create_account({ username: 'bea' });
 		const ours = await start(fixture, fixture, cord.id, board, 'ours');
 		const theirs = await start(fixture, fixture, cord.id, sibling, 'theirs');
@@ -562,14 +536,14 @@ describe("the forum's client states over a socket", () => {
 		const cord = await create_cord(fixture);
 		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const started = [];
 		for (const title of ['a', 'b', 'c']) {
 			started.push(await start(fixture, fixture, cord.id, board, title));
 		}
 		// a reply moves "a" up
 		await reply(fixture, fixture, cord.id, board, started[0]!.post.id);
-		const socket = await open_session_ws(target_ws, ada, { admitted: true });
+		const socket = await open_session_ws(ws_target, ada, { admitted: true });
 		try {
 			const api = socket_forum_api(socket);
 			// the state asks for the server's default page; two a page makes it page here
@@ -617,12 +591,12 @@ describe("the forum's client states over a socket", () => {
 		const cord = await create_cord(fixture);
 		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const { thread, post: opening } = await start(fixture, fixture, cord.id, board, 'the rota');
 		// a chain four deep under the opening post
 		let parent = opening.id;
 		for (let i = 0; i < 4; i++) parent = (await reply(fixture, fixture, cord.id, board, parent)).id;
-		const socket = await open_session_ws(target_ws, ada, { admitted: true });
+		const socket = await open_session_ws(ws_target, ada, { admitted: true });
 		try {
 			const api = socket_forum_api(socket);
 			const pages: Array<unknown> = [];
@@ -691,7 +665,7 @@ describe("the forum's client states over a socket", () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
-		const socket = await open_session_ws(target_ws, fixture, { admitted: true });
+		const socket = await open_session_ws(ws_target, fixture, { admitted: true });
 		try {
 			const api = socket_forum_api(socket);
 			let drop = true;
@@ -768,9 +742,9 @@ describe("the forum's client states over a socket", () => {
 		const cord = await create_cord(fixture);
 		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, bea);
 		const { thread, post: opening } = await start(fixture, fixture, cord.id, board, 'the rota');
-		const socket = await open_session_ws(target_ws, bea, { admitted: true });
+		const socket = await open_session_ws(ws_target, bea, { admitted: true });
 		try {
 			const api = as_api(socket_forum_api(socket));
 			const gone: Array<string> = [];
@@ -842,7 +816,7 @@ describe("the forum's client states over a socket", () => {
 		const cord = await create_cord(fixture);
 		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const rota = await start(fixture, fixture, cord.id, board, 'the rota');
 		const swap = await start(fixture, fixture, cord.id, board, 'the swap');
 
@@ -879,7 +853,7 @@ describe("the forum's client states over a socket", () => {
 			state.set_subscribed(subscriptions.subscribed_since(cord.id));
 		};
 
-		const sockets = [await open_session_ws(target_ws, ada, { admitted: true })];
+		const sockets = [await open_session_ws(ws_target, ada, { admitted: true })];
 		try {
 			tab.connect(sockets[0]!);
 			subscriptions.sync();
@@ -920,7 +894,7 @@ describe("the forum's client states over a socket", () => {
 			await tab.drop();
 			const missed = await reply(fixture, fixture, cord.id, board, own.post.id);
 			await reply(fixture, fixture, cord.id, board, swap.post.id);
-			sockets.push(await open_session_ws(target_ws, ada, { admitted: true }));
+			sockets.push(await open_session_ws(ws_target, ada, { admitted: true }));
 			tab.connect(sockets[1]!);
 			await subscribed();
 			await tab.until(
@@ -937,7 +911,7 @@ describe("the forum's client states over a socket", () => {
 		} finally {
 			threads.dispose();
 			state.dispose();
-			await Promise.all(sockets.map((socket) => socket.close()));
+			await close_all(sockets);
 		}
 	});
 });

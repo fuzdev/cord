@@ -348,7 +348,7 @@ fn swept_file_path(facts_dir: &Path, fact: &OrphanFact) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use fuz_fact::{FactStore, PgFactStore, PutOptions};
-    use fuz_testing::{TestEngine, TestingDbOptions, fresh_test_db};
+    use fuz_testing::{TestDir, TestEngine, TestingDbOptions, fresh_test_db};
 
     use super::*;
     use crate::router::cord_base_migration_namespaces;
@@ -364,9 +364,9 @@ mod tests {
             engine: TestEngine::Any,
         })
         .await;
-        let dir =
-            std::env::temp_dir().join(format!("cord_sweep_unit_facts_{}", uuid::Uuid::new_v4()));
-        let store = PgFactStore::new((*db).clone()).with_disk_root(dir.clone());
+        let facts_dir = TestDir::new("cord_sweep_unit_facts");
+        let dir = facts_dir.path();
+        let store = PgFactStore::new((*db).clone()).with_disk_root(dir.to_path_buf());
         let bytes = vec![9_u8; fuz_fact::FACT_EMBEDDED_THRESHOLD_DEFAULT + 1];
         let put = || {
             store.put(
@@ -381,20 +381,20 @@ mod tests {
         put().await.expect("the put");
 
         // no grace: the pass takes the fact and unlinks its file
-        let swept = cord_chat_attachment_sweep_pass(&db, &dir, Duration::ZERO)
+        let swept = cord_chat_attachment_sweep_pass(&db, dir, Duration::ZERO)
             .await
             .expect("the pass");
         assert_eq!(swept.facts.len(), 1);
         assert_eq!(swept.files_unlinked, 1);
         let fact = &swept.facts[0];
-        let path = swept_file_path(&dir, fact).expect("a canonical file");
+        let path = swept_file_path(dir, fact).expect("a canonical file");
         assert!(!path.exists());
 
         // the same bytes put again: the file is back, and its row
         put().await.expect("the put again");
         assert!(path.is_file());
         let client = db.get().await.expect("pool.get");
-        assert_eq!(unlink_swept_files(&client, &dir, &swept.facts).await, 0);
+        assert_eq!(unlink_swept_files(&client, dir, &swept.facts).await, 0);
         assert!(path.is_file(), "the new put's file stays");
     }
 }

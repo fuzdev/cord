@@ -107,6 +107,13 @@ import {
 	to_cord_action_specs
 } from '#lib/action_specs.ts';
 
+import {
+	RUST_BOOL_CASE,
+	RUST_STRING,
+	read_rust_cases,
+	unescape_rust_string
+} from './rust_cases.ts';
+
 describe('CordName', () => {
 	test('trims', () => {
 		assert.strictEqual(parse_or_throw(CordName, '  the porch  '), 'the porch');
@@ -750,20 +757,17 @@ describe('the reaction palette', () => {
 
 describe('the nonce', () => {
 	test("is a short URL-safe token, as the server's rule reads it", () => {
-		for (const nonce of ['a', crypto.randomUUID(), 'AZaz09-_', 'x'.repeat(CORD_NONCE_LENGTH_MAX)]) {
-			assert.ok(is(CordNonce, nonce), nonce);
+		const cases = read_rust_cases(
+			'crates/cord_server/src/cord_nonce.rs',
+			'NONCE_CASES',
+			RUST_BOOL_CASE
+		).map((m) => [unescape_rust_string(m[1]!), m[2] === 'true'] as const);
+		for (const [nonce, ok] of cases) {
+			assert.strictEqual(is(CordNonce, nonce), ok, JSON.stringify(nonce));
 		}
-		for (const nonce of [
-			'',
-			' ',
-			'a b',
-			'a.b',
-			'é',
-			'a\u0000',
-			'x'.repeat(CORD_NONCE_LENGTH_MAX + 1)
-		]) {
-			assert.ok(!is(CordNonce, nonce), JSON.stringify(nonce));
-		}
+		assert.ok(is(CordNonce, crypto.randomUUID()));
+		assert.ok(is(CordNonce, 'x'.repeat(CORD_NONCE_LENGTH_MAX)));
+		assert.ok(!is(CordNonce, 'x'.repeat(CORD_NONCE_LENGTH_MAX + 1)));
 	});
 });
 
@@ -1420,29 +1424,14 @@ describe('CordChatMessageBody', () => {
 	});
 
 	test('agrees with the server on every case of its table', () => {
-		// the server's validator's cases, read out of its source: keep the two
-		// in step
-		const rust_source = readFileSync('crates/cord_server/src/cord_text.rs', 'utf8');
-		const start = rust_source.indexOf('const BODY_CASES');
-		const table = rust_source.slice(start, rust_source.indexOf('];', start));
-		const literal = String.raw`"((?:[^"\\]|\\.)*)"`;
-		const unescape = (s: string): string =>
-			s.replace(/\\(u\{([0-9A-Fa-f]+)\}|n|t|r|\\|")/g, (_, esc: string, hex?: string) =>
-				hex
-					? String.fromCodePoint(parseInt(hex, 16))
-					: ({ n: '\n', t: '\t', r: '\r', '\\': '\\', '"': '"' } as Record<string, string>)[esc]!
-			);
-		const kept = String.raw`(?:Some\(${literal}\)|None)`;
-		const cases = Array.from(
-			table.matchAll(new RegExp(String.raw`\(\s*${literal},\s*${kept},\s*${kept},?\s*\)`, 'g')),
-			(m) =>
-				[
-					unescape(m[1]!),
-					m[2] === undefined ? null : unescape(m[2]),
-					m[3] === undefined ? null : unescape(m[3])
-				] as const
-		);
-		assert.isAbove(cases.length, 10, 'the sweep reads the Rust table');
+		const kept = String.raw`(?:Some\(${RUST_STRING}\)|None)`;
+		const to_kept = (contents: string | undefined): string | null =>
+			contents === undefined ? null : unescape_rust_string(contents);
+		const cases = read_rust_cases(
+			'crates/cord_server/src/cord_text.rs',
+			'BODY_CASES',
+			String.raw`\(\s*${RUST_STRING},\s*${kept},\s*${kept},?\s*\)`
+		).map((m) => [unescape_rust_string(m[1]!), to_kept(m[2]), to_kept(m[3])] as const);
 		const ids = {
 			cord_id: '11111111-1111-4111-8111-111111111111',
 			space_id: '11111111-1111-4111-8111-111111111111',
@@ -1467,14 +1456,11 @@ describe('CordChatMessageBody', () => {
 
 describe('the attachment rules', () => {
 	test('agree with the server on every content type case of its table', () => {
-		const rust_source = readFileSync('crates/cord_server/src/cord_attachments.rs', 'utf8');
-		const start = rust_source.indexOf('const CONTENT_TYPE_CASES');
-		const table = rust_source.slice(start, rust_source.indexOf('];', start));
-		const cases = Array.from(
-			table.matchAll(/\(\s*"((?:[^"\\]|\\.)*)",\s*(true|false),?\s*\)/g),
-			(m) => [m[1]!.replaceAll('\\n', '\n'), m[2] === 'true'] as const
-		);
-		assert.isAbove(cases.length, 10, 'the sweep reads the Rust table');
+		const cases = read_rust_cases(
+			'crates/cord_server/src/cord_attachments.rs',
+			'CONTENT_TYPE_CASES',
+			RUST_BOOL_CASE
+		).map((m) => [unescape_rust_string(m[1]!), m[2] === 'true'] as const);
 		for (const [content_type, ok] of cases) {
 			assert.strictEqual(is(CordAttachmentContentType, content_type), ok, content_type);
 		}

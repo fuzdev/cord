@@ -14,11 +14,12 @@ use std::sync::Arc;
 
 use fuz_actions::server::{SpineBackendOptions, StartupError};
 use fuz_db::create_pool;
-use fuz_testing::{TestingDbOptions, fresh_test_db};
+use fuz_testing::{TestDir, TestingDbOptions, fresh_test_db};
 
 #[tokio::test]
 #[ignore = "postgres-only: a database-level `ALTER DATABASE … SET`"]
 async fn the_boot_refuses_anything_but_read_committed_before_migrating() {
+    let facts_dir = TestDir::new("cord_transaction_isolation_facts");
     // bare: the boot under test runs the chain, so nothing is migrated first
     let db = fresh_test_db(TestingDbOptions {
         migrations: &[],
@@ -52,9 +53,7 @@ async fn the_boot_refuses_anything_but_read_committed_before_migrating() {
         &env,
         cord_server::cord_space_queries::CordKindMounts::ALL,
         fuz_actions::room::IceEnv::default(),
-        &cord_server::runtime::CordFactsDir::At(
-            std::env::temp_dir().join("cord_server_test_facts"),
-        ),
+        &cord_server::runtime::CordFactsDir::At(facts_dir.path().to_path_buf()),
         SpineBackendOptions::production(
             Arc::new(fuz_auth::Argon2idHasher::new()),
             fuz_auth::AuthCleanupSchedule::Off,

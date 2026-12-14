@@ -32,7 +32,7 @@ use fuz_actions::server::{BootedAppBackend, SpineBackendOptions, create_app_back
 use fuz_db::{
     ExpectedSchema, Migration, MigrationNamespace, Pool, check_schema_drift, query_ready_columns,
 };
-use fuz_testing::{TestDb, TestingDbOptions};
+use fuz_testing::{TestDb, TestDir, TestingDbOptions};
 
 const TESTING_KIND_NAMESPACE: &str = "cord_testing_kind";
 
@@ -204,15 +204,18 @@ async fn unmounting_a_kind_leaves_its_tables_and_stays_ready() {
     assert!(is_ready(&remounted).await);
 }
 
-/// `build_router` on `db` with the kinds in `mounts`, and its pool.
-async fn build(db: &TestDb, mounts: CordKindMounts) -> (fuz_http::GatedRouter, Pool) {
+/// `build_router` on `db` with the kinds in `mounts`, its facts under
+/// `facts_dir`, and its pool.
+async fn build(
+    db: &TestDb,
+    facts_dir: &TestDir,
+    mounts: CordKindMounts,
+) -> (fuz_http::GatedRouter, Pool) {
     let built = build_router(
         &env_for(db),
         mounts,
         fuz_actions::room::IceEnv::default(),
-        &cord_server::runtime::CordFactsDir::At(
-            std::env::temp_dir().join("cord_server_test_facts"),
-        ),
+        &cord_server::runtime::CordFactsDir::At(facts_dir.path().to_path_buf()),
         SpineBackendOptions::production(
             Arc::new(fuz_testing::TestingArgon2idHasher::new()),
             fuz_auth::AuthCleanupSchedule::Off,
@@ -243,8 +246,9 @@ async fn ready_status(router: &fuz_http::GatedRouter) -> StatusCode {
 
 #[tokio::test]
 async fn build_router_with_chat_migrates_and_expects_its_tables() {
+    let facts_dir = TestDir::new("cord_kind_schemas_facts");
     let db = bare_db().await;
-    let (router, pool) = build(&db, CordKindMounts::ALL).await;
+    let (router, pool) = build(&db, &facts_dir, CordKindMounts::ALL).await;
     assert!(table_exists(&pool, "cord_chat_message").await);
     assert!(table_exists(&pool, "cord_chat_space").await);
     assert!(table_exists(&pool, "cord_forum_space").await);
@@ -271,8 +275,9 @@ async fn build_router_with_chat_migrates_and_expects_its_tables() {
 
 #[tokio::test]
 async fn build_router_with_the_forum_expects_its_counter() {
+    let facts_dir = TestDir::new("cord_kind_schemas_facts");
     let db = bare_db().await;
-    let (router, pool) = build(&db, CordKindMounts::ALL).await;
+    let (router, pool) = build(&db, &facts_dir, CordKindMounts::ALL).await;
     assert!(table_exists(&pool, "cord_forum_space").await);
     assert_eq!(ready_status(&router).await, StatusCode::OK);
 
@@ -308,9 +313,11 @@ async fn applied(pool: &Pool, namespace: &str) -> i64 {
 
 #[tokio::test]
 async fn build_router_without_chat_leaves_its_tables_out() {
+    let facts_dir = TestDir::new("cord_kind_schemas_facts");
     let db = bare_db().await;
     let (router, pool) = build(
         &db,
+        &facts_dir,
         CordKindMounts {
             chat: false,
             ..CordKindMounts::ALL
@@ -326,9 +333,11 @@ async fn build_router_without_chat_leaves_its_tables_out() {
 
 #[tokio::test]
 async fn build_router_without_the_forum_leaves_its_tables_out() {
+    let facts_dir = TestDir::new("cord_kind_schemas_facts");
     let db = bare_db().await;
     let (router, pool) = build(
         &db,
+        &facts_dir,
         CordKindMounts {
             forum: false,
             ..CordKindMounts::ALL

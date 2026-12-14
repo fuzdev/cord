@@ -26,26 +26,27 @@ pub fn is_cord_nonce(nonce: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Strings and whether each is a nonce. The TS twin's test reads this
+    /// table out of this file and holds `CordNonce` to it, so keep each entry
+    /// one `("…", bool)` of a plain string literal.
+    const NONCE_CASES: &[(&str, bool)] = &[
+        ("a", true),
+        ("01234567-89ab-4cde-8f01-23456789abcd", true),
+        ("AZaz09-_", true),
+        ("", false),
+        (" ", false),
+        ("a b", false),
+        ("a.b", false),
+        ("é", false),
+        ("a\u{0}", false),
+    ];
+
     #[test]
     fn a_nonce_is_a_short_url_safe_token() {
-        for nonce in [
-            "a",
-            "01234567-89ab-4cde-8f01-23456789abcd",
-            "AZaz09-_",
-            &"x".repeat(CORD_NONCE_LENGTH_MAX),
-        ] {
-            assert!(is_cord_nonce(nonce), "{nonce:?}");
+        for (nonce, ok) in NONCE_CASES {
+            assert_eq!(is_cord_nonce(nonce), *ok, "{nonce:?}");
         }
-        for nonce in [
-            "",
-            " ",
-            "a b",
-            "a.b",
-            "é",
-            "a\u{0}",
-            &"x".repeat(CORD_NONCE_LENGTH_MAX + 1),
-        ] {
-            assert!(!is_cord_nonce(nonce), "{nonce:?}");
-        }
+        assert!(is_cord_nonce(&"x".repeat(CORD_NONCE_LENGTH_MAX)));
+        assert!(!is_cord_nonce(&"x".repeat(CORD_NONCE_LENGTH_MAX + 1)));
     }
 }

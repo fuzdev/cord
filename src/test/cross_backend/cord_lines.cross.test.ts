@@ -2,9 +2,6 @@ import { createHmac } from 'node:crypto';
 import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
-import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
-import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
-import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
 import {
 	is_notification_with,
@@ -26,14 +23,19 @@ import {
 } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import type { PresenceWatchEndedParams } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 
-import {
-	CORD_LINE_MEMBER_MAX,
-	CordInviteAcceptOutput,
-	CordSpaceCreateOutput,
-	type CordSpaceJson
-} from '#lib/cord_action_specs.ts';
+import { CORD_LINE_MEMBER_MAX } from '#lib/cord_action_specs.ts';
 import { parse_cord_ice_servers } from '#lib/ui/cord_line_wire.ts';
-import { call, create_cord, mint, setup_test, type Fixture } from './cord_cross_helpers.ts';
+import {
+	call,
+	close_all,
+	create_cord,
+	create_space,
+	join_cord,
+	open_socket,
+	setup_test,
+	WAIT_MS,
+	ws_target
+} from './cord_cross_helpers.ts';
 import {
 	CORD_TEST_ICE_URLS,
 	CORD_TEST_TURN_SECRET,
@@ -58,12 +60,6 @@ import {
  * every room too).
  */
 
-const handle = inject_backend_handle();
-const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
-
-/** Every wait a broken case could otherwise turn into a hang. */
-const WAIT_MS = 5000;
-
 let next_id = 0;
 
 /** A JSON-RPC error frame, as the socket answers a refused request. */
@@ -71,41 +67,13 @@ interface ErrorFrame {
 	error?: { code: number; data?: { reason?: string } };
 }
 
-/** Bring `account` into the cord through a fresh link. */
-const join_cord = async (
-	fixture: Fixture,
-	cord_id: string,
-	account: TestAccount
-): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-};
-
-/** Create a line in `cord_id` as the keeper. */
-const create_line = async (
-	fixture: Fixture,
-	cord_id: string,
-	name: string
-): Promise<CordSpaceJson> =>
-	expect_output(
-		await call(fixture, fixture, 'cord_space_create', { cord_id, kind: 'line', name }),
-		CordSpaceCreateOutput
-	).space;
-
-/** Open `account`'s session socket, admitted, so pushes reach it. */
-const open = (account: Fixture | TestAccount): Promise<WsTransportClient> =>
-	open_session_ws(target, account, { admitted: true, default_timeout_ms: WAIT_MS });
-
 /**
  * Open a socket on `account`'s API token, outside a browser context (no
  * `Origin`, no cookie), as a CLI client's would.
  */
 const open_bearer = (account: TestAccount): Promise<WsTransportClient> =>
 	create_admitted_ws_transport({
-		...target,
+		...ws_target,
 		cookies: [],
 		origin: null,
 		headers: { Authorization: `Bearer ${account.api_token}` },
@@ -142,31 +110,26 @@ const assert_room_refused = async (
 	assert.strictEqual(frame.error?.data?.reason, reason, `${method} ${JSON.stringify(params)}`);
 };
 
-/** Close every socket, ignoring the ones already closed. */
-const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
-	await Promise.all(sockets.map((socket) => socket.close()));
-};
-
 describe('a cord line over the WebSocket', () => {
 	test('a member joins a line and meets the members on it', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const line = await create_line(fixture, cord.id, 'the den');
+		const line = await create_space(fixture, cord.id, 'line', 'the den');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
 		await join_cord(fixture, cord.id, ada);
 		await join_cord(fixture, cord.id, bea);
-		const sockets = [await open(ada), await open(bea)];
+		const sockets = [await open_socket(ada), await open_socket(bea)];
 		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
 			// bea watches before anyone joins, as the rail will
 			const watched = parse_or_throw(
 				RoomOccupancy,
-				await bea_socket.request('room_watch', { room_id: line.id }, { timeout_ms: WAIT_MS })
+				await bea_socket.request('room_watch', { room_id: line }, { timeout_ms: WAIT_MS })
 			);
 			assert.deepEqual(watched.members, []);
 
-			const first = await join(ada_socket, line.id);
+			const first = await join(ada_socket, line);
 			assert.deepEqual(
 				first.members.map((m) => m.actor_id),
 				[ada.actor.id]
@@ -174,13 +137,13 @@ describe('a cord line over the WebSocket', () => {
 			const seen = await bea_socket.wait_for(
 				is_notification_with<RoomMemberJoinedParams>(
 					'room_member_joined',
-					(p) => p.room_id === line.id && p.member.actor_id === ada.actor.id
+					(p) => p.room_id === line && p.member.actor_id === ada.actor.id
 				),
 				WAIT_MS
 			);
 			assert.strictEqual(seen.params.member.member_id, first.member_id);
 
-			const second = await join(bea_socket, line.id);
+			const second = await join(bea_socket, line);
 			assert.deepEqual(
 				second.members.map((m) => m.actor_id),
 				[ada.actor.id, bea.actor.id]
@@ -188,7 +151,7 @@ describe('a cord line over the WebSocket', () => {
 			await ada_socket.wait_for(
 				is_notification_with<RoomMemberJoinedParams>(
 					'room_member_joined',
-					(p) => p.room_id === line.id && p.member.actor_id === bea.actor.id
+					(p) => p.room_id === line && p.member.actor_id === bea.actor.id
 				),
 				WAIT_MS
 			);
@@ -200,13 +163,13 @@ describe('a cord line over the WebSocket', () => {
 	test('a join answers the ICE servers, with a TURN credential for the seat', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const line = await create_line(fixture, cord.id, 'the den');
+		const line = await create_space(fixture, cord.id, 'line', 'the den');
 		const ada = await fixture.create_account({ username: 'ada' });
 		await join_cord(fixture, cord.id, ada);
-		const socket = await open(ada);
+		const socket = await open_socket(ada);
 		try {
 			const before = Math.floor(Date.now() / 1000);
-			const joined = await join(socket, line.id);
+			const joined = await join(socket, line);
 			const after = Math.ceil(Date.now() / 1000);
 			const servers = parse_cord_ice_servers(joined.extra);
 			assert.strictEqual(servers.length, 2, 'the STUN entry, then the relay');
@@ -237,23 +200,18 @@ describe('a cord line over the WebSocket', () => {
 	test('anyone outside the cord, or any other key, finds no line', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const line = await create_line(fixture, cord.id, 'the den');
+		const line = await create_space(fixture, cord.id, 'line', 'the den');
 		const other = await create_cord(fixture, 'next door');
-		const other_line = await create_line(fixture, other.id, 'their den');
+		const other_line = await create_space(fixture, other.id, 'line', 'their den');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const outsider = await fixture.create_account({ username: 'outsider' });
 		await join_cord(fixture, cord.id, ada);
-		const sockets = [await open(ada), await open(outsider)];
+		const sockets = [await open_socket(ada), await open_socket(outsider)];
 		const [ada_socket, outsider_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
 			for (const method of ['room_join', 'room_watch']) {
 				// someone outside the cord, as for a line that doesn't exist
-				await assert_room_refused(
-					outsider_socket,
-					method,
-					{ room_id: line.id },
-					ERROR_ROOM_NOT_FOUND
-				);
+				await assert_room_refused(outsider_socket, method, { room_id: line }, ERROR_ROOM_NOT_FOUND);
 				await assert_room_refused(
 					outsider_socket,
 					method,
@@ -262,12 +220,12 @@ describe('a cord line over the WebSocket', () => {
 				);
 				// a member, on another cord's line, or naming their own line by
 				// anything but its space id as the server writes it
-				for (const room_id of [other_line.id, line.id.toUpperCase(), cord.id, 'the-den']) {
+				for (const room_id of [other_line, line.toUpperCase(), cord.id, 'the-den']) {
 					await assert_room_refused(ada_socket, method, { room_id }, ERROR_ROOM_NOT_FOUND);
 				}
 			}
 			// and the line itself answers the member
-			await join(ada_socket, line.id);
+			await join(ada_socket, line);
 		} finally {
 			await close_all(sockets);
 		}
@@ -276,25 +234,25 @@ describe('a cord line over the WebSocket', () => {
 	test("a member's API token can't join or watch a line; their session can", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const line = await create_line(fixture, cord.id, 'the den');
+		const line = await create_space(fixture, cord.id, 'line', 'the den');
 		const ada = await fixture.create_account({ username: 'ada' });
 		await join_cord(fixture, cord.id, ada);
-		const sockets = [await open_bearer(ada), await open(ada)];
+		const sockets = [await open_bearer(ada), await open_socket(ada)];
 		const [token_socket, session_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
 			for (const method of ['room_join', 'room_watch']) {
 				await assert_room_refused(
 					token_socket,
 					method,
-					{ room_id: line.id },
+					{ room_id: line },
 					ERROR_CREDENTIAL_TYPE_REQUIRED
 				);
 			}
 			parse_or_throw(
 				RoomOccupancy,
-				await session_socket.request('room_watch', { room_id: line.id }, { timeout_ms: WAIT_MS })
+				await session_socket.request('room_watch', { room_id: line }, { timeout_ms: WAIT_MS })
 			);
-			const joined = await join(session_socket, line.id);
+			const joined = await join(session_socket, line);
 			assert.deepEqual(
 				joined.members.map((m) => m.actor_id),
 				[ada.actor.id]
@@ -307,18 +265,18 @@ describe('a cord line over the WebSocket', () => {
 	test(`a line seats ${CORD_LINE_MEMBER_MAX}`, async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const line = await create_line(fixture, cord.id, 'the den');
+		const line = await create_space(fixture, cord.id, 'line', 'the den');
 		const sockets: Array<WsTransportClient> = [];
 		try {
 			for (let i = 0; i <= CORD_LINE_MEMBER_MAX; i++) {
 				const account = await fixture.create_account({ username: `member_${i}` });
 				await join_cord(fixture, cord.id, account);
-				const socket = await open(account);
+				const socket = await open_socket(account);
 				sockets.push(socket);
 				if (i < CORD_LINE_MEMBER_MAX) {
-					await join(socket, line.id);
+					await join(socket, line);
 				} else {
-					await assert_room_refused(socket, 'room_join', { room_id: line.id }, ERROR_ROOM_FULL);
+					await assert_room_refused(socket, 'room_join', { room_id: line }, ERROR_ROOM_FULL);
 				}
 			}
 		} finally {
@@ -329,20 +287,20 @@ describe('a cord line over the WebSocket', () => {
 	test("a member's removal ends their seat and watch", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const line = await create_line(fixture, cord.id, 'the den');
-		const other_line = await create_line(fixture, cord.id, 'the porch');
+		const line = await create_space(fixture, cord.id, 'line', 'the den');
+		const other_line = await create_space(fixture, cord.id, 'line', 'the porch');
 		const ada = await fixture.create_account({ username: 'ada' });
 		await join_cord(fixture, cord.id, ada);
-		const sockets = [await open(ada), await open(ada), await open(fixture)];
+		const sockets = [await open_socket(ada), await open_socket(ada), await open_socket(fixture)];
 		const [ada_seat, ada_watch, owner_socket] = sockets as [
 			WsTransportClient,
 			WsTransportClient,
 			WsTransportClient
 		];
 		try {
-			const seat = await join(ada_seat, line.id);
-			await ada_watch.request('room_watch', { room_id: other_line.id }, { timeout_ms: WAIT_MS });
-			await join(owner_socket, line.id);
+			const seat = await join(ada_seat, line);
+			await ada_watch.request('room_watch', { room_id: other_line }, { timeout_ms: WAIT_MS });
+			await join(owner_socket, line);
 
 			const removed = await call(fixture, fixture, 'cord_member_remove', {
 				cord_id: cord.id,
@@ -351,7 +309,7 @@ describe('a cord line over the WebSocket', () => {
 			assert.ok(removed.ok, JSON.stringify(removed.error));
 
 			const lost = await ada_seat.wait_for(
-				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line.id),
+				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line),
 				WAIT_MS
 			);
 			assert.strictEqual(lost.params.reason, 'removed');
@@ -359,7 +317,7 @@ describe('a cord line over the WebSocket', () => {
 			const ended = await ada_watch.wait_for(
 				is_notification_with<RoomWatchEndedParams>(
 					'room_watch_ended',
-					(p) => p.room_id === other_line.id
+					(p) => p.room_id === other_line
 				),
 				WAIT_MS
 			);
@@ -367,13 +325,13 @@ describe('a cord line over the WebSocket', () => {
 			const left = await owner_socket.wait_for(
 				is_notification_with<RoomMemberLeftParams>(
 					'room_member_left',
-					(p) => p.room_id === line.id && p.member_id === seat.member_id
+					(p) => p.room_id === line && p.member_id === seat.member_id
 				),
 				WAIT_MS
 			);
 			assert.notProperty(left.params, 'reason', 'the room hears who left, never why');
 			// and the line is closed to them now
-			await assert_room_refused(ada_seat, 'room_join', { room_id: line.id }, ERROR_ROOM_NOT_FOUND);
+			await assert_room_refused(ada_seat, 'room_join', { room_id: line }, ERROR_ROOM_NOT_FOUND);
 		} finally {
 			await close_all(sockets);
 		}
@@ -384,17 +342,11 @@ describe('a cord line over the WebSocket', () => {
 		const cord = await create_cord(fixture);
 		const ada = await fixture.create_account({ username: 'ada' });
 		await join_cord(fixture, cord.id, ada);
-		const line = expect_output(
-			await call(fixture, fixture, 'cord_space_create', {
-				cord_id: cord.id,
-				kind: 'line',
-				name: 'the nook',
-				restricted: true,
-				actor_ids: [ada.actor.id]
-			}),
-			CordSpaceCreateOutput
-		).space;
-		const sockets = [await open(ada), await open(ada), await open(fixture)];
+		const line = await create_space(fixture, cord.id, 'line', 'the nook', {
+			restricted: true,
+			actor_ids: [ada.actor.id]
+		});
+		const sockets = [await open_socket(ada), await open_socket(ada), await open_socket(fixture)];
 		const [ada_seat, ada_watch, owner_socket] = sockets as [
 			WsTransportClient,
 			WsTransportClient,
@@ -424,28 +376,25 @@ describe('a cord line over the WebSocket', () => {
 				(subscribed as { snapshots: Array<{ set_id: string }> }).snapshots.map((s) => s.set_id),
 				[cord.id]
 			);
-			const seat = await join(ada_seat, line.id);
-			await ada_watch.request('room_watch', { room_id: line.id }, { timeout_ms: WAIT_MS });
-			await join(owner_socket, line.id);
+			const seat = await join(ada_seat, line);
+			await ada_watch.request('room_watch', { room_id: line }, { timeout_ms: WAIT_MS });
+			await join(owner_socket, line);
 
 			const removed = await call(fixture, fixture, 'cord_space_member_remove', {
 				cord_id: cord.id,
-				space_id: line.id,
+				space_id: line,
 				actor_ids: [ada.actor.id]
 			});
 			assert.ok(removed.ok, JSON.stringify(removed.error));
 
 			const lost = await ada_seat.wait_for(
-				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line.id),
+				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line),
 				WAIT_MS
 			);
 			assert.strictEqual(lost.params.reason, 'access_ended');
 			assert.strictEqual(lost.params.member_id, seat.member_id);
 			const ended = await ada_watch.wait_for(
-				is_notification_with<RoomWatchEndedParams>(
-					'room_watch_ended',
-					(p) => p.room_id === line.id
-				),
+				is_notification_with<RoomWatchEndedParams>('room_watch_ended', (p) => p.room_id === line),
 				WAIT_MS
 			);
 			assert.strictEqual(ended.params.reason, 'access_ended');
@@ -453,19 +402,19 @@ describe('a cord line over the WebSocket', () => {
 			const left = await owner_socket.wait_for(
 				is_notification_with<RoomMemberLeftParams>(
 					'room_member_left',
-					(p) => p.room_id === line.id && p.member_id === seat.member_id
+					(p) => p.room_id === line && p.member_id === seat.member_id
 				),
 				WAIT_MS
 			);
 			assert.notProperty(left.params, 'reason');
 			// the line is closed to them now
-			await assert_room_refused(ada_seat, 'room_join', { room_id: line.id }, ERROR_ROOM_NOT_FOUND);
+			await assert_room_refused(ada_seat, 'room_join', { room_id: line }, ERROR_ROOM_NOT_FOUND);
 
 			// the cord's subscription stays: no end of it, and the next change reaches them
 			await settle(ada_seat);
 			const heard = spaces_changed(ada_seat);
 			assert.isAtLeast(heard, 1, 'the change to who sees the line');
-			await create_line(fixture, cord.id, 'the den');
+			await create_space(fixture, cord.id, 'line', 'the den');
 			await settle(ada_seat);
 			assert.strictEqual(spaces_changed(ada_seat), heard + 1, 'the next change');
 			assert.isFalse(
@@ -484,29 +433,24 @@ describe('a cord line over the WebSocket', () => {
 	test("a line's delete closes it for everyone on it", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const line = await create_line(fixture, cord.id, 'the den');
+		const line = await create_space(fixture, cord.id, 'line', 'the den');
 		const ada = await fixture.create_account({ username: 'ada' });
 		await join_cord(fixture, cord.id, ada);
-		const sockets = [await open(ada)];
+		const sockets = [await open_socket(ada)];
 		const [ada_socket] = sockets as [WsTransportClient];
 		try {
-			await join(ada_socket, line.id);
+			await join(ada_socket, line);
 			const deleted = await call(fixture, fixture, 'cord_space_delete', {
 				cord_id: cord.id,
-				space_id: line.id
+				space_id: line
 			});
 			assert.ok(deleted.ok, JSON.stringify(deleted.error));
 			const lost = await ada_socket.wait_for(
-				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line.id),
+				is_notification_with<RoomSeatLostParams>('room_seat_lost', (p) => p.room_id === line),
 				WAIT_MS
 			);
 			assert.strictEqual(lost.params.reason, 'room_closed');
-			await assert_room_refused(
-				ada_socket,
-				'room_join',
-				{ room_id: line.id },
-				ERROR_ROOM_NOT_FOUND
-			);
+			await assert_room_refused(ada_socket, 'room_join', { room_id: line }, ERROR_ROOM_NOT_FOUND);
 		} finally {
 			await close_all(sockets);
 		}

@@ -1,9 +1,6 @@
 import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
-import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
-import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
-import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
 import {
 	is_notification,
@@ -37,19 +34,23 @@ import {
 	CordForumPostCreateOutput,
 	CordForumPostListOutput,
 	CordForumThreadCreateOutput,
-	CordInviteAcceptOutput,
 	CordSpaceCreateOutput,
 	CordSpacesChangedParams,
 	CORD_KIND_MOUNTS_ALL
 } from '#lib/cord_action_specs.ts';
 import {
 	call,
+	close_all,
 	create_cord,
-	mint,
+	create_space,
+	join_cord,
+	open_socket,
 	request_rpc,
 	setup_test,
+	WAIT_MS,
 	type Caller,
-	type Fixture
+	type Fixture,
+	ws_target
 } from './cord_cross_helpers.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CordChatState } from '#lib/ui/cord_chat_state.svelte.ts';
@@ -90,40 +91,6 @@ import { CordSubscriptionsState } from '#lib/ui/cord_subscriptions_state.svelte.
  * subscription too).
  */
 
-const handle = inject_backend_handle();
-const target = { base_url: handle.config.base_url, ws_path: handle.config.ws_path };
-
-/** Every wait a broken case could otherwise turn into a hang. */
-const WAIT_MS = 5000;
-
-/** Bring `account` into the cord through a fresh link. */
-const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
-	const { token } = await mint(fixture, fixture, cord_id);
-	expect_output(
-		await call(fixture, account, 'cord_invite_accept', { token }),
-		CordInviteAcceptOutput
-	);
-};
-
-/** Create a chat space in `cord_id` as the keeper, returning its id. */
-const create_chat = async (fixture: Fixture, cord_id: string, name: string): Promise<string> =>
-	expect_output(
-		await call(fixture, fixture, 'cord_space_create', { cord_id, kind: 'chat', name }),
-		CordSpaceCreateOutput
-	).space.id;
-
-/** Create a forum space in `cord_id` as the keeper, with `extra` params, returning its id. */
-const create_forum = async (
-	fixture: Fixture,
-	cord_id: string,
-	name: string,
-	extra: { restricted?: true; actor_ids?: Array<string> } = {}
-): Promise<string> =>
-	expect_output(
-		await call(fixture, fixture, 'cord_space_create', { cord_id, kind: 'forum', name, ...extra }),
-		CordSpaceCreateOutput
-	).space.id;
-
 /** Write `body` to `space_id` as `caller` under `nonce`. */
 const send = async (
 	fixture: Fixture,
@@ -137,10 +104,6 @@ const send = async (
 		await call(fixture, caller, 'cord_chat_message_create', { cord_id, space_id, body, nonce }),
 		CordChatMessageCreateOutput
 	).message;
-
-/** Open `account`'s session socket, admitted, so pushes reach it. */
-const open = (account: Fixture | TestAccount): Promise<WsTransportClient> =>
-	open_session_ws(target, account, { admitted: true, default_timeout_ms: WAIT_MS });
 
 /** Subscribe `socket` to `cord_ids` (`presence_watch`), answering the cords subscribed. */
 const subscribe = async (
@@ -226,21 +189,16 @@ const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActions
 			socket.request('cord_chat_reaction_remove', input, { timeout_ms: WAIT_MS })
 	}) as unknown as ThrowingApi<FrontendActionsApi>;
 
-/** Close every socket, ignoring the ones already closed. */
-const close_all = async (sockets: Array<WsTransportClient>): Promise<void> => {
-	await Promise.all(sockets.map((socket) => socket.close()));
-};
-
 describe("a cord's presence set over the WebSocket", () => {
 	test("a message reaches every subscribed member's socket, its author's included, once", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const sockets = [await open(ada), await open(bea)];
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const sockets = [await open_socket(ada), await open_socket(bea)];
 		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
 			assert.deepEqual(await subscribe(ada_socket, [cord.id]), [cord.id]);
@@ -278,12 +236,12 @@ describe("a cord's presence set over the WebSocket", () => {
 	test("a reaction reaches every subscriber once, the message's whole set, and a repeat none", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const sockets = [await open(ada), await open(bea)];
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const sockets = [await open_socket(ada), await open_socket(bea)];
 		try {
 			for (const socket of sockets) {
 				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
@@ -331,10 +289,10 @@ describe("a cord's presence set over the WebSocket", () => {
 	test('an edit and a delete reach every subscriber, each a higher revision', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
-		const sockets = [await open(ada), await open(fixture)];
+		await join_cord(fixture, cord.id, ada);
+		const sockets = [await open_socket(ada), await open_socket(fixture)];
 		try {
 			for (const socket of sockets) {
 				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
@@ -380,10 +338,10 @@ describe("a cord's presence set over the WebSocket", () => {
 	test('a thread and a reply reach every subscriber once, each with its thread as it then stands', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const board = await create_forum(fixture, cord.id, 'the board');
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
-		const sockets = [await open(ada), await open(fixture)];
+		await join_cord(fixture, cord.id, ada);
+		const sockets = [await open_socket(ada), await open_socket(fixture)];
 		try {
 			for (const socket of sockets) {
 				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
@@ -451,13 +409,13 @@ describe("a cord's presence set over the WebSocket", () => {
 		const cord = await create_cord(fixture);
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const board = await create_forum(fixture, cord.id, 'the inner board', {
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const board = await create_space(fixture, cord.id, 'forum', 'the inner board', {
 			restricted: true,
 			actor_ids: [ada.actor.id]
 		});
-		const sockets = [await open(ada), await open(bea)];
+		const sockets = [await open_socket(ada), await open_socket(bea)];
 		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
 			await subscribe(ada_socket, [cord.id]);
@@ -491,8 +449,8 @@ describe("a cord's presence set over the WebSocket", () => {
 		const ours = await create_cord(fixture, 'ours');
 		const theirs = await create_cord(fixture, 'theirs');
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, ours.id, ada);
-		const socket = await open(ada);
+		await join_cord(fixture, ours.id, ada);
+		const socket = await open_socket(ada);
 		try {
 			assert.deepEqual(await subscribe(socket, [theirs.id, ours.id, crypto.randomUUID()]), [
 				ours.id
@@ -503,7 +461,7 @@ describe("a cord's presence set over the WebSocket", () => {
 				[]
 			);
 			// nobody hears what's written in the cord left out
-			const den = await create_chat(fixture, theirs.id, 'the den');
+			const den = await create_space(fixture, theirs.id, 'chat', 'the den');
 			await send(fixture, fixture, theirs.id, den, 'in here');
 			await settle(socket);
 			assert.deepEqual(chat_events(socket), []);
@@ -516,9 +474,9 @@ describe("a cord's presence set over the WebSocket", () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const ada = await fixture.create_account({ username: 'ada' });
-		await join(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, ada);
 		const socket = await create_admitted_ws_transport({
-			...target,
+			...ws_target,
 			cookies: [],
 			origin: null,
 			headers: { Authorization: `Bearer ${ada.api_token}` },
@@ -544,12 +502,12 @@ describe("a cord's presence set over the WebSocket", () => {
 	test('a removed member is told, and hears nothing written after', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const sockets = [await open(ada), await open(bea)];
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const sockets = [await open_socket(ada), await open_socket(bea)];
 		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
 			await subscribe(ada_socket, [cord.id]);
@@ -590,9 +548,9 @@ describe("a cord's presence set over the WebSocket", () => {
 		const cord = await create_cord(fixture);
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const sockets = [await open(ada), await open(bea)];
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const sockets = [await open_socket(ada), await open_socket(bea)];
 		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
 		const spaces_changed = (socket: WsTransportClient) =>
 			socket.messages
@@ -654,8 +612,8 @@ describe("a cord's presence set over the WebSocket", () => {
 	test('an unwatch stops the stream', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
-		const socket = await open(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const socket = await open_socket(fixture);
 		try {
 			await subscribe(socket, [cord.id]);
 			const stopped = parse_or_throw(
@@ -674,12 +632,12 @@ describe("a cord's presence set over the WebSocket", () => {
 	test("an open chat space catches up on what it missed, then shows another member's message as it's written", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const socket = await open(bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const socket = await open_socket(bea);
 		try {
 			await send(fixture, ada, cord.id, table, 'before');
 			const chat = new CordChatState({
@@ -730,11 +688,11 @@ describe("a cord's presence set over the WebSocket", () => {
 	test('an edit and a delete made while the socket was down reach an open chat space once it reconnects', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = (await create_chat(fixture, cord.id, 'the table')) as Uuid;
+		const table = (await create_space(fixture, cord.id, 'chat', 'the table')) as Uuid;
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
 		const tab = new SocketTab(
 			{ receive: () => {}, sync_connection: () => follow_connection() },
 			{ wait_ms: WAIT_MS }
@@ -751,7 +709,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			cord_id: cord.id,
 			space_id: table
 		});
-		const sockets = [await open(bea)];
+		const sockets = [await open_socket(bea)];
 		try {
 			const slip = await send(fixture, ada, cord.id, table, 'a slip');
 			const plan = await send(fixture, ada, cord.id, table, 'at noon');
@@ -781,7 +739,7 @@ describe("a cord's presence set over the WebSocket", () => {
 				}),
 				CordChatMessageUpdateOutput
 			);
-			sockets.push(await open(bea));
+			sockets.push(await open_socket(bea));
 			tab.connect(sockets[1]!);
 			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the resubscribe');
 			chat.set_subscribed(subscriptions.subscribed_since(cord.id));
@@ -797,12 +755,12 @@ describe("a cord's presence set over the WebSocket", () => {
 	test('an open chat space shows the latest of an edit and a delete, whatever order their pushes come in', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const socket = await open(bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const socket = await open_socket(bea);
 		try {
 			assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
 			const first = await send(fixture, ada, cord.id, table, 'a first try');
@@ -877,12 +835,12 @@ describe("a cord's presence set over the WebSocket", () => {
 	test("an open chat space shows the newer of two reactions' pushes taken in reverse, and reacts", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = await create_chat(fixture, cord.id, 'the table');
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const socket = await open(bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const socket = await open_socket(bea);
 		try {
 			assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
 			const message = await send(fixture, ada, cord.id, table, 'any takers?');
@@ -945,12 +903,12 @@ describe("a cord's presence set over the WebSocket", () => {
 	test("the counts follow another member's messages as they're pushed, and clear once marked read", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
-		const table = (await create_chat(fixture, cord.id, 'the table')) as Uuid;
+		const table = (await create_space(fixture, cord.id, 'chat', 'the table')) as Uuid;
 		const ada = await fixture.create_account({ username: 'ada' });
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, ada);
-		await join(fixture, cord.id, bea);
-		const socket = await open(bea);
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const socket = await open_socket(bea);
 		try {
 			await send(fixture, ada, cord.id, table, 'before');
 			const subscriptions = new CordSubscriptionsState({
@@ -1012,7 +970,7 @@ describe("a cord's presence set over the WebSocket", () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const bea = await fixture.create_account({ username: 'bea' });
-		await join(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, bea);
 		const snug = expect_output(
 			await call(fixture, fixture, 'cord_space_create', {
 				cord_id: cord.id,
@@ -1023,9 +981,9 @@ describe("a cord's presence set over the WebSocket", () => {
 			}),
 			CordSpaceCreateOutput
 		).space.id;
-		const table = (await create_chat(fixture, cord.id, 'the table')) as Uuid;
+		const table = (await create_space(fixture, cord.id, 'chat', 'the table')) as Uuid;
 		await send(fixture, fixture, cord.id, snug, 'in the snug');
-		const socket = await open(bea);
+		const socket = await open_socket(bea);
 		try {
 			let list_reads = 0;
 			const api = {

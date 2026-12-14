@@ -17,6 +17,7 @@ import {
 } from '#lib/ui/cord_space_audience_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { cord_error_text } from './cord_error_text.ts';
+import { create_space } from './cord_fixtures.ts';
 
 const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
 const BARN = 'c0000000-0000-4000-8000-000000000002' as Uuid;
@@ -63,14 +64,8 @@ const restricted = (...actor_ids: Array<Uuid>): CordSpaceMemberListOutput => ({
 	actor_ids
 });
 
-const space = (id: Uuid, is_restricted = true): CordKnownSpace => ({
-	id,
-	cord_id: PORCH,
-	kind: 'chat',
-	name: 'hearth',
-	restricted: is_restricted,
-	created_at: '2026-01-01T00:00:00Z'
-});
+const space = (id: Uuid, restricted = true): CordKnownSpace =>
+	create_space(id, { cord_id: PORCH, kind: 'chat', restricted });
 
 const MEMBERS: Array<CordMemberJson> = [
 	{ actor_id: ADA, username: 'ada', display_name: null, role: CORD_OWNER },

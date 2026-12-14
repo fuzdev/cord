@@ -50,106 +50,44 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use common::{Remover, account_of, add_member, create_cord, full_chain_db, seed_actor};
-use cord_server::cord_authz::CordRole;
-use cord_server::cord_sets::{
-    CORD_SUBSCRIPTION_MAX, CordPushAudience, CordSets, cord_presence_set_id,
+use common::{
+    CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
+    full_chain_db, held_tx, seed_actor,
 };
+use cord_server::cord_authz::CordRole;
+use cord_server::cord_sets::{CORD_SUBSCRIPTION_MAX, CordPushAudience, cord_presence_set_id};
 use cord_server::cord_space_counter_queries::{
     CordCountedKind, query_cord_space_counter_audience_lock,
 };
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::cord_space_write::CordSpaceWriter;
-use cord_server::router::cord_server_action_specs;
-use fuz_actions::ActionOutput;
-use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::presence::PRESENCE_SET_IDS_MAX;
 use fuz_auth::CredentialType;
 use fuz_db::Pool;
-use fuz_http::{JsonrpcError, JsonrpcErrorCode};
-use fuz_realtime::{
-    ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, PresenceSetId,
-    SignalToken, connection_channel,
-};
-use fuz_testing::{assert_rpc_ok, dispatch_options, resolve_test_credential, rpc_refusal};
+use fuz_http::JsonrpcErrorCode;
+use fuz_realtime::{ConnectionId, ConnectionReceiver, PresenceSetId};
+use fuz_testing::{assert_rpc_ok, rpc_refusal};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// The dispatcher over `cordd`'s specs, every kind mounted, and the
-/// connection registry the subscriptions sit on.
-struct World {
-    pool: Pool,
-    connections: Arc<ConnectionRegistry>,
-    sets: CordSets,
-    options: Arc<PerformActionOptions>,
+/// The dispatcher every kind is mounted on, over the registry the tests'
+/// sockets are in, and the steps the cord sets' scenarios take through it.
+struct World(CordDispatcher);
+
+impl std::ops::Deref for World {
+    type Target = CordDispatcher;
+
+    fn deref(&self) -> &CordDispatcher {
+        &self.0
+    }
 }
 
 impl World {
     fn new(pool: Pool) -> Self {
-        let connections = Arc::new(ConnectionRegistry::new());
-        let (kinds, sets) = common::kinds_over(CordKindMounts::ALL, Arc::clone(&connections));
-        let options = dispatch_options(
-            &pool,
-            cord_server_action_specs(
-                Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
-                Arc::new(fuz_auth::NoopConnectionCloser),
-                None,
-                &kinds,
-                &sets,
-            )
-            .expect("the specs build"),
-        );
-        Self {
-            pool,
-            connections,
-            sets,
-            options: Arc::new(options),
-        }
-    }
-
-    /// A fresh connection, and the channel its frames land on.
-    fn connect(&self) -> (ConnectionId, ConnectionReceiver) {
-        let (sender, receiver) = connection_channel(1 << 20);
-        let connection = self.connections.add_connection(
-            sender,
-            ConnectionIdentity::default(),
-            SignalToken::new(),
-        );
-        (connection.id, receiver)
-    }
-
-    /// Dispatch `method` as `actor`'s account over `credential_type`, on
-    /// `connection` as a socket's request is, or none, as HTTP's is.
-    async fn perform(
-        &self,
-        actor: Uuid,
-        credential_type: CredentialType,
-        connection: Option<ConnectionId>,
-        method: &'static str,
-        params: Value,
-    ) -> Result<ActionOutput, JsonrpcError> {
-        perform_on(
-            &self.options,
-            &self.pool,
-            actor,
-            credential_type,
-            connection,
-            method,
-            params,
-        )
-        .await
-    }
-
-    /// Dispatch `method` as `actor` over a session, expecting it to succeed.
-    async fn call(&self, actor: Uuid, method: &'static str, params: Value) -> Value {
-        assert_rpc_ok(
-            self.perform(actor, CredentialType::Session, None, method, params)
-                .await,
-        )
+        Self(CordDispatcher::new(pool))
     }
 
     /// Subscribe `connection` to `cord_ids` as `actor` (`presence_watch`),
@@ -190,7 +128,7 @@ impl World {
 
     /// Write `body` to `space` as `actor` under `nonce`, returning the message.
     async fn send(&self, actor: Uuid, cord: Uuid, space: Uuid, body: &str, nonce: &str) -> Value {
-        self.call(
+        self.ok(
             actor,
             "cord_chat_message_create",
             json!({ "cord_id": cord, "space_id": space, "body": body, "nonce": nonce }),
@@ -200,23 +138,17 @@ impl World {
     }
 
     async fn chat(&self, owner: Uuid, cord: Uuid, name: &str) -> Uuid {
-        self.space(
+        self.create_space(
             owner,
             json!({ "cord_id": cord, "kind": "chat", "name": name }),
         )
         .await
     }
 
-    /// Create a space as `owner` from `cord_space_create`'s `params`.
-    async fn space(&self, owner: Uuid, params: Value) -> Uuid {
-        let created = self.call(owner, "cord_space_create", params).await;
-        serde_json::from_value(created["space"]["id"].clone()).expect("a space id")
-    }
-
     /// Start a thread in the forum space `board` as `actor` under `nonce`,
     /// returning `{thread, post}`.
     async fn thread(&self, actor: Uuid, cord: Uuid, board: Uuid, nonce: &str) -> Value {
-        self.call(
+        self.ok(
             actor,
             "cord_forum_thread_create",
             thread_params(cord, board, nonce),
@@ -235,7 +167,7 @@ impl World {
         nonce: &str,
     ) -> Value {
         let answered = self
-            .call(
+            .ok(
                 actor,
                 "cord_forum_post_create",
                 reply_params(cord, board, parent, nonce),
@@ -259,7 +191,7 @@ impl World {
         board: Uuid,
         thread_id: &Value,
     ) -> Value {
-        self.call(
+        self.ok(
             actor,
             "cord_forum_post_list",
             json!({ "cord_id": cord, "space_id": board, "thread_id": thread_id }),
@@ -291,39 +223,6 @@ fn reply_params(cord: Uuid, board: Uuid, parent: &Value, nonce: &str) -> Value {
     })
 }
 
-/// Dispatch one request as a transport does, on `connection` when given.
-async fn perform_on(
-    options: &PerformActionOptions,
-    pool: &Pool,
-    actor: Uuid,
-    credential_type: CredentialType,
-    connection: Option<ConnectionId>,
-    method: &'static str,
-    params: Value,
-) -> Result<ActionOutput, JsonrpcError> {
-    let account = account_of(pool, actor).await;
-    let auth = resolve_test_credential(pool, account, credential_type).await;
-    let request_id = json!(1);
-    let signal = SignalToken::new();
-    let span = tracing::Span::none();
-    let notify: &(dyn Fn(&str, &Value) + Send + Sync) = &fuz_realtime::http_no_op_notify;
-    perform_action(
-        PerformActionInput {
-            method,
-            params,
-            request_id: &request_id,
-            auth: Some(&auth),
-            client_ip: None,
-            connection_id: connection,
-            notify,
-            signal: &signal,
-            log: &span,
-        },
-        options,
-    )
-    .await
-}
-
 /// A watch and a hold each take at most the spine's `PRESENCE_SET_IDS_MAX`
 /// set ids, repeats counted before they're deduplicated: one copy past it is
 /// refused at params, a plain `invalid_params`; exactly that many copies of
@@ -339,7 +238,7 @@ async fn a_batch_of_set_ids_is_bounded_by_the_spines_cap() {
     add_member(pool, cord, member, CordRole::Member).await;
     // shown in the cord, so a hold admits it
     world
-        .call(member, "cord_presence_set", json!({ "visible": true }))
+        .ok(member, "cord_presence_set", json!({ "visible": true }))
         .await;
 
     let copies = |count: usize| vec![cord; count];
@@ -613,7 +512,7 @@ async fn scenario_a_message_reaches_every_subscriber_once(
     }
     assert!(frames(&mut strangers).is_empty());
     let listed = world
-        .call(
+        .ok(
             owner,
             "cord_chat_message_list",
             json!({ "cord_id": cord, "space_id": table }),
@@ -653,7 +552,7 @@ async fn scenario_edits_and_deletes_reach_every_subscriber(
         params
     };
     let edited = world
-        .call(
+        .ok(
             member,
             "cord_chat_message_update",
             with_body("second draft"),
@@ -662,7 +561,7 @@ async fn scenario_edits_and_deletes_reach_every_subscriber(
         .clone();
     assert_eq!(edited["revision"], 1);
     let deleted = world
-        .call(owner, "cord_chat_message_delete", target.clone())
+        .ok(owner, "cord_chat_message_delete", target.clone())
         .await["message"]
         .clone();
     assert_eq!(deleted["revision"], 2);
@@ -675,7 +574,7 @@ async fn scenario_edits_and_deletes_reach_every_subscriber(
     // nothing changed, so nothing is heard
     assert_eq!(
         world
-            .call(owner, "cord_chat_message_delete", target.clone())
+            .ok(owner, "cord_chat_message_delete", target.clone())
             .await["message"],
         deleted
     );
@@ -691,7 +590,7 @@ async fn scenario_edits_and_deletes_reach_every_subscriber(
         "body": " steady ",
     });
     assert_eq!(
-        world.call(member, "cord_chat_message_update", same).await["message"],
+        world.ok(member, "cord_chat_message_update", same).await["message"],
         unchanged
     );
     assert!(frames(&mut owners).is_empty());
@@ -733,10 +632,10 @@ async fn scenario_reactions_reach_every_subscriber(
         })
     };
     let added = world
-        .call(owner, "cord_chat_reaction_add", reaction("\u{1F440}"))
+        .ok(owner, "cord_chat_reaction_add", reaction("\u{1F440}"))
         .await;
     let removed = world
-        .call(owner, "cord_chat_reaction_remove", reaction("\u{1F440}"))
+        .ok(owner, "cord_chat_reaction_remove", reaction("\u{1F440}"))
         .await;
     assert_eq!(added["reaction_revision"], 1);
     assert_eq!(removed["reaction_revision"], 2);
@@ -758,7 +657,7 @@ async fn scenario_reactions_reach_every_subscriber(
     // nothing changed, so nothing is heard
     assert_eq!(
         world
-            .call(owner, "cord_chat_reaction_remove", reaction("\u{1F440}"))
+            .ok(owner, "cord_chat_reaction_remove", reaction("\u{1F440}"))
             .await,
         removed
     );
@@ -782,22 +681,11 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_fence(
 
     // the fence a removal holds (`queue_presence_evict`), taken bare
     let fence = world.sets.registry.fence(&cord_presence_set_id(cord)).await;
-    let sending = tokio::spawn({
-        let options = Arc::clone(&world.options);
-        let pool = world.pool.clone();
-        async move {
-            perform_on(
-                &options,
-                &pool,
-                owner,
-                CredentialType::Session,
-                None,
-                "cord_chat_message_create",
-                json!({ "cord_id": cord, "space_id": table, "body": "behind the fence", "nonce": "g-1" }),
-            )
-            .await
-        }
-    });
+    let sending = world.spawn_call(
+        owner,
+        "cord_chat_message_create",
+        json!({ "cord_id": cord, "space_id": table, "body": "behind the fence", "nonce": "g-1" }),
+    );
     // the message commits, and its answer waits on its publish
     let mut committed = false;
     for _ in 0..200 {
@@ -858,7 +746,7 @@ async fn scenario_a_removed_member_hears_nothing_after(
     let (connection, mut removeds) = world.subscribed(removed, cord).await;
 
     world
-        .call(
+        .ok(
             owner,
             "cord_member_remove",
             json!({ "cord_id": cord, "actor_id": removed }),
@@ -895,7 +783,7 @@ async fn scenario_leave_and_ban_end_subscriptions_too(
     add_member(&world.pool, cord, leaver, CordRole::Member).await;
     let (_, mut leavers) = world.subscribed(leaver, cord).await;
     world
-        .call(leaver, "cord_leave", json!({ "cord_id": cord }))
+        .ok(leaver, "cord_leave", json!({ "cord_id": cord }))
         .await;
     assert_eq!(frames(&mut leavers)[0]["method"], "presence_watch_ended");
 
@@ -910,7 +798,7 @@ async fn scenario_leave_and_ban_end_subscriptions_too(
     let (_, mut banneds) = world.subscribed(banned, cord).await;
     let (_, mut others) = world.subscribed(other, cord).await;
     world
-        .call(
+        .ok(
             owner,
             "cord_member_ban",
             json!({ "cord_id": cord, "actor_id": banned }),
@@ -949,32 +837,19 @@ async fn scenario_concurrent_removals_and_a_message_all_answer(
         removed.push((actor, receiver));
     }
     let (_, mut owners) = world.subscribed(owner, cord).await;
-    let perform = |method: &'static str, params: Value| {
-        let options = Arc::clone(&world.options);
-        let pool = world.pool.clone();
-        tokio::spawn(async move {
-            perform_on(
-                &options,
-                &pool,
-                owner,
-                CredentialType::Session,
-                None,
-                method,
-                params,
-            )
-            .await
-        })
-    };
     let calls = [
-        perform(
+        world.spawn_call(
+            owner,
             "cord_member_remove",
             json!({ "cord_id": cord, "actor_id": removed[0].0 }),
         ),
-        perform(
+        world.spawn_call(
+            owner,
             "cord_chat_message_create",
             json!({ "cord_id": cord, "space_id": table, "body": "mid-race", "nonce": "race-1" }),
         ),
-        perform(
+        world.spawn_call(
+            owner,
             "cord_member_remove",
             json!({ "cord_id": cord, "actor_id": removed[1].0 }),
         ),
@@ -1065,7 +940,7 @@ async fn a_restricted_space_pushes_to_its_viewers_alone() {
     let open = world.chat(owner, cord, "the hall").await;
     let closed = serde_json::from_value::<Uuid>(
         world
-            .call(
+            .ok(
                 owner,
                 "cord_space_create",
                 json!({
@@ -1093,12 +968,12 @@ async fn a_restricted_space_pushes_to_its_viewers_alone() {
     let target = json!({ "cord_id": cord, "space_id": closed, "message_id": message["id"] });
     let mut edit = target.clone();
     edit["body"] = json!("for the few, edited");
-    world.call(listed, "cord_chat_message_update", edit).await;
+    world.ok(listed, "cord_chat_message_update", edit).await;
     let mut react = target.clone();
     react["emoji"] = json!("\u{1F44D}");
-    world.call(steward, "cord_chat_reaction_add", react).await;
+    world.ok(steward, "cord_chat_reaction_add", react).await;
     world
-        .call(owner, "cord_chat_message_delete", target.clone())
+        .ok(owner, "cord_chat_message_delete", target.clone())
         .await;
     for viewer in [&mut owners, &mut stewards, &mut listeds] {
         let frames = frames(viewer);
@@ -1122,7 +997,7 @@ async fn a_restricted_space_pushes_to_its_viewers_alone() {
     // taken off the list: told the spaces changed, nothing after reaches
     // them there, and their subscription to the cord stays
     world
-        .call(
+        .ok(
             owner,
             "cord_space_member_remove",
             json!({ "cord_id": cord, "space_id": closed, "actor_ids": [listed] }),
@@ -1148,7 +1023,7 @@ async fn a_restricted_space_pushes_to_its_viewers_alone() {
 
     // a steward demoted while unlisted hears nothing written there after
     world
-        .call(
+        .ok(
             owner,
             "cord_member_role_set",
             json!({ "cord_id": cord, "actor_id": steward, "role": "cord_member" }),
@@ -1165,7 +1040,7 @@ async fn a_restricted_space_pushes_to_its_viewers_alone() {
 
     // opened, it's everyone's again
     world
-        .call(
+        .ok(
             owner,
             "cord_space_update",
             json!({ "cord_id": cord, "space_id": closed, "restricted": false }),
@@ -1196,7 +1071,7 @@ async fn forum_writes_reach_every_subscriber() {
     add_member(pool, cord, member, CordRole::Member).await;
     add_member(pool, cord, guest, CordRole::Member).await;
     let board = world
-        .space(
+        .create_space(
             owner,
             json!({ "cord_id": cord, "kind": "forum", "name": "the board" }),
         )
@@ -1304,7 +1179,7 @@ async fn forum_writes_reach_every_subscriber() {
 
     // removed, the member hears their subscription end and nothing after
     world
-        .call(
+        .ok(
             owner,
             "cord_member_remove",
             json!({ "cord_id": cord, "actor_id": member }),
@@ -1346,7 +1221,7 @@ async fn a_restricted_forum_pushes_to_its_viewers_alone() {
     assert!(unheard.is_empty(), "{unheard:?}");
 
     world
-        .call(
+        .ok(
             owner,
             "cord_space_member_remove",
             json!({ "cord_id": cord, "space_id": board, "actor_ids": [listed] }),
@@ -1360,7 +1235,7 @@ async fn a_restricted_forum_pushes_to_its_viewers_alone() {
     assert_eq!(heard_posts(&frames(&mut owners)).len(), 2);
 
     world
-        .call(
+        .ok(
             owner,
             "cord_space_update",
             json!({ "cord_id": cord, "space_id": board, "restricted": false }),
@@ -1423,7 +1298,7 @@ async fn space_changes_tell_the_cord() {
         if method == "cord_space_delete" {
             // a remove of someone not listed changes nothing, and tells no one
             world
-                .call(
+                .ok(
                     owner,
                     "cord_space_member_remove",
                     with(json!({ "actor_ids": [member] })),
@@ -1431,7 +1306,7 @@ async fn space_changes_tell_the_cord() {
                 .await;
             assert!(spaces_changed(&frames(&mut members)).is_empty());
         }
-        world.call(owner, method, params).await;
+        world.ok(owner, method, params).await;
         assert_eq!(
             spaces_changed(&frames(&mut members)),
             [&expected],
@@ -1469,38 +1344,6 @@ async fn a_write_and_a_visibility_change_meet_at_the_counter() {
     scenario_a_repeated_nonce_by_someone_taken_off_meanwhile_is_refused(&world).await;
 }
 
-/// Hold a transaction's client open on `pool`, beginning it.
-macro_rules! held_tx {
-    ($pool:expr, $client:ident, $tx:ident, $pid:ident) => {
-        let mut $client = $pool.get().await.expect("pool.get");
-        let $tx = $client.transaction().await.expect("begin");
-        let $pid = fuz_testing::backend_pid(&$tx).await;
-    };
-}
-
-/// Spawn `method` as `actor`'s session through the dispatcher.
-fn spawn_call(
-    world: &World,
-    actor: Uuid,
-    method: &'static str,
-    params: Value,
-) -> tokio::task::JoinHandle<Result<ActionOutput, JsonrpcError>> {
-    let options = Arc::clone(&world.options);
-    let pool = world.pool.clone();
-    tokio::spawn(async move {
-        perform_on(
-            &options,
-            &pool,
-            actor,
-            CredentialType::Session,
-            None,
-            method,
-            params,
-        )
-        .await
-    })
-}
-
 /// A listed member's write whose gate read came before they were taken off
 /// the list waits at the counter, then re-checks them against the audience
 /// it reads there and is refused, as the gate would have after the change:
@@ -1508,7 +1351,7 @@ fn spawn_call(
 async fn scenario_a_write_by_someone_taken_off_meanwhile_is_refused(world: &World) {
     let pool = &world.pool;
     let (cord, space, owner, listed) = veiled(world, "taken_off", "chat").await;
-    held_tx!(pool, change_client, change, change_pid);
+    held_tx!(pool, change);
     let locked = cord_server::cord_space_queries::query_cord_space_lock_for_visibility(
         &change,
         cord,
@@ -1525,15 +1368,13 @@ async fn scenario_a_write_by_someone_taken_off_meanwhile_is_refused(world: &Worl
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
         .await
         .expect("off the list");
-    let writing = spawn_call(
-        world,
+    let writing = world.spawn_call(
         listed,
         "cord_chat_message_create",
         json!({ "cord_id": cord, "space_id": space, "body": "sneaky", "nonce": "sneaky" }),
     );
-    fuz_testing::until_blocked_by(pool, change_pid, "the write waits at the counter").await;
-    change.commit().await.expect("the change commits");
-    let written = writing.await.expect("the write task");
+    let written =
+        commit_once_waited_on(pool, change, writing, "the write waits at the counter").await;
     assert_eq!(
         rpc_refusal(&written),
         (StatusCode::NOT_FOUND, Some("cord_space_not_found"))
@@ -1549,7 +1390,7 @@ async fn scenario_a_write_by_someone_demoted_meanwhile_is_refused(world: &World)
     let (cord, space, owner, _) = veiled(world, "demoted_mid", "chat").await;
     let steward = seed_actor(pool, "demoted_mid_steward").await;
     add_member(pool, cord, steward, CordRole::Steward).await;
-    held_tx!(pool, demotion_client, demotion, demotion_pid);
+    held_tx!(pool, demotion);
     fuz_auth::query_scope_lock_shared(&demotion, cord)
         .await
         .expect("the scope lock");
@@ -1577,15 +1418,13 @@ async fn scenario_a_write_by_someone_demoted_meanwhile_is_refused(world: &World)
     )
     .await
     .expect("demoted");
-    let writing = spawn_call(
-        world,
+    let writing = world.spawn_call(
         steward,
         "cord_chat_message_create",
         json!({ "cord_id": cord, "space_id": space, "body": "sneaky", "nonce": "sneaky" }),
     );
-    fuz_testing::until_blocked_by(pool, demotion_pid, "the write waits at the counter").await;
-    demotion.commit().await.expect("the demotion commits");
-    let written = writing.await.expect("the write task");
+    let written =
+        commit_once_waited_on(pool, demotion, writing, "the write waits at the counter").await;
     assert_eq!(
         rpc_refusal(&written),
         (StatusCode::NOT_FOUND, Some("cord_space_not_found"))
@@ -1608,14 +1447,14 @@ async fn scenario_a_change_to_a_message_by_someone_demoted_meanwhile_is_refused(
     let steward = seed_actor(pool, &format!("{prefix}_steward")).await;
     add_member(pool, cord, steward, CordRole::Steward).await;
     let message = world
-        .call(
+        .ok(
             steward,
             "cord_chat_message_create",
             json!({ "cord_id": cord, "space_id": space, "body": "orig", "nonce": "orig" }),
         )
         .await["message"]["id"]
         .clone();
-    held_tx!(pool, demotion_client, demotion, demotion_pid);
+    held_tx!(pool, demotion);
     fuz_auth::query_scope_lock_shared(&demotion, cord)
         .await
         .expect("the scope lock");
@@ -1656,10 +1495,9 @@ async fn scenario_a_change_to_a_message_by_someone_demoted_meanwhile_is_refused(
             json!({ "cord_id": cord, "space_id": space, "message_id": message }),
         ),
     };
-    let changing = spawn_call(world, steward, method, params);
-    fuz_testing::until_blocked_by(pool, demotion_pid, "the change waits at the counter").await;
-    demotion.commit().await.expect("the demotion commits");
-    let changed = changing.await.expect("the change task");
+    let changing = world.spawn_call(steward, method, params);
+    let changed =
+        commit_once_waited_on(pool, demotion, changing, "the change waits at the counter").await;
     assert_eq!(
         rpc_refusal(&changed),
         (StatusCode::NOT_FOUND, Some("cord_space_not_found")),
@@ -1696,9 +1534,9 @@ async fn scenario_a_repeated_nonce_by_someone_taken_off_meanwhile_is_refused(wor
     let (cord, space, owner, listed) = veiled(world, "repeat_taken_off", "chat").await;
     let first = json!({ "cord_id": cord, "space_id": space, "body": "first", "nonce": "same" });
     world
-        .call(listed, "cord_chat_message_create", first.clone())
+        .ok(listed, "cord_chat_message_create", first.clone())
         .await;
-    held_tx!(pool, change_client, change, change_pid);
+    held_tx!(pool, change);
     let locked = cord_server::cord_space_queries::query_cord_space_lock_for_visibility(
         &change,
         cord,
@@ -1715,11 +1553,11 @@ async fn scenario_a_repeated_nonce_by_someone_taken_off_meanwhile_is_refused(wor
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
         .await
         .expect("off the list");
-    let writing = spawn_call(world, listed, "cord_chat_message_create", first);
-    fuz_testing::until_blocked_by(pool, change_pid, "the repeat waits at the counter").await;
-    change.commit().await.expect("the change commits");
+    let writing = world.spawn_call(listed, "cord_chat_message_create", first);
     assert_eq!(
-        rpc_refusal(&writing.await.expect("the repeat task")),
+        rpc_refusal(
+            &commit_once_waited_on(pool, change, writing, "the repeat waits at the counter").await
+        ),
         (StatusCode::NOT_FOUND, Some("cord_space_not_found"))
     );
 }
@@ -1763,7 +1601,7 @@ async fn veiled(world: &World, prefix: &str, kind: &str) -> (Uuid, Uuid, Uuid, U
     add_member(pool, cord, listed, CordRole::Member).await;
     let space = serde_json::from_value::<Uuid>(
         world
-            .call(
+            .ok(
                 owner,
                 "cord_space_create",
                 json!({
@@ -1792,9 +1630,7 @@ async fn scenario_a_write_after_the_change_reads_it(world: &World) {
     let (_, mut listeds) = world.subscribed(listed, cord).await;
     frames(&mut owners);
 
-    let mut change_client = pool.get().await.expect("pool.get");
-    let change = change_client.transaction().await.expect("begin");
-    let change_pid = fuz_testing::backend_pid(&change).await;
+    held_tx!(pool, change);
     let locked = cord_server::cord_space_queries::query_cord_space_lock_for_visibility(
         &change,
         cord,
@@ -1811,30 +1647,19 @@ async fn scenario_a_write_after_the_change_reads_it(world: &World) {
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
         .await
         .expect("off the list");
-    let writing = tokio::spawn({
-        let options = Arc::clone(&world.options);
-        let pool = pool.clone();
-        async move {
-            perform_on(
-                &options,
-                &pool,
-                owner,
-                CredentialType::Session,
-                None,
-                "cord_chat_message_create",
-                json!({
-                    "cord_id": cord,
-                    "space_id": space,
-                    "body": "after, @change_first_listed",
-                    "nonce": "after",
-                }),
-            )
-            .await
-        }
-    });
-    fuz_testing::until_blocked_by(pool, change_pid, "the write waits at the counter").await;
-    change.commit().await.expect("the change commits");
-    let written = assert_rpc_ok(writing.await.expect("the write task"));
+    let writing = world.spawn_call(
+        owner,
+        "cord_chat_message_create",
+        json!({
+            "cord_id": cord,
+            "space_id": space,
+            "body": "after, @change_first_listed",
+            "nonce": "after",
+        }),
+    );
+    let written = assert_rpc_ok(
+        commit_once_waited_on(pool, change, writing, "the write waits at the counter").await,
+    );
     // named while still listed, but resolved before the counter: the
     // audience read there leaves them out
     assert_eq!(written["message"]["mentions"], json!([]));
@@ -1853,9 +1678,7 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
     let (cord, space, owner, listed) = veiled(world, "write_first", "chat").await;
     let account = account_of(pool, owner).await;
 
-    let mut write_client = pool.get().await.expect("pool.get");
-    let write = write_client.transaction().await.expect("begin");
-    let write_pid = fuz_testing::backend_pid(&write).await;
+    held_tx!(pool, write);
     let created = cord_server::cord_chat_queries::query_cord_chat_message_create(
         &write,
         &cord_server::cord_chat_queries::CordChatMessageDraft {
@@ -1873,25 +1696,14 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
     .await
     .expect("the write");
     assert_reaches(&created.written.expect("a new message"), &[owner, listed]);
-    let changing = tokio::spawn({
-        let options = Arc::clone(&world.options);
-        let pool = pool.clone();
-        async move {
-            perform_on(
-                &options,
-                &pool,
-                owner,
-                CredentialType::Session,
-                None,
-                "cord_space_member_remove",
-                json!({ "cord_id": cord, "space_id": space, "actor_ids": [listed] }),
-            )
-            .await
-        }
-    });
-    fuz_testing::until_blocked_by(pool, write_pid, "the change waits at the counter").await;
-    write.commit().await.expect("the write commits");
-    let changed = assert_rpc_ok(changing.await.expect("the change task"));
+    let changing = world.spawn_call(
+        owner,
+        "cord_space_member_remove",
+        json!({ "cord_id": cord, "space_id": space, "actor_ids": [listed] }),
+    );
+    let changed = assert_rpc_ok(
+        commit_once_waited_on(pool, write, changing, "the change waits at the counter").await,
+    );
     assert_eq!(changed, json!({ "restricted": true, "actor_ids": [] }));
 }
 
@@ -1914,7 +1726,7 @@ async fn scenario_a_write_after_a_restriction_reads_it(world: &World) {
     let (cord, space, owner, member) = unveiled(world, "restrict_first").await;
     let (_, mut owners) = world.subscribed(owner, cord).await;
     let (_, mut members) = world.subscribed(member, cord).await;
-    held_tx!(pool, change_client, change, change_pid);
+    held_tx!(pool, change);
     let locked = cord_server::cord_space_queries::query_cord_space_lock_for_visibility(
         &change,
         cord,
@@ -1937,15 +1749,14 @@ async fn scenario_a_write_after_a_restriction_reads_it(world: &World) {
     )
     .await
     .expect("restricted");
-    let writing = spawn_call(
-        world,
+    let writing = world.spawn_call(
         owner,
         "cord_chat_message_create",
         json!({ "cord_id": cord, "space_id": space, "body": "after", "nonce": "after" }),
     );
-    fuz_testing::until_blocked_by(pool, change_pid, "the write waits at the counter").await;
-    change.commit().await.expect("the change commits");
-    let written = assert_rpc_ok(writing.await.expect("the write task"));
+    let written = assert_rpc_ok(
+        commit_once_waited_on(pool, change, writing, "the write waits at the counter").await,
+    );
     assert_eq!(
         heard_messages(&frames(&mut owners)),
         [written["message"]["id"].clone()]
@@ -1966,7 +1777,7 @@ async fn scenario_a_restriction_after_the_write_waits_for_it(world: &World) {
         actor_id: owner,
         account_id: account_of(pool, owner).await,
     };
-    held_tx!(pool, write_client, write, write_pid);
+    held_tx!(pool, write);
     let created = cord_server::cord_chat_queries::query_cord_chat_message_create(
         &write,
         &cord_server::cord_chat_queries::CordChatMessageDraft {
@@ -1979,19 +1790,24 @@ async fn scenario_a_restriction_after_the_write_waits_for_it(world: &World) {
     .await
     .expect("the write");
     assert_eq!(created.written, Some(CordPushAudience::Everyone));
-    let changing = spawn_call(
-        world,
+    let changing = world.spawn_call(
         owner,
         "cord_space_update",
         json!({ "cord_id": cord, "space_id": space, "restricted": true }),
     );
-    fuz_testing::until_blocked_by(pool, write_pid, "the restriction waits at the counter").await;
-    write.commit().await.expect("the write commits");
-    let changed = assert_rpc_ok(changing.await.expect("the change task"));
+    let changed = assert_rpc_ok(
+        commit_once_waited_on(
+            pool,
+            write,
+            changing,
+            "the restriction waits at the counter",
+        )
+        .await,
+    );
     assert_eq!(changed["space"]["restricted"], json!(true));
     // what's written once it's restricted reaches its managers alone
     world
-        .call(
+        .ok(
             owner,
             "cord_chat_message_create",
             json!({ "cord_id": cord, "space_id": space, "body": "later", "nonce": "later" }),
@@ -2018,7 +1834,7 @@ async fn scenario_a_forum_write_after_the_change_reads_it(world: &World, reply: 
     let (cord, board, owner, listed, opening) = veiled_board(world, reply, "after").await;
     let (_, mut owners) = world.subscribed(owner, cord).await;
     let (_, mut listeds) = world.subscribed(listed, cord).await;
-    held_tx!(pool, change_client, change, change_pid);
+    held_tx!(pool, change);
     let locked = cord_server::cord_space_queries::query_cord_space_lock_for_visibility(
         &change,
         cord,
@@ -2046,10 +1862,10 @@ async fn scenario_a_forum_write_after_the_change_reads_it(world: &World, reply: 
             thread_params(cord, board, "after"),
         )
     };
-    let writing = spawn_call(world, owner, method, params);
-    fuz_testing::until_blocked_by(pool, change_pid, "the write waits at the counter").await;
-    change.commit().await.expect("the change commits");
-    let written = assert_rpc_ok(writing.await.expect("the write task"));
+    let writing = world.spawn_call(owner, method, params);
+    let written = assert_rpc_ok(
+        commit_once_waited_on(pool, change, writing, "the write waits at the counter").await,
+    );
     assert_eq!(
         heard_posts(&frames(&mut owners)),
         [written["post"]["id"].clone()]
@@ -2073,7 +1889,7 @@ async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World,
         actor_id: owner,
         account_id: account_of(pool, owner).await,
     };
-    held_tx!(pool, write_client, write, write_pid);
+    held_tx!(pool, write);
     let audience = if reply {
         query_cord_forum_reply_create(
             &write,
@@ -2105,15 +1921,14 @@ async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World,
         .expect("a new thread")
     };
     assert_reaches(&audience, &[owner, listed]);
-    let changing = spawn_call(
-        world,
+    let changing = world.spawn_call(
         owner,
         "cord_space_member_remove",
         json!({ "cord_id": cord, "space_id": board, "actor_ids": [listed] }),
     );
-    fuz_testing::until_blocked_by(pool, write_pid, "the change waits at the counter").await;
-    write.commit().await.expect("the write commits");
-    assert_rpc_ok(changing.await.expect("the change task"));
+    assert_rpc_ok(
+        commit_once_waited_on(pool, write, changing, "the change waits at the counter").await,
+    );
 }
 
 /// A thread create holds the counter first, its audience read while a
@@ -2132,7 +1947,7 @@ async fn scenario_a_demotion_waits_for_a_forum_write(world: &World) {
         actor_id: owner,
         account_id: account_of(pool, owner).await,
     };
-    held_tx!(pool, write_client, write, write_pid);
+    held_tx!(pool, write);
     let written = query_cord_forum_thread_create(
         &write,
         &CordForumThreadDraft {
@@ -2148,15 +1963,14 @@ async fn scenario_a_demotion_waits_for_a_forum_write(world: &World) {
         &written.written.expect("a new thread"),
         &[owner, steward, listed],
     );
-    let demoting = spawn_call(
-        world,
+    let demoting = world.spawn_call(
         owner,
         "cord_member_role_set",
         json!({ "cord_id": cord, "actor_id": steward, "role": "cord_member" }),
     );
-    fuz_testing::until_blocked_by(pool, write_pid, "the demotion waits at the counter").await;
-    write.commit().await.expect("the write commits");
-    assert_rpc_ok(demoting.await.expect("the demotion task"));
+    assert_rpc_ok(
+        commit_once_waited_on(pool, write, demoting, "the demotion waits at the counter").await,
+    );
     world.thread(owner, cord, board, "after").await;
     let unheard = frames(&mut stewards);
     assert!(forum_events(&unheard).is_empty(), "{unheard:?}");

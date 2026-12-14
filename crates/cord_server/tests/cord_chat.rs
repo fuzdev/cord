@@ -70,12 +70,11 @@
 
 mod common;
 
-use std::sync::Arc;
-
 use axum::http::StatusCode;
 use common::{
-    Remover, account_of, add_member, create_cord, full_chain_db, mint, postgres_full_chain_db,
-    redeem, seed_actor, tables_waited_on,
+    CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
+    full_chain_db, held_tx, mint, postgres_full_chain_db, purge_first, purge_second, redeem,
+    seed_actor, tables_waited_on, with_params,
 };
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
@@ -96,13 +95,10 @@ use cord_server::cord_space_counter_queries::{CordCountedKind, query_cord_space_
 use cord_server::cord_space_gate::query_cord_spaces_for_member;
 use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind, query_cord_space_delete};
 use cord_server::cord_space_write::CordSpaceWriter;
-use cord_server::router::cord_server_action_specs;
-use fuz_actions::perform_action::PerformActionOptions;
-use fuz_auth::{CredentialType, ROLE_ADMIN};
+use fuz_auth::ROLE_ADMIN;
 use fuz_db::Pool;
 use fuz_testing::{
-    assert_rpc_err, assert_rpc_ok, backend_pid, dispatch_options, grant_role, in_tx, perform_as,
-    rpc_refusal, until_blocked_by,
+    assert_rpc_err, assert_rpc_ok, grant_role, in_tx, rpc_refusal, until_blocked_by,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -137,58 +133,29 @@ async fn write_message<C: deadpool_postgres::GenericClient + ?Sized>(
     Ok(created.message)
 }
 
-/// The dispatcher over `cordd`'s specs, every kind mounted, on `pool`.
-struct World {
-    pool: Pool,
-    options: PerformActionOptions,
+/// The dispatcher every kind is mounted on, and chat's verbs through it.
+struct World(CordDispatcher);
+
+impl std::ops::Deref for World {
+    type Target = CordDispatcher;
+
+    fn deref(&self) -> &CordDispatcher {
+        &self.0
+    }
 }
 
 impl World {
     fn new(pool: Pool) -> Self {
-        let (kinds, rooms) = common::detached();
-        let specs = cord_server_action_specs(
-            Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
-            Arc::new(fuz_auth::NoopConnectionCloser),
-            None,
-            &kinds,
-            &rooms,
-        )
-        .expect("the specs build");
-        Self {
-            options: dispatch_options(&pool, specs),
-            pool,
-        }
-    }
-
-    /// Dispatch `method` as `actor`'s account, on a session.
-    async fn call(
-        &self,
-        actor: Uuid,
-        method: &str,
-        params: Value,
-    ) -> Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError> {
-        let account = account_of(&self.pool, actor).await;
-        perform_as(
-            &self.options,
-            method,
-            params,
-            account,
-            CredentialType::Session,
-        )
-        .await
+        Self(CordDispatcher::new(pool))
     }
 
     /// Create a space of `kind` in `cord` as `owner`, returning its id.
     async fn space(&self, owner: Uuid, cord: Uuid, kind: &str, name: &str) -> Uuid {
-        let created = assert_rpc_ok(
-            self.call(
-                owner,
-                "cord_space_create",
-                json!({ "cord_id": cord, "kind": kind, "name": name }),
-            )
-            .await,
-        );
-        serde_json::from_value(created["space"]["id"].clone()).expect("a space id")
+        self.create_space(
+            owner,
+            json!({ "cord_id": cord, "kind": kind, "name": name }),
+        )
+        .await
     }
 
     /// Write `body` to `space` as `actor`, returning the message.
@@ -239,10 +206,7 @@ impl World {
 
     /// A page of `space` as `actor` reads it, with `page`'s fields.
     async fn list(&self, actor: Uuid, cord: Uuid, space: Uuid, page: Value) -> (Vec<i64>, bool) {
-        let mut params = json!({ "cord_id": cord, "space_id": space });
-        if let (Some(params), Some(page)) = (params.as_object_mut(), page.as_object()) {
-            params.extend(page.clone());
-        }
+        let params = with_params(json!({ "cord_id": cord, "space_id": space }), page);
         let listed = assert_rpc_ok(self.call(actor, "cord_chat_message_list", params).await);
         let seqs = listed["messages"]
             .as_array()
@@ -2475,9 +2439,7 @@ async fn writes_to_one_space_wait_at_its_counter() {
     ))
     .expect("the earlier write");
 
-    let mut first_client = pool.get().await.expect("pool.get");
-    let first = first_client.transaction().await.expect("begin");
-    let first_pid = backend_pid(&first).await;
+    held_tx!(pool, first);
     let held = write_message(&first, cord, space, owner, account, "first")
         .await
         .expect("the first write");
@@ -2514,9 +2476,10 @@ async fn writes_to_one_space_wait_at_its_counter() {
             ))
         }
     });
-    until_blocked_by(pool, first_pid, "the second write waits at the counter").await;
-    first.commit().await.expect("the first commits");
-    let second = second.await.expect("the task").expect("the second commits");
+    let second =
+        commit_once_waited_on(pool, first, second, "the second write waits at the counter")
+            .await
+            .expect("the second commits");
     assert_eq!((held.seq, second.seq), (2, 3));
 }
 
@@ -2545,9 +2508,7 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
         attachments: &[],
     };
 
-    let mut first_client = pool.get().await.expect("pool.get");
-    let first = first_client.transaction().await.expect("begin");
-    let first_pid = backend_pid(&first).await;
+    held_tx!(pool, first);
     let held = query_cord_chat_message_create(&first, &draft("first"))
         .await
         .expect("the first write");
@@ -2561,9 +2522,9 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
             ))
         }
     });
-    until_blocked_by(pool, first_pid, "the repeat waits at the counter").await;
-    first.commit().await.expect("the first commits");
-    let repeated = repeat.await.expect("the task").expect("the repeat commits");
+    let repeated = commit_once_waited_on(pool, first, repeat, "the repeat waits at the counter")
+        .await
+        .expect("the repeat commits");
     assert!(repeated.written.is_none());
     assert_eq!(repeated.message, held.message);
     assert_eq!(message_count(pool, space).await, 1);
@@ -2590,30 +2551,18 @@ async fn scenario_a_delete_waits_out_a_write_at_the_counter(world: &World) {
     let cord = create_cord(pool, "write then delete", owner).await.id;
     let space = world.space(owner, cord, "chat", "the porch").await;
 
-    let mut write_client = pool.get().await.expect("pool.get");
-    let write = write_client.transaction().await.expect("begin");
-    let write_pid = backend_pid(&write).await;
+    held_tx!(pool, write);
     write_message(&write, cord, space, owner, account, "last word")
         .await
         .expect("the write");
-    let deleting = tokio::spawn({
-        let pool = pool.clone();
-        let options = world.options.clone();
-        async move {
-            let account = account_of(&pool, owner).await;
-            perform_as(
-                &options,
-                "cord_space_delete",
-                json!({ "cord_id": cord, "space_id": space }),
-                account,
-                CredentialType::Session,
-            )
-            .await
-        }
-    });
-    until_blocked_by(pool, write_pid, "the delete waits at the counter").await;
-    write.commit().await.expect("the write commits");
-    assert_rpc_ok(deleting.await.expect("the delete task"));
+    let deleting = world.spawn_call(
+        owner,
+        "cord_space_delete",
+        json!({ "cord_id": cord, "space_id": space }),
+    );
+    assert_rpc_ok(
+        commit_once_waited_on(pool, write, deleting, "the delete waits at the counter").await,
+    );
     assert_eq!(message_count(pool, space).await, 1);
 }
 
@@ -2628,9 +2577,7 @@ async fn scenario_a_write_after_the_delete_finds_no_space(world: &World) {
     let cord = create_cord(pool, "delete then write", owner).await.id;
     let space = world.space(owner, cord, "chat", "the porch").await;
 
-    let mut delete_client = pool.get().await.expect("pool.get");
-    let delete = delete_client.transaction().await.expect("begin");
-    let delete_pid = backend_pid(&delete).await;
+    held_tx!(pool, delete);
     query_cord_space_delete(&delete, cord, space, owner, CordKindMounts::ALL)
         .await
         .expect("the space's delete");
@@ -2645,9 +2592,8 @@ async fn scenario_a_write_after_the_delete_finds_no_space(world: &World) {
             ))
         }
     });
-    until_blocked_by(pool, delete_pid, "the write waits at the counter").await;
-    delete.commit().await.expect("the delete commits");
-    let written = writing.await.expect("the write task");
+    let written =
+        commit_once_waited_on(pool, delete, writing, "the write waits at the counter").await;
     assert!(
         matches!(written, Err(CordChatError::SpaceNotFound)),
         "{written:?}"
@@ -2676,15 +2622,7 @@ async fn scenario_a_write_waits_out_a_purge_of_its_author(world: &World) {
     add_member(pool, cord, author, CordRole::Member).await;
     let space = world.space(owner, cord, "chat", "the porch").await;
 
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, account)
-        .await
-        .expect("the purge's locks");
-    let writing = tokio::spawn({
+    let written = purge_first(pool, account, "the write waits on the author's account", {
         let pool = pool.clone();
         async move {
             in_tx!(pool, |tx| write_message(
@@ -2696,14 +2634,8 @@ async fn scenario_a_write_waits_out_a_purge_of_its_author(world: &World) {
                 "am I here?"
             ))
         }
-    });
-    until_blocked_by(pool, purge_pid, "the write waits on the author's account").await;
-    let purged = match remover.cascade(&purge, account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
-    let written = writing.await.expect("the write task");
+    })
+    .await;
     assert!(
         matches!(written, Err(CordChatError::CordNotFound)),
         "{written:?}"
@@ -2724,23 +2656,11 @@ async fn scenario_a_purge_waits_out_a_write_of_its_author(world: &World) {
     add_member(pool, cord, author, CordRole::Member).await;
     let space = world.space(owner, cord, "chat", "the porch").await;
 
-    let mut write_client = pool.get().await.expect("pool.get");
-    let write = write_client.transaction().await.expect("begin");
-    let write_pid = backend_pid(&write).await;
+    held_tx!(pool, write);
     let message = write_message(&write, cord, space, author, account, "just in time")
         .await
         .expect("the write");
-    let remover = Remover::seed(pool).await;
-    let purging = tokio::spawn({
-        let pool = pool.clone();
-        async move { remover.purge(&pool, account).await }
-    });
-    until_blocked_by(pool, write_pid, "the purge waits on the write").await;
-    write.commit().await.expect("the write commits");
-    purging
-        .await
-        .expect("the purge task")
-        .expect("the purge commits");
+    purge_second(pool, write, account, "the purge waits on the write").await;
     let listed = assert_rpc_ok(
         world
             .call(
@@ -2776,15 +2696,7 @@ async fn scenario_a_mention_waits_out_a_purge_of_the_mentioned(world: &World) {
     add_member(pool, cord, named, CordRole::Member).await;
     let space = world.space(owner, cord, "chat", "the stoop").await;
 
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, account)
-        .await
-        .expect("the purge's locks");
-    let writing = tokio::spawn({
+    let written = purge_first(pool, account, "the write waits on the mentioned account", {
         let pool = pool.clone();
         async move {
             in_tx!(pool, |tx| write_message(
@@ -2796,17 +2708,9 @@ async fn scenario_a_mention_waits_out_a_purge_of_the_mentioned(world: &World) {
                 "@named_first are you there?"
             ))
         }
-    });
-    until_blocked_by(pool, purge_pid, "the write waits on the mentioned account").await;
-    let purged = match remover.cascade(&purge, account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
-    let written = writing
-        .await
-        .expect("the write task")
-        .expect("the write commits");
+    })
+    .await
+    .expect("the write commits");
     assert!(written.mentions.is_empty(), "{written:?}");
     assert_eq!(mention_count(pool, space).await, 0);
 }
@@ -2821,9 +2725,7 @@ async fn scenario_a_purge_waits_out_a_mention_of_the_purged(world: &World) {
     add_member(pool, cord, named, CordRole::Member).await;
     let space = world.space(owner, cord, "chat", "the stoop").await;
 
-    let mut write_client = pool.get().await.expect("pool.get");
-    let write = write_client.transaction().await.expect("begin");
-    let write_pid = backend_pid(&write).await;
+    held_tx!(pool, write);
     let message = write_message(
         &write,
         cord,
@@ -2835,17 +2737,7 @@ async fn scenario_a_purge_waits_out_a_mention_of_the_purged(world: &World) {
     .await
     .expect("the write");
     assert_eq!(message.mentions, [named]);
-    let remover = Remover::seed(pool).await;
-    let purging = tokio::spawn({
-        let pool = pool.clone();
-        async move { remover.purge(&pool, account).await }
-    });
-    until_blocked_by(pool, write_pid, "the purge waits on the write").await;
-    write.commit().await.expect("the write commits");
-    purging
-        .await
-        .expect("the purge task")
-        .expect("the purge commits");
+    purge_second(pool, write, account, "the purge waits on the write").await;
     assert_eq!(mention_count(pool, space).await, 0);
     let listed = assert_rpc_ok(
         world
@@ -2918,14 +2810,6 @@ async fn scenario_an_edit_waits_out_a_purge_of_its_author(world: &World) {
     let pool = &world.pool;
     let (cord, space, author, account, message) =
         authored(world, "purge_then_edit", CordRole::Member).await;
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, account)
-        .await
-        .expect("the purge's locks");
     let target = CordChatMessageTarget {
         writer: CordSpaceWriter {
             cord_id: cord,
@@ -2935,21 +2819,15 @@ async fn scenario_an_edit_waits_out_a_purge_of_its_author(world: &World) {
         },
         message_id: message.id,
     };
-    let editing = tokio::spawn({
+    let edited = purge_first(pool, account, "the edit waits on the author's account", {
         let pool = pool.clone();
         async move {
             in_tx!(pool, |tx| query_cord_chat_message_update(
                 &tx, &target, "too late"
             ))
         }
-    });
-    until_blocked_by(pool, purge_pid, "the edit waits on the author's account").await;
-    let purged = match remover.cascade(&purge, account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
-    let edited = editing.await.expect("the edit task");
+    })
+    .await;
     assert!(
         matches!(edited, Err(CordChatError::CordNotFound)),
         "{edited:?}"
@@ -2967,9 +2845,7 @@ async fn scenario_a_purge_waits_out_an_edit_of_its_author(world: &World) {
     let pool = &world.pool;
     let (cord, space, author, account, message) =
         authored(world, "edit_then_purge", CordRole::Member).await;
-    let mut edit_client = pool.get().await.expect("pool.get");
-    let edit = edit_client.transaction().await.expect("begin");
-    let edit_pid = backend_pid(&edit).await;
+    held_tx!(pool, edit);
     let edited = query_cord_chat_message_update(
         &edit,
         &CordChatMessageTarget {
@@ -2986,17 +2862,7 @@ async fn scenario_a_purge_waits_out_an_edit_of_its_author(world: &World) {
     .await
     .expect("the edit");
     assert!(edited.written.is_some());
-    let remover = Remover::seed(pool).await;
-    let purging = tokio::spawn({
-        let pool = pool.clone();
-        async move { remover.purge(&pool, account).await }
-    });
-    until_blocked_by(pool, edit_pid, "the purge waits on the edit").await;
-    edit.commit().await.expect("the edit commits");
-    purging
-        .await
-        .expect("the purge task")
-        .expect("the purge commits");
+    purge_second(pool, edit, account, "the purge waits on the edit").await;
     let kept = message_row(pool, message.id).await;
     assert_eq!((kept.0, kept.1.as_str(), kept.2), (None, "just in time", 1));
 }
@@ -3047,9 +2913,7 @@ async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &Wor
     );
 
     let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
+    held_tx!(pool, purge, purge_pid);
     remover
         .lock(&purge, account)
         .await
@@ -3087,9 +2951,7 @@ async fn scenario_a_purge_waits_out_a_moderated_delete(world: &World) {
     let (cord, space, _, account, message) =
         authored(world, "delete_then_purge", CordRole::Member).await;
     let (steward, steward_account) = steward_of(world, cord, "delete_then_purge_steward").await;
-    let mut delete_client = pool.get().await.expect("pool.get");
-    let delete = delete_client.transaction().await.expect("begin");
-    let delete_pid = backend_pid(&delete).await;
+    held_tx!(pool, delete, delete_pid);
     let deleted = query_cord_chat_message_delete(
         &delete,
         &CordChatMessageTarget {
@@ -3177,9 +3039,7 @@ async fn scenario_a_delete_waits_out_an_edit_at_the_counter(world: &World) {
     let (cord, space, author, account, message) =
         authored(world, "edit_then_space_delete", CordRole::Member).await;
     let (steward, _) = steward_of(world, cord, "edit_then_space_delete_steward").await;
-    let mut edit_client = pool.get().await.expect("pool.get");
-    let edit = edit_client.transaction().await.expect("begin");
-    let edit_pid = backend_pid(&edit).await;
+    held_tx!(pool, edit);
     let edited = query_cord_chat_message_update(
         &edit,
         &CordChatMessageTarget {
@@ -3205,9 +3065,7 @@ async fn scenario_a_delete_waits_out_an_edit_at_the_counter(world: &World) {
             tx.commit().await.expect("the delete commits");
         }
     });
-    until_blocked_by(pool, edit_pid, "the delete waits at the counter").await;
-    edit.commit().await.expect("the edit commits");
-    deleting.await.expect("the delete task");
+    commit_once_waited_on(pool, edit, deleting, "the delete waits at the counter").await;
     let kept = message_row(pool, message.id).await;
     assert_eq!((kept.1.as_str(), kept.2), ("last word", 1));
 }
@@ -3220,9 +3078,7 @@ async fn scenario_an_edit_after_the_delete_finds_no_space(world: &World) {
     let (cord, space, author, account, message) =
         authored(world, "space_delete_then_edit", CordRole::Member).await;
     let (steward, _) = steward_of(world, cord, "space_delete_then_edit_steward").await;
-    let mut delete_client = pool.get().await.expect("pool.get");
-    let delete = delete_client.transaction().await.expect("begin");
-    let delete_pid = backend_pid(&delete).await;
+    held_tx!(pool, delete);
     delete_chat_space(&delete, cord, space, steward).await;
     let target = CordChatMessageTarget {
         writer: CordSpaceWriter {
@@ -3241,9 +3097,8 @@ async fn scenario_an_edit_after_the_delete_finds_no_space(world: &World) {
             ))
         }
     });
-    until_blocked_by(pool, delete_pid, "the edit waits at the counter").await;
-    delete.commit().await.expect("the delete commits");
-    let edited = editing.await.expect("the edit task");
+    let edited =
+        commit_once_waited_on(pool, delete, editing, "the edit waits at the counter").await;
     assert!(
         matches!(edited, Err(CordChatError::SpaceNotFound)),
         "{edited:?}"
@@ -3291,14 +3146,6 @@ async fn reacted_to(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, Uuid, Cor
 async fn scenario_a_reaction_waits_out_a_purge_of_the_reactor(world: &World) {
     let pool = &world.pool;
     let (cord, space, reactor, account, message) = reacted_to(world, "purge_then_react").await;
-    let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
-    remover
-        .lock(&purge, account)
-        .await
-        .expect("the purge's locks");
     let target = CordChatMessageTarget {
         writer: CordSpaceWriter {
             cord_id: cord,
@@ -3308,29 +3155,23 @@ async fn scenario_a_reaction_waits_out_a_purge_of_the_reactor(world: &World) {
         },
         message_id: message.id,
     };
-    let reacting = tokio::spawn({
-        let pool = pool.clone();
-        async move {
-            in_tx!(pool, |tx| query_cord_chat_reaction_set(
-                &tx,
-                &target,
-                CORD_REACTION_EMOJIS[0],
-                true
-            ))
-        }
-    });
-    until_blocked_by(
+    let reacted = purge_first(
         pool,
-        purge_pid,
+        account,
         "the reaction waits on the reactor's account",
+        {
+            let pool = pool.clone();
+            async move {
+                in_tx!(pool, |tx| query_cord_chat_reaction_set(
+                    &tx,
+                    &target,
+                    CORD_REACTION_EMOJIS[0],
+                    true
+                ))
+            }
+        },
     )
     .await;
-    let purged = match remover.cascade(&purge, account).await {
-        Ok(()) => purge.commit().await.map_err(|e| e.to_string()),
-        Err(e) => Err(e),
-    };
-    assert!(purged.is_ok(), "the purge commits: {purged:?}");
-    let reacted = reacting.await.expect("the reaction task");
     assert!(
         matches!(reacted, Err(CordChatError::CordNotFound)),
         "{reacted:?}"
@@ -3344,9 +3185,7 @@ async fn scenario_a_reaction_waits_out_a_purge_of_the_reactor(world: &World) {
 async fn scenario_a_purge_waits_out_a_reaction_of_the_purged(world: &World) {
     let pool = &world.pool;
     let (cord, space, reactor, account, message) = reacted_to(world, "react_then_purge").await;
-    let mut react_client = pool.get().await.expect("pool.get");
-    let react = react_client.transaction().await.expect("begin");
-    let react_pid = backend_pid(&react).await;
+    held_tx!(pool, react);
     let reacted = query_cord_chat_reaction_set(
         &react,
         &CordChatMessageTarget {
@@ -3364,17 +3203,7 @@ async fn scenario_a_purge_waits_out_a_reaction_of_the_purged(world: &World) {
     .await
     .expect("the reaction");
     assert!(reacted.written.is_some());
-    let remover = Remover::seed(pool).await;
-    let purging = tokio::spawn({
-        let pool = pool.clone();
-        async move { remover.purge(&pool, account).await }
-    });
-    until_blocked_by(pool, react_pid, "the purge waits on the reaction").await;
-    react.commit().await.expect("the reaction commits");
-    purging
-        .await
-        .expect("the purge task")
-        .expect("the purge commits");
+    purge_second(pool, react, account, "the purge waits on the reaction").await;
     assert_eq!(reaction_state(pool, message.id).await, (0, 1));
 }
 
@@ -3449,9 +3278,7 @@ async fn scenario_a_delete_waits_out_a_purge_of_a_reactor(world: &World) {
     let pool = &world.pool;
     let (target, reactor_account) = mentioned_and_reacted(world, "purge_then_drop").await;
     let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
+    held_tx!(pool, purge, purge_pid);
     remover
         .lock(&purge, reactor_account)
         .await
@@ -3487,9 +3314,7 @@ async fn scenario_a_delete_waits_out_a_purge_of_a_reactor(world: &World) {
 async fn scenario_a_purge_of_a_reactor_waits_out_a_delete(world: &World) {
     let pool = &world.pool;
     let (target, reactor_account) = mentioned_and_reacted(world, "drop_then_purge").await;
-    let mut delete_client = pool.get().await.expect("pool.get");
-    let delete = delete_client.transaction().await.expect("begin");
-    let delete_pid = backend_pid(&delete).await;
+    held_tx!(pool, delete, delete_pid);
     let deleted = query_cord_chat_message_delete(&delete, &target)
         .await
         .expect("the delete");

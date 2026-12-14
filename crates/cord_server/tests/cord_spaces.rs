@@ -30,7 +30,10 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{DB, Remover, account_of, add_member, assert_refused, create_cord, seed_actor};
+use common::{
+    CordDispatcher, DB, Remover, account_of, add_member, assert_refused, commit_once_waited_on,
+    create_cord, held_tx, purge_second, seed_actor, with_params,
+};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_queries::{CORD_STAMPED_GRANTS, CordRow};
@@ -47,7 +50,7 @@ use fuz_cell::cell_queries::{CellListParams, query_cell_get, query_cell_list};
 use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::{CellGrantLevel, CellVisibility};
 use fuz_db::{ActionDb, Pool};
-use fuz_testing::{backend_pid, grant_role, in_tx, until_blocked_by, until_lock_waiters_or};
+use fuz_testing::{grant_role, in_tx, until_blocked_by, until_lock_waiters_or};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -213,9 +216,7 @@ async fn scenario_a_listing_waits_out_a_purge_of_the_listed(pool: &Pool, den: &D
         .id;
     let account = account_of(pool, victim).await;
     let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
+    held_tx!(pool, purge);
     remover
         .lock(&purge, account)
         .await
@@ -226,9 +227,13 @@ async fn scenario_a_listing_waits_out_a_purge_of_the_listed(pool: &Pool, den: &D
         let den = den.clone();
         async move { in_tx!(pool, |tx| list_on(&tx, &den, space, victim)) }
     });
-    until_blocked_by(pool, purge_pid, "the listing waits at the purged account").await;
-    purge.commit().await.expect("the purge commits");
-    let listed = listing.await.expect("the listing task");
+    let listed = commit_once_waited_on(
+        pool,
+        purge,
+        listing,
+        "the listing waits at the purged account",
+    )
+    .await;
     assert_refused!(listed, CordSpaceError::MemberNotFound);
     delete(pool, den.cord.id, space, den.owner)
         .await
@@ -245,23 +250,17 @@ async fn scenario_a_purge_waits_out_a_listing(pool: &Pool, den: &Den) {
         .expect("create")
         .id;
     let account = account_of(pool, victim).await;
-    let mut list_client = pool.get().await.expect("pool.get");
-    let listing = list_client.transaction().await.expect("begin");
-    let listing_pid = backend_pid(&listing).await;
+    held_tx!(pool, listing);
     list_on(&listing, den, space, victim)
         .await
         .expect("the listing");
-    let remover = Remover::seed(pool).await;
-    let purging = tokio::spawn({
-        let pool = pool.clone();
-        async move { remover.purge(&pool, account).await }
-    });
-    until_blocked_by(pool, listing_pid, "the purge waits at the listed account").await;
-    listing.commit().await.expect("the listing commits");
-    purging
-        .await
-        .expect("the purge task")
-        .expect("the purge commits");
+    purge_second(
+        pool,
+        listing,
+        account,
+        "the purge waits at the listed account",
+    )
+    .await;
     let client = pool.get().await.expect("pool.get");
     let rows: i64 = client
         .query_one(
@@ -749,9 +748,7 @@ async fn scenario_a_demotion_holding_the_lock(pool: &Pool) {
     let deputy = seed_actor(pool, "queue_deputy").await;
     let cord = create_cord(pool, "the queue", owner).await;
     add_member(pool, cord.id, deputy, CordRole::Steward).await;
-    let mut client = pool.get().await.expect("pool.get");
-    let demotion = client.transaction().await.expect("begin");
-    let demotion_pid = backend_pid(&demotion).await;
+    held_tx!(pool, demotion, demotion_pid);
     cord_server::cord_member_queries::query_cord_member_role_set(
         &demotion,
         &cord_offer_check(&ActionDb::Tx(&demotion)),
@@ -806,9 +803,7 @@ async fn scenario_a_purge_of_the_writer_mid_write(pool: &Pool, den: &Den, write:
 
     // the hold: the writer's grant, which the purge's cascade deletes after
     // their actor row
-    let mut hold_client = pool.get().await.expect("pool.get");
-    let hold = hold_client.transaction().await.expect("begin");
-    let hold_pid = backend_pid(&hold).await;
+    held_tx!(pool, hold, hold_pid);
     hold.execute(
         "SELECT 1 FROM role_grant WHERE actor_id = $1 FOR UPDATE",
         &[&writer],
@@ -887,64 +882,33 @@ async fn scenario_a_purge_of_the_writer_mid_write(pool: &Pool, den: &Den, write:
 
 // -- Who sees a space ---------------------------------------------------------
 
-/// The dispatcher over `cordd`'s specs, every kind mounted, on a database
-/// over the full chain, for the visibility scenarios: they read through the
-/// verbs, chat's included.
-struct Verbs {
-    pool: Pool,
-    options: fuz_actions::perform_action::PerformActionOptions,
+/// The dispatcher every kind is mounted on, over the full chain, and the
+/// verbs the visibility scenarios read through, chat's included.
+struct Verbs(CordDispatcher);
+
+impl std::ops::Deref for Verbs {
+    type Target = CordDispatcher;
+
+    fn deref(&self) -> &CordDispatcher {
+        &self.0
+    }
 }
 
 impl Verbs {
     fn new(pool: Pool) -> Self {
-        let (kinds, rooms) = common::detached();
-        let specs = cord_server::router::cord_server_action_specs(
-            std::sync::Arc::new(fuz_auth::AuditEmitter::new(
-                pool.clone(),
-                std::sync::Arc::default(),
-            )),
-            std::sync::Arc::new(fuz_auth::NoopConnectionCloser),
-            None,
-            &kinds,
-            &rooms,
-        )
-        .expect("the specs build");
-        Self {
-            options: fuz_testing::dispatch_options(&pool, specs),
-            pool,
-        }
-    }
-
-    /// Dispatch `method` as `actor`'s account, on a session.
-    async fn call(
-        &self,
-        actor: Uuid,
-        method: &str,
-        params: Value,
-    ) -> Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError> {
-        let account = account_of(&self.pool, actor).await;
-        fuz_testing::perform_as(
-            &self.options,
-            method,
-            params,
-            account,
-            fuz_auth::CredentialType::Session,
-        )
-        .await
-    }
-
-    async fn ok(&self, actor: Uuid, method: &str, params: Value) -> Value {
-        fuz_testing::assert_rpc_ok(self.call(actor, method, params).await)
+        Self(CordDispatcher::new(pool))
     }
 
     /// Create a space as `owner`, returning its id.
     async fn space(&self, owner: Uuid, cord: Uuid, kind: &str, extra: Value) -> Uuid {
-        let mut params = json!({ "cord_id": cord, "kind": kind, "name": "a space" });
-        if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
-            params.extend(extra.clone());
-        }
-        let created = self.ok(owner, "cord_space_create", params).await;
-        serde_json::from_value(created["space"]["id"].clone()).expect("a space id")
+        self.create_space(
+            owner,
+            with_params(
+                json!({ "cord_id": cord, "kind": kind, "name": "a space" }),
+                extra,
+            ),
+        )
+        .await
     }
 
     /// The ids of the spaces `actor` lists in `cord`.
@@ -1090,7 +1054,7 @@ async fn a_restricted_space_is_its_lists_and_managers_alone() {
 #[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
 async fn opening_waits_out_a_purge_of_a_gainer() {
     let db = common::postgres_full_chain_db().await;
-    let verbs = std::sync::Arc::new(Verbs::new(db.pool().clone()));
+    let verbs = Verbs::new(db.pool().clone());
     let pool = &verbs.pool;
     let n = seed_nook(&verbs, "gainer").await;
     let space = verbs
@@ -1099,31 +1063,26 @@ async fn opening_waits_out_a_purge_of_a_gainer() {
     verbs.send(n.owner, n.cord, space, "hi").await;
     let account = account_of(pool, n.unlisted).await;
     let remover = Remover::seed(pool).await;
-    let mut purge_client = pool.get().await.expect("pool.get");
-    let purge = purge_client.transaction().await.expect("begin");
-    let purge_pid = backend_pid(&purge).await;
+    held_tx!(pool, purge);
     remover
         .lock(&purge, account)
         .await
         .expect("the purge's lock");
     remover.cascade(&purge, account).await.expect("the cascade");
-    let opening = tokio::spawn({
-        let verbs = std::sync::Arc::clone(&verbs);
-        let cord = n.cord;
-        let owner = n.owner;
-        async move {
-            verbs
-                .call(
-                    owner,
-                    "cord_space_update",
-                    json!({ "cord_id": cord, "space_id": space, "restricted": false }),
-                )
-                .await
-        }
-    });
-    until_blocked_by(pool, purge_pid, "the opening waits at the purged account").await;
-    purge.commit().await.expect("the purge commits");
-    let opened = fuz_testing::assert_rpc_ok(opening.await.expect("the opening task"));
+    let opening = verbs.spawn_call(
+        n.owner,
+        "cord_space_update",
+        json!({ "cord_id": n.cord, "space_id": space, "restricted": false }),
+    );
+    let opened = fuz_testing::assert_rpc_ok(
+        commit_once_waited_on(
+            pool,
+            purge,
+            opening,
+            "the opening waits at the purged account",
+        )
+        .await,
+    );
     assert_eq!(opened["space"]["restricted"], false);
     let markers: Vec<Uuid> = pool
         .get()

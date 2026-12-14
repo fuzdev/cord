@@ -120,7 +120,7 @@ describe('the member rules', () => {
 				});
 				loops.push({ name: loop[1]!, roles, depth });
 			}
-			if (/can_set_member_roles\(|can_remove\(|leaves_no_owner\(/.test(line)) {
+			if (/can_manage\(|can_set_member_roles\(|can_remove\(|leaves_no_owner\(/.test(line)) {
 				calls.push({ line, bindings: new Map(loops.map((l) => [l.name, l.roles])) });
 			}
 			for (const c of line) {
@@ -152,17 +152,28 @@ describe('the member rules', () => {
 			return role;
 		};
 
+		const MANAGE = new RegExp(`^\\s*assert!\\((!?)${ROLE}\\.can_manage\\(\\)[,)]`);
 		const SET_ROLES = new RegExp(`^\\s*assert!\\((!?)${ROLE}\\.can_set_member_roles\\(\\)[,)]`);
 		const REMOVE = new RegExp(`^\\s*assert!\\((!?)${ROLE}\\.can_remove\\(${ROLE}\\)[,)]`);
 		const LAST_OWNER = new RegExp(
 			`^\\s*assert!\\((!?)leaves_no_owner\\((\\d+), ${ROLE}, (?:None|Some\\(${ROLE}\\))\\)[,)]`
 		);
 
-		const replayed = { set_roles: 0, remove: 0, last_owner: 0 };
+		const replayed = { manage: 0, set_roles: 0, remove: 0, last_owner: 0 };
 		for (const { line, bindings } of calls) {
 			const envs = expand([...bindings.keys()], bindings);
 			let match: RegExpExecArray | null;
-			if ((match = SET_ROLES.exec(line))) {
+			if ((match = MANAGE.exec(line))) {
+				const [, negated, role] = match;
+				for (const env of envs) {
+					assert.strictEqual(
+						cord_role_can_manage(to_role(role!, env, line)),
+						!negated,
+						`${line} ${JSON.stringify(env)}`
+					);
+				}
+				replayed.manage++;
+			} else if ((match = SET_ROLES.exec(line))) {
 				const [, negated, role] = match;
 				for (const env of envs) {
 					assert.strictEqual(
@@ -203,9 +214,11 @@ describe('the member rules', () => {
 
 		// every raw call in the test module was read and replayed, and each rule has some
 		const count = (pattern: RegExp): number => tests.match(pattern)?.length ?? 0;
+		assert.strictEqual(replayed.manage, count(/\.can_manage\(/g));
 		assert.strictEqual(replayed.set_roles, count(/\.can_set_member_roles\(/g));
 		assert.strictEqual(replayed.remove, count(/\.can_remove\(/g));
 		assert.strictEqual(replayed.last_owner, count(/\bleaves_no_owner\(/g));
+		assert.isAbove(replayed.manage, 0);
 		assert.isAbove(replayed.set_roles, 0);
 		assert.isAbove(replayed.remove, 0);
 		assert.isAbove(replayed.last_owner, 0);

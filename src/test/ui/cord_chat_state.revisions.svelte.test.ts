@@ -30,6 +30,7 @@ import {
 } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
+import { create_chat_message, to_deleted, to_edited } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 import { cord_error_text } from './cord_error_text.ts';
 
@@ -39,41 +40,9 @@ const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
 /** The signed-in actor, whose messages are this tab's own. */
 const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
 
-/** A message of `HEARTH` numbered `seq`, its id derived from it so a test can name it. */
-const message = (seq: number, author_id: Uuid | null = ADA): CordChatMessageJson => ({
-	id: `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}` as Uuid,
-	space_id: HEARTH,
-	seq,
-	author_id,
-	body: `m${seq}`,
-	created_at: '2026-01-01T00:00:00Z',
-	edited_at: null,
-	deleted_at: null,
-	nonce: `n${seq}`,
-	revision: 0,
-	deleted_by_author: null,
-	mentions: [],
-	reaction_revision: 0,
-	reactions: [],
-	attachments: []
-});
-
-/** `m` edited to `body`. */
-const edited = (m: CordChatMessageJson, body = `${m.body} again`): CordChatMessageJson => ({
-	...m,
-	body,
-	edited_at: '2026-01-01T00:00:02Z',
-	revision: m.revision + 1
-});
-
-/** `m` deleted, by its author unless `by_author` is false. */
-const deleted = (m: CordChatMessageJson, by_author = true): CordChatMessageJson => ({
-	...m,
-	body: '',
-	deleted_at: '2026-01-01T00:00:03Z',
-	deleted_by_author: by_author,
-	revision: m.revision + 1
-});
+/** A message of `HEARTH` numbered `seq`. */
+const message = (seq: number, author_id: Uuid | null = ADA): CordChatMessageJson =>
+	create_chat_message(seq, { space_id: HEARTH, author_id });
 
 type Api = ThrowingApi<FrontendActionsApi>;
 type ListInput = Parameters<Api['cord_chat_message_list']>[0];
@@ -151,17 +120,17 @@ describe('CordChatState revisions', () => {
 	test('a higher revision replaces the copy held, keeping its key', async () => {
 		const { chat } = await open([message(2), message(1)]);
 		const key = entry_of(chat, 2).key;
-		push(chat, edited(message(2), 'better'));
+		push(chat, to_edited(message(2), 'better'));
 		assert.strictEqual(entry_of(chat, 2).body, 'better');
 		assert.strictEqual(entry_of(chat, 2).key, key);
-		push(chat, deleted(edited(message(2), 'better')));
+		push(chat, to_deleted(to_edited(message(2), 'better')));
 		assert.strictEqual(entry_of(chat, 2).body, '');
 		assert.isNotNull(entry_of(chat, 2).message.deleted_at);
 	});
 
 	test('a lower revision never replaces the copy held, so a late page never brings text back', async () => {
 		const { chat, lists } = await open([message(2), message(1)], true);
-		push(chat, deleted(message(2)));
+		push(chat, to_deleted(message(2)));
 		push(chat, message(2));
 		assert.strictEqual(entry_of(chat, 2).body, '', 'an out-of-order push');
 		// a page read before the delete, answered after it
@@ -185,13 +154,13 @@ describe('CordChatState revisions', () => {
 		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
 		await refetched;
 		assert.isNull(entry_of(chat, 2).message.author_id);
-		push(chat, edited({ ...message(2), author_id: null }));
+		push(chat, to_edited({ ...message(2), author_id: null }));
 		assert.strictEqual(entry_of(chat, 2).body, 'm2 again', 'a higher revision still replaces it');
 	});
 
 	test('a push older than the earliest loaded is dropped while earlier ones are still to load', async () => {
 		const { chat } = await open([message(6), message(5)], true);
-		push(chat, deleted(message(3)));
+		push(chat, to_deleted(message(3)));
 		assert.deepEqual(
 			chat.messages.map((e) => e.message.seq),
 			[5, 6]
@@ -205,7 +174,7 @@ describe('CordChatState revisions', () => {
 
 	test('a push for the earliest held merges, while earlier ones are still to load', async () => {
 		const { chat } = await open([message(6), message(5)], true);
-		push(chat, edited(message(5)));
+		push(chat, to_edited(message(5)));
 		assert.strictEqual(entry_of(chat, 5).body, 'm5 again');
 	});
 
@@ -219,7 +188,7 @@ describe('CordChatState revisions', () => {
 		});
 		chat.set_subscribed(1);
 		const fetched = chat.fetch();
-		push(chat, deleted(message(3)));
+		push(chat, to_deleted(message(3)));
 		push(chat, message(61));
 		const page = Array.from({ length: 10 }, (_, i) => message(60 - i));
 		held.lists[0]!.answer({ messages: page, has_more: true });
@@ -239,8 +208,8 @@ describe('CordChatState revisions', () => {
 		const { chat, lists } = await open([message(6), message(5)], true);
 		const earlier = chat.load_earlier();
 		// the page was read before the delete committed, and answers after its push
-		push(chat, deleted(message(4)));
-		push(chat, edited(message(6)));
+		push(chat, to_deleted(message(4)));
+		push(chat, to_edited(message(6)));
 		assert.strictEqual(entry_of(chat, 6).body, 'm6 again', 'one in the window merges at once');
 		lists[1]!.answer({ messages: [message(4), message(3)], has_more: false });
 		await earlier;
@@ -251,7 +220,7 @@ describe('CordChatState revisions', () => {
 	test('a push that waited on an earlier page that failed is dropped below the window', async () => {
 		const { chat, lists } = await open([message(6), message(5)], true);
 		const earlier = chat.load_earlier();
-		push(chat, deleted(message(2)));
+		push(chat, to_deleted(message(2)));
 		lists[1]!.fail(new Error('gone'));
 		await earlier;
 		assert.deepEqual(
@@ -276,7 +245,7 @@ describe('CordChatState revisions', () => {
 		chat.set_read_seq(2);
 		assert.strictEqual(held.lists.length, 2, 'reading back to the marker');
 		// the page was read before the delete committed, and answers after its push
-		push(chat, deleted(message(4)));
+		push(chat, to_deleted(message(4)));
 		held.lists[1]!.answer({ messages: [message(4), message(3), message(2)], has_more: true });
 		await settle();
 		assert.strictEqual(chat.opened_at, 'divider');
@@ -304,7 +273,7 @@ describe('CordChatState revisions', () => {
 
 	test('with nothing earlier to load, a push for any message held merges', async () => {
 		const { chat } = await open([message(2), message(1)]);
-		push(chat, edited(message(1)));
+		push(chat, to_edited(message(1)));
 		assert.strictEqual(entry_of(chat, 1).body, 'm1 again');
 	});
 
@@ -319,7 +288,7 @@ describe('CordChatState revisions', () => {
 			own: false
 		});
 		const log = to_cord_chat_log(
-			[as_entry(message(1)), as_entry(deleted(message(2))), as_entry(message(3))],
+			[as_entry(message(1)), as_entry(to_deleted(message(2))), as_entry(message(3))],
 			[],
 			Infinity,
 			{ after: 1, through: 3 }
@@ -333,7 +302,7 @@ describe('CordChatState revisions', () => {
 
 describe('CordChatState editing', () => {
 	test('only your own sent message that stands opens for editing', async () => {
-		const { chat } = await open([deleted(message(3, ME)), message(2, ME), message(1)]);
+		const { chat } = await open([to_deleted(message(3, ME)), message(2, ME), message(1)]);
 		assert.isFalse(chat.start_edit(entry_of(chat, 1).key), "someone else's");
 		assert.isFalse(chat.start_edit(entry_of(chat, 3).key), 'deleted');
 		assert.isFalse(chat.start_edit('local:1'), 'not one');
@@ -358,7 +327,7 @@ describe('CordChatState editing', () => {
 		assert.strictEqual(entry_of(chat, 1).body, 'm1', 'unchanged while on its way');
 		assert.isTrue(chat.message_update.loading(message(1).id));
 		assert.isNotNull(chat.editing, 'still open');
-		updates[0]!.answer(edited(message(1, ME), 'm1, better'));
+		updates[0]!.answer(to_edited(message(1, ME), 'm1, better'));
 		assert.deepEqual(await sent.settled, { ok: true });
 		assert.strictEqual(entry_of(chat, 1).body, 'm1, better');
 		assert.isNotNull(entry_of(chat, 1).message.edited_at);
@@ -419,9 +388,9 @@ describe('CordChatState editing', () => {
 	test('an edit open on a message deleted meanwhile closes', async () => {
 		const { chat } = await open([message(1, ME)]);
 		chat.start_edit(entry_of(chat, 1).key);
-		push(chat, edited(message(1, ME)));
+		push(chat, to_edited(message(1, ME)));
 		assert.isNotNull(chat.editing, 'an edit from elsewhere leaves it open');
-		push(chat, deleted(edited(message(1, ME))));
+		push(chat, to_deleted(to_edited(message(1, ME))));
 		assert.isNull(chat.editing);
 	});
 
@@ -431,7 +400,7 @@ describe('CordChatState editing', () => {
 		const sent = chat.save_edit('one');
 		assert.ok(sent.ok);
 		chat.start_edit(entry_of(chat, 2).key);
-		updates[0]!.answer(edited(message(1, ME), 'one'));
+		updates[0]!.answer(to_edited(message(1, ME), 'one'));
 		await sent.settled;
 		assert.strictEqual(entry_of(chat, 1).body, 'one');
 		assert.strictEqual(chat.editing, entry_of(chat, 2).key);
@@ -449,7 +418,7 @@ describe('CordChatState deleting', () => {
 		});
 		assert.isTrue(chat.message_delete.loading(message(1).id));
 		assert.strictEqual(entry_of(chat, 1).body, 'm1', 'not optimistic');
-		deletes[0]!.answer(deleted(message(1), false));
+		deletes[0]!.answer(to_deleted(message(1), false));
 		assert.isTrue(await done);
 		assert.deepEqual(
 			[entry_of(chat, 1).body, entry_of(chat, 1).message.deleted_by_author],
@@ -476,12 +445,12 @@ describe('CordChatState deleting', () => {
 		await done;
 		push(chat, message(1));
 		assert.isTrue(chat.message_delete.failed(message(1).id), 'the same copy changes nothing');
-		push(chat, edited(message(1)));
+		push(chat, to_edited(message(1)));
 		assert.isFalse(chat.message_delete.has(message(1).id));
 	});
 
 	test('a deleted message, a missing one, and one not sent ask nothing', async () => {
-		const { chat, deletes } = await open([deleted(message(1))]);
+		const { chat, deletes } = await open([to_deleted(message(1))]);
 		assert.isFalse(await chat.delete_message(entry_of(chat, 1).key));
 		assert.isFalse(await chat.delete_message('local:1'));
 		assert.strictEqual(deletes.length, 0);
@@ -495,8 +464,8 @@ describe('CordChatState deleting', () => {
 		const removed = chat.delete_message(entry_of(chat, 2).key);
 		const { messages } = chat;
 		chat.dispose();
-		updates[0]!.answer(edited(message(1, ME), 'better'));
-		deletes[0]!.answer(deleted(message(2, ME)));
+		updates[0]!.answer(to_edited(message(1, ME), 'better'));
+		deletes[0]!.answer(to_deleted(message(2, ME)));
 		assert.isFalse(saved.ok && (await saved.settled).ok);
 		assert.isFalse(await removed);
 		assert.strictEqual(chat.messages, messages);
@@ -509,8 +478,8 @@ describe('CordChatState deleting', () => {
 			chat.start_edit(entry_of(chat, 1).key);
 			chat.save_edit('better');
 			void chat.delete_message(entry_of(chat, 2).key);
-			updates[0]!.answer(edited(message(1, ME), 'better'));
-			deletes[0]!.answer(deleted(message(2, ME)));
+			updates[0]!.answer(to_edited(message(1, ME), 'better'));
+			deletes[0]!.answer(to_deleted(message(2, ME)));
 			for (let i = 0; i < turns; i++) await Promise.resolve();
 			chat.dispose();
 			const { messages } = chat;
@@ -548,8 +517,8 @@ describe('CordChatState after a reconnect', () => {
 		const reactions = [{ emoji: '👍' as const, actor_ids: [ADA] }];
 		lists[1]!.answer({
 			messages: [
-				edited(message(10)),
-				deleted(message(11)),
+				to_edited(message(10)),
+				to_deleted(message(11)),
 				{ ...message(12), reaction_revision: 1, reactions },
 				message(13),
 				message(14)
@@ -573,7 +542,7 @@ describe('CordChatState after a reconnect', () => {
 		const { chat, lists } = await open([message(2, ME), message(1)], false, 1);
 		assert.isTrue(chat.start_edit(entry_of(chat, 2).key));
 		reconnect(chat, 2);
-		lists[1]!.answer({ messages: [message(1), deleted(message(2, ME))], has_more: false });
+		lists[1]!.answer({ messages: [message(1), to_deleted(message(2, ME))], has_more: false });
 		await settle();
 		assert.isNull(chat.editing);
 	});
@@ -586,7 +555,7 @@ describe('CordChatState after a reconnect', () => {
 		assert.strictEqual(lists.length, 3, 'a page that changed nothing is not the last');
 		assert.strictEqual(lists[2]!.input.after_seq, 2);
 		// pushed while the page that predates it is on its way
-		push(chat, deleted(message(3)));
+		push(chat, to_deleted(message(3)));
 		lists[2]!.answer({ messages: [message(3), message(4), message(5)], has_more: true });
 		await settle();
 		assert.strictEqual(lists[3]!.input.after_seq, 5);
@@ -659,7 +628,7 @@ describe('CordChatState after a reconnect', () => {
 		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
 		await settle();
 		assert.strictEqual(lists[3]!.input.before_seq, 3);
-		lists[3]!.answer({ messages: [message(2), deleted(message(1))], has_more: false });
+		lists[3]!.answer({ messages: [message(2), to_deleted(message(1))], has_more: false });
 		await loading;
 		assert.deepEqual(bodies(chat), ['', 'm2', 'm3', 'm4']);
 		assert.isFalse(chat.has_earlier);
