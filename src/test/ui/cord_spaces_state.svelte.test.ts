@@ -6,16 +6,19 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
 	CORD_KIND_MOUNTS_ALL,
+	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_FORBIDDEN,
 	ERROR_CORD_SPACE_NAME_INVALID,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	CordSpaceListOutput,
 	type CordSpaceJson
 } from '#lib/cord_action_specs.ts';
+import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import { CORD_SPACE_NAME_RULE } from '#lib/ui/cord_errors.ts';
 import { CordSpacesState, cord_space_addable_kinds } from '#lib/ui/cord_spaces_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { cord_error_text } from './cord_error_text.ts';
+import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const YARD = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -526,6 +529,113 @@ describe('CordSpacesState', () => {
 		);
 		void state.reload(PORCH);
 		assert.strictEqual(held.answers.length, 4, 'a later push starts afresh');
+	});
+
+	describe('recheck_space', () => {
+		/** A state holding `PORCH`'s hearth, whose next loads the test answers. */
+		const open = async () => {
+			const lists: Array<{
+				answer: (spaces: Array<CordSpaceJson>) => void;
+				fail: (error: unknown) => void;
+			}> = [];
+			const timers = new FakeTimers();
+			const state = new CordSpacesState({
+				mounts: CORD_KIND_MOUNTS_ALL,
+				timers,
+				api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+					cord_space_list: () =>
+						new Promise<{ spaces: Array<CordSpaceJson> }>((resolve, reject) => {
+							lists.push({ answer: (spaces) => resolve({ spaces }), fail: reject });
+						})
+				})
+			});
+			const first = state.fetch(PORCH);
+			lists[0]!.answer([space(HEARTH, 'hearth')]);
+			await first;
+			const closed = new AbortController();
+			const shown = state.recheck_space(PORCH, HEARTH, closed.signal);
+			return { state, lists, timers, closed, shown };
+		};
+
+		/** Let the first wait's length pass, and a load it let go be asked for. */
+		const advance = async (timers: FakeTimers): Promise<void> => {
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+			await settle();
+		};
+
+		test('answers whether the space is still shown, by a load of the list', async () => {
+			const still = await open();
+			still.lists[1]!.answer([space(HEARTH, 'hearth')]);
+			assert.isTrue(await still.shown);
+			const gone = await open();
+			gone.lists[1]!.answer([]);
+			assert.isFalse(await gone.shown);
+			const out = await open();
+			out.lists[1]!.fail(rpc_error(ERROR_CORD_NOT_FOUND));
+			assert.isFalse(await out.shown, 'out of the cord');
+			assert.strictEqual(out.timers.pending_count, 0);
+		});
+
+		test('tries a failed load again on a backoff, its error staying until one succeeds', async () => {
+			const { state, lists, timers, shown } = await open();
+			lists[1]!.fail(rpc_error('internal_error'));
+			await settle();
+			await advance(timers);
+			assert.strictEqual(lists.length, 3);
+			assert.isNotNull(state.list_error_for(PORCH));
+			lists[2]!.fail(rpc_error('internal_error'));
+			await settle();
+			await advance(timers);
+			assert.strictEqual(lists.length, 3, 'the wait doubled');
+			await advance(timers);
+			lists[3]!.answer([space(HEARTH, 'hearth')]);
+			assert.isTrue(await shown);
+			assert.isNull(state.list_error_for(PORCH));
+		});
+
+		test('a load a newer one supersedes says nothing, so it asks again', async () => {
+			const { state, lists, timers, shown } = await open();
+			void state.fetch(PORCH);
+			lists[1]!.answer([space(HEARTH, 'hearth')]);
+			await settle();
+			await advance(timers);
+			assert.strictEqual(lists.length, 4);
+			lists[3]!.answer([]);
+			assert.isFalse(await shown);
+		});
+
+		test('ends as its asker closes, the account changes, or the state moves to another cord', async () => {
+			const closing = await open();
+			closing.lists[1]!.fail(rpc_error('internal_error'));
+			await settle();
+			closing.closed.abort();
+			assert.isFalse(await closing.shown);
+			assert.strictEqual(closing.timers.pending_count, 0);
+
+			const switching = await open();
+			switching.lists[1]!.fail(rpc_error('internal_error'));
+			await settle();
+			switching.state.reset();
+			// the next account opens the same cord
+			void switching.state.fetch(PORCH);
+			assert.isFalse(await switching.shown);
+			assert.strictEqual(switching.timers.pending_count, 0);
+
+			const moving = await open();
+			void moving.state.fetch(YARD);
+			// the load it was waiting on, aborted by the move
+			moving.lists[1]!.fail(new Error('aborted'));
+			assert.isFalse(await moving.shown, 'without waiting on the other cord’s load');
+		});
+
+		test('another cord’s error doesn’t stay as the state moves to it', async () => {
+			const { state, lists, closed } = await open();
+			lists[1]!.fail(rpc_error('internal_error'));
+			await settle();
+			closed.abort();
+			void state.fetch(YARD);
+			assert.isNull(state.list_error_for(YARD));
+		});
 	});
 
 	test('reset forgets everything', async () => {

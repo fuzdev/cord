@@ -5,13 +5,17 @@ import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
+	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
+	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatMessageJson,
 	type CordChatMessageListOutput
 } from '#lib/cord_action_specs.ts';
+import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import {
+	CORD_CHAT_GAP_GRACE,
 	CORD_CHAT_HELD_PUSHES_MAX,
 	CordChatState,
 	to_cord_chat_log,
@@ -112,18 +116,23 @@ const create_held_api = () => {
 /** Lets an answer's continuation settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** Open `HEARTH` with its newest page `page`. */
-const open = async (page: Array<CordChatMessageJson>, has_more = false) => {
+/**
+ * Open `HEARTH` with its newest page `page`, its cord subscribed as of
+ * `since` before the page was asked for (`null`: not subscribed).
+ */
+const open = async (
+	page: Array<CordChatMessageJson>,
+	has_more = false,
+	since: number | null = null
+) => {
 	const held = create_held_api();
-	const chat = new CordChatState({
-		api: held.api,
-		timers: new FakeTimers(),
-		get_self_actor_id: () => ME
-	});
+	const timers = new FakeTimers();
+	const chat = new CordChatState({ api: held.api, timers, get_self_actor_id: () => ME });
+	chat.set_subscribed(since);
 	const fetched = chat.fetch(PORCH, HEARTH);
 	held.lists[0]!.answer({ messages: page, has_more });
 	await fetched;
-	return { ...held, chat };
+	return { ...held, chat, timers };
 };
 
 const push = (chat: CordChatState, m: CordChatMessageJson): void =>
@@ -503,5 +512,205 @@ describe('CordChatState deleting', () => {
 		deletes[0]!.answer(deleted(message(1, ME)));
 		await settle();
 		assert.strictEqual(chat.messages.length, 0);
+	});
+});
+
+describe('CordChatState after a reconnect', () => {
+	/** The connection drops, and the cord is subscribed again as of `since`. */
+	const reconnect = (chat: CordChatState, since: number): void => {
+		chat.set_subscribed(null);
+		chat.set_subscribed(since);
+	};
+
+	const bodies = (chat: CordChatState): Array<string> => chat.messages.map((e) => e.body);
+
+	const down = () => rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable);
+
+	test('an edit, a delete, and a reaction made while the socket was down reach the messages loaded', async () => {
+		const { chat, lists } = await open(
+			[message(13), message(12), message(11), message(10)],
+			true,
+			1
+		);
+		const keys = chat.messages.map((e) => e.key);
+		reconnect(chat, 2);
+		assert.deepEqual(lists[1]!.input, {
+			cord_id: PORCH,
+			space_id: HEARTH,
+			after_seq: 9,
+			limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX
+		});
+		const reactions = [{ emoji: '👍' as const, actor_ids: [ADA] }];
+		lists[1]!.answer({
+			messages: [
+				edited(message(10)),
+				deleted(message(11)),
+				{ ...message(12), reaction_revision: 1, reactions },
+				message(13),
+				message(14)
+			],
+			has_more: false
+		});
+		await settle();
+		assert.deepEqual(bodies(chat), ['m10 again', '', 'm12', 'm13', 'm14']);
+		assert.isNotNull(entry_of(chat, 11).message.deleted_at);
+		assert.deepEqual(entry_of(chat, 12).message.reactions, reactions);
+		assert.deepEqual(
+			chat.messages.slice(0, 4).map((e) => e.key),
+			keys,
+			'each where it was, under its key'
+		);
+		assert.isTrue(chat.has_earlier, 'what lies before the window is as it was');
+		assert.strictEqual(lists.length, 2);
+	});
+
+	test('an edit open on a message found deleted closes', async () => {
+		const { chat, lists } = await open([message(2, ME), message(1)], false, 1);
+		assert.isTrue(chat.start_edit(entry_of(chat, 2).key));
+		reconnect(chat, 2);
+		lists[1]!.answer({ messages: [message(1), deleted(message(2, ME))], has_more: false });
+		await settle();
+		assert.isNull(chat.editing);
+	});
+
+	test('the window is read a page at a time through to the newest, whatever its messages hold', async () => {
+		const { chat, lists } = await open([message(4), message(3), message(2), message(1)], false, 1);
+		reconnect(chat, 2);
+		lists[1]!.answer({ messages: [message(1), message(2)], has_more: true });
+		await settle();
+		assert.strictEqual(lists.length, 3, 'a page that changed nothing is not the last');
+		assert.strictEqual(lists[2]!.input.after_seq, 2);
+		// pushed while the page that predates it is on its way
+		push(chat, deleted(message(3)));
+		lists[2]!.answer({ messages: [message(3), message(4), message(5)], has_more: true });
+		await settle();
+		assert.strictEqual(lists[3]!.input.after_seq, 5);
+		lists[3]!.answer({ messages: [], has_more: true });
+		await settle();
+		assert.strictEqual(lists.length, 4, 'an empty page ends it');
+		assert.deepEqual(bodies(chat), ['m1', 'm2', '', 'm4', 'm5']);
+	});
+
+	test('a retry goes on from the page that failed; a newer subscription starts over', async () => {
+		const { chat, lists, timers } = await open(
+			[message(4), message(3), message(2), message(1)],
+			false,
+			1
+		);
+		reconnect(chat, 2);
+		lists[1]!.answer({ messages: [message(1), message(2)], has_more: true });
+		await settle();
+		lists[2]!.fail(down());
+		await settle();
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		assert.strictEqual(lists[3]!.input.after_seq, 2);
+		lists[3]!.fail(down());
+		await settle();
+		reconnect(chat, 3);
+		assert.strictEqual(lists[4]!.input.after_seq, 0, 'the first page may have changed since');
+	});
+
+	test('a gap is filled from the edge, the window not read again', async () => {
+		const { chat, lists, timers } = await open([message(2), message(1)], false, 1);
+		push(chat, message(4));
+		timers.advance(CORD_CHAT_GAP_GRACE);
+		assert.strictEqual(lists[1]!.input.after_seq, 2);
+		lists[1]!.answer({ messages: [message(3), message(4)], has_more: false });
+		await settle();
+		reconnect(chat, 2);
+		lists[2]!.answer({
+			messages: [message(1), message(2), message(3), message(4)],
+			has_more: false
+		});
+		await settle();
+		push(chat, message(6));
+		timers.advance(CORD_CHAT_GAP_GRACE);
+		assert.strictEqual(lists[3]!.input.after_seq, 4, 'nor once it has been');
+	});
+
+	test('a push while a failed read waits out its backoff reads nothing', async () => {
+		const { chat, lists, timers } = await open([message(1)], false, 1);
+		reconnect(chat, 2);
+		lists[1]!.fail(down());
+		await settle();
+		push(chat, message(3));
+		timers.advance(CORD_CHAT_GAP_GRACE);
+		assert.strictEqual(lists.length, 2);
+		assert.isFalse(chat.gaps_held, 'the gap shows meanwhile');
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY - CORD_CHAT_GAP_GRACE);
+		assert.strictEqual(lists.length, 3);
+		lists[2]!.answer({ messages: [message(1), message(2), message(3)], has_more: false });
+		await settle();
+		assert.deepEqual(bodies(chat), ['m1', 'm2', 'm3']);
+		assert.strictEqual(timers.pending_count, 0);
+	});
+
+	test('an earlier page on its way as the cord is subscribed again is read again', async () => {
+		const { chat, lists } = await open([message(4), message(3)], true, 1);
+		const loading = chat.load_earlier();
+		reconnect(chat, 2);
+		assert.strictEqual(lists[2]!.input.after_seq, 2, 'the window without it');
+		// read before a delete no push brought
+		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
+		await settle();
+		assert.strictEqual(lists[3]!.input.before_seq, 3);
+		lists[3]!.answer({ messages: [message(2), deleted(message(1))], has_more: false });
+		await loading;
+		assert.deepEqual(bodies(chat), ['', 'm2', 'm3', 'm4']);
+		assert.isFalse(chat.has_earlier);
+	});
+
+	test('the newest page loaded again covers only itself, not the window', async () => {
+		const { chat, lists } = await open([message(4), message(3)], true, 1);
+		const loading = chat.load_earlier();
+		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
+		await loading;
+		chat.set_subscribed(null);
+		const again = chat.fetch(PORCH, HEARTH);
+		lists[2]!.fail(down());
+		await again;
+		chat.set_subscribed(2);
+		lists[3]!.fail(down());
+		await settle();
+		const refetch = chat.fetch(PORCH, HEARTH);
+		lists[4]!.answer({ messages: [message(4), message(3)], has_more: true });
+		await refetch;
+		assert.strictEqual(lists[5]?.input.after_seq, 0);
+	});
+
+	test('a space found gone partway through the window has it read again from its start', async () => {
+		const { chat, lists } = await open([message(3), message(2), message(1)], false, 1);
+		reconnect(chat, 2);
+		lists[1]!.answer({ messages: [message(1), message(2)], has_more: true });
+		await settle();
+		lists[2]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		await settle();
+		chat.resume();
+		assert.strictEqual(lists[3]!.input.after_seq, 0, 'not from the page refused');
+	});
+
+	test('an earlier page answered as the socket drops is kept, not asked for again', async () => {
+		const { chat, lists } = await open([message(4), message(3)], true, 1);
+		const loading = chat.load_earlier();
+		chat.set_subscribed(null);
+		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
+		await loading;
+		assert.strictEqual(lists.length, 2);
+		chat.set_subscribed(2);
+		assert.strictEqual(lists[2]!.input.after_seq, 0, 'the window read again holds it');
+	});
+
+	test('a space found gone, then still shown, has its window read again', async () => {
+		const { chat, lists, timers } = await open([message(2), message(1)], false, 1);
+		push(chat, message(4));
+		timers.advance(CORD_CHAT_GAP_GRACE);
+		lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		await settle();
+		chat.resume();
+		assert.strictEqual(
+			lists[2]!.input.after_seq,
+			0,
+			'nothing written while it was closed was pushed here'
+		);
 	});
 });

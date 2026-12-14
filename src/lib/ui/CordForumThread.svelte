@@ -120,23 +120,23 @@
 	const subscriptions = cord_subscriptions_state_context.get_maybe();
 	const get_sidebar = sidebar_state_context.get_maybe();
 
+	/** Aborted as the component closes. */
+	const closed = new AbortController();
 	const thread_state = new CordForumThreadState({
 		api,
 		get_self_actor_id: () => cord_page.self_actor_id,
 		// the space is gone or closed to the reader: the cord's spaces load
-		// again, and the page shows it as not found; one still there catches
+		// again, and the page shows it as not found; one still shown catches
 		// up again
-		on_space_gone: (cord_id, space_id) => {
-			void spaces_state.reload(cord_id).then(() => {
-				// only a reload that loaded can say the space is still shown
-				if (!spaces_state.list_error_for(cord_id) && spaces_state.get_space(cord_id, space_id)) {
-					thread_state.resume();
-				}
-			});
+		on_space_gone: async (cord_id, space_id) => {
+			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) thread_state.resume();
 		},
 		on_own_landed: (post, text) => landed_late(post, text)
 	});
-	$effect(() => () => thread_state.reset());
+	$effect(() => () => {
+		closed.abort();
+		thread_state.reset();
+	});
 
 	const cord_id = $derived(space.cord_id);
 	const space_id = $derived(space.id);

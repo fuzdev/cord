@@ -16,7 +16,6 @@ import {
 	type CordChatMessageListOutput
 } from '#lib/cord_action_specs.ts';
 import {
-	CORD_CHAT_CATCH_UP_RETRY_DELAY,
 	CORD_CHAT_GAP_GRACE,
 	CORD_CHAT_OPEN_READ_WAIT,
 	CORD_CHAT_SEND_DEADLINE,
@@ -39,6 +38,7 @@ import {
 	CORD_SOCKET_WAIT_TIMEOUT_MESSAGE,
 	CORD_SOCKET_WAIT_TIMEOUT_REASON
 } from '#lib/ui/cord_errors.ts';
+import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import type { CordTextSent, CordTextSettled } from '#lib/ui/cord_text_draft.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
@@ -579,7 +579,7 @@ describe('CordChatState', () => {
 			assert.strictEqual(chat.unsent[0]!.status, 'failed');
 		});
 
-		test('catch-up waits for the subscription, then reads after the last unbroken seq until done', async () => {
+		test('catch-up waits for the subscription, then reads from the earliest loaded until done', async () => {
 			const { chat, lists } = await open([message(3), message(2), message(1)], false);
 			await settle();
 			assert.strictEqual(lists.length, 1, 'not subscribed: nothing to catch up on');
@@ -587,10 +587,13 @@ describe('CordChatState', () => {
 			assert.deepEqual(lists[1]!.input, {
 				cord_id: PORCH,
 				space_id: HEARTH,
-				after_seq: 3,
+				after_seq: 0,
 				limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX
 			});
-			lists[1]!.answer({ messages: [message(4), message(5)], has_more: true });
+			lists[1]!.answer({
+				messages: [message(1), message(2), message(3), message(4), message(5)],
+				has_more: true
+			});
 			await settle();
 			assert.strictEqual(lists[2]!.input.after_seq, 5, 'the next page');
 			lists[2]!.answer({ messages: [message(6)], has_more: false });
@@ -601,7 +604,7 @@ describe('CordChatState', () => {
 			assert.strictEqual(lists.length, 3, 'the same subscription catches up once');
 			chat.set_subscribed(null);
 			chat.set_subscribed(2);
-			assert.strictEqual(lists[3]!.input.after_seq, 6, 'a new connection catches up again');
+			assert.strictEqual(lists.length, 4, 'a new connection catches up again');
 		});
 
 		test('a subscription before the first page loads catches up once it has', async () => {
@@ -612,7 +615,7 @@ describe('CordChatState', () => {
 			assert.strictEqual(held.lists.length, 1, 'waits for the page');
 			held.lists[0]!.answer({ messages: [message(2), message(1)], has_more: false });
 			await fetched;
-			assert.strictEqual(held.lists[1]!.input.after_seq, 2);
+			assert.strictEqual(held.lists[1]!.input.after_seq, 0);
 		});
 
 		test('a page read after the subscription needs no catch-up', async () => {
@@ -763,9 +766,9 @@ describe('CordChatState', () => {
 			lists[1]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 			await settle();
 			assert.strictEqual(lists.length, 2);
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 			assert.strictEqual(lists.length, 3, 'tried again');
-			assert.strictEqual(lists[2]!.input.after_seq, 1);
+			assert.strictEqual(lists[2]!.input.after_seq, 0);
 			lists[2]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 			await settle();
 			// not caught up: the same subscription asked again reads at once
@@ -812,7 +815,7 @@ describe('CordChatState', () => {
 			await settle();
 			assert.deepEqual(gone, [`${PORCH}:${HEARTH}`]);
 			assert.strictEqual(timers.pending_count, 0, 'no retry waits');
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY * 100);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY * 100);
 			chat.set_subscribed(2); // a reconnect reads nothing for a space that's gone
 			push(chat, message(5)); // nor does a gap a push opens
 			timers.advance(CORD_CHAT_GAP_GRACE);
@@ -840,7 +843,7 @@ describe('CordChatState', () => {
 			assert.strictEqual(held.lists.length, 2);
 			chat.resume();
 			assert.strictEqual(held.lists.length, 3, 'the catch-up reads again');
-			assert.strictEqual(held.lists[2]!.input.after_seq, 1);
+			assert.strictEqual(held.lists[2]!.input.after_seq, 0);
 			held.lists[2]!.answer({ messages: [message(2)], has_more: false });
 			await settle();
 			assert.deepEqual(seqs(chat), [1, 2]);
@@ -882,7 +885,7 @@ describe('CordChatState', () => {
 				rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable)
 			);
 			await settle();
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 			assert.strictEqual(held.lists.length, 3);
 			assert.deepEqual(gone, []);
 		});
@@ -903,20 +906,20 @@ describe('CordChatState', () => {
 			chat.set_subscribed(1);
 			lists[1]!.fail(down());
 			await settle();
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 			assert.strictEqual(lists.length, 3);
 			lists[2]!.fail(down());
 			await settle();
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 			assert.strictEqual(lists.length, 3, 'not yet: the wait doubled');
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 			assert.strictEqual(lists.length, 4);
 			lists[3]!.answer({ messages: [], has_more: false });
 			await settle();
 			chat.set_subscribed(2); // a new connection, and its catch-up fails
 			lists[4]!.fail(down());
 			await settle();
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 			assert.strictEqual(lists.length, 6, 'the first wait again');
 		});
 
@@ -931,7 +934,7 @@ describe('CordChatState', () => {
 				0,
 				'the retry is cleared, not left to find the space gone'
 			);
-			timers.advance(CORD_CHAT_CATCH_UP_RETRY_DELAY * 4);
+			timers.advance(CORD_CATCH_UP_RETRY_DELAY * 4);
 			assert.strictEqual(lists.length, 2);
 			assert.strictEqual(timers.pending_count, 0);
 		});

@@ -5,13 +5,17 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
 	CORD_CHAT_UNREAD_COUNT_MAX,
+	ERROR_CORD_NOT_FOUND,
 	type CordChatMessageJson,
 	type CordChatReadSetOutput,
 	type CordChatUnreadJson,
 	type CordChatUnreadListOutput
 } from '#lib/cord_action_specs.ts';
+import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import { CordChatReadState, format_cord_chat_unread } from '#lib/ui/cord_chat_read_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+
+import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
 const BARN = 'c0000000-0000-4000-8000-000000000002' as Uuid;
@@ -106,6 +110,7 @@ const deleted = (m: CordChatMessageJson): CordChatMessageJson => ({
 /** The rail's cords, their subscriptions, and the page's visibility, as the test sets them. */
 const create_read_state = (cord_ids: Array<Uuid> = [PORCH]) => {
 	const held = create_held_api();
+	const timers = new FakeTimers();
 	const inputs = {
 		cord_ids,
 		subscribed: new Map<Uuid, number>(),
@@ -116,9 +121,10 @@ const create_read_state = (cord_ids: Array<Uuid> = [PORCH]) => {
 		get_cord_ids: () => inputs.cord_ids,
 		get_subscribed: () => inputs.subscribed,
 		visibility: inputs.visibility,
-		get_self_actor_id: () => ME
+		get_self_actor_id: () => ME,
+		timers
 	});
-	return { ...held, read, inputs };
+	return { ...held, read, inputs, timers };
 };
 
 /** A read state with `PORCH` subscribed and its counts answered with `spaces`. */
@@ -236,6 +242,100 @@ describe('CordChatReadState loading', () => {
 		await settle();
 		assert.strictEqual(read.unread(HEARTH), 3);
 	});
+
+	test('a failed load is tried again on a backoff, so a count missed at a reconnect arrives', async () => {
+		const { read, lists, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		inputs.subscribed = new Map([[PORCH, 2]]);
+		read.sync();
+		lists[1]!.fail(rpc_error('internal_error'));
+		await settle();
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		assert.strictEqual(lists.length, 3);
+		lists[2]!.fail(rpc_error('internal_error'));
+		await settle();
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		assert.strictEqual(lists.length, 3, 'the wait doubled');
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		assert.strictEqual(lists.length, 4);
+		lists[3]!.answer([unread_json(HEARTH, 9, 2, 7)]);
+		await settle();
+		assert.strictEqual(read.unread(HEARTH), 7);
+		assert.strictEqual(timers.pending_count, 0);
+		// and starts over
+		read.reload(PORCH);
+		lists[4]!.fail(rpc_error('internal_error'));
+		await settle();
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		assert.strictEqual(lists.length, 6);
+	});
+
+	test('a push waits out the backoff; a new subscription, the page coming back, and a space opening do not', async () => {
+		const { read, lists, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const fail_last = async (): Promise<void> => {
+			lists.at(-1)!.fail(rpc_error('internal_error'));
+			await settle();
+		};
+		read.reload(PORCH);
+		// asked again by a push while it's on its way, it still waits once failed
+		push(read, message(1, LOFT));
+		await fail_last();
+		assert.strictEqual(lists.length, 2);
+		push(read, message(1, TABLE));
+		push(read, deleted(message(4)));
+		read.reload(PORCH);
+		assert.strictEqual(lists.length, 2, 'nothing pushed loads');
+		inputs.subscribed = new Map([[PORCH, 2]]);
+		read.sync();
+		assert.strictEqual(lists.length, 3);
+		// one subscribed again as a load is on its way reads at once too
+		inputs.subscribed = new Map([[PORCH, 3]]);
+		read.sync();
+		await fail_last();
+		assert.strictEqual(lists.length, 4);
+		await fail_last();
+		assert.strictEqual(lists.length, 4);
+		inputs.visibility.visible = false;
+		read.sync();
+		inputs.visibility.visible = true;
+		read.sync();
+		assert.strictEqual(lists.length, 5);
+		await fail_last();
+		read.ensure_space(PORCH, LOFT);
+		assert.strictEqual(lists.length, 6);
+		assert.strictEqual(timers.pending_count, 0, 'a load takes the retry’s place');
+	});
+
+	test('a retry is dropped on a reset, as its cord leaves the rail, and when refused as out of the cord', async () => {
+		const failed = async (error: unknown) => {
+			const state = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+			state.read.reload(PORCH);
+			state.lists[1]!.fail(error);
+			await settle();
+			return state;
+		};
+		const reset = await failed(rpc_error('internal_error'));
+		assert.strictEqual(reset.timers.pending_count, 1);
+		reset.inputs.subscribed = new Map();
+		reset.read.reset();
+		assert.strictEqual(reset.timers.pending_count, 0);
+		const left = await failed(rpc_error('internal_error'));
+		left.inputs.cord_ids = [BARN];
+		left.read.sync();
+		assert.strictEqual(left.timers.pending_count, 0);
+		const out = await failed(rpc_error(ERROR_CORD_NOT_FOUND));
+		assert.strictEqual(out.timers.pending_count, 0);
+		assert.strictEqual(out.lists.length, 2);
+	});
+
+	test('a load that fails once its cord has left the rail starts no retry', async () => {
+		const { read, lists, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		read.reload(PORCH);
+		inputs.cord_ids = [];
+		read.sync();
+		lists[1]!.fail(rpc_error('internal_error'));
+		await settle();
+		assert.strictEqual(timers.pending_count, 0);
+	});
 });
 
 describe('CordChatReadState pushes', () => {
@@ -268,6 +368,21 @@ describe('CordChatReadState pushes', () => {
 		push(read, message(max + 11));
 		assert.strictEqual(read.unread(HEARTH), max);
 		assert.strictEqual(read.get(HEARTH)?.last_seq, max + 11);
+	});
+
+	test('a delete heard while a load that counted its message is on its way loads once more', async () => {
+		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		inputs.subscribed = new Map([[PORCH, 2]]);
+		read.sync();
+		// written while the socket was down, so only the load on its way counts it
+		push(read, deleted(message(6)));
+		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
+		await settle();
+		assert.strictEqual(lists.length, 3);
+		lists[2]!.answer([unread_json(HEARTH, 6, 2, 3)]);
+		await settle();
+		assert.strictEqual(read.unread(HEARTH), 3);
+		assert.strictEqual(lists.length, 3);
 	});
 
 	test('a push heard while a load is on its way counts over its older answer, once', async () => {

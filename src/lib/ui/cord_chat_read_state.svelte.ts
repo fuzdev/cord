@@ -20,7 +20,12 @@
  * on what it missed while pushes couldn't reach it; and again for every cord
  * when the page comes back into view, since another tab or device may have
  * read meanwhile and no push says so. One load per cord runs at a time:
- * asked again while one runs, it loads once more after it.
+ * asked again while one runs, it loads once more after it. One that fails is
+ * tried again on a backoff (`CordBackoff`), since nothing else would bring a
+ * count missed at a reconnect; whatever a push or a mark asks for meanwhile
+ * waits for that try, while a new subscription, the page coming back into
+ * view, and a space opening load at once. A refusal saying the reader is out
+ * of the cord ends it.
  *
  * **Pushes.** Every `cord_chat_event` comes here (`receive_chat_event`,
  * which `CordSubscriptionsState` calls before routing it to an open space),
@@ -78,6 +83,8 @@ import {
 	type CordChatEventParams,
 	type CordChatUnreadListOutput
 } from '../cord_action_specs.ts';
+import { CordBackoff, type CordCatchUpTimers } from './cord_catch_up.svelte.ts';
+import { is_cord_space_gone } from './cord_errors.ts';
 import type { CordVisibility } from './cord_page_visibility.svelte.ts';
 
 /** The reader's place in one chat space, and what's left to read there. */
@@ -106,6 +113,8 @@ export interface CordChatReadStateOptions {
 	get_self_actor_id: () => Uuid | null;
 	/** Where a failed load or mark goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
+	/** What a failed load's retry waits on; the global timers by default. */
+	timers?: CordCatchUpTimers;
 }
 
 /** A cord the state counts: its loads, and the pushes heard while one is on its way. */
@@ -117,6 +126,8 @@ interface CordChatReadCord {
 	again: boolean;
 	/** The pushes heard since the load on its way was sent, applied again over its answer. */
 	heard: Array<CordChatEventParams>;
+	/** What a failed load waits out before it's tried again. */
+	backoff: CordBackoff;
 }
 
 /** What a space has counted: through the last load's `last_seq`, then each push's `seq`. */
@@ -144,6 +155,7 @@ export class CordChatReadState {
 	readonly #visibility: CordVisibility;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #log: Logger | null;
+	readonly #timers: CordCatchUpTimers | undefined;
 
 	readonly #cords: Map<Uuid, CordChatReadCord> = new Map();
 	readonly #marks: Map<Uuid, CordChatReadMarks> = new Map();
@@ -159,6 +171,7 @@ export class CordChatReadState {
 		this.#visibility = options.visibility;
 		this.#get_self_actor_id = options.get_self_actor_id;
 		this.#log = options.log ?? null;
+		this.#timers = options.timers;
 		// on the server the compiler makes this a no-op, and the root
 		// layout's state lives as long as the page
 		$effect.root(() => {
@@ -214,7 +227,10 @@ export class CordChatReadState {
 		untrack(() => {
 			const wanted = new Set(cord_ids);
 			const dropped = [...this.#cords.keys()].filter((id) => !wanted.has(id));
-			for (const cord_id of dropped) this.#cords.delete(cord_id);
+			for (const cord_id of dropped) {
+				this.#cords.get(cord_id)?.backoff.cancel();
+				this.#cords.delete(cord_id);
+			}
 			if (dropped.length) {
 				const gone = new Set(dropped);
 				for (const [space_id, space] of this.spaces) {
@@ -232,10 +248,10 @@ export class CordChatReadState {
 				const token = subscribed.get(cord_id) ?? null;
 				if (token !== null && token !== cord.token) {
 					cord.token = token;
-					this.#load(cord_id);
+					this.#load(cord_id, true);
 				} else if (shown && cord.token !== null) {
 					// another tab or device may have read while this one was hidden
-					this.#load(cord_id);
+					this.#load(cord_id, true);
 				}
 			}
 		});
@@ -245,6 +261,7 @@ export class CordChatReadState {
 	reset(): void {
 		untrack(() => {
 			this.#epoch++;
+			for (const cord of this.#cords.values()) cord.backoff.cancel();
 			this.#cords.clear();
 			this.#marks.clear();
 			this.#counted.clear();
@@ -261,7 +278,7 @@ export class CordChatReadState {
 	ensure_space(cord_id: Uuid, space_id: Uuid): void {
 		untrack(() => {
 			if (!this.#cords.has(cord_id) || this.spaces.has(space_id)) return;
-			this.#load(cord_id);
+			this.#load(cord_id, true);
 		});
 	}
 
@@ -384,35 +401,60 @@ export class CordChatReadState {
 	#cord(cord_id: Uuid): CordChatReadCord {
 		let cord = this.#cords.get(cord_id);
 		if (!cord) {
-			this.#cords.set(cord_id, (cord = { token: null, loading: false, again: false, heard: [] }));
+			cord = {
+				token: null,
+				loading: false,
+				again: false,
+				heard: [],
+				backoff: new CordBackoff(this.#timers)
+			};
+			this.#cords.set(cord_id, cord);
 		}
 		return cord;
 	}
 
-	/** Load `cord_id`'s counts, or once more after the load on its way. */
-	#load(cord_id: Uuid): void {
+	/**
+	 * Load `cord_id`'s counts, or once more after the load on its way. While a
+	 * failed load waits out its backoff, only `at_once` loads sooner.
+	 */
+	#load(cord_id: Uuid, at_once = false): void {
 		const cord = this.#cords.get(cord_id);
 		if (!cord) return;
 		if (cord.loading) {
 			cord.again = true;
 			return;
 		}
+		if (cord.backoff.waiting && !at_once) return;
+		cord.backoff.cancel();
 		cord.loading = true;
-		const epoch = this.#epoch;
 		void (async () => {
 			do {
 				cord.again = false;
 				cord.heard = [];
+				const { token } = cord;
 				let output: CordChatUnreadListOutput;
 				try {
 					output = await this.#api.cord_chat_unread_list({ cord_id });
 				} catch (error) {
+					// a reset or the rail has let the cord go
+					if (this.#cords.get(cord_id) !== cord) return;
 					this.#log?.warn('[cord_chat_read] loading counts failed:', error);
-					continue;
+					// a connection since the failed one loads now
+					if (cord.token !== token) {
+						cord.again = true;
+						continue;
+					}
+					if (!is_cord_space_gone(error)) {
+						cord.backoff.wait(() => this.#load(cord_id));
+					}
+					break;
 				}
-				if (epoch !== this.#epoch || this.#cords.get(cord_id) !== cord) return;
+				if (this.#cords.get(cord_id) !== cord) return;
+				cord.backoff.reset();
 				this.#apply(cord_id, output, cord.heard);
-			} while (cord.again && epoch === this.#epoch && this.#cords.get(cord_id) === cord);
+				// an edit or a delete of a message only this answer counts
+				if (cord.heard.some((p) => p.message.revision > 0)) cord.again = true;
+			} while (cord.again);
 			cord.loading = false;
 			cord.heard = [];
 		})();

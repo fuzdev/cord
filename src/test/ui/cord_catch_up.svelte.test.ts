@@ -12,15 +12,19 @@ const GONE = new Error('gone');
 
 /** A catch-up whose reads the test settles by hand, in call order. */
 const create_held = () => {
-	const reads: Array<{ signal: AbortSignal; done: () => void; fail: (error: unknown) => void }> =
-		[];
+	const reads: Array<{
+		signal: AbortSignal;
+		missed_since: number | null;
+		done: () => void;
+		fail: (error: unknown) => void;
+	}> = [];
 	const timers = new FakeTimers();
 	const stopped: Array<unknown> = [];
 	const view = { ready: true };
 	const catch_up = new CordCatchUp({
-		read: (signal) =>
+		read: (signal, missed_since) =>
 			new Promise<void>((resolve, reject) => {
-				reads.push({ signal, done: resolve, fail: reject });
+				reads.push({ signal, missed_since, done: resolve, fail: reject });
 			}),
 		is_ready: () => view.ready,
 		stops: (error) => error === GONE,
@@ -62,6 +66,56 @@ describe('CordCatchUp', () => {
 		await settle();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
 		assert.strictEqual(reads.length, 2);
+	});
+
+	test('a read asked for while one fails waits out the backoff, unless for a newer subscription', async () => {
+		const { catch_up, reads, timers } = create_held();
+		catch_up.set_subscribed(1);
+		void catch_up.run();
+		reads[0]!.fail(new Error('lost'));
+		await settle();
+		assert.strictEqual(reads.length, 1);
+		assert.isTrue(catch_up.retrying);
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		catch_up.set_subscribed(2);
+		reads[1]!.fail(new Error('lost'));
+		await settle();
+		assert.strictEqual(reads.length, 3);
+	});
+
+	test('a read is told the subscription pushes may have been missed before, until one covers it', async () => {
+		const { catch_up, reads } = create_held();
+		void catch_up.run();
+		assert.isNull(reads[0]!.missed_since, 'no subscription');
+		catch_up.set_subscribed(1);
+		reads[0]!.done();
+		await settle();
+		assert.strictEqual(reads[1]!.missed_since, 1);
+		reads[1]!.done();
+		await settle();
+		void catch_up.run();
+		assert.isNull(reads[2]!.missed_since, 'covered');
+		// nothing reached the view while its space was gone, subscribed or not
+		reads[2]!.fail(GONE);
+		await settle();
+		catch_up.resume();
+		assert.strictEqual(reads[3]!.missed_since, 1);
+	});
+
+	test('a read on its way as the reads are stopped covers nothing', async () => {
+		const { catch_up, reads } = create_held();
+		catch_up.set_subscribed(1);
+		catch_up.stop();
+		reads[0]!.done();
+		await settle();
+		catch_up.resume();
+		assert.strictEqual(reads[1]!.missed_since, 1);
+		// nor when they start again before it ends
+		catch_up.stop();
+		catch_up.resume();
+		reads[1]!.done();
+		await settle();
+		assert.strictEqual(reads[2]!.missed_since, 1);
 	});
 
 	test('a stop drops the retry, and a load since starts the reads again', async () => {

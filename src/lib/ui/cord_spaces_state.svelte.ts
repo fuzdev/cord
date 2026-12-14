@@ -25,7 +25,10 @@
  * dropped, as is a write's result. A `cord_spaces_changed` push (any change
  * to the cord's spaces or to who sees them) reaches `reload`, which loads
  * the list again only when it's the cord the state holds, so a space closed
- * to the reader leaves the list, and its page shows it as not found.
+ * to the reader leaves the list, and its page shows it as not found. An open
+ * space whose read was refused as if the space were gone asks
+ * `recheck_space` whether it's still shown, which keeps trying until a load
+ * of the list can say.
  *
  * @module
  */
@@ -50,20 +53,25 @@ import {
 	type CordKindMounts,
 	type CordSpaceUpdateOutput
 } from '../cord_action_specs.ts';
-import { rpc_error_reason } from './cord_errors.ts';
+import { CordBackoff, type CordCatchUpTimers } from './cord_catch_up.svelte.ts';
+import { is_cord_space_gone, rpc_error_reason } from './cord_errors.ts';
 import type { CordsStateOptions } from './cords_state.svelte.ts';
 
 export interface CordSpacesStateOptions extends CordsStateOptions {
 	/** The space kinds the build mounts; a space of another kind, or of one it doesn't know, is left out. */
 	mounts: CordKindMounts;
+	/** What `recheck_space`'s next try waits on; the global timers by default. */
+	timers?: CordCatchUpTimers;
 }
 
 /** One cord's spaces, and the changes its owners and stewards make to them. */
 export class CordSpacesState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #mounts: CordKindMounts;
+	readonly #timers: CordCatchUpTimers | undefined;
 
-	readonly list: AsyncSlot = new AsyncSlot();
+	/** The list's load: its failure stays until one succeeds, so a retry doesn't blink its words. */
+	readonly list: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
 	readonly create: AsyncSlot<CordSpaceCreateOutput> = new AsyncSlot();
 	/** Renames, by space id. */
 	readonly rename: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot();
@@ -84,10 +92,13 @@ export class CordSpacesState {
 
 	/** The reload on its way, and whether it's asked again (`reload`). */
 	#reloading: { cord_id: Uuid; again: boolean; promise: Promise<void> } | null = null;
+	/** Aborted by each reset, so a recheck for an earlier account ends. */
+	#account = new AbortController();
 
 	constructor(options: CordSpacesStateOptions) {
 		this.#api = options.api;
 		this.#mounts = options.mounts;
+		this.#timers = options.timers;
 	}
 
 	/**
@@ -100,6 +111,7 @@ export class CordSpacesState {
 			if (this.cord_id !== cord_id) {
 				this.spaces = [];
 				this.loaded_cord_id = null;
+				this.list.reset();
 				this.create.reset();
 				this.rename.reset();
 				this.restrict.reset();
@@ -160,8 +172,38 @@ export class CordSpacesState {
 		return entry.promise;
 	}
 
+	/**
+	 * Find out whether the space `space_id` of `cord_id` is still shown to the
+	 * reader, after a read was refused as if it were gone: load the cord's
+	 * spaces again, trying again on a backoff until a load can say. A refusal
+	 * that says the reader is out of the cord is an answer too.
+	 *
+	 * @param signal - aborted as whoever asked closes
+	 * @returns whether the space is still shown, `false` too once `signal` is
+	 *   aborted, the account changes, or the state moves to another cord
+	 */
+	async recheck_space(cord_id: Uuid, space_id: Uuid, signal: AbortSignal): Promise<boolean> {
+		const ended = AbortSignal.any([signal, this.#account.signal]);
+		const backoff = new CordBackoff(this.#timers);
+		for (;;) {
+			await this.reload(cord_id);
+			if (ended.aborted || this.cord_id !== cord_id) return false;
+			// a load that failed can't say, nor can one a newer load has superseded
+			if (this.list.succeeded) return this.get_space(cord_id, space_id) !== undefined;
+			if (this.list.failed && is_cord_space_gone(this.list.error_data)) return false;
+			await new Promise<void>((resolve) => {
+				backoff.wait(resolve);
+				ended.addEventListener('abort', () => resolve(), { once: true });
+			});
+			backoff.cancel();
+			if (ended.aborted) return false;
+		}
+	}
+
 	/** Forget every cord's spaces, as when the account changes. */
 	reset(): void {
+		this.#account.abort();
+		this.#account = new AbortController();
 		this.list.reset();
 		this.create.reset();
 		this.rename.reset();

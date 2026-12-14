@@ -110,9 +110,15 @@
  * before that is read: once the cord's subscription is answered
  * (`set_subscribed`, the token `CordSubscriptionsState.subscribed_since`
  * gives, which changes on every new connection), and the newest page has
- * loaded, the state reads every message after the last one it holds
- * without a break, page by page until there are no more. A newest page
- * read after that subscription was answered already covers it. A read the
+ * loaded, the state reads every message it holds again, and on through the
+ * newest, page by page from the earliest loaded, so an edit, a delete, or a
+ * reaction it couldn't hear reaches the messages already showing, each merged
+ * by its revisions. A first page read after that subscription was answered
+ * already covers it, and an earlier page on its way as one is answered is
+ * read again, since it may predate a change no push brought. `CordCatchUp`
+ * (`cord_catch_up.svelte.ts`) says when: one read at a time, a failed one
+ * tried again on its backoff from the page that failed, whatever is pushed
+ * meanwhile, and a newer subscription starting over. A read the
  * server refuses because the space isn't there for the reader
  * (`cord_space_not_found`: deleted, or closed to them since it opened, or
  * `cord_not_found`, out of the cord) is never tried again: the state stops
@@ -126,7 +132,9 @@
  * missing there. Pushes can arrive out of order (the server sends each
  * once its write commits, and two commits' pushes race), so a gap past the
  * messages held without a break is held back for `CORD_CHAT_GAP_GRACE`
- * (`gaps_held`), then read to fill it; `entries` puts a `gap` marker only
+ * (`gaps_held`), then read to fill it, only past the messages held without
+ * a break, unless a failed read waits out its backoff, which fills it too;
+ * `entries` puts a `gap` marker only
  * where one is left once that read settles (it failed, or more is still on
  * its way). A hold hides only gaps newer than the log showed when it
  * began, so a marker already showing stays through a later push.
@@ -189,12 +197,18 @@ import {
 	type CordChatEventParams,
 	type CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
+	type CordChatMessageListInput,
 	type CordChatMessageUpdateOutput,
 	type CordReactionEmoji,
 	type CordChatReactionEventParams,
 	type CordChatReactionOutput
 } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
+import {
+	CordCatchUp,
+	default_cord_catch_up_timers,
+	type CordCatchUpTimers
+} from './cord_catch_up.svelte.ts';
 import {
 	CORD_CHAT_EDIT_EMPTY_MESSAGE,
 	CORD_CHAT_EDIT_GONE_MESSAGE,
@@ -278,12 +292,6 @@ export type CordChatOpenedAt = 'divider' | 'bottom';
  */
 export const CORD_CHAT_HELD_PUSHES_MAX = 1_000;
 
-/** How long after a failed catch-up it's tried again, at first, in milliseconds. */
-export const CORD_CHAT_CATCH_UP_RETRY_DELAY = 2_000;
-
-/** The longest wait between tries of a catch-up that keeps failing, in milliseconds. */
-export const CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX = 60_000;
-
 /**
  * A message's reactions as they stood at a `reaction_revision`: a reaction
  * verb's answer, or a reaction push's.
@@ -355,16 +363,13 @@ export interface CordChatDividerRange {
 }
 
 /** The clock and timers a gap, a catch-up's retry, and a send's deadline wait on. */
-export interface CordChatTimers {
+export interface CordChatTimers extends CordCatchUpTimers {
 	now: () => number;
-	set_timeout: (callback: () => void, ms: number) => unknown;
-	clear_timeout: (handle: unknown) => void;
 }
 
 const default_timers: CordChatTimers = {
-	now: () => Date.now(),
-	set_timeout: (callback, ms) => setTimeout(callback, ms),
-	clear_timeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+	...default_cord_catch_up_timers,
+	now: () => Date.now()
 };
 
 /**
@@ -420,6 +425,7 @@ export class CordChatState {
 	readonly #on_space_gone: ((cord_id: Uuid, space_id: Uuid) => void) | null;
 	readonly #on_own_landed: ((nonce: string) => void) | null;
 	readonly #log: Logger | null;
+	readonly #catch_up: CordCatchUp;
 
 	/** The newest page's load. */
 	readonly list: AsyncSlot = new AsyncSlot();
@@ -499,20 +505,13 @@ export class CordChatState {
 	});
 
 	#local_keys = 0;
-	/** Bumped each time the state forgets a space, so a catch-up for it stops. */
+	/** Bumped each time the state forgets a space, so a timer set for it does nothing. */
 	#epoch = 0;
-	/** The token of the cord's subscription on the current connection, else `null`. */
-	#subscribed_since: number | null = null;
-	/** The subscription token the messages are caught up to. */
-	#caught_up_since: number | null = null;
-	/** The subscription token the running catch-up reads for. */
-	#catching_up_since: number | null = null;
-	/** A read found the space isn't there for the reader: no more catching up. */
-	#space_gone = false;
-	#catch_up_promise: Promise<void> | null = null;
-	#catch_up_again = false;
-	#catch_up_retry_timer: unknown = null;
-	#catch_up_retry_delay = CORD_CHAT_CATCH_UP_RETRY_DELAY;
+	/**
+	 * How far the window has been read again for a subscription, so a retry
+	 * goes on from there; `null` with none on its way.
+	 */
+	#reread: { since: number; after_seq: number } | null = null;
 	#gap_timer: unknown = null;
 	#filling = false;
 	/** Whether the log's bottom is in view. */
@@ -540,6 +539,13 @@ export class CordChatState {
 		this.#on_space_gone = options.on_space_gone ?? null;
 		this.#on_own_landed = options.on_own_landed ?? null;
 		this.#log = options.log ?? null;
+		this.#catch_up = new CordCatchUp({
+			read: (signal, missed_since) => this.#read_missed(signal, missed_since),
+			is_ready: () => this.space_id !== null && this.is_loaded(this.space_id),
+			stops: is_cord_space_gone,
+			on_stopped: (error) => this.#check_space_gone(error),
+			timers: this.#timers
+		});
 	}
 
 	/** Whether the newest page of `space_id` has loaded. */
@@ -558,7 +564,7 @@ export class CordChatState {
 			if (this.space_id !== space_id || this.cord_id !== cord_id) this.#forget();
 			this.cord_id = cord_id;
 			this.space_id = space_id;
-			return this.#subscribed_since;
+			return this.#catch_up.since;
 		});
 		await this.list.run(async (signal) => {
 			const page = await this.#api.cord_chat_message_list({ cord_id, space_id }, { signal });
@@ -569,18 +575,18 @@ export class CordChatState {
 				this.opened_seq = page.messages.reduce((max, m) => Math.max(max, m.seq), 0);
 				this.loaded_space_id = space_id;
 			}
-			if (since !== null && since === this.#subscribed_since) this.#caught_up_since = since;
 			// before its first page the log showed nothing, so every gap is held
 			this.#merge(page.messages, undefined, first ? 0 : undefined);
 			this.#merge_held_pushes();
 			this.#maybe_open();
 			this.#maybe_mark();
-			this.#maybe_catch_up();
+			// loaded again, the newest page covers only itself, not the window
+			this.#catch_up.covered(first ? since : null);
 		});
 		// the newest page refused for a space that isn't there is told as a
 		// catch-up's is; its error stays on `list`
-		if (this.#is_on(cord_id, space_id) && is_cord_space_gone(this.list.error_data)) {
-			this.#stop_space_gone();
+		if (this.#is_on(cord_id, space_id) && !this.#catch_up.stopped) {
+			this.#check_space_gone(this.list.error_data);
 		}
 		this.#replay_held_pushes();
 	}
@@ -687,10 +693,7 @@ export class CordChatState {
 	 * Untracked, so a component may call it from an `$effect`.
 	 */
 	set_subscribed(since: number | null): void {
-		untrack(() => {
-			this.#subscribed_since = since;
-			this.#maybe_catch_up();
-		});
+		this.#catch_up.set_subscribed(since);
 	}
 
 	/**
@@ -775,21 +778,17 @@ export class CordChatState {
 			this.#opening = true;
 			const epoch = this.#epoch;
 			void this.earlier
-				.run(async (signal) => {
-					const page = await this.#api.cord_chat_message_list(
+				.run((signal) =>
+					this.#read_earlier(
 						{
 							cord_id,
 							space_id,
 							before_seq: first,
 							limit: Math.min(first - read_seq, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX)
 						},
-						{ signal }
-					);
-					if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
-					this.#merge(page.messages);
-					this.has_earlier = page.has_more;
-					this.#merge_held_pushes();
-				})
+						signal
+					)
+				)
 				.then(() => {
 					if (epoch !== this.#epoch) return;
 					this.#replay_held_pushes();
@@ -820,14 +819,25 @@ export class CordChatState {
 		});
 		if (!target) return;
 		const { cord_id, space_id } = target;
-		await this.earlier.run(async (signal) => {
-			const page = await this.#api.cord_chat_message_list(target, { signal });
-			if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
+		await this.earlier.run((signal) => this.#read_earlier(target, signal));
+		if (this.#is_on(cord_id, space_id)) this.#replay_held_pushes();
+	}
+
+	/** Read the page `input` names, before the earliest message loaded, and merge it. */
+	async #read_earlier(input: CordChatMessageListInput, signal: AbortSignal): Promise<void> {
+		for (;;) {
+			const since = this.#catch_up.since;
+			const page = await this.#api.cord_chat_message_list(input, { signal });
+			if (signal.aborted || !this.#is_on(input.cord_id, input.space_id)) return;
+			// subscribed since it was asked for, it may predate a change no push
+			// brought, and the window is read again without it
+			const { since: now } = this.#catch_up;
+			if (now !== null && now !== since) continue;
 			this.#merge(page.messages);
 			this.has_earlier = page.has_more;
 			this.#merge_held_pushes();
-		});
-		if (this.#is_on(cord_id, space_id)) this.#replay_held_pushes();
+			return;
+		}
 	}
 
 	/**
@@ -1249,14 +1259,8 @@ export class CordChatState {
 		if (this.#gap_timer !== null) this.#timers.clear_timeout(this.#gap_timer);
 		this.#gap_timer = null;
 		this.#filling = false;
-		this.#caught_up_since = null;
-		this.#catching_up_since = null;
-		this.#space_gone = false;
-		this.#catch_up_promise = null;
-		this.#catch_up_again = false;
-		if (this.#catch_up_retry_timer !== null) this.#timers.clear_timeout(this.#catch_up_retry_timer);
-		this.#catch_up_retry_timer = null;
-		this.#catch_up_retry_delay = CORD_CHAT_CATCH_UP_RETRY_DELAY;
+		this.#catch_up.reset();
+		this.#reread = null;
 		// the sends not yet on the wire stop; one on it settles by its answer
 		for (const queued of this.#queue.splice(0)) {
 			if (queued.deadline !== null) this.#timers.clear_timeout(queued.deadline);
@@ -1418,14 +1422,19 @@ export class CordChatState {
 		}
 	}
 
+	/** The `seq` just before the window: the earliest loaded's, or `0` once nothing lies earlier. */
+	#window_start(): number {
+		return this.has_earlier ? (this.messages[0]?.message.seq ?? 1) - 1 : 0;
+	}
+
 	/**
 	 * The newest `seq` held with every one before it, down to the earliest
-	 * loaded (or down to the first, once nothing lies earlier): what a
-	 * catch-up reads after. `0` when that's none.
+	 * loaded (or down to the first, once nothing lies earlier): what a gap's
+	 * fill reads after. `0` when that's none.
 	 */
 	#edge(): number {
 		const { messages } = this;
-		let edge = this.has_earlier ? (messages[0]?.message.seq ?? 1) - 1 : 0;
+		let edge = this.#window_start();
 		for (const entry of messages) {
 			const { seq } = entry.message;
 			if (seq === edge + 1) edge = seq;
@@ -1453,20 +1462,22 @@ export class CordChatState {
 			this.gaps_held = false;
 			return;
 		}
-		if (this.#gap_timer !== null || this.#filling || this.#space_gone) return;
+		if (this.#gap_timer !== null || this.#filling || this.#catch_up.stopped) return;
 		this.#gaps_shown_to = shown_to;
 		this.gaps_held = true;
 		const epoch = this.#epoch;
 		this.#gap_timer = this.#timers.set_timeout(() => {
 			if (epoch !== this.#epoch) return;
 			this.#gap_timer = null;
-			if (!this.#has_gap()) {
+			// a failed read waiting out its backoff fills the gap too, and a push
+			// must not cut the wait short
+			if (!this.#has_gap() || this.#catch_up.retrying) {
 				this.gaps_held = false;
 				return;
 			}
 			this.#filling = true;
 			const newest = this.messages.at(-1)?.message.seq ?? 0;
-			void this.#catch_up().then(() => {
+			void this.#catch_up.run().then(() => {
 				if (epoch !== this.#epoch) return;
 				this.#filling = false;
 				this.gaps_held = false;
@@ -1478,99 +1489,23 @@ export class CordChatState {
 		}, CORD_CHAT_GAP_GRACE);
 	}
 
-	/** Catch up when the cord's subscription is newer than what the messages cover. */
-	#maybe_catch_up(): void {
-		const since = this.#subscribed_since;
-		if (since === null || since === this.#caught_up_since || this.#space_gone) return;
-		if (this.#catch_up_promise && since === this.#catching_up_since) return;
-		if (!this.space_id || !this.is_loaded(this.space_id)) return;
-		void this.#catch_up();
-	}
-
-	/**
-	 * Read every message after the edge, page by page, until there are no
-	 * more. One runs at a time: asked while one runs, it reads again once
-	 * that one ends, whether it failed or not. A read that succeeds marks
-	 * the messages caught up to the subscription it began under; one that
-	 * fails is logged and tried again on a backoff
-	 * (`CORD_CHAT_CATCH_UP_RETRY_DELAY` up to
-	 * `CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX`) until the space closes, except a
-	 * refusal saying the space isn't there for the reader, which stops it
-	 * for good and calls `on_space_gone`.
-	 *
-	 * @returns resolves once no catch-up is running; never rejects
-	 */
-	#catch_up(): Promise<void> {
-		if (this.#catch_up_promise) {
-			this.#catch_up_again = true;
-			return this.#catch_up_promise;
-		}
-		if (this.#catch_up_retry_timer !== null) {
-			this.#timers.clear_timeout(this.#catch_up_retry_timer);
-			this.#catch_up_retry_timer = null;
-		}
-		const epoch = this.#epoch;
-		let done!: () => void;
-		const promise = new Promise<void>((resolve) => (done = resolve));
-		this.#catch_up_promise = promise;
-		void (async () => {
-			let failed = false;
-			do {
-				this.#catch_up_again = false;
-				const since = this.#subscribed_since;
-				this.#catching_up_since = since;
-				try {
-					await this.#catch_up_pages(epoch);
-					failed = false;
-					if (epoch === this.#epoch && since !== null) this.#caught_up_since = since;
-				} catch (error) {
-					if (epoch === this.#epoch && is_cord_space_gone(error)) {
-						failed = false;
-						this.#stop_space_gone();
-						break;
-					}
-					failed = true;
-					this.#log?.warn('[cord_chat] catching up failed:', error);
-				}
-			} while (this.#catch_up_again && epoch === this.#epoch);
-			if (this.#catch_up_promise === promise) {
-				this.#catch_up_promise = null;
-				this.#catching_up_since = null;
-			}
-			if (epoch === this.#epoch) {
-				if (failed) {
-					const delay = this.#catch_up_retry_delay;
-					this.#catch_up_retry_delay = Math.min(delay * 2, CORD_CHAT_CATCH_UP_RETRY_DELAY_MAX);
-					this.#catch_up_retry_timer = this.#timers.set_timeout(() => {
-						this.#catch_up_retry_timer = null;
-						if (epoch === this.#epoch) void this.#catch_up();
-					}, delay);
-				} else {
-					this.#catch_up_retry_delay = CORD_CHAT_CATCH_UP_RETRY_DELAY;
-				}
-			}
-			done();
-		})();
-		return promise;
-	}
-
 	/**
 	 * Catch up again after a read found the space wasn't there for the reader,
 	 * once the page has found it's still shown (`on_space_gone`'s reload).
 	 * Untracked.
 	 */
 	resume(): void {
-		untrack(() => {
-			if (!this.#space_gone) return;
-			this.#space_gone = false;
-			this.#maybe_catch_up();
-		});
+		this.#catch_up.resume();
 	}
 
-	/** Stop catching up for a space a read found isn't there, and say so once. */
-	#stop_space_gone(): void {
-		if (this.#space_gone) return;
-		this.#space_gone = true;
+	/**
+	 * Stop catching up for a space a refused read (`error`) says isn't there
+	 * for the reader, and tell the page; any other error does nothing.
+	 */
+	#check_space_gone(error: unknown): void {
+		if (!is_cord_space_gone(error)) return;
+		this.#catch_up.stop();
+		this.#reread = null;
 		const { cord_id, space_id } = this;
 		if (!cord_id || !space_id) return;
 		try {
@@ -1580,22 +1515,42 @@ export class CordChatState {
 		}
 	}
 
-	async #catch_up_pages(epoch: number): Promise<void> {
-		for (;;) {
-			const { cord_id, space_id } = this;
-			if (epoch !== this.#epoch || !cord_id || !space_id || !this.is_loaded(space_id)) return;
-			const after_seq = this.#edge();
-			const page = await this.#api.cord_chat_message_list({
-				cord_id,
-				space_id,
-				after_seq,
-				limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX
-			});
-			if (epoch !== this.#epoch) return;
-			this.#merge(page.messages);
-			// a page that moved nothing ends it, whatever it says lies past it
-			if (!page.has_more || this.#edge() <= after_seq) return;
+	/**
+	 * Read what pushes may have missed, page by page until there are no more:
+	 * with `missed_since`, the window from its start, or from where a failed
+	 * read for that subscription got to, through the newest; without it, only
+	 * the messages past the edge, to fill a gap.
+	 */
+	async #read_missed(signal: AbortSignal, missed_since: number | null): Promise<void> {
+		const { cord_id, space_id } = this;
+		if (!cord_id || !space_id) return;
+		if (missed_since === null) this.#reread = null;
+		else if (this.#reread?.since !== missed_since) {
+			this.#reread = { since: missed_since, after_seq: this.#window_start() };
 		}
+		const reread = this.#reread;
+		let after_seq = reread?.after_seq ?? this.#edge();
+		try {
+			for (;;) {
+				const page = await this.#api.cord_chat_message_list(
+					{ cord_id, space_id, after_seq, limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX },
+					{ signal }
+				);
+				if (signal.aborted) return;
+				this.#merge(page.messages);
+				const read_to = reread ? (page.messages.at(-1)?.seq ?? after_seq) : this.#edge();
+				// a page that moved nothing ends it, whatever it says lies past it
+				if (!page.has_more || read_to <= after_seq) break;
+				after_seq = read_to;
+				if (reread) reread.after_seq = after_seq;
+			}
+		} catch (error) {
+			if (!signal.aborted && !is_cord_space_gone(error)) {
+				this.#log?.warn('[cord_chat] catching up failed:', error);
+			}
+			throw error;
+		}
+		this.#reread = null;
 	}
 }
 

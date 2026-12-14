@@ -104,7 +104,8 @@ Skill(fuz-stack).
   thread, and `CordForumNonces`, the nonces a forum's forms send under) and
   `cord_forum_thread_state.svelte.ts` (an open thread: every page of its
   posts, the ones waiting, and replying), `cord_catch_up.svelte.ts` (when
-  either reads what it could have missed), `cord_waiting_toast.ts` (what the
+  an open chat space, a thread list, or a thread reads what it could have
+  missed), `cord_waiting_toast.ts` (what the
   toast over them says, and how it keeps clear of a focused control),
   `cord_marks.svelte.ts` (which of a page's items are marked, until they've
   been seen),
@@ -1458,7 +1459,8 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   hide me here). The members tab marks who's online (`CordOnlineMark`).
 - **Unread counts** — `ui/cord_chat_read_state.svelte.ts`: per chat space of
   the rail's cords, loaded on each subscription and when the page comes back
-  into view, counted up from pushes, marks sent forward only.
+  into view, a failed load tried again on a backoff, counted up from pushes,
+  marks sent forward only.
 - **The log and the form**, shared by a line's text and a chat space:
   `CordMessageLog` (`role="log"`, pinned to the bottom, bidi isolates, the
   history out of the live region; `ui/cord_message_log.ts` keeps the place

@@ -183,6 +183,8 @@
 	const spaces_state = cord_spaces_state_context.get();
 	const audience_state = cord_space_audience_state_context.get();
 
+	/** Aborted as the component closes. */
+	const closed = new AbortController();
 	// the signed-in actor's messages are yours, and only theirs settle a send
 	const chat = new CordChatState({
 		api,
@@ -190,9 +192,6 @@
 		mark_read: read_state
 			? (cord_id, space_id, seq) => read_state.mark_read(cord_id, space_id, seq)
 			: undefined,
-		// the space is gone or closed to the reader: the cord's spaces load
-		// again, and the page shows it as not found; one still there catches
-		// up again
 		// a send with files that ended unknown, found written since: the form
 		// lets it go, keeping any text typed after it
 		on_own_landed: (nonce) => {
@@ -200,17 +199,18 @@
 			const sent_text = uploads.landed(nonce);
 			if (sent_text !== null) draft.landed(sent_text);
 		},
-		on_space_gone: (cord_id, space_id) => {
-			void spaces_state.reload(cord_id).then(() => {
-				// only a reload that loaded can say the space is still shown
-				if (!spaces_state.list_error_for(cord_id) && spaces_state.get_space(cord_id, space_id)) {
-					chat.resume();
-				}
-			});
+		// the space is gone or closed to the reader: the cord's spaces load
+		// again, and the page shows it as not found; one still shown catches
+		// up again
+		on_space_gone: async (cord_id, space_id) => {
+			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) chat.resume();
 		}
 	});
 	// closing the page stops its timers, catch-up, and queued sends
-	$effect(() => () => chat.reset());
+	$effect(() => () => {
+		closed.abort();
+		chat.reset();
+	});
 	// keyed on the ids, so a rename or a reload of the space list, which
 	// replaces `space`, doesn't fetch again
 	const cord_id = $derived(space.cord_id);

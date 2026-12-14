@@ -78,7 +78,8 @@ import { CordSubscriptionsState } from '#lib/ui/cord_subscriptions_state.svelte.
  * `cord_spaces_changed`; an unwatch stops the stream; and the client's own
  * states over a socket (`CordSubscriptionsState` subscribing, `CordChatState`
  * catching up and taking pushes) show another member's message as it's
- * written, and the latest of an edit and a delete whatever order their pushes
+ * written, an edit and a delete made while its connection was down, and the
+ * latest of an edit and a delete whatever order their pushes
  * are taken in, and the newer of two reactions' pushes taken in reverse,
  * reacting through it too, and `CordChatReadState` counts what's unread
  * over the pushes and clears it once marked read, and a space closed to a
@@ -716,6 +717,71 @@ describe("a cord's presence set over the WebSocket", () => {
 			);
 		} finally {
 			await socket.close();
+		}
+	});
+
+	test('an edit and a delete made while the socket was down reach an open chat space once it reconnects', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const table = (await create_chat(fixture, cord.id, 'the table')) as Uuid;
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join(fixture, cord.id, ada);
+		await join(fixture, cord.id, bea);
+		const tab = new SocketTab(
+			{ receive: () => {}, sync_connection: () => follow_connection() },
+			{ wait_ms: WAIT_MS }
+		);
+		const subscriptions = new CordSubscriptionsState({
+			rpc: create_presence_rpc(tab),
+			get_cord_ids: () => [cord.id]
+		});
+		const follow_connection = (): void => subscriptions.client.sync_connection();
+		const chat = new CordChatState({
+			api: {
+				cord_chat_message_list: (input: unknown) => tab.request('cord_chat_message_list', input)
+			} as unknown as ThrowingApi<FrontendActionsApi>
+		});
+		const sockets = [await open(bea)];
+		try {
+			const slip = await send(fixture, ada, cord.id, table, 'a slip');
+			const plan = await send(fixture, ada, cord.id, table, 'at noon');
+			tab.connect(sockets[0]!);
+			subscriptions.sync();
+			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscribe');
+			chat.set_subscribed(subscriptions.subscribed_since(cord.id));
+			await chat.fetch(cord.id, table);
+			const bodies = (): Array<string> => chat.messages.map((e) => e.body);
+			assert.deepEqual(bodies(), ['a slip', 'at noon']);
+
+			await tab.drop();
+			chat.set_subscribed(subscriptions.subscribed_since(cord.id));
+			const target_ids = { cord_id: cord.id, space_id: table };
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_delete', {
+					...target_ids,
+					message_id: slip.id
+				}),
+				CordChatMessageDeleteOutput
+			);
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', {
+					...target_ids,
+					message_id: plan.id,
+					body: 'at one'
+				}),
+				CordChatMessageUpdateOutput
+			);
+			sockets.push(await open(bea));
+			tab.connect(sockets[1]!);
+			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the resubscribe');
+			chat.set_subscribed(subscriptions.subscribed_since(cord.id));
+			await tab.until(() => bodies()[1] === 'at one', 'the catch-up');
+			assert.deepEqual(bodies(), ['', 'at one']);
+			assert.isNotNull(chat.messages[0]!.message.deleted_at);
+		} finally {
+			chat.reset();
+			await close_all(sockets);
 		}
 	});
 
