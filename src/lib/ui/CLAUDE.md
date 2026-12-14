@@ -82,11 +82,11 @@ Rules and words kept apart from the page, so they're tested without one:
 - **A chat space** — `CordChatSpace`, with `CordAttachmentPicker` and
   `CordMessageAttachments`
 - **A forum** — `CordForumSpace`, `CordForumThreadForm`, `CordForumThread`,
-  `CordForumBackLink`, with `CordWaitingToast`, `CordMark`, and
-  `CordCatchUpNotice`
+  `CordForumBackLink`, with `CordWaitingToast` and `CordMark`
 - **Shared by the kinds** — `CordMessageLog` (a line's text and chat),
   `CordMessageForm` (those and a forum's replies), `CordMentionPicker`,
-  `CordReactionChips`, `CordReactionPalette`
+  `CordReactionChips`, `CordReactionPalette`, and `CordCatchUpNotice` (chat
+  and forums)
 - **The a/v check** — `MediaCheck` and its `Media*` parts, over fuz_ui's
   browser media
 - `ChoiceButtons` — one of a few, picked from buttons in view

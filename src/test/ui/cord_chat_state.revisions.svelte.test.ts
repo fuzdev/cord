@@ -584,6 +584,20 @@ describe('CordChatState after a reconnect', () => {
 		assert.strictEqual(lists[4]!.input.after_seq, 0, 'the first page may have changed since');
 	});
 
+	test('a failed catch-up says so until one succeeds', async () => {
+		const { chat, lists, timers } = await open([message(1)], false, 1);
+		assert.isNull(chat.catching_up.error);
+		reconnect(chat, 2);
+		lists[1]!.fail(down());
+		await settle();
+		assert.ok(chat.catching_up.error);
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		assert.ok(chat.catching_up.error, 'still said while it’s tried again');
+		lists[2]!.answer({ messages: [message(1)], has_more: false });
+		await settle();
+		assert.isNull(chat.catching_up.error);
+	});
+
 	test('a gap is filled from the edge, the window not read again', async () => {
 		const { chat, lists, timers } = await open([message(2), message(1)], false, 1);
 		push(chat, message(4));

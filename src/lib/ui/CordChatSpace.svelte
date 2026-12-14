@@ -14,7 +14,8 @@
 	 * when it was written. Messages arrive as they're written: the page
 	 * listens on the root's `CordSubscriptionsState` for its space's pushes
 	 * and tells the chat state when its cord's subscription changes, so it
-	 * catches up on what it could have missed. A place in the log where
+	 * catches up on what it could have missed. While that keeps failing, a
+	 * line under the form says so (`CordCatchUpNotice`). A place in the log where
 	 * messages are still missing once a read to fill it settles is marked,
 	 * and a message that failed or may not have gone through can be sent
 	 * again.
@@ -138,6 +139,7 @@
 		type CordChatMessageEntry
 	} from './cord_chat_state.svelte.ts';
 	import { to_cord_isolated, to_cord_actor_label, type CordActorName } from './cord_names.ts';
+	import CordCatchUpNotice from './CordCatchUpNotice.svelte';
 	import CordReactionChips from './CordReactionChips.svelte';
 	import CordReactionPalette from './CordReactionPalette.svelte';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
@@ -157,10 +159,12 @@
 	import {
 		CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
 		CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS,
+		use_format_cord_catch_up_error,
 		use_format_cord_error
 	} from './cord_errors.ts';
 
 	const format_error = use_format_cord_error();
+	const format_catch_up_error = use_format_cord_catch_up_error();
 	const format_remove_error = use_format_cord_error(CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS);
 
 	const {
@@ -640,6 +644,11 @@
 			/>
 		{/snippet}
 	</CordMessageForm>
+	<CordCatchUpNotice
+		words={chat.catching_up.error
+			? `Couldn't load the latest messages: ${format_catch_up_error(chat.catching_up.error)}`
+			: ''}
+	/>
 {/if}
 
 <!-- where earlier messages load: as it comes into view, or on its button; a log

@@ -118,7 +118,9 @@
  * read again, since it may predate a change no push brought. `CordCatchUp`
  * (`cord_catch_up.svelte.ts`) says when: one read at a time, a failed one
  * tried again on its backoff from the page that failed, whatever is pushed
- * meanwhile, and a newer subscription starting over. A read the
+ * meanwhile, and a newer subscription starting over. Its failure stays on
+ * `catching_up` until one succeeds, so the page can say the log may be out
+ * of date. A read the
  * server refuses because the space isn't there for the reader
  * (`cord_space_not_found`: deleted, or closed to them since it opened, or
  * `cord_not_found`, out of the cord) is never tried again: the state stops
@@ -433,6 +435,8 @@ export class CordChatState {
 	readonly list: AsyncSlot = new AsyncSlot();
 	/** An earlier page's load. */
 	readonly earlier: AsyncSlot = new AsyncSlot();
+	/** A read of what pushes could have missed; a failure stays until one succeeds. */
+	readonly catching_up: AsyncSlot;
 	/** Edits, by the message's id. */
 	readonly message_update: KeyedAsyncSlot<Uuid, CordChatMessageUpdateOutput> = new KeyedAsyncSlot();
 	/** Deletes, by the message's id. */
@@ -545,6 +549,7 @@ export class CordChatState {
 			on_stopped: (error) => this.#check_space_gone(error),
 			timers: this.#timers
 		});
+		this.catching_up = this.#catch_up.slot;
 	}
 
 	/** Load the newest page of the space's messages. */
