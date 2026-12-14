@@ -61,7 +61,9 @@ use std::sync::Arc;
 use cord_server::cord_chat_attachment_sweep::CordChatAttachmentSweepSchedule;
 use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind};
 use cord_server::invite::sweep::CordInviteSweepSchedule;
-use cord_server::migrations::{CORD_CHAT_COLUMN_PROJECTIONS, CORD_FORUM_COLUMN_PROJECTIONS};
+use cord_server::migrations::{
+    CORD_CHAT_COLUMN_PROJECTIONS, CORD_COLUMN_PROJECTIONS, CORD_FORUM_COLUMN_PROJECTIONS,
+};
 use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{
     CordFactsDir, ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint,
@@ -80,43 +82,36 @@ const DAEMON_TOKEN_DIR_ENV: &str = "CORD_DAEMON_TOKEN_DIR";
 const TESTING_DEFAULT_ADDR: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 4161);
 
-/// cord's own tables — its invite links, their redemptions, its bans, the
-/// read markers, the spaces' lists, and the roster settings —
-/// which `_testing_reset`'s `reset_state` hook empties with the cell tables
-/// (cords live there), the fact tables (chat's files, whose bytes on disk
-/// stay, content-addressed), and the mounted kinds' own (`kind_tables`).
-/// The auth tables are then wiped and a fresh keeper seeded, all in one
-/// transaction, so no cord or link outlives the accounts that were in it.
+/// cord's own tables over the mounted `kinds`, which `_testing_reset`'s
+/// `reset_state` hook empties with the cell tables (cords live there) and
+/// the fact tables (chat's files, whose bytes on disk stay,
+/// content-addressed): the shared ones, then each mounted kind's.
 ///
-/// The links come before their redemptions, the order the invite sweep's
-/// passes read them in: `testing_cordd` runs no sweep, but a reset then
-/// can't deadlock against one.
-const CORD_TABLES: &[&str] = &[
-    "cord_ban",
-    "cord_invite",
-    "cord_invite_redemption",
-    "cord_read_marker",
-    "cord_space_member",
-    "cord_presence",
-    "cord_presence_cord",
-];
-
-/// The mounted kinds' own tables, emptied with the rest: each kind's
-/// column-projection registry, which `tests/columns.rs` holds to every live
-/// table of its namespace, so a kind's new table is truncated once it's
-/// registered.
-fn kind_tables(kinds: CordKindMounts) -> Vec<&'static str> {
-    let mut tables = Vec::new();
-    for (mounted, projections) in [
+/// Read from the column-projection registries, their exempt tables included,
+/// which `tests/columns.rs` holds to every live table, so a new table is
+/// truncated once it's registered. The auth tables are then wiped and a fresh
+/// keeper seeded, all in one transaction, so no cord or link outlives the
+/// accounts that were in it.
+///
+/// The registry lists the links before their redemptions, the order the
+/// invite sweep's passes read them in: `testing_cordd` runs no sweep, but a
+/// reset then can't deadlock against one.
+fn cord_tables(kinds: CordKindMounts) -> Vec<&'static str> {
+    [
+        (true, CORD_COLUMN_PROJECTIONS),
         (kinds.chat, CORD_CHAT_COLUMN_PROJECTIONS),
         (kinds.forum, CORD_FORUM_COLUMN_PROJECTIONS),
-    ] {
-        if mounted {
-            tables.extend(projections.projections.iter().map(|(table, _)| *table));
-            tables.extend(projections.exempt.iter().copied());
-        }
-    }
-    tables
+    ]
+    .into_iter()
+    .filter(|(mounted, _)| *mounted)
+    .flat_map(|(_, registry)| {
+        registry
+            .projections
+            .iter()
+            .map(|(table, _)| *table)
+            .chain(registry.exempt.iter().copied())
+    })
+    .collect()
 }
 
 /// The env var naming the space kinds to mount; unset mounts every kind.
@@ -226,13 +221,12 @@ async fn main() -> ExitCode {
     let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, runtime| {
         // the reset drops every line's seats and watches and every cord's
         // presence set too, telling no one, so none outlives its test
-        let mut tables = [
+        let tables = [
             fuz_cell::CELL_DROP_TABLES,
             fuz_fact::FACT_DROP_TABLES,
-            CORD_TABLES,
+            &cord_tables(kinds),
         ]
         .concat();
-        tables.extend(kind_tables(kinds));
         let truncate = truncate_reset_state(&tables);
         let lines = app
             .kinds
@@ -308,12 +302,6 @@ mod tests {
                 ..CordKindMounts::ALL
             }
         );
-        let mut tables = kind_tables(none);
-        assert!(tables.is_empty());
-        tables = kind_tables(CordKindMounts::ALL);
-        assert!(tables.contains(&"cord_chat_space"));
-        assert!(tables.contains(&"cord_forum_space"));
-        assert!(!kind_tables(CordKindMounts { chat: true, ..none }).contains(&"cord_forum_space"));
         for refused in [
             "",
             " ",
@@ -327,5 +315,34 @@ mod tests {
         ] {
             assert!(kinds_from_env(Some(refused)).is_err(), "{refused:?}");
         }
+    }
+
+    #[test]
+    fn a_reset_empties_the_mounted_kinds_tables_and_every_shared_one() {
+        let none = CordKindMounts {
+            line: false,
+            chat: false,
+            forum: false,
+        };
+        let shared = cord_tables(none);
+        for table in [
+            "cord_ban",
+            "cord_read_marker",
+            "cord_space_member",
+            "cord_presence",
+        ] {
+            assert!(shared.contains(&table), "{table}");
+        }
+        assert!(!shared.contains(&"cord_chat_space"));
+        assert!(!shared.contains(&"cord_forum_space"));
+        let place = |name: &str| shared.iter().position(|table| *table == name);
+        let links = place("cord_invite").expect("the links");
+        assert!(links < place("cord_invite_redemption").expect("the redemptions"));
+        let chat = cord_tables(CordKindMounts { chat: true, ..none });
+        assert!(chat.contains(&"cord_chat_space"));
+        assert!(!chat.contains(&"cord_forum_space"));
+        let all = cord_tables(CordKindMounts::ALL);
+        assert!(all.starts_with(&shared));
+        assert!(all.contains(&"cord_chat_space") && all.contains(&"cord_forum_space"));
     }
 }

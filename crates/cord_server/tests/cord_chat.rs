@@ -87,13 +87,15 @@ use cord_server::cord_chat_queries::{
     CORD_CHAT_MESSAGE_MAX, CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft,
     CordChatMessageRow, CordChatMessageTarget, query_cord_chat_message_create,
     query_cord_chat_message_delete, query_cord_chat_message_update, query_cord_chat_reaction_set,
-    query_cord_chat_read_set, query_cord_chat_space_delete, query_cord_chat_unread_list,
+    query_cord_chat_read_set, query_cord_chat_unread_list,
 };
 use cord_server::cord_mention_queries::CORD_MENTION_MAX;
 use cord_server::cord_reactions::CORD_REACTION_EMOJIS;
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
+use cord_server::cord_space_counter_queries::{CordCountedKind, query_cord_space_counter_delete};
 use cord_server::cord_space_gate::query_cord_spaces_for_member;
 use cord_server::cord_space_queries::{CordKindMounts, CordSpaceKind, query_cord_space_delete};
+use cord_server::cord_space_write::CordSpaceWriter;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_auth::{CredentialType, ROLE_ADMIN};
@@ -119,17 +121,19 @@ async fn write_message<C: deadpool_postgres::GenericClient + ?Sized>(
     let created = query_cord_chat_message_create(
         client,
         &CordChatMessageDraft {
-            cord_id: cord,
-            space_id: space,
-            author_id: author,
-            author_account_id: account,
+            writer: CordSpaceWriter {
+                cord_id: cord,
+                space_id: space,
+                actor_id: author,
+                account_id: account,
+            },
             body,
             nonce: &nonce,
             attachments: &[],
         },
     )
     .await?;
-    assert!(created.created, "a fresh nonce writes");
+    assert!(created.written.is_some(), "a fresh nonce writes");
     Ok(created.message)
 }
 
@@ -671,7 +675,14 @@ async fn scenario_read_state_masks(world: &World, cord: Uuid, owner: Uuid, membe
     // the query's own read refuses, past any snapshot of the grant
     let account = account_of(&world.pool, leaving).await;
     let refused = in_tx!(world.pool, |tx| query_cord_chat_read_set(
-        &tx, cord, table, leaving, account, 1
+        &tx,
+        &CordSpaceWriter {
+            cord_id: cord,
+            space_id: table,
+            actor_id: leaving,
+            account_id: account
+        },
+        1
     ));
     assert!(
         matches!(refused, Err(CordChatError::CordNotFound)),
@@ -1581,11 +1592,13 @@ async fn scenario_a_removed_author_changes_nothing(
         ERROR_CORD_NOT_FOUND,
     );
     let target = CordChatMessageTarget {
-        cord_id: cord,
-        space_id: bench,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: bench,
+            actor_id: leaving,
+            account_id: account,
+        },
         message_id: serde_json::from_value(message["id"].clone()).expect("an id"),
-        actor_id: leaving,
-        account_id: account,
     };
     let edited = in_tx!(pool, |tx| query_cord_chat_message_update(
         &tx,
@@ -2427,11 +2440,13 @@ async fn scenario_a_removed_reactor_is_refused(
         ERROR_CORD_NOT_FOUND,
     );
     let target = CordChatMessageTarget {
-        cord_id: cord,
-        space_id: stoop,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: stoop,
+            actor_id: leaving,
+            account_id: account,
+        },
         message_id: serde_json::from_value(message["id"].clone()).expect("an id"),
-        actor_id: leaving,
-        account_id: account,
     };
     let set = in_tx!(pool, |tx| query_cord_chat_reaction_set(
         &tx, &target, HEART, true
@@ -2442,8 +2457,8 @@ async fn scenario_a_removed_reactor_is_refused(
 }
 
 /// Two writes to one space meet at its counter: the second waits for the
-/// first to commit and takes the next number; a write to another space
-/// doesn't wait.
+/// first to commit and takes the next number; a write to another space, and
+/// a change to a message already written, don't wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
 async fn writes_to_one_space_wait_at_its_counter() {
@@ -2455,6 +2470,10 @@ async fn writes_to_one_space_wait_at_its_counter() {
     let cord = create_cord(pool, "counter", owner).await.id;
     let space = world.space(owner, cord, "chat", "the queue").await;
     let elsewhere = world.space(owner, cord, "chat", "the side").await;
+    let earlier = in_tx!(pool, |tx| write_message(
+        &tx, cord, space, owner, account, "earlier"
+    ))
+    .expect("the earlier write");
 
     let mut first_client = pool.get().await.expect("pool.get");
     let first = first_client.transaction().await.expect("begin");
@@ -2468,6 +2487,25 @@ async fn writes_to_one_space_wait_at_its_counter() {
     ))
     .expect("a write elsewhere doesn't wait");
     assert_eq!(aside.seq, 1);
+    // a change holds the counter beside the write numbering a message
+    let target = CordChatMessageTarget {
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: owner,
+            account_id: account,
+        },
+        message_id: earlier.id,
+    };
+    let edited = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        in_tx!(pool, |tx| query_cord_chat_message_update(
+            &tx, &target, "changed"
+        ))
+    })
+    .await
+    .expect("an edit doesn't wait on the write")
+    .expect("the edit commits");
+    assert!(edited.written.is_some());
     let second = tokio::spawn({
         let pool = pool.clone();
         async move {
@@ -2479,7 +2517,7 @@ async fn writes_to_one_space_wait_at_its_counter() {
     until_blocked_by(pool, first_pid, "the second write waits at the counter").await;
     first.commit().await.expect("the first commits");
     let second = second.await.expect("the task").expect("the second commits");
-    assert_eq!((held.seq, second.seq), (1, 2));
+    assert_eq!((held.seq, second.seq), (2, 3));
 }
 
 /// Two creates with one nonce from one author meet at the counter: the
@@ -2496,10 +2534,12 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
     let cord = create_cord(pool, "repeat", owner).await.id;
     let space = world.space(owner, cord, "chat", "the echo").await;
     let draft = move |body: &'static str| CordChatMessageDraft {
-        cord_id: cord,
-        space_id: space,
-        author_id: owner,
-        author_account_id: account,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: owner,
+            account_id: account,
+        },
         body,
         nonce: "echo",
         attachments: &[],
@@ -2511,7 +2551,7 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
     let held = query_cord_chat_message_create(&first, &draft("first"))
         .await
         .expect("the first write");
-    assert!(held.created);
+    assert!(held.written.is_some());
     let repeat = tokio::spawn({
         let pool = pool.clone();
         async move {
@@ -2524,7 +2564,7 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
     until_blocked_by(pool, first_pid, "the repeat waits at the counter").await;
     first.commit().await.expect("the first commits");
     let repeated = repeat.await.expect("the task").expect("the repeat commits");
-    assert!(!repeated.created);
+    assert!(repeated.written.is_none());
     assert_eq!(repeated.message, held.message);
     assert_eq!(message_count(pool, space).await, 1);
 }
@@ -2594,7 +2634,7 @@ async fn scenario_a_write_after_the_delete_finds_no_space(world: &World) {
     query_cord_space_delete(&delete, cord, space, owner, CordKindMounts::ALL)
         .await
         .expect("the space's delete");
-    query_cord_chat_space_delete(&delete, space)
+    query_cord_space_counter_delete(&delete, CordCountedKind::Chat, space)
         .await
         .expect("the counter's delete");
     let writing = tokio::spawn({
@@ -2887,11 +2927,13 @@ async fn scenario_an_edit_waits_out_a_purge_of_its_author(world: &World) {
         .await
         .expect("the purge's locks");
     let target = CordChatMessageTarget {
-        cord_id: cord,
-        space_id: space,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: author,
+            account_id: account,
+        },
         message_id: message.id,
-        actor_id: author,
-        account_id: account,
     };
     let editing = tokio::spawn({
         let pool = pool.clone();
@@ -2931,17 +2973,19 @@ async fn scenario_a_purge_waits_out_an_edit_of_its_author(world: &World) {
     let edited = query_cord_chat_message_update(
         &edit,
         &CordChatMessageTarget {
-            cord_id: cord,
-            space_id: space,
+            writer: CordSpaceWriter {
+                cord_id: cord,
+                space_id: space,
+                actor_id: author,
+                account_id: account,
+            },
             message_id: message.id,
-            actor_id: author,
-            account_id: account,
         },
         "just in time",
     )
     .await
     .expect("the edit");
-    assert!(edited.changed);
+    assert!(edited.written.is_some());
     let remover = Remover::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
@@ -2988,11 +3032,13 @@ async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &Wor
         authored(world, "purge_then_delete", CordRole::Steward).await;
     let (steward, steward_account) = steward_of(world, cord, "purge_then_delete_steward").await;
     let target = CordChatMessageTarget {
-        cord_id: cord,
-        space_id: space,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: steward,
+            account_id: steward_account,
+        },
         message_id: message.id,
-        actor_id: steward,
-        account_id: steward_account,
     };
     let refused = in_tx!(pool, |tx| query_cord_chat_message_delete(&tx, &target));
     assert!(
@@ -3027,10 +3073,10 @@ async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &Wor
         .await
         .expect("the delete task")
         .expect("the delete commits");
-    assert!(deleted.deleted.changed && deleted.moderated);
-    assert_eq!(deleted.deleted.message.author_id, None);
-    assert_eq!(deleted.deleted.message.deleted_by_author, Some(false));
-    assert_eq!(deleted.deleted.message.body, "");
+    assert!(deleted.written.is_some_and(|w| w.moderated));
+    assert_eq!(deleted.message.author_id, None);
+    assert_eq!(deleted.message.deleted_by_author, Some(false));
+    assert_eq!(deleted.message.body, "");
 }
 
 /// The steward's delete holds the author's account and the message's row
@@ -3047,16 +3093,18 @@ async fn scenario_a_purge_waits_out_a_moderated_delete(world: &World) {
     let deleted = query_cord_chat_message_delete(
         &delete,
         &CordChatMessageTarget {
-            cord_id: cord,
-            space_id: space,
+            writer: CordSpaceWriter {
+                cord_id: cord,
+                space_id: space,
+                actor_id: steward,
+                account_id: steward_account,
+            },
             message_id: message.id,
-            actor_id: steward,
-            account_id: steward_account,
         },
     )
     .await
     .expect("the delete");
-    assert!(deleted.moderated);
+    assert!(deleted.written.is_some_and(|w| w.moderated));
     let remover = Remover::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
@@ -3117,7 +3165,7 @@ async fn delete_chat_space<C: deadpool_postgres::GenericClient + ?Sized>(
     query_cord_space_delete(client, cord, space, manager, CordKindMounts::ALL)
         .await
         .expect("the space's delete");
-    query_cord_chat_space_delete(client, space)
+    query_cord_space_counter_delete(client, CordCountedKind::Chat, space)
         .await
         .expect("the counter's delete");
 }
@@ -3135,17 +3183,19 @@ async fn scenario_a_delete_waits_out_an_edit_at_the_counter(world: &World) {
     let edited = query_cord_chat_message_update(
         &edit,
         &CordChatMessageTarget {
-            cord_id: cord,
-            space_id: space,
+            writer: CordSpaceWriter {
+                cord_id: cord,
+                space_id: space,
+                actor_id: author,
+                account_id: account,
+            },
             message_id: message.id,
-            actor_id: author,
-            account_id: account,
         },
         "last word",
     )
     .await
     .expect("the edit");
-    assert!(edited.changed);
+    assert!(edited.written.is_some());
     let deleting = tokio::spawn({
         let pool = pool.clone();
         async move {
@@ -3175,11 +3225,13 @@ async fn scenario_an_edit_after_the_delete_finds_no_space(world: &World) {
     let delete_pid = backend_pid(&delete).await;
     delete_chat_space(&delete, cord, space, steward).await;
     let target = CordChatMessageTarget {
-        cord_id: cord,
-        space_id: space,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: author,
+            account_id: account,
+        },
         message_id: message.id,
-        actor_id: author,
-        account_id: account,
     };
     let editing = tokio::spawn({
         let pool = pool.clone();
@@ -3248,11 +3300,13 @@ async fn scenario_a_reaction_waits_out_a_purge_of_the_reactor(world: &World) {
         .await
         .expect("the purge's locks");
     let target = CordChatMessageTarget {
-        cord_id: cord,
-        space_id: space,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: reactor,
+            account_id: account,
+        },
         message_id: message.id,
-        actor_id: reactor,
-        account_id: account,
     };
     let reacting = tokio::spawn({
         let pool = pool.clone();
@@ -3296,18 +3350,20 @@ async fn scenario_a_purge_waits_out_a_reaction_of_the_purged(world: &World) {
     let reacted = query_cord_chat_reaction_set(
         &react,
         &CordChatMessageTarget {
-            cord_id: cord,
-            space_id: space,
+            writer: CordSpaceWriter {
+                cord_id: cord,
+                space_id: space,
+                actor_id: reactor,
+                account_id: account,
+            },
             message_id: message.id,
-            actor_id: reactor,
-            account_id: account,
         },
         CORD_REACTION_EMOJIS[0],
         true,
     )
     .await
     .expect("the reaction");
-    assert!(reacted.changed);
+    assert!(reacted.written.is_some());
     let remover = Remover::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();
@@ -3375,11 +3431,13 @@ async fn mentioned_and_reacted(world: &World, prefix: &str) -> (CordChatMessageT
     );
     let (steward, steward_account) = steward_of(world, cord, &format!("{prefix}_steward")).await;
     let target = CordChatMessageTarget {
-        cord_id: cord,
-        space_id: space,
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: steward,
+            account_id: steward_account,
+        },
         message_id: serde_json::from_value(sent["id"].clone()).expect("an id"),
-        actor_id: steward,
-        account_id: steward_account,
     };
     (target, reactor_account)
 }
@@ -3417,8 +3475,8 @@ async fn scenario_a_delete_waits_out_a_purge_of_a_reactor(world: &World) {
         .await
         .expect("the delete task")
         .expect("the delete commits");
-    assert!(deleted.deleted.changed && deleted.moderated);
-    assert!(deleted.deleted.message.reactions.is_empty());
+    assert!(deleted.written.is_some_and(|w| w.moderated));
+    assert!(deleted.message.reactions.is_empty());
     // the purge took the one reaction, so the delete dropped none
     assert_eq!(reaction_state(pool, target.message_id).await, (0, 1));
 }
@@ -3435,7 +3493,7 @@ async fn scenario_a_purge_of_a_reactor_waits_out_a_delete(world: &World) {
     let deleted = query_cord_chat_message_delete(&delete, &target)
         .await
         .expect("the delete");
-    assert!(deleted.deleted.changed);
+    assert!(deleted.written.is_some());
     let remover = Remover::seed(pool).await;
     let purging = tokio::spawn({
         let pool = pool.clone();

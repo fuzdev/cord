@@ -39,19 +39,16 @@ use cord_server::cord_chat_actions::{
     ERROR_CORD_CHAT_ATTACHMENT_INVALID, ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
     ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 };
-use cord_server::cord_chat_queries::{
-    CordChatMessageDraft, query_cord_chat_message_create, query_cord_chat_space_create,
-};
+use cord_server::cord_chat_queries::{CordChatMessageDraft, query_cord_chat_message_create};
 use cord_server::cord_forum_actions::{
     ERROR_CORD_FORUM_POST_BODY_INVALID, ERROR_CORD_FORUM_POST_NOT_FOUND,
     ERROR_CORD_FORUM_THREAD_NOT_FOUND, ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 };
-use cord_server::cord_forum_queries::{
-    CordForumAuthor, CordForumThreadDraft, query_cord_forum_space_create,
-    query_cord_forum_thread_create,
-};
+use cord_server::cord_forum_queries::{CordForumThreadDraft, query_cord_forum_thread_create};
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_NAME_INVALID, ERROR_CORD_SPACE_NOT_FOUND};
+use cord_server::cord_space_counter_queries::{CordCountedKind, query_cord_space_counter_create};
 use cord_server::cord_space_queries::{CordSpaceAudience, CordSpaceKind, query_cord_space_create};
+use cord_server::cord_space_write::CordSpaceWriter;
 use cord_server::invite::actions::{
     ERROR_CORD_INVITE_USERNAME_INVALID, ERROR_CORD_INVITE_USERNAME_UNAVAILABLE,
 };
@@ -255,7 +252,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             &CordSpaceAudience::Everyone,
         )
         .await?;
-        query_cord_chat_space_create(&tx, space.id).await?;
+        query_cord_space_counter_create(&tx, CordCountedKind::Chat, space.id).await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(space.id)
     })
     .expect("a chat space");
@@ -263,10 +260,12 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     let message = in_tx!(db, |tx| query_cord_chat_message_create(
         &tx,
         &CordChatMessageDraft {
-            cord_id: cord,
-            space_id: chat,
-            author_id: admin,
-            author_account_id: admin_account,
+            writer: CordSpaceWriter {
+                cord_id: cord,
+                space_id: chat,
+                actor_id: admin,
+                account_id: admin_account
+            },
             body: "to be changed",
             nonce: "to-be-changed",
             attachments: &[],
@@ -289,18 +288,18 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             &CordSpaceAudience::Everyone,
         )
         .await?;
-        query_cord_forum_space_create(&tx, space.id).await?;
+        query_cord_space_counter_create(&tx, CordCountedKind::Forum, space.id).await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(space.id)
     })
     .expect("a forum space");
     let thread = in_tx!(db, |tx| query_cord_forum_thread_create(
         &tx,
         &CordForumThreadDraft {
-            author: CordForumAuthor {
+            writer: CordSpaceWriter {
                 cord_id: cord,
                 space_id: forum,
-                author_id: admin,
-                author_account_id: admin_account,
+                actor_id: admin,
+                account_id: admin_account
             },
             title: "the plan",
             body: "to be answered",

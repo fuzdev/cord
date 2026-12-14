@@ -16,13 +16,9 @@
 //! (`crate::cord_space_queries` §Who sees a space): a member who can't see a
 //! restricted space reads, writes, and counts nothing in it.
 //!
-//! **The write's re-check.** A kind's write passes the gate, then locks the
-//! space's counter, which a change to who sees the space locks too
-//! (`crate::cord_kinds::CordKinds::lock_space_audience`). The gate read came
-//! before the counter, so a change that committed while the write waited
-//! there is seen only once it holds it: [`query_cord_space_write_audience`]
-//! reads the space's audience then and refuses an actor it no longer admits,
-//! as the gate would after the change.
+//! **Writes.** A write passes the gate as the first of the steps in
+//! [`crate::cord_space_write`], which checks its writer again once it holds
+//! the space's counter.
 //!
 //! Each kind's own error converts from [`CordSpaceGateError`]
 //! (`crate::cord_chat_queries::CordChatError` for chat,
@@ -36,8 +32,7 @@ use uuid::Uuid;
 use crate::cord_authz::CordRole;
 use crate::cord_member_queries::query_cord_member_role;
 use crate::cord_space_queries::{
-    CordKindMounts, CordSpaceKind, CordSpaceRow, query_cord_space_audience, query_cord_space_get,
-    query_cord_spaces,
+    CordKindMounts, CordSpaceKind, CordSpaceRow, query_cord_space_get, query_cord_spaces,
 };
 
 /// Why the gate refused a read or write of a kind's space.
@@ -125,37 +120,4 @@ pub async fn query_cord_spaces_for_member<C: GenericClient + ?Sized>(
     let mut spaces = query_cord_spaces(client, cord_id, actor_id, CordKindMounts::ALL).await?;
     spaces.retain(|space| space.kind == kind);
     Ok(spaces)
-}
-
-/// Who a write's push may reach, read holding the space's counter.
-///
-/// [`query_cord_space_audience`]: `None` for everyone in the cord, an open
-/// space's, else the restricted space's viewers. Refuses the writing actor
-/// `actor_id` when the space is restricted and they aren't among them.
-///
-/// The write's gate read came before the counter, so a change to who sees
-/// the space (a list removal, restricting it, a demotion) that committed
-/// while the write waited at the counter isn't in the gate's read; this is
-/// where the write sees it, and the actor then reads the space as missing,
-/// as the gate would have answered after the change (module doc). An open
-/// space has no audience to check.
-///
-/// # Errors
-///
-/// [`CordSpaceGateError::SpaceNotFound`] when the actor no longer sees the
-/// space, or a driver failure.
-pub async fn query_cord_space_write_audience<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    space_id: Uuid,
-    actor_id: Uuid,
-) -> Result<Option<Vec<Uuid>>, CordSpaceGateError> {
-    let audience = query_cord_space_audience(client, cord_id, space_id).await?;
-    if audience
-        .as_ref()
-        .is_some_and(|viewers| !viewers.contains(&actor_id))
-    {
-        return Err(CordSpaceGateError::SpaceNotFound);
-    }
-    Ok(audience)
 }

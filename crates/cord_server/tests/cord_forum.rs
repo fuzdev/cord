@@ -47,16 +47,19 @@ use cord_server::cord_forum_actions::{
     ERROR_CORD_FORUM_THREAD_NOT_FOUND, ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 };
 use cord_server::cord_forum_queries::{
-    CORD_FORUM_POST_MAX, CORD_FORUM_THREAD_TITLE_LENGTH_MAX, CordForumAuthor, CordForumError,
-    CordForumReplyDraft, CordForumReplyWritten, CordForumThreadDraft,
-    query_cord_forum_reply_create, query_cord_forum_space_audience_lock,
-    query_cord_forum_space_delete, query_cord_forum_thread_create,
+    CORD_FORUM_POST_MAX, CORD_FORUM_THREAD_TITLE_LENGTH_MAX, CordForumError, CordForumReplyDraft,
+    CordForumReplyWritten, CordForumThreadDraft, query_cord_forum_reply_create,
+    query_cord_forum_thread_create,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
+use cord_server::cord_space_counter_queries::{
+    CordCountedKind, query_cord_space_counter_audience_lock, query_cord_space_counter_delete,
+};
 use cord_server::cord_space_queries::{
     CordKindMounts, query_cord_space_delete, query_cord_space_lock_for_visibility,
     query_cord_space_members_remove,
 };
+use cord_server::cord_space_write::CordSpaceWriter;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_auth::CredentialType;
@@ -803,16 +806,16 @@ async fn scenario_a_removed_member_is_refused(world: &World, cord: Uuid, owner: 
             )
             .await,
     );
-    let author = CordForumAuthor {
+    let author = CordSpaceWriter {
         cord_id: cord,
         space_id: board,
-        author_id: leaving,
-        author_account_id: account,
+        actor_id: leaving,
+        account_id: account,
     };
     let refused = in_tx!(pool, |tx| query_cord_forum_reply_create(
         &tx,
         &CordForumReplyDraft {
-            author,
+            writer: author,
             parent_id: serde_json::from_value(thread["post"]["id"].clone()).expect("an id"),
             body: "one more",
             nonce: "one-more",
@@ -1102,7 +1105,7 @@ async fn a_write_and_a_delete_of_its_space_wait_each_other_out() {
 }
 
 /// A board owned by a fresh owner, and the author's handle on it.
-async fn board_of(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, CordForumAuthor) {
+async fn board_of(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, CordSpaceWriter) {
     let pool = &world.pool;
     let owner = seed_actor(pool, &format!("{prefix}_owner")).await;
     let account = account_of(pool, owner).await;
@@ -1112,11 +1115,11 @@ async fn board_of(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, CordForumAu
         owner,
         cord,
         board,
-        CordForumAuthor {
+        CordSpaceWriter {
             cord_id: cord,
             space_id: board,
-            author_id: owner,
-            author_account_id: account,
+            actor_id: owner,
+            account_id: account,
         },
     )
 }
@@ -1132,7 +1135,7 @@ async fn scenario_a_delete_waits_out_a_write_at_the_counter(world: &World) {
     query_cord_forum_thread_create(
         &write,
         &CordForumThreadDraft {
-            author,
+            writer: author,
             title: "last word",
             body: "last word",
             nonce: "last-word",
@@ -1176,7 +1179,7 @@ async fn scenario_a_write_after_the_delete_finds_no_space(world: &World) {
     query_cord_space_delete(&delete, cord, board, owner, CordKindMounts::ALL)
         .await
         .expect("the space's delete");
-    query_cord_forum_space_delete(&delete, board)
+    query_cord_space_counter_delete(&delete, CordCountedKind::Forum, board)
         .await
         .expect("the counter's delete");
     let writing = tokio::spawn({
@@ -1185,7 +1188,7 @@ async fn scenario_a_write_after_the_delete_finds_no_space(world: &World) {
             in_tx!(pool, |tx| query_cord_forum_reply_create(
                 &tx,
                 &CordForumReplyDraft {
-                    author,
+                    writer: author,
                     parent_id: parent,
                     body: "too late",
                     nonce: "too-late",
@@ -1246,11 +1249,11 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
     query_cord_forum_thread_create(
         &write,
         &CordForumThreadDraft {
-            author: CordForumAuthor {
+            writer: CordSpaceWriter {
                 cord_id: cord,
                 space_id: board,
-                author_id: listed,
-                author_account_id: account,
+                actor_id: listed,
+                account_id: account,
             },
             title: "in time",
             body: "in time",
@@ -1314,7 +1317,7 @@ async fn scenario_a_write_by_someone_taken_off_meanwhile_is_refused(world: &Worl
     )
     .await
     .expect("the change's locks");
-    query_cord_forum_space_audience_lock(&change, board)
+    query_cord_space_counter_audience_lock(&change, CordCountedKind::Forum, board)
         .await
         .expect("the audience lock");
     query_cord_space_members_remove(&change, &locked, &[listed])
@@ -1354,14 +1357,14 @@ async fn scenario_a_write_by_someone_taken_off_meanwhile_is_refused(world: &Worl
 /// transaction.
 async fn write_thread<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
-    author: CordForumAuthor,
+    author: CordSpaceWriter,
     title: &str,
     nonce: &str,
 ) -> Result<cord_server::cord_forum_queries::CordForumThreadCreated, CordForumError> {
     query_cord_forum_thread_create(
         client,
         &CordForumThreadDraft {
-            author,
+            writer: author,
             title,
             body: title,
             nonce,
@@ -1374,14 +1377,14 @@ async fn write_thread<C: deadpool_postgres::GenericClient + ?Sized>(
 /// transaction.
 async fn write_reply<C: deadpool_postgres::GenericClient + ?Sized>(
     client: &C,
-    author: CordForumAuthor,
+    author: CordSpaceWriter,
     parent: Uuid,
     nonce: &str,
 ) -> Result<cord_server::cord_forum_queries::CordForumReplyCreated, CordForumError> {
     query_cord_forum_reply_create(
         client,
         &CordForumReplyDraft {
-            author,
+            writer: author,
             parent_id: parent,
             body: "a reply",
             nonce,
@@ -1391,8 +1394,8 @@ async fn write_reply<C: deadpool_postgres::GenericClient + ?Sized>(
 }
 
 /// `author` on another space of theirs.
-const fn in_space(author: CordForumAuthor, space_id: Uuid) -> CordForumAuthor {
-    CordForumAuthor { space_id, ..author }
+const fn in_space(author: CordSpaceWriter, space_id: Uuid) -> CordSpaceWriter {
+    CordSpaceWriter { space_id, ..author }
 }
 
 /// Two writes to one forum space meet at its counter: the second waits for
@@ -1450,7 +1453,7 @@ async fn a_repeated_forum_nonce_waits_at_the_counter_and_finds_the_first() {
     let held = write_thread(&first, author, "first", "echo")
         .await
         .expect("the first write");
-    assert!(held.created);
+    assert!(held.written.is_some());
     let repeat = tokio::spawn({
         let pool = pool.clone();
         async move { in_tx!(pool, |tx| write_thread(&tx, author, "again", "echo")) }
@@ -1458,7 +1461,7 @@ async fn a_repeated_forum_nonce_waits_at_the_counter_and_finds_the_first() {
     until_blocked_by(pool, first_pid, "the repeat waits at the counter").await;
     first.commit().await.expect("the first commits");
     let repeated = repeat.await.expect("the task").expect("the repeat commits");
-    assert!(!repeated.created);
+    assert!(repeated.written.is_none());
     assert_eq!(repeated.post, held.post);
     assert_eq!(repeated.thread.id, held.thread.id);
 
@@ -1537,7 +1540,7 @@ async fn a_forum_write_and_a_purge_of_its_author_wait_each_other_out() {
 
 /// A member of a fresh board with an account of their own, and their
 /// handle on it.
-async fn member_of_board(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, Uuid, CordForumAuthor) {
+async fn member_of_board(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, Uuid, CordSpaceWriter) {
     let pool = &world.pool;
     let owner = seed_actor(pool, &format!("{prefix}_owner")).await;
     let (account, member) =
@@ -1550,11 +1553,11 @@ async fn member_of_board(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, Uuid
         cord,
         board,
         account,
-        CordForumAuthor {
+        CordSpaceWriter {
             cord_id: cord,
             space_id: board,
-            author_id: member,
-            author_account_id: account,
+            actor_id: member,
+            account_id: account,
         },
     )
 }
@@ -1630,9 +1633,9 @@ async fn scenario_a_purge_of_the_parents_author_waits_out_a_reply(world: &World)
     let (owner, cord, board, account, author) = member_of_board(world, "forum_parent_purge").await;
     let opened =
         in_tx!(pool, |tx| write_thread(&tx, author, "the parent", "parent")).expect("the parent");
-    let owner_author = CordForumAuthor {
-        author_id: owner,
-        author_account_id: account_of(pool, owner).await,
+    let owner_author = CordSpaceWriter {
+        actor_id: owner,
+        account_id: account_of(pool, owner).await,
         ..author
     };
     let mut reply_client = pool.get().await.expect("pool.get");

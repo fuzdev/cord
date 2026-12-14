@@ -46,7 +46,9 @@
 //! shows on that roster in [`cord_presence_queries`] and
 //! [`cord_presence_actions`]; a cord's lines as the spine's rooms, in
 //! [`cord_lines`]; the gate every read and write of a kind's space passes,
-//! in [`cord_space_gate`], and what every kind shares of what a member
+//! in [`cord_space_gate`], the steps every write to one takes, in
+//! [`cord_space_write`], over the counters that number what's written, in
+//! [`cord_space_counter_queries`], and what every kind shares of what a member
 //! writes: mentions in [`cord_mention_queries`], the reaction palette in
 //! [`cord_reactions`], the nonce rule in [`cord_nonce`], and the rules a
 //! file follows in [`cord_attachments`]; its chat spaces' messages, in
@@ -55,8 +57,9 @@
 //! text a member writes in [`cord_text`], and the files they carry in
 //! [`cord_chat_attachment_queries`], over the spine's fact store
 //! (`fuz_fact`), whose bytes [`cord_chat_attachment_sweep`] erases once no
-//! message carries them; its forum spaces, in [`cord_forum_queries`], over
-//! the `cord_forum` tables; and each actor's place in a space, in
+//! message carries them; its forum spaces' threads and posts, in
+//! [`cord_forum_queries`] and [`cord_forum_actions`], over the `cord_forum`
+//! tables; and each actor's place in a space, in
 //! [`cord_read_marker_queries`].
 
 pub mod app;
@@ -84,8 +87,10 @@ pub mod cord_reactions;
 pub mod cord_read_marker_queries;
 pub mod cord_sets;
 pub mod cord_space_actions;
+pub mod cord_space_counter_queries;
 pub mod cord_space_gate;
 pub mod cord_space_queries;
+pub mod cord_space_write;
 pub mod cord_text;
 pub mod cord_text_word_chars;
 pub mod invite;

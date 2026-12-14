@@ -2,11 +2,9 @@
 //! `cord_forum` namespace's tables ([`crate::migrations::CORD_FORUM_SCHEMA`]).
 //!
 //! A forum space is a space ([`crate::cord_space_queries`]) of kind
-//! [`CordSpaceKind::Forum`], with a counter row in `cord_forum_space` made in
-//! the transaction that creates it ([`query_cord_forum_space_create`]) and
-//! dropped in the one that deletes it ([`query_cord_forum_space_delete`]), as
-//! a chat space's is ([`crate::cord_chat_queries`]); a deleted forum space
-//! keeps its threads and posts but loses its counter.
+//! [`CordSpaceKind::Forum`], with a counter row in `cord_forum_space`
+//! ([`crate::cord_space_counter_queries`]), which a deleted one loses while
+//! it keeps its threads and posts.
 //!
 //! **Threads and posts.** A thread is a `cord_forum_thread` row, its title
 //! and its place in the lists; what was written is its posts, rows of
@@ -56,52 +54,29 @@
 //! after which no one can repeat their nonce; rows with a null author never
 //! collide.
 //!
-//! **Locks.** A write takes no cord lock and adds nothing to the membership
-//! changes' order (`cord_member_queries`). It takes the author's account row
-//! `FOR KEY SHARE`, then reads the gate, then locks the space's counter row
-//! (`FOR NO KEY UPDATE`), which only a forum write, a change to who sees the
-//! space (`FOR UPDATE`, [`query_cord_forum_space_audience_lock`]), and a
-//! space delete lock, then reads the space's audience and re-checks the
-//! author against it
-//! ([`crate::cord_space_gate::query_cord_space_write_audience`]), then looks
-//! for the nonce. A reply then reads its parent (unlocked: a post's row is
-//! never deleted but with its space's cell, and the insert's foreign key
-//! key-shares it; a purge of the parent's author nulls its `author_id`, a
-//! column of the nonce's unique index, so that null is a key update, `FOR
-//! UPDATE` on the parent's row, and whichever of the purge and the reply
-//! comes first the other waits out, the reply holding nothing else a purge
-//! takes), then locks its thread's row `FOR NO KEY UPDATE`, then
-//! bumps the counter, inserts, and moves the thread's activity; a thread
-//! create bumps the counter and inserts the thread, then its opening post.
+//! **Locks.** Every write takes the steps of [`crate::cord_space_write`],
+//! which holds what each buys: the author's account, the gate, then the
+//! space's counter to number a row (with [`CordCountedKind::Forum`]) and the
+//! author checked again against the space's audience. It then looks for the
+//! nonce. A reply then reads its parent (unlocked: a post's row is never
+//! deleted but with its space's cell, and the insert's foreign key key-shares
+//! it; a purge of the parent's author nulls its `author_id`, a column of the
+//! nonce's unique index, so that null is a key update, `FOR UPDATE` on the
+//! parent's row, and whichever of the purge and the reply comes first the
+//! other waits out, the reply holding nothing else a purge takes), then locks
+//! its thread's row `FOR NO KEY UPDATE`, then takes its number, inserts, and
+//! moves the thread's activity; a thread create takes its number and inserts
+//! the thread, then its opening post.
+//!
 //! The rule for every write to a thread's tree: the thread's row after the
-//! counter, and before any post's row.
+//! counter, and before any post's row. The thread's row lock orders two
+//! replies to one thread from their activity update, and is where any other
+//! write to a thread's tree (a lock, a pin, a delete) meets its replies; it's
+//! taken only by a writer that holds the counter, so it adds no edge.
 //!
-//! What each lock buys is chat's (`crate::cord_chat_queries` §Locks). The
-//! account row first, because the spine's purge holds it `FOR UPDATE` before
-//! it deletes the account's actors: a purge that commits first is waited out
-//! and the gate then finds no member, while a write that holds the row first
-//! makes the purge wait until it commits, after which the purge's cascade
-//! nulls the new post's `author_id`. The counter's lock orders the space's
-//! writes and makes the nonce's lookup exact (a repeat sees the first once
-//! that commits, and takes no number). A change to who sees the space that
-//! committed while the write waited at the counter is seen there, so an
-//! author it closed the space to is refused `SpaceNotFound`, as the gate
-//! would answer after it, and nothing lands in a space its author can no
-//! longer see. A space delete drops the counter in its transaction, after
-//! locking the space's cell (`FOR NO KEY UPDATE`, which the inserts'
-//! foreign-key `KEY SHARE` on the cell doesn't conflict with): a write that
-//! reached the counter first lands before the delete, and one after finds no
-//! counter and is `SpaceNotFound`. The thread's row lock orders two replies
-//! to one thread from their activity update, and is where any other write
-//! to a thread's tree (a lock, a pin, a delete) meets its replies; it's
-//! taken only by a writer that holds the counter, so it adds no edge. A
-//! membership change that commits after the gate's read doesn't stop the
-//! write; the two serialize as the write first.
-//!
-//! The audience read under the counter is also who the write's push may reach
-//! ([`CordForumThreadCreated::audience`], [`CordForumReplyWritten`]): a change
-//! to who sees the space is wholly before it or wholly after the write, so a
-//! push never reaches someone a change before it closed the space to. A
+//! The audience read under the counter is also who the write's push may
+//! reach, answered only beside what was written
+//! ([`CordForumThreadCreated::written`], [`CordForumReplyWritten`]). A
 //! reply's thread is answered by the activity update itself, under the
 //! thread's lock, its opening post's author read beside it with no lock.
 //!
@@ -118,10 +93,14 @@ use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
 use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
-use crate::cord_space_gate::{
-    CordSpaceGateError, query_cord_space_for_member, query_cord_space_write_audience,
-};
+use crate::cord_sets::CordPushAudience;
+use crate::cord_space_counter_queries::CordCountedKind;
+use crate::cord_space_gate::{CordSpaceGateError, query_cord_space_for_member};
 use crate::cord_space_queries::CordSpaceKind;
+use crate::cord_space_write::{
+    CordSpaceNumbering, CordSpaceWriter, query_cord_space_next_seq, query_cord_space_write_gate,
+    query_cord_space_write_lock_to_number,
+};
 use crate::cord_text::{CordTextBodyError, validate_cord_text_body};
 
 /// The longest thread title, in characters, under the cord name rules. The
@@ -345,7 +324,8 @@ fn post_columns(alias: &str) -> String {
 }
 
 /// The thread read every thread answer goes through: the thread aliased `t`
-/// with its opening post's author after its columns (`decode_thread_row`).
+/// with its opening post's author after its columns
+/// (`decode_authored_thread_row`).
 fn thread_select() -> String {
     format!(
         "SELECT {}, p.author_id FROM cord_forum_thread t
@@ -354,9 +334,17 @@ fn thread_select() -> String {
     )
 }
 
-/// Decode a [`thread_columns`] row; the opening post's author, when the read
-/// carries it, is the column after them ([`thread_select`]).
-fn decode_thread_row(row: &Row) -> CordForumThreadRow {
+/// Decode a [`thread_columns`] row whose next column is the opening post's
+/// author, as [`thread_select`]'s is. A read without that column panics,
+/// never answering a thread as a purged author's.
+fn decode_authored_thread_row(row: &Row) -> CordForumThreadRow {
+    decode_thread_row(row, row.get(CORD_FORUM_THREAD_COLUMNS.len()))
+}
+
+/// Decode a [`thread_columns`] row of a thread whose opening post is
+/// `author_id`'s, `None` once that actor is purged: named by the caller,
+/// since the row doesn't hold it.
+fn decode_thread_row(row: &Row, author_id: Option<Uuid>) -> CordForumThreadRow {
     CordForumThreadRow {
         id: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "id")),
         space_id: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "space_id")),
@@ -368,9 +356,7 @@ fn decode_thread_row(row: &Row) -> CordForumThreadRow {
         reply_count: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "reply_count")),
         pinned: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "pinned")),
         locked: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "locked")),
-        author_id: (row.len() > CORD_FORUM_THREAD_COLUMNS.len())
-            .then(|| row.get(CORD_FORUM_THREAD_COLUMNS.len()))
-            .flatten(),
+        author_id,
     }
 }
 
@@ -400,88 +386,11 @@ fn decode_post_row_at(row: &Row, base: usize) -> CordForumPostRow {
     }
 }
 
-/// Make the counter row of the new forum space `space_id`, in the
-/// transaction that creates the space.
-///
-/// # Errors
-///
-/// [`CellError::Db`] on a driver failure.
-pub async fn query_cord_forum_space_create<C: GenericClient + ?Sized>(
-    client: &C,
-    space_id: Uuid,
-) -> Result<(), CellError> {
-    client
-        .execute(
-            "INSERT INTO cord_forum_space (space_id) VALUES ($1)",
-            &[&space_id],
-        )
-        .await?;
-    Ok(())
-}
-
-/// Drop the counter row of the forum space `space_id`, in the transaction
-/// that deletes the space.
-///
-/// A write waiting at the counter is ordered before the delete, and one
-/// after it finds no counter (module doc §Locks). The threads and posts
-/// stay.
-///
-/// # Errors
-///
-/// [`CellError::Db`] on a driver failure.
-pub async fn query_cord_forum_space_delete<C: GenericClient + ?Sized>(
-    client: &C,
-    space_id: Uuid,
-) -> Result<(), CellError> {
-    client
-        .execute(
-            "DELETE FROM cord_forum_space WHERE space_id = $1",
-            &[&space_id],
-        )
-        .await?;
-    Ok(())
-}
-
-/// Lock the forum space `space_id`'s counter `FOR UPDATE`.
-///
-/// A change to who sees the space takes it, holding the space's row (module
-/// doc §Locks), so every forum write reads its audience wholly before the
-/// change or wholly after it. A space with no counter (deleted) locks
-/// nothing.
-///
-/// # Errors
-///
-/// [`CellError::Db`] on a driver failure.
-pub async fn query_cord_forum_space_audience_lock<C: GenericClient + ?Sized>(
-    client: &C,
-    space_id: Uuid,
-) -> Result<(), CellError> {
-    client
-        .query_opt(
-            "SELECT 1 FROM cord_forum_space WHERE space_id = $1 FOR UPDATE",
-            &[&space_id],
-        )
-        .await?;
-    Ok(())
-}
-
-/// Who writes, and where: the author and their account, and the space and
-/// cord the write names.
-#[derive(Debug, Clone, Copy)]
-pub struct CordForumAuthor {
-    pub cord_id: Uuid,
-    pub space_id: Uuid,
-    /// The writing actor.
-    pub author_id: Uuid,
-    /// The writing actor's account.
-    pub author_account_id: Uuid,
-}
-
-/// What a thread create writes: its title, and its opening post's body and
-/// nonce.
+/// What a thread create writes: its author and place, its title, and its
+/// opening post's body and nonce.
 #[derive(Debug, Clone, Copy)]
 pub struct CordForumThreadDraft<'a> {
-    pub author: CordForumAuthor,
+    pub writer: CordSpaceWriter,
     /// Validated ([`validate_cord_forum_thread_title`]).
     pub title: &'a str,
     /// Validated ([`validate_cord_forum_post_body`]).
@@ -490,10 +399,11 @@ pub struct CordForumThreadDraft<'a> {
     pub nonce: &'a str,
 }
 
-/// What a reply writes: the post it answers, its body, and its nonce.
+/// What a reply writes: its author and place, the post it answers, its body,
+/// and its nonce.
 #[derive(Debug, Clone, Copy)]
 pub struct CordForumReplyDraft<'a> {
-    pub author: CordForumAuthor,
+    pub writer: CordSpaceWriter,
     /// The post it replies to, in the same space.
     pub parent_id: Uuid,
     /// Validated ([`validate_cord_forum_post_body`]).
@@ -502,18 +412,15 @@ pub struct CordForumReplyDraft<'a> {
     pub nonce: &'a str,
 }
 
-/// A thread create's outcome: the thread and its opening post, and whether
-/// this create wrote them, or found them already written under its nonce.
+/// A thread create's outcome: the thread and its opening post, which this
+/// create wrote, or found already written under its nonce.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordForumThreadCreated {
     pub thread: CordForumThreadRow,
     pub post: CordForumPostRow,
-    pub created: bool,
-    /// Who the new thread's push may reach, read under the counter's lock
-    /// ([`query_cord_space_write_audience`]): `None` for everyone in the
-    /// cord, an open space's, else the restricted space's viewers. `None` too
-    /// for a repeat, which pushes nothing.
-    pub audience: Option<Vec<Uuid>>,
+    /// Who the new thread's push may reach, read under the counter's lock;
+    /// `None` for a repeat, which wrote nothing and pushes nothing.
+    pub written: Option<CordPushAudience>,
 }
 
 /// A reply's outcome: the post this call wrote, with what its push needs, or
@@ -532,64 +439,20 @@ pub struct CordForumReplyWritten {
     /// The reply's thread as the reply left it: its activity the reply's, the
     /// reply counted.
     pub thread: CordForumThreadRow,
-    /// Who the reply's push may reach, as [`CordForumThreadCreated::audience`].
-    pub audience: Option<Vec<Uuid>>,
-}
-
-/// What [`lock_cord_forum_write`] read under the counter's lock.
-struct CordForumWriteLocked {
-    /// Who the write's push may reach ([`query_cord_space_write_audience`]).
-    audience: Option<Vec<Uuid>>,
-    /// The post the author already wrote in the space under the write's
-    /// nonce, if any.
-    repeated: Option<CordForumPostRow>,
+    /// Who the reply's push may reach, read under the counter's lock.
+    pub audience: CordPushAudience,
 }
 
 /// The steps every write to a forum space takes before its own (module doc
-/// §Locks): the author's account row, the gate, the space's counter, and the
-/// author re-checked against the space's audience. Answers that audience and
-/// the post the author already wrote in the space under `nonce`, if any, both
-/// read under the counter's lock.
+/// §Locks), its counter held to number what it writes, and the post the author
+/// already wrote in the space under `nonce`, if any.
 async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
     client: &C,
-    author: &CordForumAuthor,
+    writer: &CordSpaceWriter,
     nonce: &str,
-) -> Result<CordForumWriteLocked, CordForumError> {
-    let CordForumAuthor {
-        cord_id,
-        space_id,
-        author_id,
-        author_account_id,
-    } = *author;
-    // a purge that holds the account is waited out, and its account is gone
-    if client
-        .query_opt(
-            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
-            &[&author_account_id],
-        )
-        .await?
-        .is_none()
-    {
-        return Err(CordForumError::CordNotFound);
-    }
-    query_cord_space_for_member(client, cord_id, space_id, author_id, CordSpaceKind::Forum).await?;
-    // a live forum space has its counter; a delete that committed since the
-    // gate's read took it away
-    if client
-        .query_opt(
-            "SELECT 1 FROM cord_forum_space WHERE space_id = $1 FOR NO KEY UPDATE",
-            &[&space_id],
-        )
-        .await?
-        .is_none()
-    {
-        return Err(CordForumError::SpaceNotFound);
-    }
-    // under the counter's lock, a change to who sees the space has committed
-    // before this read, or waits for this write to commit; one that
-    // committed since the gate's read may have closed the space to the
-    // author, who then reads it as missing, a repeat of a nonce included
-    let audience = query_cord_space_write_audience(client, cord_id, space_id, author_id).await?;
+) -> Result<(CordSpaceNumbering, Option<CordForumPostRow>), CordForumError> {
+    let gated = query_cord_space_write_gate(client, writer, CordCountedKind::Forum).await?;
+    let numbering = query_cord_space_write_lock_to_number(client, gated).await?;
     // under the counter's lock, a write with this nonce before this one has
     // committed, so its post is seen here
     let sql = format!(
@@ -598,27 +461,11 @@ async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
         post_columns("p"),
     );
     let repeated = client
-        .query_opt(&sql, &[&space_id, &author_id, &nonce])
+        .query_opt(&sql, &[&writer.space_id, &writer.actor_id, &nonce])
         .await?
         .as_ref()
         .map(decode_post_row);
-    Ok(CordForumWriteLocked { audience, repeated })
-}
-
-/// Take the space's next number from its counter, which the caller holds.
-async fn query_cord_forum_next_seq<C: GenericClient + ?Sized>(
-    client: &C,
-    space_id: Uuid,
-) -> Result<i64, CordForumError> {
-    let counter = client
-        .query_one(
-            "UPDATE cord_forum_space SET last_seq = last_seq + 1
-             WHERE space_id = $1
-             RETURNING last_seq",
-            &[&space_id],
-        )
-        .await?;
-    Ok(counter.get(0))
+    Ok((numbering, repeated))
 }
 
 /// The thread `thread_id` of the forum space `space_id`, with its opening
@@ -633,15 +480,14 @@ async fn query_cord_forum_thread_get<C: GenericClient + ?Sized>(
         .query_opt(&sql, &[&thread_id, &space_id])
         .await?
         .as_ref()
-        .map(decode_thread_row))
+        .map(decode_authored_thread_row))
 }
 
 /// Start a thread in its forum space, writing the thread and its opening
 /// post, or answer the thread its author already started there under its
 /// nonce, writing nothing (module doc §The nonce).
 ///
-/// The locks are the module doc's: the author's account row, then the
-/// space's counter; the thread and its post are new rows.
+/// The locks are the module doc's (§Locks).
 ///
 /// # Errors
 ///
@@ -652,28 +498,26 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
     draft: &CordForumThreadDraft<'_>,
 ) -> Result<CordForumThreadCreated, CordForumError> {
     let CordForumThreadDraft {
-        author,
+        writer,
         title,
         body,
         nonce,
     } = *draft;
-    let CordForumWriteLocked { audience, repeated } =
-        lock_cord_forum_write(client, &author, nonce).await?;
+    let (numbering, repeated) = lock_cord_forum_write(client, &writer, nonce).await?;
     if let Some(post) = repeated {
         if post.parent_id.is_some() {
             return Err(CordForumError::NonceTaken);
         }
-        let thread = query_cord_forum_thread_get(client, author.space_id, post.thread_id)
+        let thread = query_cord_forum_thread_get(client, writer.space_id, post.thread_id)
             .await?
             .ok_or(CordForumError::ThreadNotFound)?;
         return Ok(CordForumThreadCreated {
             thread,
             post,
-            created: false,
-            audience: None,
+            written: None,
         });
     }
-    let seq = query_cord_forum_next_seq(client, author.space_id).await?;
+    let seq = query_cord_space_next_seq(client, &numbering).await?;
     let sql = format!(
         "INSERT INTO cord_forum_thread (space_id, seq, title, activity_seq)
          VALUES ($1, $2, $3, $2)
@@ -681,9 +525,10 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
         thread_columns("cord_forum_thread"),
     );
     let row = client
-        .query_one(&sql, &[&author.space_id, &seq, &title])
+        .query_one(&sql, &[&writer.space_id, &seq, &title])
         .await?;
-    let mut thread = decode_thread_row(&row);
+    // its opening post, written below, is the same author's
+    let thread = decode_thread_row(&row, Some(writer.actor_id));
     let sql = format!(
         "INSERT INTO cord_forum_post (space_id, thread_id, parent_id, depth, seq, author_id, body, nonce)
          VALUES ($1, $2, NULL, 0, $3, $4, $5, $6)
@@ -694,22 +539,20 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
         .query_one(
             &sql,
             &[
-                &author.space_id,
+                &writer.space_id,
                 &thread.id,
                 &seq,
-                &author.author_id,
+                &writer.actor_id,
                 &body,
                 &nonce,
             ],
         )
         .await?;
     let post = decode_post_row(&row);
-    thread.author_id = post.author_id;
     Ok(CordForumThreadCreated {
         thread,
         post,
-        created: true,
-        audience,
+        written: Some(numbering.audience),
     })
 }
 
@@ -719,8 +562,7 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
 ///
 /// A new reply is written below its parent and moves its thread's activity.
 /// The reply's thread is its parent's, and its depth one past its parent's.
-/// The locks are the module doc's: the author's account row, the space's
-/// counter, then the thread's row, before the insert.
+/// The locks are the module doc's (§Locks), the thread's row among them.
 ///
 /// # Errors
 ///
@@ -733,13 +575,12 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
     draft: &CordForumReplyDraft<'_>,
 ) -> Result<CordForumReplyCreated, CordForumError> {
     let CordForumReplyDraft {
-        author,
+        writer,
         parent_id,
         body,
         nonce,
     } = *draft;
-    let CordForumWriteLocked { audience, repeated } =
-        lock_cord_forum_write(client, &author, nonce).await?;
+    let (numbering, repeated) = lock_cord_forum_write(client, &writer, nonce).await?;
     if let Some(post) = repeated {
         if post.parent_id.is_none() {
             return Err(CordForumError::NonceTaken);
@@ -752,7 +593,7 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
     let parent = client
         .query_opt(
             "SELECT thread_id, depth FROM cord_forum_post WHERE id = $1 AND space_id = $2",
-            &[&parent_id, &author.space_id],
+            &[&parent_id, &writer.space_id],
         )
         .await?
         .ok_or(CordForumError::PostNotFound)?;
@@ -762,11 +603,11 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
     client
         .query_opt(
             "SELECT 1 FROM cord_forum_thread WHERE id = $1 AND space_id = $2 FOR NO KEY UPDATE",
-            &[&thread_id, &author.space_id],
+            &[&thread_id, &writer.space_id],
         )
         .await?
         .ok_or(CordForumError::ThreadNotFound)?;
-    let seq = query_cord_forum_next_seq(client, author.space_id).await?;
+    let seq = query_cord_space_next_seq(client, &numbering).await?;
     let sql = format!(
         "INSERT INTO cord_forum_post (space_id, thread_id, parent_id, depth, seq, author_id, body, nonce)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -777,12 +618,12 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
         .query_one(
             &sql,
             &[
-                &author.space_id,
+                &writer.space_id,
                 &thread_id,
                 &parent_id,
                 &depth,
                 &seq,
-                &author.author_id,
+                &writer.actor_id,
                 &body,
                 &nonce,
             ],
@@ -805,8 +646,8 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
     Ok(CordForumReplyCreated {
         post,
         written: Some(CordForumReplyWritten {
-            thread: decode_thread_row(&row),
-            audience,
+            thread: decode_authored_thread_row(&row),
+            audience: numbering.audience,
         }),
     })
 }
@@ -897,7 +738,7 @@ pub async fn query_cord_forum_thread_list<C: GenericClient + ?Sized>(
     let threads = rows
         .iter()
         .take(page.limit)
-        .map(decode_thread_row)
+        .map(decode_authored_thread_row)
         .collect();
     Ok(CordForumThreads { threads, has_more })
 }
@@ -965,7 +806,7 @@ pub async fn query_cord_forum_post_list<C: GenericClient + ?Sized>(
         .await?;
     let thread = rows
         .first()
-        .map(decode_thread_row)
+        .map(decode_authored_thread_row)
         .ok_or(CordForumError::ThreadNotFound)?;
     let base = CORD_FORUM_THREAD_COLUMNS.len() + 1;
     let id_at = base + col!(CORD_FORUM_POST_COLUMNS, "id");

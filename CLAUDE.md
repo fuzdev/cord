@@ -219,7 +219,10 @@ Skill(fuz-stack).
 - `cord_space_gate.rs` — the gate pair every read and write of a kind's
   space passes (a live member of the cord, then a live space of that kind
   they may see), with `CordSpaceGateError`, which each kind's error converts
-  from
+  from; `cord_space_write.rs`, the steps every write takes over it (the
+  account, the gate, the counter, the audience re-check), in an order its
+  types hold; `cord_space_counter_queries.rs`, the counter each persisted
+  kind numbers its rows by, and reading a space through for its members
 - `cord_mention_queries.rs` — a body's `@username`s resolved against the
   members who may see the space, and `CORD_MENTION_MAX`;
   `cord_reactions.rs`, the reaction palette; `cord_nonce.rs`, the nonce
@@ -459,7 +462,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   writing nothing and taking no number; a nonce its author used for the
   other shape is plain `invalid_params`. The lookup runs under the
   counter's lock, as chat's. A write re-checks its author against the
-  space's audience under the counter (`query_cord_space_write_audience`),
+  space's audience under the counter (`cord_space_write.rs`),
   as chat's writes do. Nothing is audited. A new thread or a reply is
   published, once it commits, to its cord's presence set as
   `cord_forum_event` (`{cord_id, space_id, thread, post}`, the thread as
@@ -700,8 +703,8 @@ The load-bearing rules. Each module named holds the full reasoning.
   pushes** stay in the cord's one set, filtered: a chat write (create, edit,
   delete, reaction) or a forum write (a thread, a reply) reads its space's
   audience in its transaction, under the counter's lock
-  (`query_cord_space_audience`: none while the space is open, else its
-  viewers), and publishes to the watches admitted as those actors alone
+  (`CordPushAudience`: everyone while the space is open, else its viewers),
+  and publishes to the watches admitted as those actors alone
   (the registry's `publish_to_actors`). Every change to who sees a chat
   or forum space takes its counter `FOR UPDATE` before it writes
   (`CordKinds::lock_space_audience`), so a message that commits after the
@@ -871,7 +874,7 @@ The load-bearing rules. Each module named holds the full reasoning.
   while waiting on an account closes no cycle. A purge of a listed member
   is waited out (the member then gone) or waits for the change, its
   cascade then taking the new row. A chat space's read-through for those
-  who gained it (`query_cord_chat_read_through`) locks their accounts `FOR
+  who gained it (`query_cord_space_read_through`) locks their accounts `FOR
   KEY SHARE` in id order first, whatever the caller holds (a list add holds
   them already, a promotion holds the member's through its revoke, and
   opening a space holds none), so a purge of one of them, which takes no
@@ -1327,8 +1330,8 @@ for new reasons in `ui/cord_errors.ts`; `gro gen`; then a cross test.
 **A cord table**: append a `Migration` in `migrations.rs` (never edit one
 that has shipped); give it a `*_COLUMNS` const and register it in
 `CORD_COLUMN_PROJECTIONS` (the `columns.rs` guard); regenerate
-`expected_schema.json` with `UPDATE_SCHEMA_READY=1`; add the table to the
-`_testing_reset` truncate in `testing_cord_server`'s `main.rs`. A table
+`expected_schema.json` with `UPDATE_SCHEMA_READY=1`. `_testing_reset`
+truncates every registered table. A table
 only a space kind uses goes in the kind's own namespace instead (below).
 
 **A test seam**: a `RunAppOptions` field, which `cordd` passes as `None`
@@ -1860,8 +1863,9 @@ names the ones to mount (comma-separated kind names, or `none`; a blank
 value, an unknown name, or a repeat refuses to start, exit `2`), read before
 `db-status` so the report follows it; the `_testing_reset` truncate takes the
 mounted kinds' tables only. `cordd` reads no such variable. It binds
-`127.0.0.1:4161`. **Every cord table goes in the `_testing_reset` truncate**,
-or rows outlive a test. Never ship it: it is the only runtime
+`127.0.0.1:4161`. **Every cord table goes in its
+column projections**, which `_testing_reset` truncates by, or rows outlive a
+test. Never ship it: it is the only runtime
 dependent of `fuz_testing`, and `cargo xtask check-release` fails if `cordd`
 reaches `fuz_testing` or `fuz_audit` (the `testing_` prefix exempts
 `testing_cordd` by name; `cord_server` takes `fuz_testing` as a

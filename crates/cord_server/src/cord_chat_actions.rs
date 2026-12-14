@@ -118,7 +118,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cord_actions::{audit_cord_event, cord_not_found};
+use crate::cord_actions::{
+    audit_cord_event, cord_not_found, parse_limit_param, parse_nonce_param, parse_seq_param,
+};
 use crate::cord_attachments::{
     CORD_ATTACHMENT_MAX, is_cord_attachment_content_type, validate_cord_attachment_name,
 };
@@ -132,10 +134,10 @@ use crate::cord_chat_queries::{
     validate_cord_chat_message_body,
 };
 use crate::cord_member_actions::require_member;
-use crate::cord_nonce::{CORD_NONCE_LENGTH_MAX, is_cord_nonce};
 use crate::cord_reactions::cord_reaction_emoji;
 use crate::cord_sets::CordSets;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
+use crate::cord_space_write::CordSpaceWriter;
 
 /// Error reason: the message body is missing, not a string, too long, or
 /// blank on a message that carries no file — every refusal of `body` on
@@ -221,7 +223,7 @@ struct CordChatMessageCreateInput {
     /// Validated and trimmed ([`validate_cord_chat_message_body`]), `''`
     /// only with a file.
     body: String,
-    /// Validated ([`is_cord_nonce`]).
+    /// Validated ([`crate::cord_nonce::is_cord_nonce`]).
     nonce: String,
     /// Validated; empty when the create names none.
     attachments: Vec<CordChatAttachmentDraft>,
@@ -485,19 +487,7 @@ fn parse_cord_chat_message_create_params(
     let cord_id = parse_uuid_param(params, "cord_id")?;
     let space_id = parse_uuid_param(params, "space_id")?;
     let body = parse_body_param(params)?;
-    let nonce = params
-        .get("nonce")
-        .and_then(Value::as_str)
-        .filter(|nonce| is_cord_nonce(nonce))
-        .ok_or_else(|| {
-            invalid_input_params(
-                &format!(
-                    "nonce must be 1 to {CORD_NONCE_LENGTH_MAX} ASCII letters, \
-                     digits, '-', and '_'"
-                ),
-                None,
-            )
-        })?;
+    let nonce = parse_nonce_param(params)?;
     let attachments = parse_attachments_param(params)?;
     if body.is_empty() && attachments.is_empty() {
         return Err(invalid_input_params(
@@ -509,7 +499,7 @@ fn parse_cord_chat_message_create_params(
         cord_id,
         space_id,
         body,
-        nonce: nonce.to_owned(),
+        nonce,
         attachments,
     })
 }
@@ -602,28 +592,14 @@ fn parse_cord_chat_message_list_params(
     params: Value,
 ) -> Result<(CordChatMessageListInput, CordChatMessagePage), JsonrpcError> {
     let input: CordChatMessageListInput = parse_strict_params(params)?;
-    let limit = match input.limit {
-        None => CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT,
-        Some(limit) => usize::try_from(limit)
-            .ok()
-            .filter(|limit| (1..=CORD_CHAT_MESSAGE_LIST_LIMIT_MAX).contains(limit))
-            .ok_or_else(|| {
-                invalid_input_params(
-                    &format!("limit must be from 1 to {CORD_CHAT_MESSAGE_LIST_LIMIT_MAX}"),
-                    None,
-                )
-            })?,
-    };
-    // a wire integer is at most `Number.MAX_SAFE_INTEGER`, so it fits
-    let seq = |seq: Option<u64>| {
-        seq.map(i64::try_from)
-            .transpose()
-            .map_err(|_| invalid_input_params("a seq is out of range", None))
-    };
     let page = CordChatMessagePage {
-        before_seq: seq(input.before_seq)?,
-        after_seq: seq(input.after_seq)?,
-        limit,
+        before_seq: input.before_seq.map(parse_seq_param).transpose()?,
+        after_seq: input.after_seq.map(parse_seq_param).transpose()?,
+        limit: parse_limit_param(
+            input.limit,
+            CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT,
+            CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
+        )?,
     };
     Ok((input, page))
 }
@@ -644,9 +620,7 @@ fn parse_cord_chat_read_set_params(
     params: Value,
 ) -> Result<(CordChatReadSetInput, i64), JsonrpcError> {
     let input: CordChatReadSetInput = parse_strict_params(params)?;
-    // a wire integer is at most `Number.MAX_SAFE_INTEGER`, so it fits
-    let seq =
-        i64::try_from(input.seq).map_err(|_| invalid_input_params("seq is out of range", None))?;
+    let seq = parse_seq_param(input.seq)?;
     Ok((input, seq))
 }
 
@@ -663,10 +637,7 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
     let created = query_cord_chat_message_create(
         client,
         &CordChatMessageDraft {
-            cord_id: input.cord_id,
-            space_id: input.space_id,
-            author_id: auth.actor.id,
-            author_account_id: auth.account.id,
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
             body: &input.body,
             nonce: &input.nonce,
             attachments: &input.attachments,
@@ -675,11 +646,11 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
     .await
     .map_err(|e| chat_error("cord_chat_message_create", e))?;
     // a repeat was published when it was written
-    if created.created {
+    if let Some(audience) = created.written {
         sets.queue_publish(
             ctx.post_commit_effects,
             input.cord_id,
-            created.audience,
+            audience,
             CORD_CHAT_EVENT_METHOD,
             to_cord_chat_event_params(input.cord_id, &created.message),
         );
@@ -698,21 +669,18 @@ async fn handle_cord_chat_message_update<C: GenericClient + ?Sized>(
     let updated = query_cord_chat_message_update(
         client,
         &CordChatMessageTarget {
-            cord_id: input.cord_id,
-            space_id: input.space_id,
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
             message_id: input.message_id,
-            actor_id: auth.actor.id,
-            account_id: auth.account.id,
         },
         &input.body,
     )
     .await
     .map_err(|e| chat_error("cord_chat_message_update", e))?;
-    if updated.changed {
+    if let Some(audience) = updated.written {
         sets.queue_publish(
             ctx.post_commit_effects,
             input.cord_id,
-            updated.audience,
+            audience,
             CORD_CHAT_EVENT_METHOD,
             to_cord_chat_event_params(input.cord_id, &updated.message),
         );
@@ -731,18 +699,15 @@ async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
     let deleted = query_cord_chat_message_delete(
         client,
         &CordChatMessageTarget {
-            cord_id: input.cord_id,
-            space_id: input.space_id,
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
             message_id: input.message_id,
-            actor_id: auth.actor.id,
-            account_id: auth.account.id,
         },
     )
     .await
     .map_err(|e| chat_error("cord_chat_message_delete", e))?;
-    let message = &deleted.deleted.message;
-    if deleted.deleted.changed {
-        if deleted.moderated {
+    let message = &deleted.message;
+    if let Some(written) = deleted.written {
+        if written.moderated {
             audit_cord_event(
                 client,
                 ctx,
@@ -761,7 +726,7 @@ async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
         sets.queue_publish(
             ctx.post_commit_effects,
             input.cord_id,
-            deleted.deleted.audience.clone(),
+            written.audience,
             CORD_CHAT_EVENT_METHOD,
             to_cord_chat_event_params(input.cord_id, message),
         );
@@ -787,22 +752,19 @@ async fn handle_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     let set = query_cord_chat_reaction_set(
         client,
         &CordChatMessageTarget {
-            cord_id: input.cord_id,
-            space_id: input.space_id,
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
             message_id: input.message_id,
-            actor_id: auth.actor.id,
-            account_id: auth.account.id,
         },
         emoji,
         add,
     )
     .await
     .map_err(|e| chat_error(method, e))?;
-    if set.changed {
+    if let Some(audience) = set.written {
         sets.queue_publish(
             ctx.post_commit_effects,
             input.cord_id,
-            set.audience.clone(),
+            audience,
             CORD_CHAT_REACTION_EVENT_METHOD,
             to_cord_chat_reaction_event_params(input.cord_id, &set.message),
         );
@@ -838,10 +800,7 @@ async fn handle_cord_chat_read_set<C: GenericClient + ?Sized>(
     require_member(auth, input.cord_id)?;
     let read_seq = query_cord_chat_read_set(
         client,
-        input.cord_id,
-        input.space_id,
-        auth.actor.id,
-        auth.account.id,
+        &CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
         seq,
     )
     .await

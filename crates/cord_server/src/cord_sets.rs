@@ -65,12 +65,10 @@
 //! **Restricted spaces.** One presence set per cord stays the audience for
 //! every space, and a push about a restricted space narrows it: a chat or
 //! forum write in one reads its viewers in its own transaction, under the
-//! space's counter lock
-//! (`crate::cord_space_queries::query_cord_space_audience`), and its publish
+//! space's counter lock ([`crate::cord_space_write`]), and its publish
 //! reaches only the watches admitted as those actors
-//! ([`queue_presence_publish`] with an audience, over the registry's
-//! `publish_to_actors`). A change to who sees the space takes that counter
-//! `FOR UPDATE` before it writes
+//! ([`CordPushAudience`], over the registry's `publish_to_actors`). A change
+//! to who sees the space takes that counter `FOR UPDATE` before it writes
 //! (`crate::cord_kinds::CordKinds::lock_space_audience`), so a message
 //! committed after the change reads the audience after it: someone the change
 //! closed the space to hears nothing written there after it, while their
@@ -193,6 +191,31 @@ pub fn cord_presence_set_id(cord_id: Uuid) -> PresenceSetId {
     PresenceSetId::from_uuid(cord_id)
 }
 
+/// Who a push to a cord's set may reach.
+///
+/// A write answers it only beside what it wrote, so a call that wrote nothing
+/// (a repeated nonce, a change that changes nothing) has none to publish to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "a write's audience is whom its push goes to"]
+pub enum CordPushAudience {
+    /// Everyone subscribed to the cord.
+    Everyone,
+    /// Only these actors' subscriptions; with none, no one.
+    Actors(Vec<Uuid>),
+}
+
+impl CordPushAudience {
+    /// Whether the actor `actor_id` is in it, as far as a push goes: everyone
+    /// takes in any actor.
+    #[must_use]
+    pub fn reaches(&self, actor_id: Uuid) -> bool {
+        match self {
+            Self::Everyone => true,
+            Self::Actors(actor_ids) => actor_ids.contains(&actor_id),
+        }
+    }
+}
+
 /// The cords' presence sets (module doc).
 ///
 /// Its one field is an `Arc`, so `Clone` is cheap.
@@ -229,15 +252,15 @@ impl CordSets {
 
     /// Once the request's transaction commits, publish `method` with
     /// `params` to the cord `cord_id`'s set, behind its publish fence
-    /// ([`queue_presence_publish`]), narrowed to `audience` when given: only
-    /// the watches admitted as one of those actors hear it, so a push about a
+    /// ([`queue_presence_publish`]), to `audience`: narrowed to some actors,
+    /// only the watches admitted as one of them hear it, so a push about a
     /// restricted space reaches its viewers alone (module doc §Restricted
     /// spaces). A rollback publishes nothing; a failed publish is logged.
     pub(crate) fn queue_publish(
         &self,
         effects: &PostCommitEffects,
         cord_id: Uuid,
-        audience: Option<Vec<Uuid>>,
+        audience: CordPushAudience,
         method: &'static str,
         params: Value,
     ) {
@@ -245,7 +268,10 @@ impl CordSets {
             effects,
             &self.registry,
             cord_presence_set_id(cord_id),
-            audience,
+            match audience {
+                CordPushAudience::Everyone => None,
+                CordPushAudience::Actors(actor_ids) => Some(actor_ids),
+            },
             method,
             params,
         );
@@ -257,7 +283,7 @@ impl CordSets {
     /// actor's watches and holds admitted under the cord's scope and only
     /// then drop the fence ([`queue_presence_evict`]), a revocation a
     /// rollback drops, fence and all; and the mounted kinds' own evictions
-    /// (`CordKinds::queue_members_left`: a line's seats and watches).
+    /// (`CordKinds::queue_members_left_unfenced`: a line's seats and watches).
     ///
     /// Call it last in the transaction, after every database lock the verb
     /// takes, the cord's row among them (module doc). With no actors it
@@ -293,7 +319,7 @@ impl CordSets {
             },
         )
         .await?;
-        kinds.queue_members_left(effects, cord_id, actor_ids);
+        kinds.queue_members_left_unfenced(effects, cord_id, actor_ids);
         Ok(())
     }
 
@@ -334,7 +360,7 @@ impl CordSets {
             self.queue_publish(
                 effects,
                 *cord_id,
-                Some(vec![actor_id]),
+                CordPushAudience::Actors(vec![actor_id]),
                 CORD_PRESENCE_CHANGED_METHOD,
                 json!({ "cord_id": cord_id }),
             );
@@ -661,7 +687,13 @@ mod tests {
         sets.queue_members_left(&effects, &kinds, cord_id, &[gone])
             .await
             .expect("fenced");
-        sets.queue_publish(&effects, cord_id, None, "cord_test_event", json!({}));
+        sets.queue_publish(
+            &effects,
+            cord_id,
+            CordPushAudience::Everyone,
+            "cord_test_event",
+            json!({}),
+        );
         // the cord set's revocation and the line's, never the publish
         assert_eq!(effects.run_revocations(), 2);
         assert!(effects.is_empty());

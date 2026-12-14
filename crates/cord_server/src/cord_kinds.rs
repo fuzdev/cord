@@ -27,7 +27,7 @@
 //! Remove, leave, and
 //! ban tell the cord sets whom they took out of a cord
 //! (`crate::cord_sets::CordSets::queue_members_left`), which pass it on
-//! to `CordKinds::queue_members_left`, and a space delete
+//! to `CordKinds::queue_members_left_unfenced`, and a space delete
 //! tells `CordKinds::queue_space_deleted` which space went; each dispatches,
 //! once the change commits, to the mounted kinds it concerns. The cords'
 //! presence sets are no kind's: they mount whatever the kinds
@@ -51,19 +51,15 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cord_chat_actions::CordChat;
-use crate::cord_chat_queries::{
-    query_cord_chat_read_all, query_cord_chat_read_through, query_cord_chat_space_audience_lock,
-    query_cord_chat_space_create, query_cord_chat_space_delete,
-};
 use crate::cord_forum_actions::CordForum;
-use crate::cord_forum_queries::{
-    query_cord_forum_space_audience_lock, query_cord_forum_space_create,
-    query_cord_forum_space_delete,
-};
 use crate::cord_lines::{
     CordLines, queue_cord_line_access_ended, queue_cord_line_close, queue_cord_line_evictions,
 };
 use crate::cord_sets::CordSets;
+use crate::cord_space_counter_queries::{
+    CordCountedKind, query_cord_space_counter_audience_lock, query_cord_space_counter_create,
+    query_cord_space_counter_delete, query_cord_space_read_all, query_cord_space_read_through,
+};
 use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
 
 /// Each mounted kind's state, held by [`crate::app::CordApp`]; a kind left
@@ -131,8 +127,8 @@ impl CordKinds {
     }
 
     /// In the transaction that creates `space`, add the rows its kind keeps
-    /// for it: a chat space's message counter, or a forum space's counter
-    /// ([`query_cord_forum_space_create`]). A line keeps none.
+    /// for it: a chat or forum space's counter
+    /// ([`query_cord_space_counter_create`]). A line keeps none.
     ///
     /// # Errors
     ///
@@ -142,21 +138,19 @@ impl CordKinds {
         client: &C,
         space: &CordSpaceRow,
     ) -> Result<(), CellError> {
-        match space.kind {
-            CordSpaceKind::Line => Ok(()),
-            // create refuses an unmounted kind, so the space's kind is mounted here
-            CordSpaceKind::Chat => query_cord_chat_space_create(client, space.id).await,
-            CordSpaceKind::Forum => query_cord_forum_space_create(client, space.id).await,
+        // create refuses an unmounted kind, so the space's kind is mounted here
+        if let Some(counted) = CordCountedKind::of(space.kind) {
+            query_cord_space_counter_create(client, counted, space.id).await?;
         }
+        Ok(())
     }
 
     /// In the transaction that deletes `space`, drop the rows its kind keeps
-    /// for it: a chat space's message counter, so a message create waiting
-    /// at the counter is ordered before the delete, and one after it finds
-    /// no counter and no space ([`crate::cord_chat_queries`] §Locks). A chat
-    /// space's messages stay with its deleted cell. A forum space's counter
-    /// goes the same way ([`query_cord_forum_space_delete`]). A line keeps no
-    /// rows.
+    /// for it: a chat or forum space's counter
+    /// ([`query_cord_space_counter_delete`]), so a write waiting there is
+    /// ordered before the delete, and one after it finds no counter and no
+    /// space ([`crate::cord_space_write`] §A space delete). What was written
+    /// stays with the deleted cell. A line keeps no rows.
     ///
     /// # Errors
     ///
@@ -166,19 +160,18 @@ impl CordKinds {
         client: &C,
         space: &CordSpaceRow,
     ) -> Result<(), CellError> {
-        match space.kind {
-            CordSpaceKind::Line => Ok(()),
-            // delete finds no space of an unmounted kind, so its kind is mounted here
-            CordSpaceKind::Chat => query_cord_chat_space_delete(client, space.id).await,
-            CordSpaceKind::Forum => query_cord_forum_space_delete(client, space.id).await,
+        // delete finds no space of an unmounted kind, so its kind is mounted here
+        if let Some(counted) = CordCountedKind::of(space.kind) {
+            query_cord_space_counter_delete(client, counted, space.id).await?;
         }
+        Ok(())
     }
 
     /// In the transaction whose invite accept brings the actor `actor_id`
     /// into the cord `cord_id`, after their grant lands, set what the
     /// mounted kinds keep of a member: chat moves their read marker in each
     /// live chat space up to its newest message, so they start with nothing
-    /// unread ([`query_cord_chat_read_all`]). Lines and the forum keep
+    /// unread ([`query_cord_space_read_all`]). Lines and the forum keep
     /// nothing.
     ///
     /// # Errors
@@ -191,20 +184,17 @@ impl CordKinds {
         actor_id: Uuid,
     ) -> Result<(), CellError> {
         if self.chat.is_some() {
-            query_cord_chat_read_all(client, cord_id, actor_id).await?;
+            query_cord_space_read_all(client, CordCountedKind::Chat, cord_id, actor_id).await?;
         }
         Ok(())
     }
 
     /// In a transaction that changes who sees `space`, right after it locks
-    /// the space's row, lock the space's audience: a chat space's counter,
-    /// `FOR UPDATE`, which every chat write's counter lock waits on and which
-    /// waits on them (`crate::cord_chat_queries` §Locks). A write that
-    /// commits before the change reads its audience before it, and one after
-    /// reads it after, so no message that commits after a change reaches
-    /// someone it closed the space to. A forum space's counter is locked the
-    /// same way ([`query_cord_forum_space_audience_lock`]), so the forum's
-    /// writes read their audience under it as chat's do. A line holds no
+    /// the space's row, lock the space's audience: a chat or forum space's
+    /// counter, `FOR UPDATE` ([`query_cord_space_counter_audience_lock`]),
+    /// which every write's counter lock waits on and which waits on them
+    /// ([`crate::cord_space_write`] §The re-check), so nothing written after a
+    /// change reaches someone it closed the space to. A line holds no
     /// audience in the database: its seats and watches are evicted after commit
     /// ([`Self::queue_space_viewers_lost`]).
     ///
@@ -216,19 +206,17 @@ impl CordKinds {
         client: &C,
         space: &CordSpaceRow,
     ) -> Result<(), CellError> {
-        match space.kind {
-            CordSpaceKind::Line => Ok(()),
-            CordSpaceKind::Chat => query_cord_chat_space_audience_lock(client, space.id).await,
-            CordSpaceKind::Forum => query_cord_forum_space_audience_lock(client, space.id).await,
+        if let Some(counted) = CordCountedKind::of(space.kind) {
+            query_cord_space_counter_audience_lock(client, counted, space.id).await?;
         }
+        Ok(())
     }
 
     /// In the transaction that lets `actor_ids` see `space` (added to its
     /// list, the space opened, or promoted from member past its list), set
     /// what the space's kind keeps of a viewer: chat moves their read marker
     /// up to the space's newest message, so they start with nothing unread
-    /// there
-    /// ([`query_cord_chat_read_through`]). A line and a forum space keep
+    /// there ([`query_cord_space_read_through`]). A line and a forum space keep
     /// nothing.
     ///
     /// # Errors
@@ -244,7 +232,10 @@ impl CordKinds {
             CordSpaceKind::Line | CordSpaceKind::Forum => Ok(()),
             // a space of an unmounted kind is no space to the verbs that
             // change who sees it, so chat is mounted here
-            CordSpaceKind::Chat => query_cord_chat_read_through(client, space.id, actor_ids).await,
+            CordSpaceKind::Chat => {
+                query_cord_space_read_through(client, CordCountedKind::Chat, space.id, actor_ids)
+                    .await
+            }
         }
     }
 
@@ -253,8 +244,10 @@ impl CordKinds {
     /// evict their seats, joins in flight, and watches under the cord. Chat
     /// and the forum hold nothing of a member beyond the database, whose reads
     /// check membership afresh, and the cord sets they publish to, which evict
-    /// on their own (`CordSets::queue_members_left`, the one caller).
-    pub(crate) fn queue_members_left(
+    /// on their own. It takes no publish fence, so a removal never calls it
+    /// directly: it calls `CordSets::queue_members_left`, the one caller,
+    /// which fences the cord's set and then passes the members on here.
+    pub(crate) fn queue_members_left_unfenced(
         &self,
         effects: &PostCommitEffects,
         cord_id: Uuid,

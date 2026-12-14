@@ -1,9 +1,10 @@
 //! Cord's RPC actions: creating, listing, reading, and renaming cords.
 //!
-//! This module also holds the helpers the invite, member, and space actions
-//! share ([`crate::invite::actions`], [`crate::cord_member_actions`],
-//! [`crate::cord_space_actions`]), and [`cord_action_specs`] returns all of
-//! them.
+//! This module also holds the helpers the other action modules share
+//! ([`crate::invite::actions`], [`crate::cord_member_actions`],
+//! [`crate::cord_space_actions`], and the kinds' own,
+//! [`crate::cord_chat_actions`] and [`crate::cord_forum_actions`]), and
+//! [`cord_action_specs`] returns the verbs of every one but the kinds'.
 //!
 //! - `cord_create`: instance admins only. Creates the cord cell, grants the
 //!   caller `cord_owner`, and stamps the cord's role-shaped `cell_grant`
@@ -42,6 +43,7 @@ use uuid::Uuid;
 use crate::cord_authz::{CordRole, cord_memberships, cord_role_in};
 use crate::cord_kinds::CordKinds;
 use crate::cord_member_queries::{CordMemberError, query_cord_manager_role};
+use crate::cord_nonce::{CORD_NONCE_LENGTH_MAX, is_cord_nonce};
 use crate::cord_queries::{
     CordAdminRow, CordCreated, CordNameError, CordRow, query_cord_admin_list, query_cord_create,
     query_cord_get, query_cord_rename, query_cords_by_ids, validate_cord_name,
@@ -284,6 +286,45 @@ fn parse_cord_update_params(params: &Value) -> Result<CordUpdateInput, JsonrpcEr
 /// [`validate_cord_name`].
 fn parse_cord_name_param(params: &Value) -> Result<String, JsonrpcError> {
     parse_name_param(params, validate_cord_name, ERROR_CORD_NAME_INVALID)
+}
+
+/// Read and validate `params.nonce` ([`is_cord_nonce`]), refused with no
+/// reason.
+pub(crate) fn parse_nonce_param(params: &Value) -> Result<String, JsonrpcError> {
+    params
+        .get("nonce")
+        .and_then(Value::as_str)
+        .filter(|nonce| is_cord_nonce(nonce))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            invalid_input_params(
+                &format!(
+                    "nonce must be 1 to {CORD_NONCE_LENGTH_MAX} ASCII letters, \
+                     digits, '-', and '_'"
+                ),
+                None,
+            )
+        })
+}
+
+/// A list's `limit`: `default` when absent, else from 1 to `max`, refused
+/// with no reason.
+pub(crate) fn parse_limit_param(
+    limit: Option<u32>,
+    default: usize,
+    max: usize,
+) -> Result<usize, JsonrpcError> {
+    limit.map_or(Ok(default), |limit| {
+        usize::try_from(limit)
+            .ok()
+            .filter(|limit| (1..=max).contains(limit))
+            .ok_or_else(|| invalid_input_params(&format!("limit must be from 1 to {max}"), None))
+    })
+}
+
+/// A wire `seq`, which is at most `Number.MAX_SAFE_INTEGER`, so it fits.
+pub(crate) fn parse_seq_param(seq: u64) -> Result<i64, JsonrpcError> {
+    i64::try_from(seq).map_err(|_| invalid_input_params("a seq is out of range", None))
 }
 
 /// Read `name` through `validate` (a validator under the cord name rules,

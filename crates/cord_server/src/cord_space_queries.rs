@@ -815,40 +815,6 @@ pub async fn query_cord_space_viewers<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
-/// Who a push about the space `space_id` of the cord `cord_id` may reach
-/// now: `None` while the space is open (everyone in the cord), else its
-/// viewers ([`query_cord_space_viewers`]).
-///
-/// A chat or forum write calls it holding the space's counter, which a change
-/// to who sees the space holds `FOR UPDATE`
-/// (`crate::cord_kinds::CordKinds::lock_space_audience`), so the answer is
-/// exact for the write: a change that commits first is read, and one after
-/// waits for the write.
-///
-/// # Errors
-///
-/// [`CellError`] on a driver failure.
-pub async fn query_cord_space_audience<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-    space_id: Uuid,
-) -> Result<Option<Vec<Uuid>>, CellError> {
-    let restricted: bool = client
-        .query_opt(
-            "SELECT COALESCE((c.data->>'restricted')::boolean, false) FROM cell c
-             WHERE c.id = $1",
-            &[&space_id],
-        )
-        .await?
-        .is_some_and(|row| row.get(0));
-    if !restricted {
-        return Ok(None);
-    }
-    Ok(Some(
-        query_cord_space_viewers(client, cord_id, space_id).await?,
-    ))
-}
-
 /// The cord `cord_id`'s live restricted spaces of a kind in `mounts` that
 /// the actor `actor_id` may not see now ([`cord_space_visible_sql`]),
 /// locked `FOR NO KEY UPDATE` in id order.

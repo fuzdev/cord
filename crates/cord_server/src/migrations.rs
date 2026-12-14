@@ -326,6 +326,10 @@ pub struct CordKindSchema {
 
 /// The `cord` chain's columns registry, composed with the spine's by the
 /// column-projection guard (`tests/columns.rs`).
+///
+/// The invite links come before their redemptions: the test server's reset
+/// truncates the tables in this order, the order the invite sweep's passes
+/// read them in.
 pub const CORD_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
     projections: &[
         ("cord_invite", &CORD_INVITE_COLUMNS),

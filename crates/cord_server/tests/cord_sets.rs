@@ -28,8 +28,9 @@
 //! subscription to the cord stays; opening it reaches everyone again; and
 //! every change to a cord's spaces, or to who sees them, tells its
 //! subscribers `cord_spaces_changed`, nameless. On PostgreSQL alone, a chat
-//! or forum write and a change to who sees its space meet at the space's counter, so
-//! the write's push reads its audience wholly before or wholly after; a
+//! or forum write and a change to who sees its space (its list, or
+//! restricting it) meet at the space's counter, so the write's push reads its
+//! audience wholly before or wholly after; a
 //! write whose gate read came before a list removal or a demotion that
 //! closed the space to its writer is refused there, an edit, a delete, a
 //! reaction, and a repeated nonce included.
@@ -55,8 +56,14 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use common::{Remover, account_of, add_member, create_cord, full_chain_db, seed_actor};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_sets::{CORD_SUBSCRIPTION_MAX, CordSets, cord_presence_set_id};
+use cord_server::cord_sets::{
+    CORD_SUBSCRIPTION_MAX, CordPushAudience, CordSets, cord_presence_set_id,
+};
+use cord_server::cord_space_counter_queries::{
+    CordCountedKind, query_cord_space_counter_audience_lock,
+};
 use cord_server::cord_space_queries::CordKindMounts;
+use cord_server::cord_space_write::CordSpaceWriter;
 use cord_server::router::cord_server_action_specs;
 use fuz_actions::ActionOutput;
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
@@ -672,6 +679,8 @@ async fn scenario_edits_and_deletes_reach_every_subscriber(
             .await["message"],
         deleted
     );
+    assert!(frames(&mut owners).is_empty());
+    assert!(frames(&mut members).is_empty());
     let unchanged = world.send(member, cord, table, "steady", "edit-2").await;
     frames(&mut owners);
     frames(&mut members);
@@ -1440,6 +1449,8 @@ async fn a_write_and_a_visibility_change_meet_at_the_counter() {
     let world = World::new(db.pool().clone());
     scenario_a_write_after_the_change_reads_it(&world).await;
     scenario_a_change_after_the_write_waits_for_it(&world).await;
+    scenario_a_write_after_a_restriction_reads_it(&world).await;
+    scenario_a_restriction_after_the_write_waits_for_it(&world).await;
     for reply in [false, true] {
         scenario_a_forum_write_after_the_change_reads_it(&world, reply).await;
         scenario_a_forum_write_before_the_change_reads_before_it(&world, reply).await;
@@ -1508,7 +1519,7 @@ async fn scenario_a_write_by_someone_taken_off_meanwhile_is_refused(world: &Worl
     )
     .await
     .expect("the change's locks");
-    cord_server::cord_chat_queries::query_cord_chat_space_audience_lock(&change, space)
+    query_cord_space_counter_audience_lock(&change, CordCountedKind::Chat, space)
         .await
         .expect("the audience lock");
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
@@ -1553,7 +1564,7 @@ async fn scenario_a_write_by_someone_demoted_meanwhile_is_refused(world: &World)
     .await
     .expect("the restricted spaces");
     assert_eq!(restricted.len(), 1);
-    cord_server::cord_chat_queries::query_cord_chat_space_audience_lock(&demotion, space)
+    query_cord_space_counter_audience_lock(&demotion, CordCountedKind::Chat, space)
         .await
         .expect("the audience lock");
     cord_server::cord_member_queries::query_cord_member_role_set(
@@ -1618,7 +1629,7 @@ async fn scenario_a_change_to_a_message_by_someone_demoted_meanwhile_is_refused(
     )
     .await
     .expect("the restricted spaces");
-    cord_server::cord_chat_queries::query_cord_chat_space_audience_lock(&demotion, space)
+    query_cord_space_counter_audience_lock(&demotion, CordCountedKind::Chat, space)
         .await
         .expect("the audience lock");
     cord_server::cord_member_queries::query_cord_member_role_set(
@@ -1698,7 +1709,7 @@ async fn scenario_a_repeated_nonce_by_someone_taken_off_meanwhile_is_refused(wor
     )
     .await
     .expect("the change's locks");
-    cord_server::cord_chat_queries::query_cord_chat_space_audience_lock(&change, space)
+    query_cord_space_counter_audience_lock(&change, CordCountedKind::Chat, space)
         .await
         .expect("the audience lock");
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
@@ -1711,6 +1722,22 @@ async fn scenario_a_repeated_nonce_by_someone_taken_off_meanwhile_is_refused(wor
         rpc_refusal(&writing.await.expect("the repeat task")),
         (StatusCode::NOT_FOUND, Some("cord_space_not_found"))
     );
+}
+
+/// `audience` is exactly the actors `expected`, a restricted space's.
+#[track_caller]
+fn assert_reaches(audience: &CordPushAudience, expected: &[Uuid]) {
+    let actors = match audience {
+        CordPushAudience::Everyone => None,
+        CordPushAudience::Actors(actors) => Some(actors),
+    }
+    .expect("a restricted space's audience");
+    let sorted = |ids: &[Uuid]| {
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(sorted(actors), sorted(expected));
 }
 
 /// How many messages `space` holds.
@@ -1778,7 +1805,7 @@ async fn scenario_a_write_after_the_change_reads_it(world: &World) {
     )
     .await
     .expect("the change's locks");
-    cord_server::cord_chat_queries::query_cord_chat_space_audience_lock(&change, space)
+    query_cord_space_counter_audience_lock(&change, CordCountedKind::Chat, space)
         .await
         .expect("the audience lock");
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
@@ -1832,10 +1859,12 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
     let created = cord_server::cord_chat_queries::query_cord_chat_message_create(
         &write,
         &cord_server::cord_chat_queries::CordChatMessageDraft {
-            cord_id: cord,
-            space_id: space,
-            author_id: owner,
-            author_account_id: account,
+            writer: CordSpaceWriter {
+                cord_id: cord,
+                space_id: space,
+                actor_id: owner,
+                account_id: account,
+            },
             body: "before",
             nonce: "before",
             attachments: &[],
@@ -1843,11 +1872,7 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
     )
     .await
     .expect("the write");
-    let mut audience = created.audience.expect("a restricted space's audience");
-    audience.sort_unstable();
-    let mut expected = vec![owner, listed];
-    expected.sort_unstable();
-    assert_eq!(audience, expected);
+    assert_reaches(&created.written.expect("a new message"), &[owner, listed]);
     let changing = tokio::spawn({
         let options = Arc::clone(&world.options);
         let pool = pool.clone();
@@ -1868,6 +1893,111 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
     write.commit().await.expect("the write commits");
     let changed = assert_rpc_ok(changing.await.expect("the change task"));
     assert_eq!(changed, json!({ "restricted": true, "actor_ids": [] }));
+}
+
+/// An open chat space of `owner`'s cord, whose `member` is off its list.
+async fn unveiled(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, Uuid) {
+    let pool = &world.pool;
+    let owner = seed_actor(pool, &format!("{prefix}_owner")).await;
+    let member = seed_actor(pool, &format!("{prefix}_member")).await;
+    let cord = create_cord(pool, prefix, owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+    let space = world.chat(owner, cord, "an open table").await;
+    (cord, space, owner, member)
+}
+
+/// Restricting the space (its steps through the queries, held open) holds
+/// the counter first: the write waits there, then reads the audience the
+/// change left, so its push reaches the owner and not the unlisted member.
+async fn scenario_a_write_after_a_restriction_reads_it(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, owner, member) = unveiled(world, "restrict_first").await;
+    let (_, mut owners) = world.subscribed(owner, cord).await;
+    let (_, mut members) = world.subscribed(member, cord).await;
+    held_tx!(pool, change_client, change, change_pid);
+    let locked = cord_server::cord_space_queries::query_cord_space_lock_for_visibility(
+        &change,
+        cord,
+        space,
+        owner,
+        &[],
+        CordKindMounts::ALL,
+    )
+    .await
+    .expect("the change's locks");
+    query_cord_space_counter_audience_lock(&change, CordCountedKind::Chat, space)
+        .await
+        .expect("the audience lock");
+    cord_server::cord_space_queries::query_cord_space_data_set(
+        &change,
+        &locked,
+        None,
+        Some(true),
+        CordKindMounts::ALL,
+    )
+    .await
+    .expect("restricted");
+    let writing = spawn_call(
+        world,
+        owner,
+        "cord_chat_message_create",
+        json!({ "cord_id": cord, "space_id": space, "body": "after", "nonce": "after" }),
+    );
+    fuz_testing::until_blocked_by(pool, change_pid, "the write waits at the counter").await;
+    change.commit().await.expect("the change commits");
+    let written = assert_rpc_ok(writing.await.expect("the write task"));
+    assert_eq!(
+        heard_messages(&frames(&mut owners)),
+        [written["message"]["id"].clone()]
+    );
+    assert!(heard_messages(&frames(&mut members)).is_empty());
+}
+
+/// The write holds the counter first: restricting the space, through the
+/// verb, waits there, and the write's audience, read before it, is everyone
+/// in the cord, the member it then closes the space to among them.
+async fn scenario_a_restriction_after_the_write_waits_for_it(world: &World) {
+    let pool = &world.pool;
+    let (cord, space, owner, member) = unveiled(world, "restrict_after").await;
+    let (_, mut members) = world.subscribed(member, cord).await;
+    let writer = CordSpaceWriter {
+        cord_id: cord,
+        space_id: space,
+        actor_id: owner,
+        account_id: account_of(pool, owner).await,
+    };
+    held_tx!(pool, write_client, write, write_pid);
+    let created = cord_server::cord_chat_queries::query_cord_chat_message_create(
+        &write,
+        &cord_server::cord_chat_queries::CordChatMessageDraft {
+            writer,
+            body: "before",
+            nonce: "before",
+            attachments: &[],
+        },
+    )
+    .await
+    .expect("the write");
+    assert_eq!(created.written, Some(CordPushAudience::Everyone));
+    let changing = spawn_call(
+        world,
+        owner,
+        "cord_space_update",
+        json!({ "cord_id": cord, "space_id": space, "restricted": true }),
+    );
+    fuz_testing::until_blocked_by(pool, write_pid, "the restriction waits at the counter").await;
+    write.commit().await.expect("the write commits");
+    let changed = assert_rpc_ok(changing.await.expect("the change task"));
+    assert_eq!(changed["space"]["restricted"], json!(true));
+    // what's written once it's restricted reaches its managers alone
+    world
+        .call(
+            owner,
+            "cord_chat_message_create",
+            json!({ "cord_id": cord, "space_id": space, "body": "later", "nonce": "later" }),
+        )
+        .await;
+    assert!(heard_messages(&frames(&mut members)).is_empty());
 }
 
 /// A restricted forum space and its one thread's opening post, for a write
@@ -1899,7 +2029,7 @@ async fn scenario_a_forum_write_after_the_change_reads_it(world: &World, reply: 
     )
     .await
     .expect("the change's locks");
-    cord_server::cord_forum_queries::query_cord_forum_space_audience_lock(&change, board)
+    query_cord_space_counter_audience_lock(&change, CordCountedKind::Forum, board)
         .await
         .expect("the audience lock");
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
@@ -1932,23 +2062,23 @@ async fn scenario_a_forum_write_after_the_change_reads_it(world: &World, reply: 
 /// write's audience, read before it, still holds the member it takes off.
 async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World, reply: bool) {
     use cord_server::cord_forum_queries::{
-        CordForumAuthor, CordForumReplyDraft, CordForumThreadDraft, query_cord_forum_reply_create,
+        CordForumReplyDraft, CordForumThreadDraft, query_cord_forum_reply_create,
         query_cord_forum_thread_create,
     };
     let pool = &world.pool;
     let (cord, board, owner, listed, opening) = veiled_board(world, reply, "before").await;
-    let author = CordForumAuthor {
+    let author = CordSpaceWriter {
         cord_id: cord,
         space_id: board,
-        author_id: owner,
-        author_account_id: account_of(pool, owner).await,
+        actor_id: owner,
+        account_id: account_of(pool, owner).await,
     };
     held_tx!(pool, write_client, write, write_pid);
     let audience = if reply {
         query_cord_forum_reply_create(
             &write,
             &CordForumReplyDraft {
-                author,
+                writer: author,
                 parent_id: serde_json::from_value(opening["id"].clone()).expect("a post id"),
                 body: "before",
                 nonce: "before",
@@ -1963,7 +2093,7 @@ async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World,
         query_cord_forum_thread_create(
             &write,
             &CordForumThreadDraft {
-                author,
+                writer: author,
                 title: "before",
                 body: "before",
                 nonce: "before",
@@ -1971,13 +2101,10 @@ async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World,
         )
         .await
         .expect("the thread")
-        .audience
+        .written
+        .expect("a new thread")
     };
-    let mut audience = audience.expect("a restricted space's audience");
-    audience.sort_unstable();
-    let mut expected = vec![owner, listed];
-    expected.sort_unstable();
-    assert_eq!(audience, expected);
+    assert_reaches(&audience, &[owner, listed]);
     let changing = spawn_call(
         world,
         owner,
@@ -1993,25 +2120,23 @@ async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World,
 /// steward off the list still manages the cord: the steward's demotion waits
 /// there, so every post they no longer see is written after it.
 async fn scenario_a_demotion_waits_for_a_forum_write(world: &World) {
-    use cord_server::cord_forum_queries::{
-        CordForumAuthor, CordForumThreadDraft, query_cord_forum_thread_create,
-    };
+    use cord_server::cord_forum_queries::{CordForumThreadDraft, query_cord_forum_thread_create};
     let pool = &world.pool;
-    let (cord, board, owner, _) = veiled(world, "forum_demotion", "forum").await;
+    let (cord, board, owner, listed) = veiled(world, "forum_demotion", "forum").await;
     let steward = seed_actor(pool, "forum_demotion_steward").await;
     add_member(pool, cord, steward, CordRole::Steward).await;
     let (_, mut stewards) = world.subscribed(steward, cord).await;
-    let author = CordForumAuthor {
+    let author = CordSpaceWriter {
         cord_id: cord,
         space_id: board,
-        author_id: owner,
-        author_account_id: account_of(pool, owner).await,
+        actor_id: owner,
+        account_id: account_of(pool, owner).await,
     };
     held_tx!(pool, write_client, write, write_pid);
     let written = query_cord_forum_thread_create(
         &write,
         &CordForumThreadDraft {
-            author,
+            writer: author,
             title: "before",
             body: "before",
             nonce: "before",
@@ -2019,11 +2144,9 @@ async fn scenario_a_demotion_waits_for_a_forum_write(world: &World) {
     )
     .await
     .expect("the thread");
-    assert!(
-        written
-            .audience
-            .expect("a restricted space's audience")
-            .contains(&steward)
+    assert_reaches(
+        &written.written.expect("a new thread"),
+        &[owner, steward, listed],
     );
     let demoting = spawn_call(
         world,

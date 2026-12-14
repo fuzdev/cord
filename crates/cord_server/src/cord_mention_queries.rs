@@ -18,9 +18,8 @@
 //! of them, and only those, `FOR KEY SHARE` in id order, then reads those
 //! actors again under the locks, so one who left or was purged meanwhile
 //! drops. No one outside the cord is locked. A write calls it after its gate
-//! and any file check (`crate::cord_attachments` §Locks), and before its
-//! kind's own row locks (chat's space counter; `crate::cord_chat_queries`
-//! §Locks).
+//! and any file check (`crate::cord_attachments` §Locks), and before it locks
+//! its space's counter ([`crate::cord_space_write`]).
 
 use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;

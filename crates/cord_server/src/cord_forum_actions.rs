@@ -77,20 +77,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cord_actions::cord_not_found;
+use crate::cord_actions::{cord_not_found, parse_limit_param, parse_nonce_param, parse_seq_param};
 use crate::cord_forum_queries::{
     CORD_FORUM_POST_LIST_LIMIT_DEFAULT, CORD_FORUM_POST_LIST_LIMIT_MAX,
     CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT, CORD_FORUM_THREAD_LIST_LIMIT_MAX,
-    CordForumActivityCursor, CordForumAuthor, CordForumError, CordForumPostPage, CordForumPostRow,
+    CordForumActivityCursor, CordForumError, CordForumPostPage, CordForumPostRow,
     CordForumReplyDraft, CordForumThreadDraft, CordForumThreadOrder, CordForumThreadPage,
     CordForumThreadRow, query_cord_forum_post_list, query_cord_forum_reply_create,
     query_cord_forum_thread_create, query_cord_forum_thread_list, validate_cord_forum_post_body,
     validate_cord_forum_thread_title,
 };
 use crate::cord_member_actions::require_member;
-use crate::cord_nonce::{CORD_NONCE_LENGTH_MAX, is_cord_nonce};
 use crate::cord_sets::CordSets;
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
+use crate::cord_space_write::CordSpaceWriter;
 
 /// Error reason: the thread title is missing, not a string, empty, too long,
 /// or has a forbidden or misplaced character — every refusal of `title` on
@@ -155,7 +155,7 @@ struct CordForumThreadCreateInput {
     title: String,
     /// Validated and trimmed ([`validate_cord_forum_post_body`]).
     body: String,
-    /// Validated ([`is_cord_nonce`]).
+    /// Validated ([`crate::cord_nonce::is_cord_nonce`]).
     nonce: String,
 }
 
@@ -168,7 +168,7 @@ struct CordForumPostCreateInput {
     parent_id: Uuid,
     /// Validated and trimmed ([`validate_cord_forum_post_body`]).
     body: String,
-    /// Validated ([`is_cord_nonce`]).
+    /// Validated ([`crate::cord_nonce::is_cord_nonce`]).
     nonce: String,
 }
 
@@ -394,41 +394,6 @@ fn parse_body_param(params: &Value) -> Result<String, JsonrpcError> {
     validate_cord_forum_post_body(body).map_err(|e| invalid(&e.to_string()))
 }
 
-/// Read and validate `params.nonce`, refused with no reason.
-fn parse_nonce_param(params: &Value) -> Result<String, JsonrpcError> {
-    params
-        .get("nonce")
-        .and_then(Value::as_str)
-        .filter(|nonce| is_cord_nonce(nonce))
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            invalid_input_params(
-                &format!(
-                    "nonce must be 1 to {CORD_NONCE_LENGTH_MAX} ASCII letters, \
-                     digits, '-', and '_'"
-                ),
-                None,
-            )
-        })
-}
-
-/// A list's `limit`, `default` when absent, else from 1 to `max`.
-fn parse_limit(limit: Option<u32>, default: usize, max: usize) -> Result<usize, JsonrpcError> {
-    limit.map_or(Ok(default), |limit| {
-        usize::try_from(limit)
-            .ok()
-            .filter(|limit| (1..=max).contains(limit))
-            .ok_or_else(|| invalid_input_params(&format!("limit must be from 1 to {max}"), None))
-    })
-}
-
-/// A wire `seq`, which is at most `Number.MAX_SAFE_INTEGER`, so it fits.
-fn parse_seq(seq: Option<u64>) -> Result<Option<i64>, JsonrpcError> {
-    seq.map(i64::try_from)
-        .transpose()
-        .map_err(|_| invalid_input_params("a seq is out of range", None))
-}
-
 /// Decode `cord_forum_thread_list`'s params and read them as a page: the
 /// activity order's cursor is `before_pinned` and `before_activity_seq`,
 /// both or neither, and the new order's `before_seq`, and neither order
@@ -437,7 +402,7 @@ fn parse_cord_forum_thread_list_params(
     params: Value,
 ) -> Result<(CordForumThreadListInput, CordForumThreadPage), JsonrpcError> {
     let input: CordForumThreadListInput = parse_strict_params(params)?;
-    let limit = parse_limit(
+    let limit = parse_limit_param(
         input.limit,
         CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT,
         CORD_FORUM_THREAD_LIST_LIMIT_MAX,
@@ -450,7 +415,10 @@ fn parse_cord_forum_thread_list_params(
                     None,
                 ));
             }
-            let before = match (input.before_pinned, parse_seq(input.before_activity_seq)?) {
+            let before = match (
+                input.before_pinned,
+                input.before_activity_seq.map(parse_seq_param).transpose()?,
+            ) {
                 (None, None) => None,
                 (Some(pinned), Some(activity_seq)) => Some(CordForumActivityCursor {
                     pinned,
@@ -473,7 +441,7 @@ fn parse_cord_forum_thread_list_params(
                 ));
             }
             CordForumThreadOrder::New {
-                before_seq: parse_seq(input.before_seq)?,
+                before_seq: input.before_seq.map(parse_seq_param).transpose()?,
             }
         }
     };
@@ -486,8 +454,8 @@ fn parse_cord_forum_post_list_params(
 ) -> Result<(CordForumPostListInput, CordForumPostPage), JsonrpcError> {
     let input: CordForumPostListInput = parse_strict_params(params)?;
     let page = CordForumPostPage {
-        after_seq: parse_seq(input.after_seq)?,
-        limit: parse_limit(
+        after_seq: input.after_seq.map(parse_seq_param).transpose()?,
+        limit: parse_limit_param(
             input.limit,
             CORD_FORUM_POST_LIST_LIMIT_DEFAULT,
             CORD_FORUM_POST_LIST_LIMIT_MAX,
@@ -509,12 +477,7 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
     let created = query_cord_forum_thread_create(
         client,
         &CordForumThreadDraft {
-            author: CordForumAuthor {
-                cord_id: input.cord_id,
-                space_id: input.space_id,
-                author_id: auth.actor.id,
-                author_account_id: auth.account.id,
-            },
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
             title: &input.title,
             body: &input.body,
             nonce: &input.nonce,
@@ -523,11 +486,11 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
     .await
     .map_err(|e| forum_error("cord_forum_thread_create", e))?;
     // a repeat was published when it was written
-    if created.created {
+    if let Some(audience) = created.written {
         sets.queue_publish(
             ctx.post_commit_effects,
             input.cord_id,
-            created.audience,
+            audience,
             CORD_FORUM_EVENT_METHOD,
             to_cord_forum_event_params(input.cord_id, &created.thread, &created.post),
         );
@@ -549,12 +512,7 @@ async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
     let created = query_cord_forum_reply_create(
         client,
         &CordForumReplyDraft {
-            author: CordForumAuthor {
-                cord_id: input.cord_id,
-                space_id: input.space_id,
-                author_id: auth.actor.id,
-                author_account_id: auth.account.id,
-            },
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
             parent_id: input.parent_id,
             body: &input.body,
             nonce: &input.nonce,

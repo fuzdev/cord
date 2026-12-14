@@ -64,7 +64,7 @@ use uuid::Uuid;
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
 use crate::cord_kinds::CordKinds;
 use crate::cord_member_actions::{ERROR_CORD_MEMBER_NOT_FOUND, require_member};
-use crate::cord_sets::CordSets;
+use crate::cord_sets::{CordPushAudience, CordSets};
 use crate::cord_space_queries::{
     CORD_SPACE_MEMBER_IDS_MAX, CordKindMounts, CordSpaceAudience, CordSpaceAudienceChange,
     CordSpaceError, CordSpaceKind, CordSpaceList, CordSpaceRow, query_cord_space_create,
@@ -104,7 +104,7 @@ pub(crate) fn queue_cord_spaces_changed(
     sets.queue_publish(
         effects,
         cord_id,
-        None,
+        CordPushAudience::Everyone,
         CORD_SPACES_CHANGED_METHOD,
         json!({ "cord_id": cord_id }),
     );

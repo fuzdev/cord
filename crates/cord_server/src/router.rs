@@ -7,26 +7,30 @@
 //! - `fuz_auth::signup_routes::signup_router` → `/api/account/signup`
 //! - `fuz_actions::create_rpc_router` → `/api/rpc` (GET + POST)
 //! - `fuz_actions::register_action_ws` → `/api/ws`, over the same registry;
-//!   the protocol actions and the room verbs (a cord's lines,
-//!   [`crate::cord_lines`]) in it work only here, not over `/api/rpc`
+//!   the protocol actions, the room verbs (a cord's lines,
+//!   [`crate::cord_lines`]), and the presence verbs (a cord's pushes and its
+//!   roster, [`crate::cord_sets`]) in it work only here, not over `/api/rpc`
 //! - `fuz_realtime::audit_stream_router` → `/api/admin/audit/stream`
 //! - `fuz_http::ready_router` → `/ready`
 //!
-//! plus the spine's `/health` and `/` (`fuz_actions::server::probe_router`).
-//! The spine core behind them is booted by
-//! `fuz_actions::server::create_app_backend`.
+//! plus the spine's `/health` and `/` (`fuz_actions::server::probe_router`),
+//! and, with chat mounted, cord's own `/api/attachments`
+//! ([`crate::cord_chat_attachment_routes`]). The spine core behind them is
+//! booted by `fuz_actions::server::create_app_backend`.
 //!
 //! ## Layers
 //!
-//! The router is `fuz_http::compose_stack`'s: one `api` route group (the
+//! The router is `fuz_http::compose_stack`'s: the `api` route group (the
 //! probes, `/ready`, the account REST routes, RPC, the WebSocket, and the
-//! audit stream) and the fallback group for unrouted paths, each behind the
-//! stack's fixed order — request tracing around everything, then the 1 MiB
-//! body cap, the origin check, and client-IP resolution. The cap sits outside
-//! the origin check, so a declared over-cap body answers `413` ahead of a
-//! `403`. Every path is origin-checked, the probes and the fallback included;
-//! a request with no `Origin` passes, so probes and non-browser clients are
-//! unaffected. No group is carved out, and none owns its own cap. The
+//! audit stream), with chat the `attachments` group (a message's files), and
+//! the fallback group for unrouted paths, each behind the stack's fixed
+//! order — request tracing around everything, then the body cap, the origin
+//! check, and client-IP resolution. The cap is 1 MiB, outside the origin
+//! check, so a declared over-cap body answers `413` ahead of a `403`; the
+//! `attachments` group alone has none from the stack, since its upload takes
+//! larger bodies and its handler caps them itself. Every path is
+//! origin-checked, the probes and the fallback included; a request with no
+//! `Origin` passes, so probes and non-browser clients are unaffected. The
 //! boot-only router (no database) composes through the same stack.
 //!
 //! Client-IP resolution is in every group: with no trusted proxies it resolves
@@ -38,10 +42,9 @@
 //! cord runs the spine's `fuz_auth::AUTH_MIGRATIONS`,
 //! `fuz_cell::CELL_MIGRATIONS` (cords are cells), and
 //! `fuz_fact::FACT_MIGRATIONS` (chat's attachments are facts), then its own `cord`
-//! namespace ([`crate::migrations::CORD_MIGRATIONS`]: the `cord_invite`,
-//! `cord_invite_redemption`, and `cord_ban` tables, and the steward
-//! rename), via `fuz_db::run_migrations`; then the namespace of each mounted
-//! space kind with tables of its own, and only those
+//! namespace ([`crate::migrations::CORD_MIGRATIONS`], the tables every kind
+//! shares or none owns), via `fuz_db::run_migrations`; then the namespace of
+//! each mounted space kind with tables of its own, and only those
 //! ([`crate::migrations`] §Kind namespaces). `/ready` expects the same set:
 //! the base fixture merged with each mounted kind's fragment
 //! ([`cord_backend_spec`]).
@@ -263,9 +266,11 @@ fn compose_full_router(
     let api_account = backend.auth_rest_routes(gate.clone()).into_router();
 
     // RPC and WebSocket nest under `/api`. No role gate on the socket: it is
-    // a member surface, and the only server-initiated pushes today are the
-    // spine's recipient-filtered role-grant-offer notifications. Add roles
-    // here the moment a privileged broadcast lands.
+    // a member surface, and every server-initiated push picks its own
+    // recipients: the spine's role-grant offers by account, a cord's pushes
+    // and roster by its presence set's watches, admitted to its members
+    // (`crate::cord_sets`), and a line's events by its seats and watches. Add
+    // roles here the moment a push goes to every socket instead.
     let dispatch = backend.action_dispatch(gate.clone(), registry, &limits)?;
     let api = Router::new()
         .merge(create_rpc_router(dispatch.clone()))
@@ -330,8 +335,9 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 /// sets (`sets`: the spine's presence verbs among them, WebSocket-only,
 /// [`crate::cord_sets`]), then each mounted kind's own verbs
 /// ([`crate::cord_kinds`]): the room verbs when lines are
-/// mounted (WebSocket-only, [`crate::cord_lines`]), and the chat verbs when
-/// chat is ([`crate::cord_chat_actions`]).
+/// mounted (WebSocket-only, [`crate::cord_lines`]), the chat verbs when
+/// chat is ([`crate::cord_chat_actions`]), and the forum verbs when the forum
+/// is ([`crate::cord_forum_actions`]).
 ///
 /// `audit`, `connection_closer` and `login_account_rate_limiter` are the
 /// backend's (`AppBackend::audit_emitter`, `AppBackend::connection_closer`,

@@ -41,12 +41,12 @@ use cord_server::cord_chat_attachment_sweep::{
     CORD_CHAT_ATTACHMENT_FACT_REFERENCE, CORD_CHAT_ATTACHMENT_SWEEP_GRACE, CordChatAttachmentSwept,
     cord_chat_attachment_sweep_pass,
 };
-use cord_server::cord_chat_queries::{
-    CordChatMessageDraft, query_cord_chat_message_create, query_cord_chat_space_create,
-};
+use cord_server::cord_chat_queries::{CordChatMessageDraft, query_cord_chat_message_create};
+use cord_server::cord_space_counter_queries::{CordCountedKind, query_cord_space_counter_create};
 use cord_server::cord_space_queries::{
     CordKindMounts, CordSpaceAudience, CordSpaceKind, query_cord_space_create,
 };
+use cord_server::cord_space_write::CordSpaceWriter;
 use cord_server::router::{BuiltRouter, CORD_SESSION_COOKIE_NAME, build_router};
 use cord_server::runtime::CordFactsDir;
 use futures::StreamExt as _;
@@ -108,7 +108,7 @@ async fn chat_space(db: &TestDb, cord: Uuid, by: Uuid, audience: CordSpaceAudien
         let space =
             query_cord_space_create(&tx, cord, by, CordSpaceKind::Chat, "a space", &audience)
                 .await?;
-        query_cord_chat_space_create(&tx, space.id).await?;
+        query_cord_space_counter_create(&tx, CordCountedKind::Chat, space.id).await?;
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(space.id)
     })
     .expect("a chat space")
@@ -1011,10 +1011,12 @@ async fn the_orphan_sweep_skips_a_file_a_create_in_flight_holds() {
             in_tx!(pool, |tx| query_cord_chat_message_create(
                 &tx,
                 &CordChatMessageDraft {
-                    cord_id: cord,
-                    space_id: space,
-                    author_id: author,
-                    author_account_id: member_account,
+                    writer: CordSpaceWriter {
+                        cord_id: cord,
+                        space_id: space,
+                        actor_id: author,
+                        account_id: member_account
+                    },
                     body: "",
                     nonce: "in-flight",
                     attachments: &attachments,
@@ -1603,10 +1605,12 @@ async fn the_sweep_skips_a_file_a_create_in_flight_holds() {
             in_tx!(pool, |tx| query_cord_chat_message_create(
                 &tx,
                 &CordChatMessageDraft {
-                    cord_id: cord,
-                    space_id: space,
-                    author_id: author,
-                    author_account_id: member_account,
+                    writer: CordSpaceWriter {
+                        cord_id: cord,
+                        space_id: space,
+                        actor_id: author,
+                        account_id: member_account
+                    },
                     body: "",
                     nonce: "in-flight",
                     attachments: &attachments,
