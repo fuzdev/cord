@@ -175,7 +175,7 @@ export const CORD_CHAT_MESSAGE_EMPTY_MESSAGE = "There's nothing to send.";
 /** What a chat space's form says for a message over `CORD_CHAT_MESSAGE_MAX`. */
 export const CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE = `That's too long to send. A message is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
 
-/** What a chat space's form says for a message sent before the space has opened. */
+/** What a chat space's send settles with when its page closed before it went out. */
 export const CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE = "This space isn't open yet, so this wasn't sent.";
 
 /** What a chat space's log says for a message on the wire when the connection dropped. */

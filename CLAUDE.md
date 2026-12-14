@@ -86,7 +86,8 @@ Skill(fuz-stack).
   ordered), `cord_chat_read_state.svelte.ts` (the reader's place in each
   chat space of the rail's cords, and what's left to read there),
   `cord_page_visibility.svelte.ts` (whether the page is visible),
-  `cord_names.ts` (a member's name as shown, and `to_cord_isolated`, the
+  `cord_names.ts` (a member's name as shown, the stand-in words for an
+  unknown or former one, and `to_cord_isolated`, the
   bidi isolate a name takes inside an accessible name, a title, or a built
   string), `cord_space_audience.ts` (who sees a space, in words:
   "everyone in this cord", or the members chosen, named and then counted, and the cord's
@@ -101,7 +102,8 @@ Skill(fuz-stack).
   copies, the orders, and what putting it in order changes),
   `cord_forum_threads_state.svelte.ts`
   (an open forum's thread list, what's waiting to change it, and starting a
-  thread, and `CordForumNonces`, the nonces a forum's forms send under) and
+  thread), `cord_forum_sends.ts` (what a forum's forms send: the title and
+  post checks, and `CordForumNonces`, the nonces they send under) and
   `cord_forum_thread_state.svelte.ts` (an open thread: every page of its
   posts, the ones waiting, and replying), `cord_catch_up.svelte.ts` (when
   an open chat space, a thread list, or a thread reads what it could have
@@ -115,9 +117,8 @@ Skill(fuz-stack).
   (a chat form's files: their uploads, one at a time, over an injected
   transport, the browser's an `XMLHttpRequest`, and the nonce their message
   is sent under, kept while the form holds what was sent),
-  `cord_reactions.ts` (the palette's names in words, a reaction's
-  accessible name, and the stand-in words a log names an unknown
-  author or reactor with, a chat message's and a line text's alike),
+  `cord_reactions.ts` (the palette's names in words, and a reaction's
+  accessible name),
   `cord_mention_picker.ts` (the mention picker's rules: where an `@`
   being typed opens it, the members offered, and the text once one is
   picked), `keyboard.ts` (`is_key_composing`, the keys an input method
@@ -143,7 +144,8 @@ Skill(fuz-stack).
   `CordWaitingToast`, the button that counts what's waiting and puts it in
   place, `CordMark`, the fading mark on what it put there, and
   `CordCatchUpNotice`, the line saying a catch-up failed, which keeps its
-  room once it has shown;
+  room once it has shown, and `CordForumBackLink`, the way back to the
+  forum from a thread;
   `CordMessageLog` and `CordMessageForm`, the log and the form a line's
   text and a chat space share (the form a forum's replies too, with Enter
   a new line), and
@@ -1436,7 +1438,8 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   set's watch and hold one request at a time; the state wants a watch and a
   hold of every cord in the rail, lets go of a cord the rail loses, and
   routes `cord_chat_event`, `cord_chat_reaction_event`, `cord_forum_event`
-  (to the views listening on its space, `listen_forum`),
+  (to the root's `listen_all_spaces`, the unread counts, then to the open
+  page's `listen` on its space),
   `cord_spaces_changed`, and `cord_presence_changed`, the presence
   notifications going to the client. A watch the server ended
   (`presence_watch_ended`) lets the cord's hold go and drops the cord from

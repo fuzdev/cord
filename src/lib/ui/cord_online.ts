@@ -16,7 +16,7 @@ import {
 	to_cord_actor_name,
 	to_cord_placeholder_name,
 	type CordActorName
-} from './cord_reactions.ts';
+} from './cord_names.ts';
 
 /** One actor online, named. */
 export interface CordOnlineEntry {

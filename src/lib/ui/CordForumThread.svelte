@@ -75,7 +75,7 @@
 		to_cord_forum_nodes,
 		type CordForumNode
 	} from './cord_forum_tree.ts';
-	import { to_cord_actor_label, type CordActorName } from './cord_reactions.ts';
+	import { to_cord_actor_label, type CordActorName } from './cord_names.ts';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
 	import {
 		CORD_FORUM_THREAD_NOT_FOUND_MESSAGE,

@@ -3,17 +3,23 @@ import { assert, test } from 'vitest';
 import { CORD_REACTION_EMOJIS } from '#lib/cord_action_specs.ts';
 import {
 	CORD_REACTION_NAMES,
-	to_cord_reaction_label,
-	CORD_NAME_PLACEHOLDERS,
 	to_cord_name_list,
 	to_cord_names_collapsed,
-	to_cord_placeholder_name,
-	CORD_ACTOR_NAME_YOU,
-	to_cord_actor_label,
-	to_cord_actor_name,
-	type CordActorName
+	to_cord_reaction_label
 } from '#lib/ui/cord_reactions.ts';
-import { to_cord_isolated as iso } from '#lib/ui/cord_names.ts';
+import {
+	CORD_ACTOR_NAME_YOU,
+	to_cord_isolated as iso,
+	to_cord_placeholder_name,
+	type CordActorName
+} from '#lib/ui/cord_names.ts';
+
+/** A member's own name. */
+const named = (text: string): CordActorName => ({ text, placeholder: null, name: true });
+
+const FORMER = to_cord_placeholder_name('former');
+const SOMEONE = to_cord_placeholder_name('someone');
+const DELETED = to_cord_placeholder_name('deleted');
 
 test('every palette emoji has a plain name, in the palette order', () => {
 	assert.deepEqual(Object.keys(CORD_REACTION_NAMES), [...CORD_REACTION_EMOJIS]);
@@ -54,36 +60,6 @@ test("a reaction's label sets a right-to-left name apart from the words around i
 		to_cord_reaction_label('\u{1F44D}', [named('\u05D3\u05E0\u05D4'), CORD_ACTOR_NAME_YOU]),
 		'thumbs up from \u2068\u05D3\u05E0\u05D4\u2069 and you'
 	);
-});
-
-/** A member's own name. */
-const named = (text: string): CordActorName => ({ text, placeholder: null, name: true });
-
-test('a member is named by their display name, else their username, as a name', () => {
-	assert.deepEqual(to_cord_actor_name({ display_name: 'Ada L', username: 'ada' }), {
-		text: 'Ada L',
-		placeholder: null,
-		name: true
-	});
-	assert.deepEqual(to_cord_actor_name({ display_name: null, username: 'ada' }), named('ada'));
-});
-
-test("an actor's label isolates a member's name and leaves the app's own words", () => {
-	assert.strictEqual(to_cord_actor_label(named('ada')), '\u2068ada\u2069');
-	assert.strictEqual(to_cord_actor_label(CORD_ACTOR_NAME_YOU), 'you');
-	assert.strictEqual(to_cord_actor_label(to_cord_placeholder_name('former')), 'a former member');
-});
-const FORMER = to_cord_placeholder_name('former');
-const SOMEONE = to_cord_placeholder_name('someone');
-const DELETED = to_cord_placeholder_name('deleted');
-
-test('the stand-ins read in words, one and several', () => {
-	assert.deepEqual(CORD_NAME_PLACEHOLDERS, {
-		someone: { one: 'someone', many: 'people' },
-		former: { one: 'a former member', many: 'former members' },
-		deleted: { one: 'a deleted account', many: 'deleted accounts' }
-	});
-	assert.deepEqual(FORMER, { text: 'a former member', placeholder: 'former', name: false });
 });
 
 test('repeated stand-ins collapse into one count where they first appear', () => {

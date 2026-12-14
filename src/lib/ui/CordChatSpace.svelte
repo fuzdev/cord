@@ -137,8 +137,7 @@
 		type CordChatLogEntry,
 		type CordChatMessageEntry
 	} from './cord_chat_state.svelte.ts';
-	import { to_cord_actor_label, type CordActorName } from './cord_reactions.ts';
-	import { to_cord_isolated } from './cord_names.ts';
+	import { to_cord_isolated, to_cord_actor_label, type CordActorName } from './cord_names.ts';
 	import CordReactionChips from './CordReactionChips.svelte';
 	import CordReactionPalette from './CordReactionPalette.svelte';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';

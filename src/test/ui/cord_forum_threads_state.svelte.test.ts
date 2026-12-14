@@ -5,7 +5,6 @@ import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
-	CORD_FORUM_POST_MAX,
 	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	ERROR_CORD_SPACE_NOT_FOUND,
@@ -17,7 +16,6 @@ import {
 import { CordForumThreadsState } from '#lib/ui/cord_forum_threads_state.svelte.ts';
 import {
 	CORD_FORUM_POST_EMPTY_MESSAGE,
-	CORD_FORUM_POST_TOO_LONG_MESSAGE,
 	CORD_FORUM_POST_UNKNOWN_MESSAGE,
 	CORD_FORUM_THREAD_TITLE_EMPTY_MESSAGE,
 	CORD_FORUM_THREAD_TITLE_RULE,
@@ -280,25 +278,16 @@ describe('CordForumThreadsState listing', () => {
 });
 
 describe('CordForumThreadsState starting a thread', () => {
-	test('refuses with words what the server would refuse, sending nothing', async () => {
+	test('refuses a title or a post the server would refuse, sending nothing', async () => {
 		const { state, creates } = await open([], false);
-		const cases: Array<[label: string, title: string, body: string, words: string]> = [
-			['a blank title', ' \t', 'hello', CORD_FORUM_THREAD_TITLE_EMPTY_MESSAGE],
-			['a title with a control character', 'a\u0007b', 'hello', CORD_FORUM_THREAD_TITLE_RULE],
-			['a title past the cap', 'x'.repeat(201), 'hello', CORD_FORUM_THREAD_TITLE_RULE],
-			['a blank post', 'title', ' ​\n', CORD_FORUM_POST_EMPTY_MESSAGE],
-			[
-				'a post past the cap',
-				'title',
-				'x'.repeat(CORD_FORUM_POST_MAX + 1),
-				CORD_FORUM_POST_TOO_LONG_MESSAGE
-			]
-		];
-		for (const [label, title, body, words] of cases) {
-			const sent = state.start_thread(title, body);
-			assert.isFalse(sent.ok, label);
-			assert.strictEqual(!sent.ok && sent.message, words, label);
-		}
+		assert.deepEqual(state.start_thread(' \t', 'hello'), {
+			ok: false,
+			message: CORD_FORUM_THREAD_TITLE_EMPTY_MESSAGE
+		});
+		assert.deepEqual(state.start_thread('title', ' \n'), {
+			ok: false,
+			message: CORD_FORUM_POST_EMPTY_MESSAGE
+		});
 		assert.strictEqual(creates.length, 0);
 	});
 

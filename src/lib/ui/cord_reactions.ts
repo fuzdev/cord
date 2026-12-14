@@ -1,15 +1,19 @@
 /**
  * The words reactions are shown with, a chat message's and a line text's
- * alike: each palette emoji's plain name, a reaction's accessible name, which
- * names who reacted, collapsing the stand-ins for those the log can't name,
- * and those stand-ins' words, which the log's author names use too. Pure, so
- * it's tested without a page.
+ * alike: each palette emoji's plain name, and a reaction's accessible name,
+ * which names who reacted, collapsing the stand-ins for those the log can't
+ * name (`cord_names.ts`). Pure, so it's tested without a page.
  *
  * @module
  */
 
-import type { CordReactionEmoji, CordMemberJson } from '../cord_action_specs.ts';
-import { to_cord_isolated, to_cord_member_name } from './cord_names.ts';
+import type { CordReactionEmoji } from '../cord_action_specs.ts';
+import {
+	CORD_NAME_PLACEHOLDERS,
+	to_cord_actor_label,
+	type CordActorName,
+	type CordNamePlaceholder
+} from './cord_names.ts';
 
 /**
  * Each palette emoji's plain name, for a screen reader and a tooltip: an
@@ -34,57 +38,6 @@ export const to_cord_name_list = (names: ReadonlyArray<string>): string => {
 	if (names.length <= 2) return names.join(' and ');
 	return `${names.slice(0, -1).join(', ')}, and ${names.at(-1)}`;
 };
-
-/** Which stand-in a name is, for someone the log can't name. */
-export type CordNamePlaceholder = 'someone' | 'former' | 'deleted';
-
-/**
- * The words that stand in for someone the log can't name, one and several:
- * `someone` before the member list loads, or while it's loaded again for
- * someone it lacks (`CordPageState.ensure_actors`), `former` for an actor no longer in
- * it, `deleted` for a purged account.
- */
-export const CORD_NAME_PLACEHOLDERS: Record<CordNamePlaceholder, { one: string; many: string }> = {
-	someone: { one: 'someone', many: 'people' },
-	former: { one: 'a former member', many: 'former members' },
-	deleted: { one: 'a deleted account', many: 'deleted accounts' }
-};
-
-/**
- * An actor as the log names them: the words, and which stand-in they are, or
- * `null` for a real name (a member's, or "you").
- */
-export interface CordActorName {
-	text: string;
-	placeholder: CordNamePlaceholder | null;
-	/**
-	 * Whether `text` is a name a member chose, not the app's own words ("you",
-	 * a stand-in), so a string built around it sets it in a bidi isolate.
-	 */
-	name: boolean;
-}
-
-/** The stand-in `placeholder`'s name. */
-export const to_cord_placeholder_name = (placeholder: CordNamePlaceholder): CordActorName => ({
-	text: CORD_NAME_PLACEHOLDERS[placeholder].one,
-	placeholder,
-	name: false
-});
-
-/** The signed-in actor, as the log names them. */
-export const CORD_ACTOR_NAME_YOU: CordActorName = { text: 'you', placeholder: null, name: false };
-
-/** A member, as the log names them: by `to_cord_member_name`. */
-export const to_cord_actor_name = (
-	member: Pick<CordMemberJson, 'display_name' | 'username'>
-): CordActorName => ({ text: to_cord_member_name(member), placeholder: null, name: true });
-
-/**
- * An actor's name for a string built around it, as an accessible name or a
- * title: a member's name in a bidi isolate, the app's own words as they are.
- */
-export const to_cord_actor_label = (actor: CordActorName): string =>
-	actor.name ? to_cord_isolated(actor.text) : actor.text;
 
 /**
  * `names` in words, each stand-in that repeats collapsed into one count where

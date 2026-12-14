@@ -22,7 +22,7 @@
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { CORD_RAIL_ONLINE_SHOWN, to_cord_online_entries } from './cord_online.ts';
-	import { to_cord_actor_label } from './cord_reactions.ts';
+	import { to_cord_actor_label } from './cord_names.ts';
 	import CordOnlineMark from './CordOnlineMark.svelte';
 
 	const {

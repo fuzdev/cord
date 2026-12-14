@@ -15,7 +15,8 @@
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 	import type { CordReactionEmoji } from '../cord_action_specs.ts';
-	import { to_cord_reaction_label, type CordActorName } from './cord_reactions.ts';
+	import type { CordActorName } from './cord_names.ts';
+	import { to_cord_reaction_label } from './cord_reactions.ts';
 
 	const {
 		reactions,

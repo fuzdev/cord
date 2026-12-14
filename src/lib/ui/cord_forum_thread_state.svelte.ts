@@ -89,7 +89,7 @@ import {
 	cord_forum_tree_take,
 	type CordForumTree
 } from './cord_forum_tree.ts';
-import { CordForumNonces, to_cord_forum_post_body } from './cord_forum_threads_state.svelte.ts';
+import { CordForumNonces, to_cord_forum_post_body } from './cord_forum_sends.ts';
 import type { CordTextFailure, CordTextRefusal } from './cord_text_draft.svelte.ts';
 
 /** How a reply settled: the post, or a failure with words. */

@@ -1,9 +1,11 @@
 /**
  * Whether this tab's page is visible: the document's `visibilityState`,
- * followed through `visibilitychange`. A chat space counts a message read
- * only once it has been in view while the page is visible, and the chat read
- * state reloads its counts when the page comes back into view, since another
- * tab or device may have read meanwhile.
+ * followed through `visibilitychange`. What shows on a hidden page hasn't been
+ * seen: a chat space counts a message read, and a forum's marks (`CordMarks`)
+ * fade, only once what they're on has been in view while the page is visible.
+ * And the page coming back into view reads what may have changed meanwhile:
+ * the chat read state its counts, since another tab or device may have read,
+ * and an open forum its threads or posts (`CordCatchUp`).
  *
  * @module
  */

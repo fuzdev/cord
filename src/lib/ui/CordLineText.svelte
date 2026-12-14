@@ -38,11 +38,7 @@
 		type CordLineTextEntry
 	} from './cord_call_state.svelte.ts';
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
-	import {
-		CORD_ACTOR_NAME_YOU,
-		to_cord_actor_label,
-		type CordActorName
-	} from './cord_reactions.ts';
+	import { CORD_ACTOR_NAME_YOU, to_cord_actor_label, type CordActorName } from './cord_names.ts';
 	import { CORD_LINE_TEXT_MAX } from './cord_line_wire.ts';
 	import { CordTextDraft } from './cord_text_draft.svelte.ts';
 	import CordMessageLog, {
