@@ -20,7 +20,7 @@
 	 * space is gone or closed to the reader asks for the cord's spaces again
 	 * (`on_space_gone`), so the page turns into its not-found view.
 	 *
-	 * The page hears the space's pushes (`CordSubscriptionsState.listen_forum`),
+	 * The page hears the space's pushes (`CordSubscriptionsState.listen`),
 	 * and the state catches up on what one could have missed. A row shown
 	 * changes its count and time where it stands, on a line that never wraps,
 	 * and never moves: new threads, and the order new activity gives, wait
@@ -109,7 +109,9 @@
 	);
 	// the space's pushes, and its cord's subscription, ahead of the fetch, so a
 	// page read after the subscription needs no catch-up
-	$effect(() => subscriptions?.listen_forum(space_id, (params) => threads.receive(params)));
+	$effect(() =>
+		subscriptions?.listen('cord_forum_event', space_id, (params) => threads.receive(params))
+	);
 	$effect(() => {
 		threads.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
 	});

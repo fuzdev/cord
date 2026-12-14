@@ -199,6 +199,23 @@ const message = (seq: number, space_id: Uuid = HEARTH): CordChatMessageJson => (
 	attachments: []
 });
 
+/** A push of the message at `seq` of `space_id`. */
+const chat_event = (seq: number, space_id: Uuid = HEARTH): CordChatEventParams => ({
+	cord_id: PORCH,
+	space_id,
+	message: message(seq, space_id)
+});
+
+/** A push of the reactions on HEARTH's message at `seq`, as of `reaction_revision`. */
+const reaction_event = (seq: number, reaction_revision: number): CordChatReactionEventParams => ({
+	cord_id: PORCH,
+	space_id: HEARTH,
+	message_id: message(seq).id,
+	seq,
+	reaction_revision,
+	reactions: []
+});
+
 /** A push of the post at `seq`, the opening post of a thread of its own, in `space_id`. */
 const forum_event = (seq: number, space_id: Uuid = HEARTH): CordForumEventParams => {
 	const id = `00000000-0000-4000-8000-0000000000${String(seq).padStart(2, '0')}` as Uuid;
@@ -462,92 +479,83 @@ describe('CordSubscriptionsState', () => {
 		assert.deepEqual([...subscriptions.subscribed.keys()], [BARN]);
 	});
 
-	test('a chat event goes to the listeners on its space only', () => {
+	test('a listener hears its method and its space only, until it stops', () => {
 		const { subscriptions } = create();
-		const heard: Array<[string, number]> = [];
-		const stop = subscriptions.listen_chat(HEARTH, (p) => heard.push(['a', p.message.seq]));
-		subscriptions.listen_chat(HEARTH, (p) => heard.push(['b', p.message.seq]));
-		subscriptions.listen_chat(YARD, (p) => heard.push(['yard', p.message.seq]));
-		const event = (seq: number): CordChatEventParams => ({
-			cord_id: PORCH,
-			space_id: HEARTH,
-			message: message(seq)
-		});
-		subscriptions.receive_chat_event(event(1));
-		stop();
-		subscriptions.receive_chat_event(event(2));
-		assert.deepEqual(heard, [
-			['a', 1],
-			['b', 1],
-			['b', 2]
-		]);
-	});
-
-	test('every chat event reaches `on_chat_event` first, listened to or not', () => {
+		subscriptions.sync();
 		const heard: Array<string> = [];
-		const subscriptions = new CordSubscriptionsState({
-			rpc: new FakePresenceRpc(),
-			get_cord_ids: () => [PORCH],
-			on_chat_event: (p) => heard.push(`counted ${p.message.seq}`),
-			timers: new FakeTimers()
-		});
-		subscriptions.listen_chat(HEARTH, (p) => heard.push(`shown ${p.message.seq}`));
-		subscriptions.receive_chat_event({ cord_id: PORCH, space_id: HEARTH, message: message(1) });
-		subscriptions.receive_chat_event({
-			cord_id: PORCH,
-			space_id: YARD,
-			message: message(2, YARD)
-		});
-		assert.deepEqual(heard, ['counted 1', 'shown 1', 'counted 2']);
-	});
-
-	test("a reaction event goes to its space's reaction listeners only, never `on_chat_event`", () => {
-		const heard: Array<string> = [];
-		const subscriptions = new CordSubscriptionsState({
-			rpc: new FakePresenceRpc(),
-			get_cord_ids: () => [PORCH],
-			on_chat_event: (p) => heard.push(`counted ${p.message.seq}`),
-			timers: new FakeTimers()
-		});
-		subscriptions.listen_chat(HEARTH, (p) => heard.push(`message ${p.message.seq}`));
-		const stop = subscriptions.listen_chat_reactions(HEARTH, (p) =>
+		const stop = subscriptions.listen('cord_chat_event', HEARTH, (p) =>
+			heard.push(`a ${p.message.seq}`)
+		);
+		subscriptions.listen('cord_chat_event', HEARTH, (p) => heard.push(`b ${p.message.seq}`));
+		subscriptions.listen('cord_chat_event', YARD, (p) => heard.push(`yard ${p.message.seq}`));
+		subscriptions.listen('cord_chat_reaction_event', HEARTH, (p) =>
 			heard.push(`reactions ${p.seq}@${p.reaction_revision}`)
 		);
-		subscriptions.listen_chat_reactions(YARD, (p) => heard.push(`yard ${p.seq}`));
-		const event = (seq: number, reaction_revision: number): CordChatReactionEventParams => ({
-			cord_id: PORCH,
-			space_id: HEARTH,
-			message_id: message(seq).id,
-			seq,
-			reaction_revision,
-			reactions: []
-		});
-		subscriptions.receive_chat_reaction_event(event(1, 1));
+		subscriptions.listen('cord_forum_event', HEARTH, (p) => heard.push(`post ${p.post.seq}`));
+
+		subscriptions.receive_space_event('cord_chat_event', chat_event(1));
+		assert.deepEqual(heard.splice(0), ['a 1', 'b 1']);
+		subscriptions.receive_space_event('cord_chat_reaction_event', reaction_event(1, 4));
+		assert.deepEqual(heard.splice(0), ['reactions 1@4']);
+		subscriptions.receive_space_event('cord_forum_event', forum_event(2));
+		assert.deepEqual(heard.splice(0), ['post 2']);
+
 		stop();
-		subscriptions.receive_chat_reaction_event(event(1, 2));
-		assert.deepEqual(heard, ['reactions 1@1']);
+		stop();
+		subscriptions.receive_space_event('cord_chat_event', chat_event(3));
+		subscriptions.receive_space_event('cord_chat_event', chat_event(4, YARD));
+		assert.deepEqual(heard, ['b 3', 'yard 4']);
 	});
 
-	test("a forum event goes to its space's forum listeners only, never chat's", () => {
+	test('a listener on every space hears each before the space’s own, whenever it began', () => {
+		const { subscriptions } = create();
+		subscriptions.sync();
 		const heard: Array<string> = [];
-		const subscriptions = new CordSubscriptionsState({
-			rpc: new FakePresenceRpc(),
-			get_cord_ids: () => [PORCH],
-			on_chat_event: (p) => heard.push(`counted ${p.message.seq}`),
-			timers: new FakeTimers()
-		});
-		subscriptions.listen_chat(HEARTH, (p) => heard.push(`message ${p.message.seq}`));
-		const stop = subscriptions.listen_forum(HEARTH, () => {
-			heard.push('thrower');
-			throw new Error('a listener that fails keeps no one else from hearing');
-		});
-		subscriptions.listen_forum(HEARTH, (p) => heard.push(`post ${p.post.seq}`));
-		subscriptions.listen_forum(YARD, (p) => heard.push(`yard ${p.post.seq}`));
-		subscriptions.receive_forum_event(forum_event(1));
+		subscriptions.listen('cord_chat_event', HEARTH, (p) => heard.push(`shown ${p.message.seq}`));
+		const stop = subscriptions.listen_all_spaces('cord_chat_event', (p) =>
+			heard.push(`counted ${p.message.seq}`)
+		);
+		subscriptions.receive_space_event('cord_chat_event', chat_event(1));
+		subscriptions.receive_space_event('cord_chat_event', chat_event(2, YARD));
+		assert.deepEqual(heard.splice(0), ['counted 1', 'shown 1', 'counted 2']);
+		// its method alone: a reaction is never unread
+		subscriptions.receive_space_event('cord_chat_reaction_event', reaction_event(1, 1));
+		subscriptions.receive_space_event('cord_forum_event', forum_event(1));
+		assert.deepEqual(heard, []);
 		stop();
-		subscriptions.receive_forum_event(forum_event(2));
-		subscriptions.receive_forum_event(forum_event(3, YARD));
-		assert.deepEqual(heard, ['thrower', 'post 1', 'post 2', 'yard 3']);
+		subscriptions.receive_space_event('cord_chat_event', chat_event(3));
+		assert.deepEqual(heard, ['shown 3']);
+	});
+
+	test('a listener that throws keeps no other from hearing', () => {
+		const { subscriptions } = create();
+		subscriptions.sync();
+		const heard: Array<string> = [];
+		const fail = (who: string) => (): void => {
+			heard.push(who);
+			throw new Error('a listener fails');
+		};
+		subscriptions.listen_all_spaces('cord_forum_event', fail('all'));
+		subscriptions.listen('cord_forum_event', HEARTH, fail('space'));
+		subscriptions.listen('cord_forum_event', HEARTH, (p) => heard.push(`post ${p.post.seq}`));
+		subscriptions.receive_space_event('cord_forum_event', forum_event(1));
+		assert.deepEqual(heard, ['all', 'space', 'post 1']);
+	});
+
+	test('an event for a cord the tab no longer hears is dropped', async () => {
+		const { subscriptions, rail, connect } = create([PORCH]);
+		const heard: Array<number> = [];
+		subscriptions.listen_all_spaces('cord_chat_event', (p) => heard.push(p.message.seq));
+		subscriptions.listen('cord_chat_event', HEARTH, (p) => heard.push(p.message.seq));
+		subscriptions.sync();
+		await connect();
+		subscriptions.receive_space_event('cord_chat_event', chat_event(1));
+		assert.deepEqual(heard.splice(0), [1, 1]);
+		// let go of by the rail, the server's unwatch still on its way
+		rail.cord_ids = [];
+		subscriptions.sync();
+		subscriptions.receive_space_event('cord_chat_event', chat_event(2));
+		assert.deepEqual(heard, []);
 	});
 
 	test('cord_spaces_changed reaches `on_spaces_changed` for a cord the tab hears, and never ends its subscription', async () => {
@@ -669,7 +677,7 @@ describe('over the socket', () => {
 		assert.isNotNull(subscriptions.subscribed_since(PORCH));
 
 		const heard: Array<number> = [];
-		subscriptions.listen_chat(HEARTH, (p) => heard.push(p.message.seq));
+		subscriptions.listen('cord_chat_event', HEARTH, (p) => heard.push(p.message.seq));
 		client.push({
 			jsonrpc: '2.0',
 			method: 'cord_chat_event',
@@ -679,7 +687,7 @@ describe('over the socket', () => {
 		assert.deepEqual(heard, [7]);
 
 		const heard_posts: Array<CordForumEventParams> = [];
-		subscriptions.listen_forum(YARD, (p) => heard_posts.push(p));
+		subscriptions.listen('cord_forum_event', YARD, (p) => heard_posts.push(p));
 		client.push({ jsonrpc: '2.0', method: 'cord_forum_event', params: forum_event(8, YARD) });
 		await settle();
 		assert.deepEqual(heard_posts, [forum_event(8, YARD)]);

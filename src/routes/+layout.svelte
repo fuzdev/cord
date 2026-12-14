@@ -113,7 +113,6 @@
 			rpc: create_presence_rpc(socket),
 			get_cord_ids: () => cords_state.cords.map((c) => c.id),
 			on_ended: (cord_id) => cords_state.remove_cord(cord_id),
-			on_chat_event: (params) => read_state?.receive_chat_event(params),
 			// a cord's spaces, or who sees them, changed: everything showing
 			// them loads again, so a space closed to you leaves the rail and
 			// its page, live, while the cord's subscription stays
@@ -141,6 +140,12 @@
 				})
 			)
 		: null;
+	// the counts hear every chat message, whichever space is open, before its page
+	if (read_state) {
+		subscriptions.listen_all_spaces('cord_chat_event', (params) =>
+			read_state.receive_chat_event(params)
+		);
+	}
 	// a cord's set's pushes go to the subscriptions, a line's room events to
 	// the call state's room client
 	Object.assign(

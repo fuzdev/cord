@@ -36,7 +36,7 @@
 	 * form opens, so its outcome and its words aren't lost. The back link
 	 * keeps the thread list's order (`?order=new`).
 	 *
-	 * The page hears the space's pushes (`CordSubscriptionsState.listen_forum`),
+	 * The page hears the space's pushes (`CordSubscriptionsState.listen`),
 	 * and the state catches up on what one could have missed, but nothing
 	 * anyone else writes moves what's being read: new replies wait, and a
 	 * `CordWaitingToast` between the replies and the foot's form counts them.
@@ -142,7 +142,9 @@
 	const space_id = $derived(space.id);
 	// the space's pushes, and its cord's subscription, ahead of the fetch, so
 	// pages read after the subscription need no catch-up
-	$effect(() => subscriptions?.listen_forum(space_id, (params) => thread_state.receive(params)));
+	$effect(() =>
+		subscriptions?.listen('cord_forum_event', space_id, (params) => thread_state.receive(params))
+	);
 	$effect(() => {
 		thread_state.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
 	});

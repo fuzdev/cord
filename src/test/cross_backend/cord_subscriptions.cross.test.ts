@@ -694,7 +694,7 @@ describe("a cord's presence set over the WebSocket", () => {
 				rpc: socket_subscriptions_rpc(socket),
 				get_cord_ids: () => [cord.id]
 			});
-			subscriptions.listen_chat(table as Uuid, (params) => chat.receive(params));
+			subscriptions.listen('cord_chat_event', table as Uuid, (params) => chat.receive(params));
 			subscriptions.sync();
 			await until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscribe');
 			chat.set_subscribed(subscriptions.subscribed_since(cord.id));
@@ -709,7 +709,10 @@ describe("a cord's presence set over the WebSocket", () => {
 				),
 				WAIT_MS
 			);
-			subscriptions.receive_chat_event(parse_or_throw(CordChatEventParams, frame.params));
+			subscriptions.receive_space_event(
+				'cord_chat_event',
+				parse_or_throw(CordChatEventParams, frame.params)
+			);
 			assert.deepEqual(bodies(), ['before', 'between', 'live']);
 			assert.deepEqual(
 				chat.messages.map((e) => e.message.seq),
@@ -942,8 +945,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			await send(fixture, ada, cord.id, table, 'before');
 			const subscriptions = new CordSubscriptionsState({
 				rpc: socket_subscriptions_rpc(socket),
-				get_cord_ids: () => [cord.id],
-				on_chat_event: (params) => read.receive_chat_event(params)
+				get_cord_ids: () => [cord.id]
 			});
 			const read = new CordChatReadState({
 				api: socket_chat_api(socket),
@@ -952,6 +954,7 @@ describe("a cord's presence set over the WebSocket", () => {
 				visibility: { visible: true },
 				get_self_actor_id: () => bea.actor.id
 			});
+			subscriptions.listen_all_spaces('cord_chat_event', (p) => read.receive_chat_event(p));
 			subscriptions.sync();
 			await until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscribe');
 			read.sync();
@@ -970,7 +973,10 @@ describe("a cord's presence set over the WebSocket", () => {
 					),
 					WAIT_MS
 				);
-				subscriptions.receive_chat_event(parse_or_throw(CordChatEventParams, frame.params));
+				subscriptions.receive_space_event(
+					'cord_chat_event',
+					parse_or_throw(CordChatEventParams, frame.params)
+				);
 			}
 			assert.deepEqual(read.get(table), {
 				cord_id: cord.id,
@@ -1025,7 +1031,6 @@ describe("a cord's presence set over the WebSocket", () => {
 			const subscriptions = new CordSubscriptionsState({
 				rpc: socket_subscriptions_rpc(socket),
 				get_cord_ids: () => [cord.id],
-				on_chat_event: (params) => read.receive_chat_event(params),
 				on_spaces_changed: ({ cord_id }) => {
 					void spaces.reload(cord_id);
 					read.reload(cord_id);
@@ -1038,6 +1043,7 @@ describe("a cord's presence set over the WebSocket", () => {
 				visibility: { visible: true },
 				get_self_actor_id: () => bea.actor.id
 			});
+			subscriptions.listen_all_spaces('cord_chat_event', (p) => read.receive_chat_event(p));
 			const gone: Array<Uuid> = [];
 			const chat = new CordChatState({
 				api,

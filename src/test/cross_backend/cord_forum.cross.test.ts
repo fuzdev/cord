@@ -850,8 +850,8 @@ describe("the forum's client states over a socket", () => {
 		const get_self_actor_id = (): Uuid => ada.actor.id;
 		const threads = new CordForumThreadsState({ api, get_self_actor_id });
 		const state = new CordForumThreadState({ api, get_self_actor_id });
-		subscriptions.listen_forum(board, (params) => threads.receive(params));
-		subscriptions.listen_forum(board, (params) => state.receive(params));
+		subscriptions.listen('cord_forum_event', board, (params) => threads.receive(params));
+		subscriptions.listen('cord_forum_event', board, (params) => state.receive(params));
 		// what the root's and the pages' effects do in a browser
 		const follow_connection = (): void => subscriptions.client.sync_connection();
 		const subscribed = async (): Promise<void> => {

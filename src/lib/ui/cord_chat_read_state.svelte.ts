@@ -28,7 +28,7 @@
  * of the cord ends it.
  *
  * **Pushes.** Every `cord_chat_event` comes here (`receive_chat_event`,
- * which `CordSubscriptionsState` calls before routing it to an open space),
+ * which `CordSubscriptionsState` calls ahead of an open space's listeners),
  * whether or not anyone has its space open. A message the last load didn't
  * cover, past the marker, and not pushed before moves `last_seq` up to it,
  * and one someone else wrote and nobody deleted counts one more unread, up

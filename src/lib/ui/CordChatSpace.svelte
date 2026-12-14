@@ -217,9 +217,13 @@
 	const space_id = $derived(space.id);
 	// the space's pushes, and its cord's subscription, ahead of the first
 	// fetch, so a page read after the subscription needs no catch-up
-	$effect(() => subscriptions?.listen_chat(space_id, (params) => chat.receive(params)));
 	$effect(() =>
-		subscriptions?.listen_chat_reactions(space_id, (params) => chat.receive_reactions(params))
+		subscriptions?.listen('cord_chat_event', space_id, (params) => chat.receive(params))
+	);
+	$effect(() =>
+		subscriptions?.listen('cord_chat_reaction_event', space_id, (params) =>
+			chat.receive_reactions(params)
+		)
 	);
 	$effect(() => {
 		chat.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
