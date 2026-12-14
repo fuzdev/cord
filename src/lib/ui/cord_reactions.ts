@@ -40,7 +40,8 @@ export type CordNamePlaceholder = 'someone' | 'former' | 'deleted';
 
 /**
  * The words that stand in for someone the log can't name, one and several:
- * `someone` before the member list loads, `former` for an actor no longer in
+ * `someone` before the member list loads, or while it's loaded again for
+ * someone it lacks (`CordPageState.ensure_actors`), `former` for an actor no longer in
  * it, `deleted` for a purged account.
  */
 export const CORD_NAME_PLACEHOLDERS: Record<CordNamePlaceholder, { one: string; many: string }> = {

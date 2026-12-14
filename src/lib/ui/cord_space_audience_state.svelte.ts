@@ -97,7 +97,7 @@ export class CordSpaceAudienceState {
 	#lent: {
 		cord_id: Uuid;
 		get: () => ReadonlyArray<CordMemberJson> | null;
-		refetch: (() => Promise<void>) | null;
+		refetch: (() => Promise<unknown>) | null;
 	} | null = $state.raw(null);
 	/** Every space a list was asked for, with its cord, until it's found gone. */
 	readonly #asked: Map<Uuid, Uuid> = new Map();
@@ -149,7 +149,7 @@ export class CordSpaceAudienceState {
 	lend_members(
 		cord_id: Uuid,
 		get: () => ReadonlyArray<CordMemberJson> | null,
-		refetch: (() => Promise<void>) | null = null
+		refetch: (() => Promise<unknown>) | null = null
 	): () => void {
 		const lent = { cord_id, get, refetch };
 		untrack(() => (this.#lent = lent));

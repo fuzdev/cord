@@ -54,6 +54,14 @@
 	const on_line = $derived(call_state.is_on(line_id));
 	const call = $derived(on_line ? call_state.call : null);
 	const members = $derived(call_state.occupancy(line_id));
+	// one who joined the cord since its member list loaded has it loaded again
+	$effect(() => {
+		if (members)
+			cord_page.ensure_actors(
+				space.cord_id,
+				members.map((m) => m.actor_id)
+			);
+	});
 	// a watch the server ended or refused shows no one, and says why
 	const line_room = $derived(call_state.line_room(line_id));
 	const watch_note = $derived(
@@ -96,8 +104,8 @@
 	$effect(() => (call ? call_state.view_texts() : undefined));
 	/**
 	 * A member by their actor, from the cord's member list: someone the room
-	 * didn't know, or the list doesn't hold (not loaded yet, or not caught up
-	 * with someone who joined since), is "someone".
+	 * didn't know, or the list doesn't hold (not loaded yet, or still being
+	 * loaded again for someone who joined since), is "someone".
 	 */
 	const actor_name = (actor_id: Uuid | null): CordActorName => {
 		const member = actor_id ? cord_page.members_state.get_member(actor_id) : undefined;

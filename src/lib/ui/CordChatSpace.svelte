@@ -244,6 +244,18 @@
 	$effect(() => {
 		void cord_page.fetch_members(cord_id);
 	});
+	// and one who joins while it's open has it loaded again, as they first
+	// write or react here, or are mentioned
+	const named_actor_ids: ReadonlySet<Uuid | null> = $derived(
+		new Set(
+			chat.messages.flatMap(({ message }) => [
+				message.author_id,
+				...message.mentions,
+				...message.reactions.flatMap((r) => r.actor_ids)
+			])
+		)
+	);
+	$effect(() => cord_page.ensure_actors(cord_id, named_actor_ids));
 
 	// who sees a restricted space bounds who a mention can reach
 	$effect(() => {

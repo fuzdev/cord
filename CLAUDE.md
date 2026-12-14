@@ -1522,6 +1522,11 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   nothing trackably, so the root's reset effect doesn't rerun on writes).
   Per-cord views (`CordPageState`, `CordSpacesState`'s `loaded_spaces` and
   `get_space`) answer only for the cord the route names.
+- A page that names the actors who wrote what it shows hands their ids to
+  `CordPageState.ensure_actors` (a chat space's authors, mentions, and
+  reactors, and a line's members): one the member list lacks, who may have
+  joined since it loaded, has it loaded again, once per actor and one load
+  at a time, and is "someone" until then, a former member only after.
 - Ordering is by `seq`, never by time; of two copies of a message the higher
   revision wins, of its reactions the higher `reaction_revision`.
 - No colour alone: pressed chips carry a ring, a mention is bold, a message

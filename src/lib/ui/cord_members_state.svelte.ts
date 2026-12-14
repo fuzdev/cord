@@ -57,6 +57,9 @@ export class CordMembersState {
 	/** The members, owners first, then by username. */
 	members: Array<CordMemberJson> = $state.raw([]);
 
+	/** The newest fetch, settled once its list has loaded, failed, or been superseded. */
+	#fetching: Promise<unknown> = Promise.resolve();
+
 	// the members whose role change or removal is still running, through the
 	// list reload after it, each with its call's own token: a call that ends
 	// after the state moved off its cord and back must not clear a newer
@@ -72,8 +75,14 @@ export class CordMembersState {
 		this.#api = options.api;
 	}
 
-	/** Load the members of `cord_id`, forgetting another cord's. */
-	async fetch(cord_id: Uuid): Promise<void> {
+	/**
+	 * Load the members of `cord_id`, forgetting another cord's.
+	 *
+	 * @returns whether the list it read is the one held, so not when it failed
+	 * or a later fetch took its place
+	 */
+	async fetch(cord_id: Uuid): Promise<boolean> {
+		let landed = false;
 		// untracked: an effect calling this must not depend on the `cord_id` it writes
 		untrack(() => {
 			if (this.cord_id !== cord_id) {
@@ -89,13 +98,26 @@ export class CordMembersState {
 			}
 			this.cord_id = cord_id;
 		});
-		await this.list.run(async (signal) => {
+		const fetching = this.list.run(async (signal) => {
 			const { members } = await this.#api.cord_member_list({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;
 			this.members = members;
 			this.loaded_cord_id = cord_id;
+			landed = true;
 		});
+		this.#fetching = fetching;
+		await fetching;
+		return landed;
+	}
+
+	/** Resolves once no load of the list is running; never rejects. */
+	async fetch_settled(): Promise<void> {
+		let fetching: Promise<unknown>;
+		do {
+			fetching = this.#fetching;
+			await fetching;
+		} while (fetching !== this.#fetching);
 	}
 
 	/** The member with the actor id `actor_id`, if they're in the loaded list. */

@@ -13,10 +13,18 @@
  * invite links belong to the invites page alone, which builds its own
  * `CordInvitesState`.
  *
+ * **Naming who wrote.** Someone can join the cord and write in it after its
+ * member list loaded here, so a page showing what actors wrote tells the
+ * state whose names it needs (`ensure_actors`): one the list lacks has it
+ * loaded again, once for each such actor, since one still missing from a
+ * list read after they were first seen is a former member. Until that read
+ * lands they're "someone", not yet known to be anyone's former member.
+ *
  * @module
  */
 
 import { untrack } from 'svelte';
+import { SvelteSet } from 'svelte/reactivity';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 
@@ -112,6 +120,15 @@ export class CordPageState {
 		() => this.role !== undefined && cord_role_can_manage(this.role)
 	);
 
+	/** The cord `#looking_up` and `#looked_up` speak of. */
+	#actors_cord_id: Uuid | null = null;
+	/** The actors a page names that the list lacks, until a read begun since says whether it holds them. */
+	readonly #looking_up: SvelteSet<Uuid> = new SvelteSet();
+	/** The ones a read since didn't hold, so never read for again: former members. */
+	readonly #looked_up: Set<Uuid> = new Set();
+	/** The token of the lookup running, one at a time. */
+	#lookup: symbol | null = null;
+
 	constructor(options: CordPageStateOptions) {
 		this.cord_state = new CordState(options);
 		this.members_state = new CordMembersState(options);
@@ -122,14 +139,77 @@ export class CordPageState {
 	/**
 	 * An actor as a log or a thread names them: "you" for the viewer, a
 	 * member by their name, and a stand-in for anyone else (`someone` before
-	 * the member list loads, a former member, a deleted account for `null`).
+	 * the member list loads, and for one it's being loaded again for, a former
+	 * member, a deleted account for `null`).
 	 */
 	actor_name(actor_id: Uuid | null): CordActorName {
 		if (actor_id === null) return to_cord_placeholder_name('deleted');
 		if (actor_id === this.self_actor_id) return CORD_ACTOR_NAME_YOU;
 		if (!this.members_loaded) return to_cord_placeholder_name('someone');
 		const member = this.members_state.get_member(actor_id);
-		return member ? to_cord_actor_name(member) : to_cord_placeholder_name('former');
+		if (member) return to_cord_actor_name(member);
+		return to_cord_placeholder_name(this.#looking_up.has(actor_id) ? 'someone' : 'former');
+	}
+
+	/**
+	 * Have the list hold everyone named among `actor_ids` in the cord
+	 * `cord_id`, loading it again for any it lacks (the module doc). One load
+	 * runs at a time, after any already running, which may have been read too
+	 * early: everyone asked for while it runs shares the next. An actor no
+	 * load finds is asked for once, a failed load's again with the next call.
+	 * A `null` id, a purged account's, names no one. Reads nothing trackably,
+	 * so an `$effect` may call it with the ids it read.
+	 */
+	ensure_actors(cord_id: Uuid, actor_ids: Iterable<Uuid | null>): void {
+		untrack(() => {
+			if (this.#actors_cord_id !== cord_id) {
+				this.#actors_cord_id = cord_id;
+				this.#looking_up.clear();
+				this.#looked_up.clear();
+				this.#lookup = null;
+			}
+			for (const actor_id of actor_ids) {
+				if (actor_id === null || actor_id === this.self_actor_id) continue;
+				if (this.#looked_up.has(actor_id) || this.#has_member(cord_id, actor_id)) continue;
+				this.#looking_up.add(actor_id);
+			}
+			if (this.#looking_up.size && !this.#lookup) void this.#look_up(cord_id);
+		});
+	}
+
+	#has_member(cord_id: Uuid, actor_id: Uuid): boolean {
+		const { members_state } = this;
+		return members_state.loaded_cord_id === cord_id && !!members_state.get_member(actor_id);
+	}
+
+	/** Load the list until everyone looked up has been answered for, or a load fails. */
+	async #look_up(cord_id: Uuid): Promise<void> {
+		const { members_state } = this;
+		const token = Symbol('lookup');
+		this.#lookup = token;
+		for (;;) {
+			// a write's own reload isn't cut short, and may be what finds them
+			await members_state.fetch_settled();
+			if (this.#lookup !== token) return;
+			for (const actor_id of this.#looking_up) {
+				if (this.#has_member(cord_id, actor_id)) this.#looking_up.delete(actor_id);
+			}
+			const asked = [...this.#looking_up];
+			// a list moved on to another cord is that cord's to load
+			if (!asked.length || members_state.cord_id !== cord_id) break;
+			const landed = await members_state.fetch(cord_id);
+			if (this.#lookup !== token) return;
+			if (!landed) {
+				if (members_state.list.failed) break;
+				// a later fetch took its place, so that one is waited for
+				continue;
+			}
+			for (const actor_id of asked) {
+				this.#looking_up.delete(actor_id);
+				if (!this.#has_member(cord_id, actor_id)) this.#looked_up.add(actor_id);
+			}
+		}
+		this.#lookup = null;
 	}
 
 	/**
