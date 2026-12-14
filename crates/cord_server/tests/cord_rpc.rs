@@ -849,9 +849,21 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id, "space_id": chat, "actor_ids": [admin] }),
             cord_not_found(),
         ),
-        // session only: a space's create, its update, and its list decide
-        // who sees it, so the instance admin's own API token is refused,
-        // ahead of the params
+        // session only: every write to a cord's spaces, and the cord's
+        // rename, so the instance admin's own API token is refused, ahead of
+        // the params
+        (
+            "cord_update",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_space_delete",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
         (
             "cord_space_create",
             Caller::AdminToken,

@@ -1272,7 +1272,8 @@ The verbs that confer or strip a role or mint a credential
 `cord_ban_delete`), `cord_former_member_list`, the verbs that decide who
 sees a space (`cord_space_create`, `cord_space_update`, whose flag restricts
 or opens it, `cord_space_member_add`, `cord_space_member_remove`),
-`cord_chat_message_create`, `cord_chat_message_update`,
+`cord_space_delete` (it takes a space from everyone in it) and `cord_update`
+(everyone in the cord sees its name change), `cord_chat_message_create`, `cord_chat_message_update`,
 `cord_chat_reaction_add`, `cord_chat_reaction_remove`,
 `cord_forum_thread_create`, and `cord_forum_post_create` (each speaks in
 its author's or reactor's name to everyone in the space),

@@ -16,7 +16,8 @@
 //!   session only, since its flag decides who sees the space. Renames a space,
 //!   restricts or opens it (`restricted`), or both, then audits
 //!   `cord_space_update`. Opening a space keeps its list.
-//! - `cord_space_delete`: the cord's owner or stewards. Deletes a space with
+//! - `cord_space_delete`: the cord's owner or stewards, over a cookie session
+//!   only, since it takes the space from everyone in it. Deletes a space with
 //!   the rows its kind keeps for it (a chat space's counter, though not its
 //!   messages), then audits `cord_space_delete`; once that commits, the
 //!   space's kind is told
@@ -727,7 +728,7 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::with_side_effects(
             "cord_space_delete",
-            AuthSpec::authenticated(CredentialGate::Any),
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             space_handler(kinds, sets, |params, ctx, kinds, sets| {
                 Box::pin(async move {
@@ -833,18 +834,12 @@ mod tests {
             assert!(spec.auth.needs_actor(), "{}", spec.method);
             let reads = matches!(spec.method, "cord_space_list" | "cord_space_member_list");
             assert_eq!(spec.side_effects, !reads, "{}", spec.method);
-            // who sees a space is conferred by its create, its update (the
-            // flag), and its list's writes, so they take a session
-            let gate = if matches!(
-                spec.method,
-                "cord_space_create"
-                    | "cord_space_update"
-                    | "cord_space_member_add"
-                    | "cord_space_member_remove"
-            ) {
-                CredentialGate::SESSION_ONLY
-            } else {
+            // every write takes a session: they decide who sees a space, or
+            // delete it
+            let gate = if reads {
                 CredentialGate::Any
+            } else {
+                CredentialGate::SESSION_ONLY
             };
             assert_eq!(spec.auth, AuthSpec::authenticated(gate), "{}", spec.method);
             let budget = match spec.method {

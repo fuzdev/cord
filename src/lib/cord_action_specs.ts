@@ -1814,13 +1814,13 @@ export const cord_update_action_spec = {
 	method: 'cord_update',
 	kind: 'request_response',
 	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordUpdateInput,
 	output: CordUpdateOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: "Rename a cord. The cord's owner or stewards only."
+	description: "Rename a cord. The cord's owner or stewards only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_admin_list_action_spec = {
@@ -2066,13 +2066,13 @@ export const cord_space_delete_action_spec = {
 	method: 'cord_space_delete',
 	kind: 'request_response',
 	initiator: 'frontend',
-	auth: { account: 'required', actor: 'required' },
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordSpaceDeleteInput,
 	output: CordSpaceDeleteOutput,
 	async: true,
 	rate_limit: 'mutation',
-	description: "Delete a space. The cord's owner or stewards only."
+	description: "Delete a space. The cord's owner or stewards only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_space_member_add_action_spec = {

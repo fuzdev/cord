@@ -12,8 +12,9 @@
 //! - `cord_list`: the caller's cords with their role in each, derived from
 //!   the caller's cord-scoped role grants.
 //! - `cord_get`: one cord, for its members only.
-//! - `cord_update`: rename a cord; its owner or stewards only, by their role
-//!   read afresh in the action's transaction, not the request's snapshot.
+//! - `cord_update`: rename a cord; its owner or stewards only, over a cookie
+//!   session only, by their role read afresh in the action's transaction, not
+//!   the request's snapshot.
 //! - `cord_admin_list`: every cord with its member count, for instance
 //!   admins' operations. It's the one verb that shows an instance admin a
 //!   cord they aren't in; the admin audit log also names such cords,
@@ -536,7 +537,8 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
         .with_id_access(&[("cord_id", IdAccess::Member)]),
         ActionSpec::with_side_effects(
             "cord_update",
-            AuthSpec::authenticated(CredentialGate::Any),
+            // a session only: everyone in the cord sees its name change
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
@@ -586,6 +588,14 @@ mod tests {
         for method in ["cord_list", "cord_get", "cord_update"] {
             assert_eq!(find(method).auth.roles, None, "{method}");
             assert!(find(method).auth.needs_actor(), "{method}");
+        }
+        for spec in &specs {
+            let gate = if spec.method == "cord_update" {
+                CredentialGate::SESSION_ONLY
+            } else {
+                CredentialGate::Any
+            };
+            assert_eq!(spec.auth.credentials, gate, "{}", spec.method);
         }
         for method in ["cord_create", "cord_update"] {
             assert!(find(method).side_effects, "{method}");

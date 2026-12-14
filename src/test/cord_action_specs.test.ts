@@ -305,10 +305,12 @@ describe('cord action specs', () => {
 		]);
 	});
 
-	test('take the verbs that confer or strip a role, mint a link, ban, change who sees a space, show someone, or speak for someone over a cookie session only', () => {
+	test('take the verbs that confer or strip a role, mint a link, ban, rename a cord, change or delete a space, show someone, or speak for someone over a cookie session only', () => {
 		const session_methods = new Set([
+			'cord_update',
 			'cord_space_create',
 			'cord_space_update',
+			'cord_space_delete',
 			'cord_space_member_add',
 			'cord_space_member_remove',
 			'cord_presence_set',
