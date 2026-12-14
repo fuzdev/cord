@@ -6,16 +6,17 @@
 //! ([`crate::cord_space_counter_queries`]), which a deleted one loses while
 //! it keeps its threads and posts.
 //!
-//! **Threads and posts.** A thread is a `cord_forum_thread` row, its title
-//! and its place in the lists; what was written is its posts, rows of
-//! `cord_forum_post`: the thread's opening post, which a thread create writes
-//! with it, and every reply, each naming the post it answers (`parent_id`),
-//! so a thread is a tree with the opening post at its root. A reply names
-//! only its parent; its thread is the parent's. Each post carries its
-//! `depth`, its distance from the opening post, so a reader indents without
-//! walking the tree. The thread holds no author: its opening post's is the
-//! thread's, so a purge of the author nulls it there (the post and the tree
-//! under it stay) and never writes the thread's row.
+//! **Threads and posts.** A thread is a `cord_forum_thread` row, what its
+//! managers set on it and its place in the lists; what was written is its
+//! posts, rows of `cord_forum_post`: the thread's opening post, which a thread
+//! create writes with it and which holds its title, and every reply, each
+//! naming the post it answers (`parent_id`), so a thread is a tree with the
+//! opening post at its root. A reply names only its parent; its thread is the
+//! parent's. Each post carries its `depth`, its distance from the opening post,
+//! so a reader indents without walking the tree. The thread holds no author or
+//! title: its opening post's are the thread's, so a purge of the author nulls
+//! it there (the post and the tree under it stay) and never writes the thread's
+//! row, and a title is edited and deleted as any of the post's words.
 //!
 //! **Numbering.** The space's counter numbers its threads and posts alike,
 //! each a `seq` taken with an `UPDATE … RETURNING`, strictly increasing in
@@ -25,15 +26,60 @@
 //! replies, and a reader builds the tree page by page. A thread's
 //! `activity_seq` and `activity_at` are its newest post's number and time, its
 //! own at first, and `reply_count` counts every reply written below its
-//! opening post.
+//! opening post, deleted ones too, which keep their place. An edit or a delete
+//! moves none of them.
+//!
+//! **Change numbers.** The counter gives out a second run of numbers,
+//! `last_change`, one to every write to the space: a thread, a reply, an edit,
+//! a delete, a flag. The write stamps it as `changed_seq` on the post it
+//! wrote, if any, and on that post's thread, so a thread's is never below any
+//! of its posts', and of two copies of a thread or a post the one with the
+//! higher is the newer. Every such write holds the counter from before it takes
+//! the number until it commits, so the numbers follow commit order with no gap:
+//! a statement that reads `last_change` as `N` sees every change up to `N` and
+//! none past it. Each list answers the one its page was read at, in the page's
+//! own statement, and the two change lists read on from it
+//! ([`query_cord_forum_thread_change_list`],
+//! [`query_cord_forum_post_change_list`]), so a reader who goes on from the
+//! first page's misses nothing; a later page's is past changes to the pages
+//! before it. A purge stamps nothing: it nulls an author, which no list of
+//! changes tells. `last_change` and `last_seq` stay apart so that `seq` numbers
+//! posts alone, with no gap.
+//!
+//! **Edits and deletes.** A post's author edits its body, and its title when
+//! it's an opening post's; what it replaced is kept in `cord_forum_revision`,
+//! `revision` goes up by one, and `edited_at` is stamped. A post's author, or
+//! an owner or steward by the tiers a chat delete weighs
+//! (`query_cord_may_moderate`), deletes it: its body, its title, and its
+//! revisions are erased, and it keeps its place as a tombstone, `revision` one
+//! higher again, with the replies below it. `revision` counts the changes to a
+//! post's words alone, and a thread's `changed_seq` everything that happens to
+//! it. An edit that changes nothing, a delete of a deleted post, and a flag
+//! already as asked take no number and write nothing.
+//!
+//! **A thread with no post left.** `live_count` counts the thread's posts not
+//! deleted. At `0` the thread is gone: the lists leave it out, and a read of
+//! it, a reply to it, or a flag on it is [`CordForumError::ThreadNotFound`].
+//! The thread change list alone still names it, so a reader can let it go. Two
+//! repeats still answer it: of the create that made it, and of a delete in it.
+//! While one post is left, a reply to any of its posts is taken, a deleted one
+//! included, so what someone wrote as its parent went isn't lost.
+//!
+//! **Pinned and locked.** Owners and stewards set and clear both, whoever set
+//! them ([`query_cord_forum_thread_update`]). In a locked thread only they
+//! reply, and only they edit, their own posts as ever; anyone else is refused
+//! [`CordForumError::ThreadLocked`]. A delete is always allowed to whoever may
+//! delete, so no one's words are held there against them.
 //!
 //! **The lists.** Threads list in one of two orders: by activity, pinned
-//! threads first, then the most recently replied to (one keyset over
-//! `(pinned, activity_seq)`, both descending), or newest first by `seq`. A
-//! thread's posts list oldest first by `seq`, after a cursor, read in one
-//! statement with the thread, so its counts and activity are as of the same
-//! moment as the page. Beside its page, each list answers what of it its
-//! reader has left to read ([`crate::cord_forum_read_queries`]).
+//! threads first, then the most recently replied to (one keyset over `(pinned,
+//! activity_seq)`, both descending), or newest first by `seq`. A thread's posts
+//! list oldest first by `seq`, after a cursor, read in one statement with the
+//! thread, so its counts and activity are as of the same moment as the page.
+//! Two more read what changed past a change number, in that order: a space's
+//! threads, and one thread's posts, where a reply may come before a parent that
+//! changed after it. Beside its page, each list answers what of it its reader
+//! has left to read ([`crate::cord_forum_read_queries`]).
 //!
 //! **Who sees a forum space.** Every read and write goes through the gate
 //! ([`crate::cord_space_gate`], with [`CordSpaceKind::Forum`]): anyone
@@ -42,44 +88,53 @@
 //! space of the cord they may see is [`CordForumError::SpaceNotFound`]; and a
 //! thread or post that space doesn't hold (missing, another space's, another
 //! cord's) is [`CordForumError::ThreadNotFound`] or
-//! [`CordForumError::PostNotFound`], after the space's mask. Any member who
-//! sees the space starts threads and replies.
+//! [`CordForumError::PostNotFound`], after the space's mask. Only then is it
+//! said who may: any member who sees the space starts threads and replies, and
+//! the rest is each write's own.
 //!
 //! **The nonce.** Each post carries its author's client's `nonce`
 //! ([`crate::cord_nonce`]), unique per author and space across threads and
 //! replies: a thread create naming a nonce its author already used in the
 //! space for a thread answers that thread and its opening post, writing
 //! nothing, and a reply naming one used for a reply answers that reply,
-//! whatever else either names. A nonce used for the other shape is a client
+//! whatever else either names and whatever has become of the thread since
+//! (locked, or every post deleted). A nonce used for the other shape is a client
 //! fault, refused [`CordForumError::NonceTaken`]. A purge nulls the author,
 //! after which no one can repeat their nonce; rows with a null author never
 //! collide.
 //!
 //! **Locks.** Every write takes the steps of [`crate::cord_space_write`],
-//! which holds what each buys: the author's account, the gate, then the
-//! space's counter to number a row (with [`CordCountedKind::Forum`]) and the
-//! author checked again against the space's audience. It then looks for the
-//! nonce. A reply then reads its parent (unlocked: a post's row is never
-//! deleted but with its space's cell, and the insert's foreign key key-shares
-//! it; a purge of the parent's author nulls its `author_id`, a column of the
-//! nonce's unique index, so that null is a key update, `FOR UPDATE` on the
-//! parent's row, and whichever of the purge and the reply comes first the
-//! other waits out, the reply holding nothing else a purge takes), then locks
-//! its thread's row `FOR NO KEY UPDATE`, then takes its number, inserts, and
-//! moves the thread's activity; a thread create takes its number and inserts
-//! the thread, then its opening post.
+//! which holds what each buys: the author's account, the gate, then, for a
+//! delete, the account of the post's author
+//! ([`query_cord_space_write_author_lock`]), then the space's counter `FOR NO
+//! KEY UPDATE`, since every write takes a change number (with
+//! [`CordCountedKind::Forum`]), and the writer checked again against the
+//! space's audience.
 //!
-//! The rule for every write to a thread's tree: the thread's row after the
-//! counter, and before any post's row. The thread's row lock orders two
-//! replies to one thread from their activity update, and is where any other
-//! write to a thread's tree (a lock, a pin, a delete) meets its replies; it's
-//! taken only by a writer that holds the counter, so it adds no edge.
+//! From there to its commit it's the space's only writer, so it reads the
+//! nonce, the post, and the thread (whether it's locked, whether a post is
+//! left) with no lock of their own, and writes the post's row, then its
+//! thread's. A thread's row is written by no one else: a purge never writes
+//! it, and a read mark's foreign key only key-shares it, which an update of no
+//! key column doesn't conflict with. A post's is written by a purge too, which
+//! nulls the author of its accounts' posts and who deleted one:
+//!
+//! - an edit writes a live post of its own writer's, and a delete a live post
+//!   whose author's account it holds, so a purge that would write either is
+//!   waited out, or waits, at the account, before the counter;
+//! - a reply's insert key-shares its parent's row, which a purge of the
+//!   parent's author updates `FOR UPDATE` (`author_id` is a column of the
+//!   nonce's unique index, part of the row's key to PostgreSQL). Whichever
+//!   comes first the other waits out, the reply holding nothing else a purge
+//!   takes;
+//! - a write that only reads a thread's opening post, for its author and its
+//!   title, takes no lock on it, and may name an author a purge nulls as it
+//!   commits. A null author wins every merge, so a reader settles on it.
 //!
 //! The audience read under the counter is also who the write's push may
 //! reach, answered only beside what was written
-//! ([`CordForumThreadCreated::written`], [`CordForumReplyWritten`]). A
-//! reply's thread is answered by the activity update itself, under the
-//! thread's lock, its opening post's author read beside it with no lock.
+//! ([`CordForumThreadCreated::written`], [`CordForumReplyWritten`],
+//! [`CordForumPostChanged::written`], [`CordForumThreadUpdated::written`]).
 //!
 //! The lists read with no lock, under the gate.
 //!
@@ -93,17 +148,19 @@ use fuz_db::tokio_postgres::types::ToSql;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
+use crate::cord_authz::CordRole;
 use crate::cord_forum_read_queries::{
     CordForumThreadUnread, cord_forum_unread_sql, query_cord_forum_threads_unread,
 };
+use crate::cord_member_queries::query_cord_may_moderate;
 use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
 use crate::cord_sets::CordPushAudience;
 use crate::cord_space_counter_queries::CordCountedKind;
 use crate::cord_space_gate::{CordSpaceGateError, query_cord_space_for_member};
 use crate::cord_space_queries::CordSpaceKind;
 use crate::cord_space_write::{
-    CordSpaceNumbering, CordSpaceWriter, query_cord_space_next_seq, query_cord_space_write_gate,
-    query_cord_space_write_lock_to_number,
+    CordSpaceNumbering, CordSpaceWriter, query_cord_space_write_author_lock,
+    query_cord_space_write_gate, query_cord_space_write_lock_to_number,
 };
 use crate::cord_text::{CordTextBodyError, validate_cord_text_body};
 
@@ -115,43 +172,48 @@ pub const CORD_FORUM_THREAD_TITLE_LENGTH_MAX: usize = 200;
 /// The TS twin is `CORD_FORUM_POST_MAX` in `cord_action_specs.ts`.
 pub const CORD_FORUM_POST_MAX: usize = 10000;
 
-/// How many threads `cord_forum_thread_list` answers when the caller names
-/// no `limit`. The TS twin is `CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT`.
+/// How many threads `cord_forum_thread_list` and
+/// `cord_forum_thread_change_list` answer when the caller names no `limit`. The
+/// TS twin is `CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT`.
 pub const CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT: usize = 50;
 
-/// The most threads one `cord_forum_thread_list` answers. The TS twin is
+/// The most threads one `cord_forum_thread_list` or
+/// `cord_forum_thread_change_list` answers. The TS twin is
 /// `CORD_FORUM_THREAD_LIST_LIMIT_MAX`.
 pub const CORD_FORUM_THREAD_LIST_LIMIT_MAX: usize = 100;
 
-/// How many posts `cord_forum_post_list` answers when the caller names no
-/// `limit`. The TS twin is `CORD_FORUM_POST_LIST_LIMIT_DEFAULT`.
+/// How many posts `cord_forum_post_list` and `cord_forum_post_change_list`
+/// answer when the caller names no `limit`. The TS twin is
+/// `CORD_FORUM_POST_LIST_LIMIT_DEFAULT`.
 pub const CORD_FORUM_POST_LIST_LIMIT_DEFAULT: usize = 100;
 
-/// The most posts one `cord_forum_post_list` answers. The TS twin is
+/// The most posts one `cord_forum_post_list` or
+/// `cord_forum_post_change_list` answers. The TS twin is
 /// `CORD_FORUM_POST_LIST_LIMIT_MAX`.
 pub const CORD_FORUM_POST_LIST_LIMIT_MAX: usize = 200;
 
 /// `cord_forum_space`'s columns.
-pub const CORD_FORUM_SPACE_COLUMNS: [&str; 2] = ["space_id", "last_seq"];
+pub const CORD_FORUM_SPACE_COLUMNS: [&str; 3] = ["space_id", "last_seq", "last_change"];
 
 /// `cord_forum_thread`'s columns, every read's projection (`thread_columns`),
 /// decoded by name ([`col!`]).
-pub const CORD_FORUM_THREAD_COLUMNS: [&str; 10] = [
+pub const CORD_FORUM_THREAD_COLUMNS: [&str; 11] = [
     "id",
     "space_id",
     "seq",
-    "title",
     "created_at",
     "activity_seq",
     "activity_at",
     "reply_count",
     "pinned",
     "locked",
+    "changed_seq",
+    "live_count",
 ];
 
 /// `cord_forum_post`'s columns, every read's projection (`post_columns`),
 /// decoded by name ([`col!`]).
-pub const CORD_FORUM_POST_COLUMNS: [&str; 15] = [
+pub const CORD_FORUM_POST_COLUMNS: [&str; 17] = [
     "id",
     "space_id",
     "thread_id",
@@ -167,7 +229,14 @@ pub const CORD_FORUM_POST_COLUMNS: [&str; 15] = [
     "deleted_by",
     "revision",
     "deleted_by_author",
+    "title",
+    "changed_seq",
 ];
+
+/// `cord_forum_revision`'s columns: what an edit replaced (module doc §Edits
+/// and deletes). No verb reads them yet.
+pub const CORD_FORUM_REVISION_COLUMNS: [&str; 5] =
+    ["post_id", "revision", "title", "body", "created_at"];
 
 /// A thread, as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +245,8 @@ pub struct CordForumThreadRow {
     pub space_id: Uuid,
     /// Its number in the space, from `1`, which its opening post shares.
     pub seq: i64,
+    /// Its opening post's title, `''` once that post is deleted. Not a column,
+    /// as `author_id` isn't.
     pub title: String,
     /// UTC ISO-8601, second precision, as are the other timestamps.
     pub created_at: String,
@@ -183,10 +254,15 @@ pub struct CordForumThreadRow {
     pub activity_seq: i64,
     /// Its newest post's time.
     pub activity_at: String,
-    /// The replies below its opening post.
+    /// The replies below its opening post, deleted ones too.
     pub reply_count: i32,
     pub pinned: bool,
     pub locked: bool,
+    /// The number of the last change to it or any of its posts.
+    pub changed_seq: i64,
+    /// Its posts not deleted; at `0` it's gone (module doc §A thread with no
+    /// post left).
+    pub live_count: i32,
     /// Its opening post's author; `None` once that actor is purged. Not a
     /// column: every thread read joins its opening post.
     pub author_id: Option<Uuid>,
@@ -219,6 +295,11 @@ pub struct CordForumPostRow {
     pub revision: i32,
     /// Once deleted, whether its author deleted it; `None` while it stands.
     pub deleted_by_author: Option<bool>,
+    /// Its thread's title on an opening post, `''` once it's deleted; `None`
+    /// on a reply.
+    pub title: Option<String>,
+    /// The number of the last write to it: its create, an edit, its delete.
+    pub changed_seq: i64,
 }
 
 /// Why a post body was refused.
@@ -280,6 +361,20 @@ pub enum CordForumError {
     /// reply its author wrote, or a reply's names an opening post.
     #[error("the nonce names a post of the other shape")]
     NonceTaken,
+    /// The post isn't the caller's to edit, or its author's role is beyond the
+    /// caller's to delete.
+    #[error("the post isn't the caller's to change")]
+    PostForbidden,
+    /// The caller, a plain member, may not pin or lock threads.
+    #[error("only an owner or steward changes a thread")]
+    ThreadForbidden,
+    /// The thread is locked, and the caller is a plain member who would reply
+    /// in it or edit there.
+    #[error("the thread is locked")]
+    ThreadLocked,
+    /// An edit names a title for a reply, which has none.
+    #[error("a reply has no title")]
+    ReplyTitle,
     /// A driver or decode failure.
     #[error(transparent)]
     Db(#[from] CellError),
@@ -327,39 +422,75 @@ fn post_columns(alias: &str) -> String {
     )
 }
 
-/// The thread read every thread answer goes through: the thread aliased `t`
-/// with its opening post's author after its columns
-/// (`decode_authored_thread_row`).
-fn thread_select() -> String {
+/// What a thread answers of its opening post's, after its own columns.
+const CORD_FORUM_OPENING_COLUMNS: [&str; 2] = ["author_id", "title"];
+
+/// The columns of a whole thread, as [`decode_opened_thread_row`] reads them:
+/// the [`thread_columns`] of the row aliased `t`, then its opening post's
+/// [`CORD_FORUM_OPENING_COLUMNS`] from the row aliased `opening`.
+fn opened_thread_columns(opening: &str) -> String {
+    let opened = CORD_FORUM_OPENING_COLUMNS.map(|column| format!("{opening}.{column}"));
+    format!("{}, {}", thread_columns("t"), opened.join(", "))
+}
+
+/// How many columns [`opened_thread_columns`] reads.
+const OPENED_THREAD_COLUMNS: usize =
+    CORD_FORUM_THREAD_COLUMNS.len() + CORD_FORUM_OPENING_COLUMNS.len();
+
+/// The threads a read takes from, as a lateral `t` that
+/// [`opened_thread_columns`] then reads whole: each thread with its opening
+/// post `p`, then `rest`, the `WHERE` and what follows it. So a statement
+/// over the space's counter reads its threads and its `last_change` at one
+/// moment, and still answers the number when no thread matches.
+fn threads_lateral(rest: &str) -> String {
+    let columns = CORD_FORUM_THREAD_COLUMNS.map(|column| format!("t.{column}"));
+    let opened = CORD_FORUM_OPENING_COLUMNS.map(|column| format!("p.{column}"));
     format!(
-        "SELECT {}, p.author_id FROM cord_forum_thread t
-         JOIN cord_forum_post p ON p.thread_id = t.id AND p.parent_id IS NULL",
-        thread_columns("t"),
+        "LEFT JOIN LATERAL (
+             SELECT {}, {} FROM cord_forum_thread t
+             JOIN cord_forum_post p ON p.thread_id = t.id AND p.parent_id IS NULL
+             {rest}
+         ) t ON true",
+        columns.join(", "),
+        opened.join(", "),
     )
 }
 
-/// Decode a [`thread_columns`] row whose next column is the opening post's
-/// author, as [`thread_select`]'s is. A read without that column panics,
-/// never answering a thread as a purged author's.
-fn decode_authored_thread_row(row: &Row) -> CordForumThreadRow {
-    decode_thread_row(row, row.get(CORD_FORUM_THREAD_COLUMNS.len()))
+/// Whether the row holds a thread, rather than the nulls of a
+/// [`threads_lateral`] that matched none.
+fn has_thread(row: &Row) -> bool {
+    row.get::<_, Option<Uuid>>(col!(CORD_FORUM_THREAD_COLUMNS, "id"))
+        .is_some()
+}
+
+/// Decode a row that starts with [`opened_thread_columns`]. A read without the
+/// opening post's panics, never answering a thread as a purged author's.
+fn decode_opened_thread_row(row: &Row) -> CordForumThreadRow {
+    let base = CORD_FORUM_THREAD_COLUMNS.len();
+    decode_thread_row(
+        row,
+        row.get(base + col!(CORD_FORUM_OPENING_COLUMNS, "author_id")),
+        row.get(base + col!(CORD_FORUM_OPENING_COLUMNS, "title")),
+    )
 }
 
 /// Decode a [`thread_columns`] row of a thread whose opening post is
-/// `author_id`'s, `None` once that actor is purged: named by the caller,
-/// since the row doesn't hold it.
-fn decode_thread_row(row: &Row, author_id: Option<Uuid>) -> CordForumThreadRow {
+/// `author_id`'s, `None` once that actor is purged, under `title`: named by
+/// the caller, since the row holds neither.
+fn decode_thread_row(row: &Row, author_id: Option<Uuid>, title: String) -> CordForumThreadRow {
     CordForumThreadRow {
         id: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "id")),
         space_id: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "space_id")),
         seq: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "seq")),
-        title: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "title")),
+        title,
         created_at: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "created_at")),
         activity_seq: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "activity_seq")),
         activity_at: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "activity_at")),
         reply_count: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "reply_count")),
         pinned: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "pinned")),
         locked: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "locked")),
+        changed_seq: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "changed_seq")),
+        live_count: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "live_count")),
         author_id,
     }
 }
@@ -387,6 +518,8 @@ fn decode_post_row_at(row: &Row, base: usize) -> CordForumPostRow {
         deleted_by: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "deleted_by")),
         revision: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "revision")),
         deleted_by_author: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "deleted_by_author")),
+        title: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "title")),
+        changed_seq: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "changed_seq")),
     }
 }
 
@@ -440,51 +573,242 @@ pub struct CordForumReplyCreated {
 /// What a new reply changed, and who may hear of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordForumReplyWritten {
-    /// The reply's thread as the reply left it: its activity the reply's, the
-    /// reply counted.
+    /// The reply's thread as the reply left it: its activity and its change
+    /// the reply's, the reply counted.
     pub thread: CordForumThreadRow,
     /// Who the reply's push may reach, read under the counter's lock.
     pub audience: CordPushAudience,
 }
 
+/// What a post edit or delete names: the post, and who changes it where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CordForumPostTarget {
+    pub writer: CordSpaceWriter,
+    pub post_id: Uuid,
+}
+
+/// An edit's outcome, or a delete's: the post and its thread as they now
+/// stand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordForumPostChanged {
+    pub thread: CordForumThreadRow,
+    pub post: CordForumPostRow,
+    /// Who the change's push may reach, read under the counter's lock; `None`
+    /// when nothing changed, which pushes nothing.
+    pub written: Option<CordPushAudience>,
+}
+
+/// What a thread update names: the thread, who changes it where, and the
+/// flags, `None` leaving one as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CordForumThreadFlags {
+    pub writer: CordSpaceWriter,
+    pub thread_id: Uuid,
+    pub pinned: Option<bool>,
+    pub locked: Option<bool>,
+}
+
+/// A thread update's outcome: the thread as it now stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordForumThreadUpdated {
+    pub thread: CordForumThreadRow,
+    /// What this call changed; `None` when each flag was as asked already,
+    /// which writes and pushes nothing.
+    pub written: Option<CordForumThreadFlagsWritten>,
+}
+
+/// The flags a thread update changed, and who may hear of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordForumThreadFlagsWritten {
+    /// Whether it's now pinned, when that changed.
+    pub pinned: Option<bool>,
+    /// Whether it's now locked, when that changed.
+    pub locked: Option<bool>,
+    /// Who the change's push may reach, read under the counter's lock.
+    pub audience: CordPushAudience,
+}
+
+/// A write to a forum space past its steps (module doc §Locks): its counter
+/// held, and its writer's role as the gate read it.
+struct CordForumWrite {
+    numbering: CordSpaceNumbering,
+    role: CordRole,
+}
+
 /// The steps every write to a forum space takes before its own (module doc
-/// §Locks), its counter held to number what it writes, and the post the author
-/// already wrote in the space under `nonce`, if any.
+/// §Locks), a delete's naming the post whose author's account it takes before
+/// the counter.
 async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
     client: &C,
     writer: &CordSpaceWriter,
-    nonce: &str,
-) -> Result<(CordSpaceNumbering, Option<CordForumPostRow>), CordForumError> {
+    deleting: Option<Uuid>,
+) -> Result<CordForumWrite, CordForumError> {
     let gated = query_cord_space_write_gate(client, writer, CordCountedKind::Forum).await?;
+    let role = gated.role();
+    if let Some(post_id) = deleting {
+        query_cord_space_write_author_lock(client, &gated, post_id).await?;
+    }
     let numbering = query_cord_space_write_lock_to_number(client, gated).await?;
-    // under the counter's lock, a write with this nonce before this one has
-    // committed, so its post is seen here
+    Ok(CordForumWrite { numbering, role })
+}
+
+/// The numbers a new post takes: its own and its change's.
+struct CordForumPostNumbers {
+    seq: i64,
+    changed_seq: i64,
+}
+
+/// Take the space's next `seq` and its next change number together, for a new
+/// post, from the counter `numbering` holds.
+async fn query_cord_forum_next_post<C: GenericClient + ?Sized>(
+    client: &C,
+    numbering: &CordSpaceNumbering,
+) -> Result<CordForumPostNumbers, CordForumError> {
+    let row = client
+        .query_one(
+            "UPDATE cord_forum_space
+             SET last_seq = last_seq + 1, last_change = last_change + 1
+             WHERE space_id = $1
+             RETURNING last_seq, last_change",
+            &[&numbering.space_id()],
+        )
+        .await?;
+    Ok(CordForumPostNumbers {
+        seq: row.get(0),
+        changed_seq: row.get(1),
+    })
+}
+
+/// Take the space's next change number, for a change to what's written, from
+/// the counter `numbering` holds.
+async fn query_cord_forum_next_change<C: GenericClient + ?Sized>(
+    client: &C,
+    numbering: &CordSpaceNumbering,
+) -> Result<i64, CordForumError> {
+    Ok(client
+        .query_one(
+            "UPDATE cord_forum_space SET last_change = last_change + 1
+             WHERE space_id = $1
+             RETURNING last_change",
+            &[&numbering.space_id()],
+        )
+        .await?
+        .get(0))
+}
+
+/// The post its author already wrote in the space under `nonce`, if any.
+/// Called under the counter, so a write with this nonce before this one has
+/// committed, and its post is seen.
+async fn query_cord_forum_post_by_nonce<C: GenericClient + ?Sized>(
+    client: &C,
+    writer: &CordSpaceWriter,
+    nonce: &str,
+) -> Result<Option<CordForumPostRow>, CordForumError> {
     let sql = format!(
         "SELECT {} FROM cord_forum_post p
          WHERE p.space_id = $1 AND p.author_id = $2 AND p.nonce = $3",
         post_columns("p"),
     );
-    let repeated = client
+    Ok(client
         .query_opt(&sql, &[&writer.space_id, &writer.actor_id, &nonce])
         .await?
         .as_ref()
-        .map(decode_post_row);
-    Ok((numbering, repeated))
+        .map(decode_post_row))
 }
 
-/// The thread `thread_id` of the forum space `space_id`, with its opening
-/// post's author, unlocked.
+/// The post `post_id` of the forum space `space_id`, unlocked.
+///
+/// # Errors
+///
+/// [`CordForumError::PostNotFound`] when the space holds no such post.
+async fn query_cord_forum_post_get<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    post_id: Uuid,
+) -> Result<CordForumPostRow, CordForumError> {
+    let sql = format!(
+        "SELECT {} FROM cord_forum_post p WHERE p.id = $1 AND p.space_id = $2",
+        post_columns("p"),
+    );
+    client
+        .query_opt(&sql, &[&post_id, &space_id])
+        .await?
+        .as_ref()
+        .map(decode_post_row)
+        .ok_or(CordForumError::PostNotFound)
+}
+
+/// The thread `thread_id` of the forum space `space_id`, unlocked, one with no
+/// post left included.
+///
+/// # Errors
+///
+/// [`CordForumError::ThreadNotFound`] when the space holds no such thread.
 async fn query_cord_forum_thread_get<C: GenericClient + ?Sized>(
     client: &C,
     space_id: Uuid,
     thread_id: Uuid,
-) -> Result<Option<CordForumThreadRow>, CordForumError> {
-    let sql = format!("{} WHERE t.id = $1 AND t.space_id = $2", thread_select());
-    Ok(client
+) -> Result<CordForumThreadRow, CordForumError> {
+    let sql = format!(
+        "SELECT {} FROM cord_forum_thread t
+         JOIN cord_forum_post p ON p.thread_id = t.id AND p.parent_id IS NULL
+         WHERE t.id = $1 AND t.space_id = $2",
+        opened_thread_columns("p"),
+    );
+    client
         .query_opt(&sql, &[&thread_id, &space_id])
         .await?
         .as_ref()
-        .map(decode_authored_thread_row))
+        .map(decode_opened_thread_row)
+        .ok_or(CordForumError::ThreadNotFound)
+}
+
+/// Refuse a thread with no post left (module doc §A thread with no post left).
+fn require_live(thread: CordForumThreadRow) -> Result<CordForumThreadRow, CordForumError> {
+    if thread.live_count == 0 {
+        return Err(CordForumError::ThreadNotFound);
+    }
+    Ok(thread)
+}
+
+/// Refuse a reply or an edit in a locked thread by anyone but an owner or
+/// steward (module doc §Pinned and locked).
+const fn require_unlocked(
+    thread: &CordForumThreadRow,
+    role: CordRole,
+) -> Result<(), CordForumError> {
+    if thread.locked && !role.can_manage() {
+        return Err(CordForumError::ThreadLocked);
+    }
+    Ok(())
+}
+
+/// Stamp the thread `thread_id` with the change `changed_seq`, setting `set`
+/// too, and answer it whole. `set` is a list of assignments each ending in a
+/// comma, whose `params` start at `$3`.
+///
+/// Every write to a post writes the post first, so the opening post joined
+/// here is as that write left it.
+async fn query_cord_forum_thread_touch<C: GenericClient + ?Sized>(
+    client: &C,
+    thread_id: Uuid,
+    changed_seq: i64,
+    set: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<CordForumThreadRow, CordForumError> {
+    let sql = format!(
+        "UPDATE cord_forum_thread t
+         SET {set} changed_seq = $2
+         FROM cord_forum_post p
+         WHERE t.id = $1 AND p.thread_id = t.id AND p.parent_id IS NULL
+         RETURNING {}",
+        opened_thread_columns("p"),
+    );
+    let mut all: Vec<&(dyn ToSql + Sync)> = vec![&thread_id, &changed_seq];
+    all.extend_from_slice(params);
+    Ok(decode_opened_thread_row(
+        &client.query_one(&sql, &all).await?,
+    ))
 }
 
 /// Start a thread in its forum space, writing the thread and its opening
@@ -507,35 +831,35 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
         body,
         nonce,
     } = *draft;
-    let (numbering, repeated) = lock_cord_forum_write(client, &writer, nonce).await?;
-    if let Some(post) = repeated {
+    let CordForumWrite { numbering, .. } = lock_cord_forum_write(client, &writer, None).await?;
+    if let Some(post) = query_cord_forum_post_by_nonce(client, &writer, nonce).await? {
         if post.parent_id.is_some() {
             return Err(CordForumError::NonceTaken);
         }
-        let thread = query_cord_forum_thread_get(client, writer.space_id, post.thread_id)
-            .await?
-            .ok_or(CordForumError::ThreadNotFound)?;
+        let thread = query_cord_forum_thread_get(client, writer.space_id, post.thread_id).await?;
         return Ok(CordForumThreadCreated {
             thread,
             post,
             written: None,
         });
     }
-    let seq = query_cord_space_next_seq(client, &numbering).await?;
+    let CordForumPostNumbers { seq, changed_seq } =
+        query_cord_forum_next_post(client, &numbering).await?;
     let sql = format!(
-        "INSERT INTO cord_forum_thread (space_id, seq, title, activity_seq)
-         VALUES ($1, $2, $3, $2)
+        "INSERT INTO cord_forum_thread (space_id, seq, activity_seq, changed_seq)
+         VALUES ($1, $2, $2, $3)
          RETURNING {}",
         thread_columns("cord_forum_thread"),
     );
     let row = client
-        .query_one(&sql, &[&writer.space_id, &seq, &title])
+        .query_one(&sql, &[&writer.space_id, &seq, &changed_seq])
         .await?;
-    // its opening post, written below, is the same author's
-    let thread = decode_thread_row(&row, Some(writer.actor_id));
+    // its opening post, written below, is the same author's, and holds the title
+    let thread = decode_thread_row(&row, Some(writer.actor_id), title.to_owned());
     let sql = format!(
-        "INSERT INTO cord_forum_post (space_id, thread_id, parent_id, depth, seq, author_id, body, nonce)
-         VALUES ($1, $2, NULL, 0, $3, $4, $5, $6)
+        "INSERT INTO cord_forum_post
+             (space_id, thread_id, parent_id, depth, seq, author_id, title, body, nonce, changed_seq)
+         VALUES ($1, $2, NULL, 0, $3, $4, $5, $6, $7, $8)
          RETURNING {}",
         post_columns("cord_forum_post"),
     );
@@ -547,8 +871,10 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
                 &thread.id,
                 &seq,
                 &writer.actor_id,
+                &title,
                 &body,
                 &nonce,
+                &changed_seq,
             ],
         )
         .await?;
@@ -566,14 +892,16 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
 ///
 /// A new reply is written below its parent and moves its thread's activity.
 /// The reply's thread is its parent's, and its depth one past its parent's.
-/// The locks are the module doc's (§Locks), the thread's row among them.
+/// A deleted parent is answered like any other. The locks are the module doc's
+/// (§Locks).
 ///
 /// # Errors
 ///
 /// [`CordForumError::PostNotFound`] when the space holds no such parent,
-/// [`CordForumError::ThreadNotFound`] when its thread's row is gone,
-/// [`CordForumError::NonceTaken`] when the nonce names an opening post, the
-/// gate's refusals, or a driver failure.
+/// [`CordForumError::ThreadNotFound`] when its thread has no post left,
+/// [`CordForumError::ThreadLocked`] when it's locked and the writer a plain
+/// member, [`CordForumError::NonceTaken`] when the nonce names an opening post,
+/// the gate's refusals, or a driver failure.
 pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
     client: &C,
     draft: &CordForumReplyDraft<'_>,
@@ -584,8 +912,8 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
         body,
         nonce,
     } = *draft;
-    let (numbering, repeated) = lock_cord_forum_write(client, &writer, nonce).await?;
-    if let Some(post) = repeated {
+    let CordForumWrite { numbering, role } = lock_cord_forum_write(client, &writer, None).await?;
+    if let Some(post) = query_cord_forum_post_by_nonce(client, &writer, nonce).await? {
         if post.parent_id.is_none() {
             return Err(CordForumError::NonceTaken);
         }
@@ -594,27 +922,18 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
             written: None,
         });
     }
-    let parent = client
-        .query_opt(
-            "SELECT thread_id, depth FROM cord_forum_post WHERE id = $1 AND space_id = $2",
-            &[&parent_id, &writer.space_id],
-        )
-        .await?
-        .ok_or(CordForumError::PostNotFound)?;
-    let thread_id: Uuid = parent.get(0);
-    let depth: i32 = parent.get::<_, i32>(1).saturating_add(1);
-    // the thread's row after the counter, before any post's (module doc §Locks)
-    client
-        .query_opt(
-            "SELECT 1 FROM cord_forum_thread WHERE id = $1 AND space_id = $2 FOR NO KEY UPDATE",
-            &[&thread_id, &writer.space_id],
-        )
-        .await?
-        .ok_or(CordForumError::ThreadNotFound)?;
-    let seq = query_cord_space_next_seq(client, &numbering).await?;
+    let parent = query_cord_forum_post_get(client, writer.space_id, parent_id).await?;
+    let thread_id = parent.thread_id;
+    let depth = parent.depth.saturating_add(1);
+    let thread =
+        require_live(query_cord_forum_thread_get(client, writer.space_id, thread_id).await?)?;
+    require_unlocked(&thread, role)?;
+    let CordForumPostNumbers { seq, changed_seq } =
+        query_cord_forum_next_post(client, &numbering).await?;
     let sql = format!(
-        "INSERT INTO cord_forum_post (space_id, thread_id, parent_id, depth, seq, author_id, body, nonce)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        "INSERT INTO cord_forum_post
+             (space_id, thread_id, parent_id, depth, seq, author_id, body, nonce, changed_seq)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          RETURNING {}",
         post_columns("cord_forum_post"),
     );
@@ -630,27 +949,221 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
                 &writer.actor_id,
                 &body,
                 &nonce,
+                &changed_seq,
             ],
         )
         .await?;
     let post = decode_post_row(&row);
-    // `NOW()` is the transaction's, the post's `created_at` too; the opening
-    // post is only read, for its author, as `thread_select` reads it
-    let sql = format!(
-        "UPDATE cord_forum_thread t
-         SET activity_seq = GREATEST(t.activity_seq, $2),
-             activity_at = CASE WHEN $2 > t.activity_seq THEN NOW() ELSE t.activity_at END,
-             reply_count = t.reply_count + 1
-         FROM cord_forum_post p
-         WHERE t.id = $1 AND p.thread_id = t.id AND p.parent_id IS NULL
-         RETURNING {}, p.author_id",
-        thread_columns("t"),
-    );
-    let row = client.query_one(&sql, &[&thread_id, &seq]).await?;
+    // `NOW()` is the transaction's, the post's `created_at` too
+    let thread = query_cord_forum_thread_touch(
+        client,
+        thread_id,
+        changed_seq,
+        "activity_seq = $3, activity_at = NOW(),
+         reply_count = t.reply_count + 1, live_count = t.live_count + 1,",
+        &[&seq],
+    )
+    .await?;
     Ok(CordForumReplyCreated {
         post,
         written: Some(CordForumReplyWritten {
-            thread: decode_authored_thread_row(&row),
+            thread,
+            audience: numbering.audience,
+        }),
+    })
+}
+
+/// Replace the body of the post `target` names with `body`, as its author,
+/// and, on an opening post, its title with `title` when given (module doc
+/// §Edits and deletes).
+///
+/// Both are validated ([`validate_cord_forum_post_body`],
+/// [`validate_cord_forum_thread_title`]). What they replace is kept as a
+/// revision, the post's `revision` bumped and `edited_at` stamped. An edit that
+/// changes neither writes nothing.
+///
+/// # Errors
+///
+/// [`CordForumError::PostNotFound`] when the space holds no such post, or it's
+/// deleted, [`CordForumError::PostForbidden`] for one the writer didn't write
+/// (a purged author's included), [`CordForumError::ThreadLocked`] when its
+/// thread is locked and the writer a plain member,
+/// [`CordForumError::ReplyTitle`] for a title on a reply, the gate's refusals,
+/// or a driver failure.
+pub async fn query_cord_forum_post_update<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordForumPostTarget,
+    body: &str,
+    title: Option<&str>,
+) -> Result<CordForumPostChanged, CordForumError> {
+    let CordForumPostTarget { writer, post_id } = *target;
+    let CordForumWrite { numbering, role } = lock_cord_forum_write(client, &writer, None).await?;
+    let post = query_cord_forum_post_get(client, writer.space_id, post_id).await?;
+    if post.deleted_at.is_some() {
+        return Err(CordForumError::PostNotFound);
+    }
+    if post.author_id != Some(writer.actor_id) {
+        return Err(CordForumError::PostForbidden);
+    }
+    let thread = query_cord_forum_thread_get(client, writer.space_id, post.thread_id).await?;
+    require_unlocked(&thread, role)?;
+    if title.is_some() && post.title.is_none() {
+        return Err(CordForumError::ReplyTitle);
+    }
+    // an opening post keeps the title it has when none is given, a reply none
+    let title = title.or(post.title.as_deref());
+    if post.body == body && post.title.as_deref() == title {
+        return Ok(CordForumPostChanged {
+            thread,
+            post,
+            written: None,
+        });
+    }
+    let changed_seq = query_cord_forum_next_change(client, &numbering).await?;
+    client
+        .execute(
+            "INSERT INTO cord_forum_revision (post_id, revision, title, body)
+             VALUES ($1, $2, $3, $4)",
+            &[&post.id, &post.revision, &post.title, &post.body],
+        )
+        .await?;
+    let sql = format!(
+        "UPDATE cord_forum_post
+         SET title = $2, body = $3, revision = revision + 1, edited_at = NOW(), changed_seq = $4
+         WHERE id = $1
+         RETURNING {}",
+        post_columns("cord_forum_post"),
+    );
+    let row = client
+        .query_one(&sql, &[&post.id, &title, &body, &changed_seq])
+        .await?;
+    Ok(CordForumPostChanged {
+        thread: query_cord_forum_thread_touch(client, post.thread_id, changed_seq, "", &[]).await?,
+        post: decode_post_row(&row),
+        written: Some(numbering.audience),
+    })
+}
+
+/// Delete the post `target` names, and answer its tombstone (module doc §Edits
+/// and deletes).
+///
+/// Its author may delete it; so may an owner or steward, by the tiers
+/// `query_cord_may_moderate` weighs, as a chat delete does. Its body, its
+/// title, and its revisions are erased, `revision` bumped, `deleted_at`,
+/// `deleted_by`, and `deleted_by_author` stamped, and its thread's `live_count`
+/// lowered; nothing else of the thread moves. A post already deleted changes
+/// nothing, for anyone who may delete it; anyone else is refused as for a live
+/// one. A locked thread stops no delete.
+///
+/// # Errors
+///
+/// [`CordForumError::PostNotFound`] when the space holds no such post,
+/// [`CordForumError::PostForbidden`] when the writer may not delete it, the
+/// gate's refusals, or a driver failure.
+pub async fn query_cord_forum_post_delete<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordForumPostTarget,
+) -> Result<CordForumPostChanged, CordForumError> {
+    let CordForumPostTarget { writer, post_id } = *target;
+    let CordForumWrite { numbering, role } =
+        lock_cord_forum_write(client, &writer, Some(post_id)).await?;
+    let post = query_cord_forum_post_get(client, writer.space_id, post_id).await?;
+    let by_author = post.author_id == Some(writer.actor_id);
+    if !by_author && !query_cord_may_moderate(client, writer.cord_id, post.author_id, role).await? {
+        return Err(CordForumError::PostForbidden);
+    }
+    if post.deleted_at.is_some() {
+        return Ok(CordForumPostChanged {
+            thread: query_cord_forum_thread_get(client, writer.space_id, post.thread_id).await?,
+            post,
+            written: None,
+        });
+    }
+    let changed_seq = query_cord_forum_next_change(client, &numbering).await?;
+    client
+        .execute(
+            "DELETE FROM cord_forum_revision WHERE post_id = $1",
+            &[&post.id],
+        )
+        .await?;
+    let sql = format!(
+        "UPDATE cord_forum_post
+         SET body = '', title = CASE WHEN title IS NULL THEN NULL ELSE '' END,
+             revision = revision + 1, deleted_at = NOW(), deleted_by = $2,
+             deleted_by_author = $3, changed_seq = $4
+         WHERE id = $1
+         RETURNING {}",
+        post_columns("cord_forum_post"),
+    );
+    let row = client
+        .query_one(
+            &sql,
+            &[&post.id, &writer.actor_id, &by_author, &changed_seq],
+        )
+        .await?;
+    Ok(CordForumPostChanged {
+        thread: query_cord_forum_thread_touch(
+            client,
+            post.thread_id,
+            changed_seq,
+            "live_count = t.live_count - 1,",
+            &[],
+        )
+        .await?,
+        post: decode_post_row(&row),
+        written: Some(numbering.audience),
+    })
+}
+
+/// Pin, unpin, lock, or unlock the thread `flags` names, as an owner or
+/// steward (module doc §Pinned and locked).
+///
+/// A flag already as asked isn't changed, and when neither is, nothing is
+/// written.
+///
+/// # Errors
+///
+/// [`CordForumError::ThreadNotFound`] when the space holds no such thread, or
+/// it has no post left, [`CordForumError::ThreadForbidden`] for a plain member,
+/// the gate's refusals, or a driver failure.
+pub async fn query_cord_forum_thread_update<C: GenericClient + ?Sized>(
+    client: &C,
+    flags: &CordForumThreadFlags,
+) -> Result<CordForumThreadUpdated, CordForumError> {
+    let CordForumThreadFlags {
+        writer,
+        thread_id,
+        pinned,
+        locked,
+    } = *flags;
+    let CordForumWrite { numbering, role } = lock_cord_forum_write(client, &writer, None).await?;
+    let thread =
+        require_live(query_cord_forum_thread_get(client, writer.space_id, thread_id).await?)?;
+    if !role.can_manage() {
+        return Err(CordForumError::ThreadForbidden);
+    }
+    let pinned = pinned.filter(|pinned| *pinned != thread.pinned);
+    let locked = locked.filter(|locked| *locked != thread.locked);
+    if pinned.is_none() && locked.is_none() {
+        return Ok(CordForumThreadUpdated {
+            thread,
+            written: None,
+        });
+    }
+    let changed_seq = query_cord_forum_next_change(client, &numbering).await?;
+    let thread = query_cord_forum_thread_touch(
+        client,
+        thread_id,
+        changed_seq,
+        "pinned = COALESCE($3, t.pinned), locked = COALESCE($4, t.locked),",
+        &[&pinned, &locked],
+    )
+    .await?;
+    Ok(CordForumThreadUpdated {
+        thread,
+        written: Some(CordForumThreadFlagsWritten {
+            pinned,
+            locked,
             audience: numbering.audience,
         }),
     })
@@ -691,9 +1204,74 @@ pub struct CordForumThreads {
     pub threads: Vec<CordForumThreadRow>,
     /// Whether more threads lie past the last one, in the page's order.
     pub has_more: bool,
+    /// The space's newest change number as of the page (module doc §Change
+    /// numbers).
+    pub last_change: i64,
     /// What the reader has left to read in the page's threads, in their
     /// order; a thread with nothing unread has no entry.
     pub unread: Vec<CordForumThreadUnread>,
+}
+
+/// What a change list reads: what changed past `after_changed_seq`, in the
+/// order it changed, at most `limit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CordForumChangePage {
+    pub after_changed_seq: i64,
+    /// At least 1 and at most the ordinary list's most; the caller bounds it.
+    pub limit: usize,
+}
+
+/// The threads `rest` picks ([`threads_lateral`]) of the space `$1`, its
+/// counter's `last_change` read in the same statement, and what the reader
+/// `actor_id` has left to read in them: every thread list's one body.
+///
+/// `rest` takes one row past `limit` as its `$2`, and orders the threads by
+/// `order`, as the statement then does.
+async fn query_cord_forum_threads<C: GenericClient + ?Sized>(
+    client: &C,
+    actor_id: Uuid,
+    limit: usize,
+    params: &[&(dyn ToSql + Sync)],
+    rest: &str,
+    order: &str,
+) -> Result<CordForumThreads, CordForumError> {
+    // the number comes from the page's own statement: read in one after it, a
+    // change committed in between would be at or below the number and not on
+    // the page, and a reader going on from there would never see it
+    let sql = format!(
+        "SELECT {}, s.last_change FROM cord_forum_space s
+         {}
+         WHERE s.space_id = $1
+         ORDER BY {order}",
+        opened_thread_columns("t"),
+        threads_lateral(&format!("{rest} ORDER BY {order} LIMIT $2")),
+    );
+    let rows = client.query(&sql, params).await?;
+    // the space's delete took its counter since the gate's read
+    let last_change = rows
+        .first()
+        .ok_or(CordForumError::SpaceNotFound)?
+        .get(OPENED_THREAD_COLUMNS);
+    let has_more = rows.len() > limit;
+    let threads: Vec<CordForumThreadRow> = rows
+        .iter()
+        .filter(|row| has_thread(row))
+        .take(limit)
+        .map(decode_opened_thread_row)
+        .collect();
+    let thread_ids: Vec<Uuid> = threads.iter().map(|thread| thread.id).collect();
+    let unread = query_cord_forum_threads_unread(client, actor_id, &thread_ids).await?;
+    Ok(CordForumThreads {
+        threads,
+        has_more,
+        last_change,
+        unread,
+    })
+}
+
+/// One row past `limit`, which tells whether there's more.
+fn one_past(limit: usize) -> i64 {
+    i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)
 }
 
 /// A page of the threads in the forum space `space_id` of the cord
@@ -711,8 +1289,7 @@ pub async fn query_cord_forum_thread_list<C: GenericClient + ?Sized>(
     page: CordForumThreadPage,
 ) -> Result<CordForumThreads, CordForumError> {
     query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Forum).await?;
-    // one row past the limit tells whether there's more
-    let limit = i64::try_from(page.limit.saturating_add(1)).unwrap_or(i64::MAX);
+    let limit = one_past(page.limit);
     let mut params: Vec<&(dyn ToSql + Sync)> = vec![&space_id, &limit];
     let (bound, order) = match &page.order {
         CordForumThreadOrder::Activity { before: None } => {
@@ -736,24 +1313,44 @@ pub async fn query_cord_forum_thread_list<C: GenericClient + ?Sized>(
             (" AND t.seq < $3".to_owned(), "t.seq DESC")
         }
     };
-    let sql = format!(
-        "{} WHERE t.space_id = $1{bound} ORDER BY {order} LIMIT $2",
-        thread_select(),
-    );
-    let rows = client.query(&sql, &params).await?;
-    let has_more = rows.len() > page.limit;
-    let threads: Vec<CordForumThreadRow> = rows
-        .iter()
-        .take(page.limit)
-        .map(decode_authored_thread_row)
-        .collect();
-    let thread_ids: Vec<Uuid> = threads.iter().map(|thread| thread.id).collect();
-    let unread = query_cord_forum_threads_unread(client, actor_id, &thread_ids).await?;
-    Ok(CordForumThreads {
-        threads,
-        has_more,
-        unread,
-    })
+    query_cord_forum_threads(
+        client,
+        actor_id,
+        page.limit,
+        &params,
+        &format!("WHERE t.space_id = $1 AND t.live_count > 0{bound}"),
+        order,
+    )
+    .await
+}
+
+/// The threads of the forum space `space_id` of the cord `cord_id` that
+/// changed past a change number, themselves or any of their posts.
+///
+/// As the actor `actor_id` reads them: [`CordForumChangePage`] says which. A
+/// thread with no post left is among them, so a reader lets it go. Through the
+/// gate; no lock.
+///
+/// # Errors
+///
+/// [`CordForumError`] naming the refusal, or a driver failure.
+pub async fn query_cord_forum_thread_change_list<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    actor_id: Uuid,
+    page: CordForumChangePage,
+) -> Result<CordForumThreads, CordForumError> {
+    query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Forum).await?;
+    query_cord_forum_threads(
+        client,
+        actor_id,
+        page.limit,
+        &[&space_id, &one_past(page.limit), &page.after_changed_seq],
+        "WHERE t.space_id = $1 AND t.changed_seq > $3",
+        "t.changed_seq",
+    )
+    .await
 }
 
 /// Which of a thread's posts a list reads: those after `after_seq` when
@@ -766,16 +1363,21 @@ pub struct CordForumPostPage {
     pub limit: usize,
 }
 
-/// A thread and a page of its posts, oldest first, read in one statement,
-/// so the thread's `reply_count` and activity count every reply the page
-/// holds.
+/// A thread and a page of its posts.
+///
+/// Read in one statement, so the thread's `reply_count` and activity count
+/// every reply the page holds. A post list's are the oldest first, a change
+/// list's in the order they changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordForumPosts {
     pub thread: CordForumThreadRow,
     pub posts: Vec<CordForumPostRow>,
     /// Whether more posts lie past the last one.
     pub has_more: bool,
-    /// The numbers of the page's posts unread to the reader, oldest first.
+    /// The space's newest change number as of the page (module doc §Change
+    /// numbers).
+    pub last_change: i64,
+    /// The `seq`s of the page's posts unread to the reader, the lowest first.
     pub unread: Vec<i64>,
 }
 
@@ -796,55 +1398,132 @@ pub async fn query_cord_forum_post_list<C: GenericClient + ?Sized>(
     page: CordForumPostPage,
 ) -> Result<CordForumPosts, CordForumError> {
     query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Forum).await?;
-    let limit = i64::try_from(page.limit.saturating_add(1)).unwrap_or(i64::MAX);
-    let after_seq = page.after_seq.unwrap_or(0);
-    // one statement, so the thread's counts and activity are of the same
-    // snapshot as its posts; a thread with no post past `after_seq` reads
-    // as one row with the post's columns null
+    query_cord_forum_thread_posts(
+        client,
+        &CordForumPostsRead {
+            space_id,
+            thread_id,
+            actor_id,
+            limit: page.limit,
+            past: page.after_seq.unwrap_or(0),
+            column: "seq",
+        },
+    )
+    .await
+}
+
+/// The thread `thread_id` of the forum space `space_id` of the cord `cord_id`
+/// and those of its posts that changed past a change number.
+///
+/// As the actor `actor_id` reads them: [`CordForumChangePage`] says which. A
+/// deleted post is among them, as its tombstone, and a reply may come before a
+/// parent that changed after it. Through the gate; no lock.
+///
+/// # Errors
+///
+/// As [`query_cord_forum_post_list`].
+pub async fn query_cord_forum_post_change_list<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    thread_id: Uuid,
+    actor_id: Uuid,
+    page: CordForumChangePage,
+) -> Result<CordForumPosts, CordForumError> {
+    query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Forum).await?;
+    query_cord_forum_thread_posts(
+        client,
+        &CordForumPostsRead {
+            space_id,
+            thread_id,
+            actor_id,
+            limit: page.limit,
+            past: page.after_changed_seq,
+            column: "changed_seq",
+        },
+    )
+    .await
+}
+
+/// Which posts of a thread [`query_cord_forum_thread_posts`] reads.
+struct CordForumPostsRead {
+    space_id: Uuid,
+    thread_id: Uuid,
+    actor_id: Uuid,
+    limit: usize,
+    /// Only posts whose `column` is past it.
+    past: i64,
+    /// The number the page reads by, `seq` or `changed_seq`.
+    column: &'static str,
+}
+
+/// A thread and a page of its posts, past the gate: both post lists' one body.
+///
+/// One statement, so the thread's counts, its activity, and the change number
+/// are of the same snapshot as its posts. A thread with no post past the
+/// cursor reads as one row with the post's columns null, as no such thread
+/// does with the thread's.
+async fn query_cord_forum_thread_posts<C: GenericClient + ?Sized>(
+    client: &C,
+    read: &CordForumPostsRead,
+) -> Result<CordForumPosts, CordForumError> {
+    let column = read.column;
     let sql = format!(
-        "SELECT {}, o.author_id, {}, {} FROM cord_forum_thread t
-         JOIN cord_forum_post o ON o.thread_id = t.id AND o.parent_id IS NULL
+        "SELECT {}, s.last_change, {}, {} FROM cord_forum_space s
+         {}
          LEFT JOIN LATERAL (
              SELECT {} FROM cord_forum_post p
-             WHERE p.thread_id = t.id AND p.seq > $3
-             ORDER BY p.seq
+             WHERE p.thread_id = t.id AND p.{column} > $3
+             ORDER BY p.{column}
              LIMIT $4
          ) p ON true
-         WHERE t.id = $1 AND t.space_id = $2
-         ORDER BY p.seq",
-        thread_columns("t"),
+         WHERE s.space_id = $2
+         ORDER BY p.{column}",
+        opened_thread_columns("t"),
         post_columns("p"),
         cord_forum_unread_sql("$5", "$2", "$1"),
+        threads_lateral("WHERE t.id = $1 AND t.space_id = $2 AND t.live_count > 0"),
         CORD_FORUM_POST_COLUMNS.join(", "),
     );
     let rows = client
         .query(
             &sql,
-            &[&thread_id, &space_id, &after_seq, &limit, &actor_id],
+            &[
+                &read.thread_id,
+                &read.space_id,
+                &read.past,
+                &one_past(read.limit),
+                &read.actor_id,
+            ],
         )
         .await?;
-    let thread = rows
-        .first()
-        .map(decode_authored_thread_row)
-        .ok_or(CordForumError::ThreadNotFound)?;
-    let base = CORD_FORUM_THREAD_COLUMNS.len() + 1;
+    // the space's delete took its counter since the gate's read
+    let first = rows.first().ok_or(CordForumError::SpaceNotFound)?;
+    if !has_thread(first) {
+        return Err(CordForumError::ThreadNotFound);
+    }
+    let thread = decode_opened_thread_row(first);
+    let last_change = first.get(OPENED_THREAD_COLUMNS);
+    let base = OPENED_THREAD_COLUMNS + 1;
     let id_at = base + col!(CORD_FORUM_POST_COLUMNS, "id");
     let unread_at = base + CORD_FORUM_POST_COLUMNS.len();
     let has_post = |row: &&Row| row.get::<_, Option<Uuid>>(id_at).is_some();
-    let has_more = rows.iter().filter(has_post).count() > page.limit;
+    let has_more = rows.iter().filter(has_post).count() > read.limit;
     let mut posts = Vec::new();
     let mut unread = Vec::new();
-    for row in rows.iter().filter(has_post).take(page.limit) {
+    for row in rows.iter().filter(has_post).take(read.limit) {
         let post = decode_post_row_at(row, base);
         if row.get(unread_at) {
             unread.push(post.seq);
         }
         posts.push(post);
     }
+    unread.sort_unstable();
     Ok(CordForumPosts {
         thread,
         posts,
         has_more,
+        last_change,
         unread,
     })
 }

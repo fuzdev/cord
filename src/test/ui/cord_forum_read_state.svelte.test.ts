@@ -8,6 +8,7 @@ import {
 	type CordForumPostJson,
 	type CordForumPostListOutput,
 	type CordForumReadThroughOutput,
+	type CordForumThreadJson,
 	type CordForumThreadUnreadJson,
 	type CordForumUnreadJson,
 	type CordForumUnreadListOutput
@@ -105,18 +106,19 @@ const loaded = async (spaces: Array<CordForumUnreadJson>) => {
 	return { ...state, answer };
 };
 
-/** Push the post numbered `seq` of thread `id`. */
+/** Push the post numbered `seq` of thread `id`, with the thread as `thread` has it. */
 const push = (
 	read: CordForumReadState,
 	seq: number,
 	id: Uuid,
 	overrides: Partial<CordForumPostJson> = {},
-	space_id = BOARD
+	space_id = BOARD,
+	thread: Partial<CordForumThreadJson> = {}
 ): void =>
 	read.receive_forum_event({
 		cord_id: PORCH,
 		space_id,
-		thread: create_forum_thread(seq, { id, space_id }),
+		thread: create_forum_thread(seq, { id, space_id, ...thread }),
 		post: create_forum_post(seq, 1, 1, { thread_id: id, space_id, author_id: MAL, ...overrides })
 	});
 
@@ -132,7 +134,8 @@ const post_page = (
 	thread: create_forum_thread(1, { id, space_id: BOARD, activity_seq }),
 	posts: seqs.map((seq) => create_forum_post(seq, 1, 1, { thread_id: id, space_id: BOARD })),
 	has_more,
-	unread
+	unread,
+	last_change: activity_seq
 });
 
 describe('CordForumReadState, what the rail shows', () => {
@@ -186,6 +189,67 @@ describe('CordForumReadState, what is pushed', () => {
 		assert.strictEqual(read.thread_unread(BOARD, T2), '1', "a purged author's is another's");
 		push(read, 6, T1, DELETED);
 		assert.isNull(read.thread_unread(BOARD, T1));
+	});
+
+	test('an edit makes nothing unread, whichever load is under way', async () => {
+		const { read, answer } = await loaded([space_json(5, [thread_json(T1, [5])])]);
+		const edited = { revision: 1, changed_seq: 9 };
+		push(read, 3, T1, edited);
+		push(read, 4, T2, edited);
+		assert.deepEqual(read.thread(BOARD, T1)?.seqs, [5]);
+		assert.isNull(read.thread_unread(BOARD, T2));
+		// one unread stays so, once
+		push(read, 5, T1, edited);
+		assert.strictEqual(read.thread_unread(BOARD, T1), '1');
+		// the edit of a post whose own push is late, or lost, says it's there
+		push(read, 6, T2, edited);
+		push(read, 6, T2);
+		assert.strictEqual(read.thread_unread(BOARD, T2), '1');
+		read.mark_seen(BOARD, T2, [6]);
+		push(read, 6, T2, edited);
+		assert.isNull(read.thread_unread(BOARD, T2));
+		read.reload(PORCH);
+		push(read, 2, T3, edited);
+		await answer([space_json(6, [thread_json(T1, [5])])]);
+		assert.isNull(read.thread_unread(BOARD, T3));
+	});
+
+	test('an edit in a thread a capped answer left out makes nothing unread', async () => {
+		const { read } = await loaded([space_json(5, [thread_json(T1, [5])], true)]);
+		push(read, 2, T2, { revision: 1, changed_seq: 9 });
+		assert.isNull(read.thread_unread(BOARD, T2));
+	});
+
+	test('in a forum not loaded yet, a new post counts and an edit waits for the load', async () => {
+		const { read } = await loaded([]);
+		read.learn_posts(PORCH, BOARD, 0, post_page(T1, [1], [], 1));
+		push(read, 4, T2, { revision: 1 });
+		assert.isNull(read.thread_unread(BOARD, T2));
+		push(read, 5, T2);
+		assert.strictEqual(read.thread_unread(BOARD, T2), '1');
+	});
+
+	test('a lock or a pin leaves what is unread, and the last delete leaves nothing', async () => {
+		const { read } = await loaded([space_json(6, [thread_json(T1, [5, 6]), thread_json(T2, [4])])]);
+		const change = (overrides: Partial<CordForumThreadJson>): void =>
+			read.receive_forum_event({
+				cord_id: PORCH,
+				space_id: BOARD,
+				thread: create_forum_thread(3, {
+					id: T1,
+					space_id: BOARD,
+					reply_count: 2,
+					activity_seq: 6,
+					...overrides
+				}),
+				post: null
+			});
+		change({ pinned: true, changed_seq: 7 });
+		assert.strictEqual(read.thread_unread(BOARD, T1), '2');
+		// whichever of its posts' deletes were missed
+		change({ live_count: 0, changed_seq: 9 });
+		assert.isNull(read.thread_unread(BOARD, T1));
+		assert.strictEqual(read.space_unread(BOARD)?.count, '1');
 	});
 
 	test('what is heard during a load is taken over its answer', async () => {
@@ -291,7 +355,8 @@ describe('CordForumReadState, pages', () => {
 		read.learn_threads(PORCH, BOARD, {
 			threads: [T1, T2].map((id) => create_forum_thread(1, { id, activity_seq: 9 })),
 			unread: [thread_json(T2, [8])],
-			has_more: true
+			has_more: true,
+			last_change: 9
 		});
 		assert.isNull(read.thread_unread(BOARD, T1));
 		assert.strictEqual(read.thread_unread(BOARD, T2), '1');
@@ -524,7 +589,12 @@ describe('CordForumReadState against a model', () => {
 		const forum = new ModelForum(random() < 0.5 ? 2 : 100, random() < 0.5 ? 3 : 100);
 		const { read, inputs, timers, calls } = create_read_state();
 		const threads = Array.from({ length: 5 }, (_, i) => thread_id(i + 1));
-		const pushes: Array<{ seq: number; deleted: boolean }> = [];
+		/** What's been pushed and not yet heard, each with its post and thread as they then stood. */
+		const pushes: Array<{
+			seq: number;
+			post: Partial<CordForumPostJson>;
+			thread: Partial<CordForumThreadJson>;
+		}> = [];
 		/** Pages read and not yet taken. */
 		const pages: Array<() => void> = [];
 		/** Calls the server has answered, its answer on the way. */
@@ -533,10 +603,17 @@ describe('CordForumReadState against a model', () => {
 		const seen: Set<number> = new Set();
 		let token = 1;
 
-		const deliver = ({ seq, deleted }: { seq: number; deleted: boolean }): void => {
-			const { thread, own } = forum.posts[seq - 1]!;
-			push(read, seq, thread, { author_id: own ? ME : MAL, ...(deleted && DELETED) });
+		const tell = (seq: number, revision: number): void => {
+			const { thread, own, deleted } = forum.posts[seq - 1]!;
+			const standing = forum.posts.filter((p) => p.thread === thread && !p.deleted).length;
+			pushes.push({
+				seq,
+				post: { author_id: own ? ME : MAL, revision, ...(deleted && DELETED) },
+				thread: { activity_seq: forum.activity_seq(thread), live_count: standing }
+			});
 		};
+		const deliver = ({ seq, post, thread }: (typeof pushes)[number]): void =>
+			push(read, seq, forum.posts[seq - 1]!.thread, post, BOARD, thread);
 		const arrive = ({ call, output }: { call: Call; output: unknown }): void => call.answer(output);
 		const take = <T>(from: Array<T>): T | undefined => from.splice(int(from.length), 1)[0];
 		const serve = (call: Call | undefined): void => {
@@ -557,13 +634,18 @@ describe('CordForumReadState against a model', () => {
 					own: random() < 0.2,
 					deleted: false
 				});
-				pushes.push({ seq, deleted: false });
+				tell(seq, 0);
 			},
 			() => {
 				const p = forum.posts[int(forum.posts.length)];
 				if (!p) return;
 				p.deleted = true;
-				pushes.push({ seq: p.seq, deleted: true });
+				tell(p.seq, 1);
+			},
+			// an edit, of a post read or not
+			() => {
+				const p = forum.posts[int(forum.posts.length)];
+				if (p && !p.deleted) tell(p.seq, 1);
 			},
 			// any order, some of them twice
 			() => {
@@ -629,7 +711,8 @@ describe('CordForumReadState against a model', () => {
 						create_forum_thread(1, { id, activity_seq: forum.activity_seq(id) })
 					),
 					unread: page.map((t) => forum.thread_unread(t)).filter((t) => t.seqs.length),
-					has_more: false
+					has_more: false,
+					last_change: 0
 				};
 				pages.push(() => read.learn_threads(PORCH, BOARD, output));
 			},

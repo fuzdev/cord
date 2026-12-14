@@ -122,6 +122,26 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             json!({"cord_id": id, "space_id": id, "thread_id": id}),
         ),
         (
+            "cord_forum_post_update",
+            json!({"cord_id": id, "space_id": id, "post_id": id, "body": "pool census", "title": "pool census"}),
+        ),
+        (
+            "cord_forum_post_delete",
+            json!({"cord_id": id, "space_id": id, "post_id": id}),
+        ),
+        (
+            "cord_forum_thread_update",
+            json!({"cord_id": id, "space_id": id, "thread_id": id, "pinned": true}),
+        ),
+        (
+            "cord_forum_thread_change_list",
+            json!({"cord_id": id, "space_id": id, "after_changed_seq": 0}),
+        ),
+        (
+            "cord_forum_post_change_list",
+            json!({"cord_id": id, "space_id": id, "thread_id": id, "after_changed_seq": 0}),
+        ),
+        (
             "cord_forum_read_set",
             json!({"cord_id": id, "space_id": id, "thread_id": id, "seqs": [1]}),
         ),

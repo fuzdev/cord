@@ -368,6 +368,49 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
+        "cord_forum_post_update",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "post_id": w.row("forum_post_id"),
+            "body": "an edited post",
+        })]),
+    ),
+    (
+        "cord_forum_post_delete",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "post_id": w.row("forum_post_id"),
+        })]),
+    ),
+    (
+        "cord_forum_thread_update",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "thread_id": w.row("forum_thread_id"),
+            "pinned": true,
+        })]),
+    ),
+    (
+        "cord_forum_thread_change_list",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "after_changed_seq": 0,
+        })]),
+    ),
+    (
+        "cord_forum_post_change_list",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "thread_id": w.row("forum_thread_id"),
+            "after_changed_seq": 0,
+        })]),
+    ),
+    (
         "cord_forum_read_set",
         seed!(|w| vec![json!({
             "cord_id": w.row("cord_id"),

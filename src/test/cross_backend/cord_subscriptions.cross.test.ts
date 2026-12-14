@@ -32,8 +32,11 @@ import {
 	CORD_REACTION_EMOJIS,
 	CordForumEventParams,
 	CordForumPostCreateOutput,
+	CordForumPostDeleteOutput,
 	CordForumPostListOutput,
+	CordForumPostUpdateOutput,
 	CordForumThreadCreateOutput,
+	CordForumThreadUpdateOutput,
 	CordSpaceCreateOutput,
 	CordSpacesChangedParams,
 	CORD_KIND_MOUNTS_ALL
@@ -346,7 +349,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			for (const socket of sockets) {
 				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
 			}
-			const where = { cord_id: cord.id, space_id: board };
+			const where = { cord_id: cord.id, space_id: board as Uuid };
 			const start = async () =>
 				expect_output(
 					await call(fixture, ada, 'cord_forum_thread_create', {
@@ -380,22 +383,51 @@ describe("a cord's presence set over the WebSocket", () => {
 			// a repeated nonce answers what it wrote and pushes nothing more
 			assert.deepEqual((await start()).post, started.post);
 			assert.deepEqual((await reply()).post, post);
-			const expected = [
+			// a pin has no post to carry; an edit and a delete carry the post they leave
+			const pinned = expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_update', {
+					...where,
+					thread_id: thread.id,
+					pinned: true
+				}),
+				CordForumThreadUpdateOutput
+			);
+			const edited = expect_output(
+				await call(fixture, ada, 'cord_forum_post_update', {
+					...where,
+					post_id: started.post.id,
+					title: 'the big picnic',
+					body: 'who brings what?'
+				}),
+				CordForumPostUpdateOutput
+			);
+			const erased = async () =>
+				expect_output(
+					await call(fixture, fixture, 'cord_forum_post_delete', { ...where, post_id: post.id }),
+					CordForumPostDeleteOutput
+				);
+			const deleted = await erased();
+			// a repeat changes nothing, and pushes nothing
+			assert.deepEqual(await erased(), deleted);
+			const expected: Array<CordForumEventParams> = [
 				{ ...where, thread: started.thread, post: started.post },
-				{ ...where, thread, post }
+				{ ...where, thread, post },
+				{ ...where, thread: pinned.thread, post: null },
+				{ ...where, ...edited },
+				{ ...where, ...deleted }
 			];
 			for (const socket of sockets) {
 				await socket.wait_for(
 					is_notification_with<CordForumEventParams>(
 						'cord_forum_event',
-						(p) => p.post.id === post.id
+						(p) => p.post?.id === post.id && p.post.deleted_at !== null
 					),
 					WAIT_MS
 				);
 				await settle(socket);
-				// pushes may arrive out of order; the thread's activity says which is newest
+				// pushes may arrive out of order; the thread's change number says which is newest
 				assert.deepEqual(
-					forum_events(socket).sort((a, b) => a.thread.activity_seq - b.thread.activity_seq),
+					forum_events(socket).sort((a, b) => a.thread.changed_seq - b.thread.changed_seq),
 					expected
 				);
 			}

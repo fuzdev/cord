@@ -101,6 +101,11 @@ export const ActionSpecs: ActionSpecs = {
 	cord_forum_thread_list: cord_specs.cord_forum_thread_list_action_spec,
 	cord_forum_post_create: cord_specs.cord_forum_post_create_action_spec,
 	cord_forum_post_list: cord_specs.cord_forum_post_list_action_spec,
+	cord_forum_post_update: cord_specs.cord_forum_post_update_action_spec,
+	cord_forum_post_delete: cord_specs.cord_forum_post_delete_action_spec,
+	cord_forum_thread_update: cord_specs.cord_forum_thread_update_action_spec,
+	cord_forum_thread_change_list: cord_specs.cord_forum_thread_change_list_action_spec,
+	cord_forum_post_change_list: cord_specs.cord_forum_post_change_list_action_spec,
 	cord_forum_read_set: cord_specs.cord_forum_read_set_action_spec,
 	cord_forum_read_through: cord_specs.cord_forum_read_through_action_spec,
 	cord_forum_thread_read_through: cord_specs.cord_forum_thread_read_through_action_spec,
@@ -211,6 +216,11 @@ export type ActionSpecs = {
 	readonly cord_forum_thread_list: typeof cord_specs.cord_forum_thread_list_action_spec;
 	readonly cord_forum_post_create: typeof cord_specs.cord_forum_post_create_action_spec;
 	readonly cord_forum_post_list: typeof cord_specs.cord_forum_post_list_action_spec;
+	readonly cord_forum_post_update: typeof cord_specs.cord_forum_post_update_action_spec;
+	readonly cord_forum_post_delete: typeof cord_specs.cord_forum_post_delete_action_spec;
+	readonly cord_forum_thread_update: typeof cord_specs.cord_forum_thread_update_action_spec;
+	readonly cord_forum_thread_change_list: typeof cord_specs.cord_forum_thread_change_list_action_spec;
+	readonly cord_forum_post_change_list: typeof cord_specs.cord_forum_post_change_list_action_spec;
 	readonly cord_forum_read_set: typeof cord_specs.cord_forum_read_set_action_spec;
 	readonly cord_forum_read_through: typeof cord_specs.cord_forum_read_through_action_spec;
 	readonly cord_forum_thread_read_through: typeof cord_specs.cord_forum_thread_read_through_action_spec;
@@ -354,6 +364,15 @@ export interface ActionInputs {
 	cord_forum_thread_list: Infer<typeof cord_specs.cord_forum_thread_list_action_spec.input>;
 	cord_forum_post_create: Infer<typeof cord_specs.cord_forum_post_create_action_spec.input>;
 	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.input>;
+	cord_forum_post_update: Infer<typeof cord_specs.cord_forum_post_update_action_spec.input>;
+	cord_forum_post_delete: Infer<typeof cord_specs.cord_forum_post_delete_action_spec.input>;
+	cord_forum_thread_update: Infer<typeof cord_specs.cord_forum_thread_update_action_spec.input>;
+	cord_forum_thread_change_list: Infer<
+		typeof cord_specs.cord_forum_thread_change_list_action_spec.input
+	>;
+	cord_forum_post_change_list: Infer<
+		typeof cord_specs.cord_forum_post_change_list_action_spec.input
+	>;
 	cord_forum_read_set: Infer<typeof cord_specs.cord_forum_read_set_action_spec.input>;
 	cord_forum_read_through: Infer<typeof cord_specs.cord_forum_read_through_action_spec.input>;
 	cord_forum_thread_read_through: Infer<
@@ -513,6 +532,17 @@ export interface ActionCallInputs {
 	cord_forum_thread_list: InferInput<typeof cord_specs.cord_forum_thread_list_action_spec.input>;
 	cord_forum_post_create: InferInput<typeof cord_specs.cord_forum_post_create_action_spec.input>;
 	cord_forum_post_list: InferInput<typeof cord_specs.cord_forum_post_list_action_spec.input>;
+	cord_forum_post_update: InferInput<typeof cord_specs.cord_forum_post_update_action_spec.input>;
+	cord_forum_post_delete: InferInput<typeof cord_specs.cord_forum_post_delete_action_spec.input>;
+	cord_forum_thread_update: InferInput<
+		typeof cord_specs.cord_forum_thread_update_action_spec.input
+	>;
+	cord_forum_thread_change_list: InferInput<
+		typeof cord_specs.cord_forum_thread_change_list_action_spec.input
+	>;
+	cord_forum_post_change_list: InferInput<
+		typeof cord_specs.cord_forum_post_change_list_action_spec.input
+	>;
 	cord_forum_read_set: InferInput<typeof cord_specs.cord_forum_read_set_action_spec.input>;
 	cord_forum_read_through: InferInput<typeof cord_specs.cord_forum_read_through_action_spec.input>;
 	cord_forum_thread_read_through: InferInput<
@@ -658,6 +688,15 @@ export interface ActionOutputs {
 	cord_forum_thread_list: Infer<typeof cord_specs.cord_forum_thread_list_action_spec.output>;
 	cord_forum_post_create: Infer<typeof cord_specs.cord_forum_post_create_action_spec.output>;
 	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.output>;
+	cord_forum_post_update: Infer<typeof cord_specs.cord_forum_post_update_action_spec.output>;
+	cord_forum_post_delete: Infer<typeof cord_specs.cord_forum_post_delete_action_spec.output>;
+	cord_forum_thread_update: Infer<typeof cord_specs.cord_forum_thread_update_action_spec.output>;
+	cord_forum_thread_change_list: Infer<
+		typeof cord_specs.cord_forum_thread_change_list_action_spec.output
+	>;
+	cord_forum_post_change_list: Infer<
+		typeof cord_specs.cord_forum_post_change_list_action_spec.output
+	>;
 	cord_forum_read_set: Infer<typeof cord_specs.cord_forum_read_set_action_spec.output>;
 	cord_forum_read_through: Infer<typeof cord_specs.cord_forum_read_through_action_spec.output>;
 	cord_forum_thread_read_through: Infer<
@@ -1081,6 +1120,31 @@ export interface ActionEventDatas {
 		'cord_forum_post_list',
 		ActionInputs['cord_forum_post_list'],
 		ActionOutputs['cord_forum_post_list']
+	>;
+	cord_forum_post_update: ActionEventRequestResponseData<
+		'cord_forum_post_update',
+		ActionInputs['cord_forum_post_update'],
+		ActionOutputs['cord_forum_post_update']
+	>;
+	cord_forum_post_delete: ActionEventRequestResponseData<
+		'cord_forum_post_delete',
+		ActionInputs['cord_forum_post_delete'],
+		ActionOutputs['cord_forum_post_delete']
+	>;
+	cord_forum_thread_update: ActionEventRequestResponseData<
+		'cord_forum_thread_update',
+		ActionInputs['cord_forum_thread_update'],
+		ActionOutputs['cord_forum_thread_update']
+	>;
+	cord_forum_thread_change_list: ActionEventRequestResponseData<
+		'cord_forum_thread_change_list',
+		ActionInputs['cord_forum_thread_change_list'],
+		ActionOutputs['cord_forum_thread_change_list']
+	>;
+	cord_forum_post_change_list: ActionEventRequestResponseData<
+		'cord_forum_post_change_list',
+		ActionInputs['cord_forum_post_change_list'],
+		ActionOutputs['cord_forum_post_change_list']
 	>;
 	cord_forum_read_set: ActionEventRequestResponseData<
 		'cord_forum_read_set',

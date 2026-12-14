@@ -18,8 +18,10 @@
  *   held of a capped one down to `CORD_FORUM_UNREAD_LOW`, it loads again for
  *   the rest.
  * - **Pushes** (`receive_forum_event`, every `cord_forum_event`, whether or
- *   not its forum is open, before its page hears it). Another's standing post
- *   is unread; the reader's own and a deleted one never are. A push for a
+ *   not its forum is open, before its page hears it). Another's new post is
+ *   unread; the reader's own and a deleted one never are. An edit makes
+ *   nothing unread: only a post numbered past every one known here is new. A
+ *   lock or a pin, which has no post, says nothing to read. A push for a
  *   forum the cord's answer doesn't hold loads the cord again.
  * - **The pages an open forum reads** (`learn_threads`, `learn_posts`), which
  *   say what's unread beside what they show. They reach past the list's caps,
@@ -259,7 +261,7 @@ export class CordForumReadState implements CordSpaceReadState {
 		untrack(() => this.#loader.load(cord_id));
 	}
 
-	/** Take a pushed thread or reply. Untracked. */
+	/** Take a pushed change. Untracked. */
 	receive_forum_event(params: CordForumEventParams): void {
 		untrack(() => {
 			const { cord_id } = params;
@@ -424,18 +426,25 @@ export class CordForumReadState implements CordSpaceReadState {
 	}
 
 	/**
-	 * Take one pushed post.
+	 * Take one pushed change.
 	 *
 	 * @returns whether an answer has its forum
 	 */
-	#take({ cord_id, space_id, post }: CordForumEventParams): boolean {
+	#take({ cord_id, space_id, thread, post }: CordForumEventParams): boolean {
 		const space = this.#spaces.get(space_id);
 		if (!space || space.cord_id !== cord_id) return false;
+		// nothing is left to read in a thread with no post left, whichever of its
+		// deletes were missed
+		if (thread.live_count === 0) space.threads.get(thread.id)?.read_through(thread.activity_seq);
+		if (!post) return space.loaded;
 		const { seq, thread_id } = post;
+		// read before this one is heard; with no answer to say what's known, a
+		// post never edited is taken as new
+		const is_new = space.loaded ? seq > space.known_through : post.revision === 0;
 		space.hear(seq);
 		if (post.deleted_at !== null) {
 			space.thread(thread_id).remove(seq);
-		} else {
+		} else if (is_new) {
 			const self = this.#get_self_actor_id();
 			if (self === null || post.author_id !== self) space.thread(thread_id).add(seq);
 		}

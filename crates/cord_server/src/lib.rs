@@ -103,15 +103,17 @@
 //!    ([`invite::redemption_queries`]).
 //! 7. **The facts a write's files name**, `FOR KEY SHARE` in hash order
 //!    ([`cord_attachments`]), then the accounts its body mentions, or a
-//!    deleted message's author's, `FOR KEY SHARE`
-//!    ([`cord_mention_queries`], [`cord_chat_queries`]).
+//!    deleted message's or post's author's, `FOR KEY SHARE`
+//!    ([`cord_mention_queries`], [`cord_space_write`]).
 //! 8. **The space's row**, `FOR NO KEY UPDATE`: a visibility change, and a
 //!    space's rename and delete, which take nothing before it.
 //! 9. **The space's counter** ([`cord_space_counter_queries`]): `FOR NO KEY
-//!    UPDATE` to number a row, `FOR KEY SHARE` to change one, `FOR UPDATE` to
-//!    change who sees the space, and dropped by the space's delete.
-//! 10. **The thread's row or the message's**, `FOR NO KEY UPDATE`, before any
-//!     post's ([`cord_forum_queries`], [`cord_chat_queries`]).
+//!    UPDATE` to take a number from it, as every write to a forum does, `FOR
+//!    KEY SHARE` to change a chat message, `FOR UPDATE` to change who sees the
+//!    space, and dropped by the space's delete.
+//! 10. **The message's row**, `FOR NO KEY UPDATE` ([`cord_chat_queries`]). A
+//!     forum's writes lock no row after the counter, which each holds alone:
+//!     they write the post's, then its thread's ([`cord_forum_queries`]).
 //! 11. **An actor's own rows**: its read markers, a space's before its threads'
 //!     ([`cord_forum_read_queries`]), those in thread order, and each thread's
 //!     before the rows of posts read past it; its places on spaces' lists; and
@@ -127,9 +129,12 @@
 //! key takes one wherever a row names an account or an actor. It closes no
 //! cycle, since that mode meets only a purge's `FOR UPDATE`, a purge takes its
 //! accounts before anything it writes, and it never writes a cord's row, a
-//! space's, a counter, or a thread's. The messages a purge writes are its
-//! actors' own and ones they deleted: a chat delete took the author's account
-//! first, and stops before these locks at a message already deleted. A lock of
+//! space's, a counter, or a thread's. The messages and posts a purge writes are
+//! its actors' own and ones they deleted: an edit or a delete took the author's
+//! account first, and a chat delete stops before these locks at a message
+//! already deleted, as a forum's writes do before writing a deleted post. A
+//! reply's foreign key to its parent waits out a purge of the parent's author,
+//! or makes it wait, holding nothing a purge takes. A lock of
 //! any stronger mode on an account keeps its place.
 //!
 //! The attachment sweep stands apart: it waits on no writer of a fact

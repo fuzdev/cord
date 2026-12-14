@@ -110,9 +110,9 @@ The rules someone editing elsewhere would break.
   it, never through a flag read of its own.
 - **Session only.** A verb takes a cookie session only, so a leaked API token
   can't reach it, when it confers or strips access, mints a credential, bans
-  or lists whom a ban reaches, destroys or renames something for everyone,
-  speaks or shows someone in their own name, or hears the cord live. A verb
-  that only reads for a member, leaves, revokes a link, changes what the
+  or lists whom a ban reaches, destroys, renames, pins, or locks something for
+  everyone, speaks or shows someone in their own name, or hears the cord live.
+  A verb that only reads for a member, leaves, revokes a link, changes what the
   caller alone sees, or acts on a seat, watch, or hold its own connection
   already has (`room_send` included) takes any credential. `cord_create` and
   `cord_admin_list` do too, gated on the global `admin` grant. An invite
@@ -160,12 +160,13 @@ The rules someone editing elsewhere would break.
   (`cord_sets.rs`).
 - **A change to who sees a space never ends a cord watch.** The client reads
   any end of one as removal from the cord (`cord_sets.rs`).
-- **Pushes arrive in any order, so a reader merges copies.** The higher
-  `revision` wins, for reactions the higher `reaction_revision`, for a
-  thread the higher `activity_seq`. A purge nulls an author and moves no
-  revision, so a null author wins too: in a forum whichever copy is newer,
-  in chat between equal ones (`cord_forum_actions.rs` § Pushes,
-  `ui/cord_chat_state.svelte.ts`, `ui/cord_forum_tree.ts`).
+- **Pushes arrive in any order, so a reader merges copies.** In chat the
+  higher `revision` wins, and for reactions the higher `reaction_revision`;
+  in a forum the higher `changed_seq`, for a thread and a post alike, never
+  a thread's `activity_seq`, which only a reply moves. A purge nulls an
+  author and moves no number, so a null author wins too: in a forum whichever
+  copy is newer, in chat between equal ones (`cord_forum_actions.rs`
+  § Pushes, `ui/cord_chat_state.svelte.ts`, `ui/cord_forum_tree.ts`).
 
 ### The kinds
 

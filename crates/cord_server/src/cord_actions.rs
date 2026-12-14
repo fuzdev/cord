@@ -189,8 +189,9 @@ pub(crate) async fn require_cord_manager_fresh<C: GenericClient + ?Sized>(
 // -- Audit --------------------------------------------------------------------
 
 /// Audit one of Cord's own events (`cord_create`, `cord_update`,
-/// `cord_invite_*`, `cord_space_*`, `cord_chat_message_delete`) in the
-/// action's transaction: in the caller's name, or, for an anonymous caller
+/// `cord_invite_*`, `cord_space_*`, `cord_chat_message_delete`,
+/// `cord_forum_post_delete`, `cord_forum_thread_update`) in the action's
+/// transaction: in the caller's name, or, for an anonymous caller
 /// (`auth` of `None`), with the request's IP alone.
 pub(crate) async fn audit_cord_event<C: GenericClient + ?Sized>(
     client: &C,

@@ -17,6 +17,32 @@
 //!   stands, as a thread create does. A nonce its author already used for a
 //!   reply answers that reply, writing and publishing nothing; one used for a
 //!   thread is refused as invalid params.
+//!   A deleted post is answered like any other while its thread has a post
+//!   left. In a locked thread only an owner or steward replies; anyone else is
+//!   refused [`ERROR_CORD_FORUM_THREAD_LOCKED`].
+//! - `cord_forum_post_update`: the post's author, over a cookie session only.
+//!   Replaces its `body`, and its `title` when one is given, which only a
+//!   thread's opening post has (a title for a reply is refused as an invalid
+//!   title), keeps what they replaced as a revision, and answers `{thread,
+//!   post}`, publishing both. An edit that changes nothing answers them as they
+//!   stand and publishes nothing. A deleted post is
+//!   [`ERROR_CORD_FORUM_POST_NOT_FOUND`], someone else's
+//!   [`ERROR_CORD_FORUM_POST_FORBIDDEN`], and one in a locked thread, for
+//!   anyone but an owner or steward, [`ERROR_CORD_FORUM_THREAD_LOCKED`].
+//! - `cord_forum_post_delete`: the post's author, or an owner or steward by
+//!   the tiers a chat delete weighs (else
+//!   [`ERROR_CORD_FORUM_POST_FORBIDDEN`]), over a cookie session only, in a
+//!   locked thread too. Erases its words, every earlier version of them, and
+//!   an opening post's title, leaving a tombstone in its place with the replies
+//!   below it, and answers `{thread, post}`, publishing both. One already
+//!   deleted changes nothing for anyone who may delete it. Audited as
+//!   [`CORD_FORUM_POST_DELETE_AUDIT_EVENT`] only when the deleter isn't its
+//!   author.
+//! - `cord_forum_thread_update`: an owner or steward (else
+//!   [`ERROR_CORD_FORUM_THREAD_FORBIDDEN`]), over a cookie session only. Sets
+//!   `pinned`, `locked`, or both, at least one, and answers `{thread}`,
+//!   publishing it with a null `post`. Flags already as asked change nothing.
+//!   Audited as [`CORD_FORUM_THREAD_UPDATE_AUDIT_EVENT`].
 //! - `cord_forum_thread_list`: any member who sees the space, any
 //!   credential. A page of the space's threads, each with its opening post's
 //!   author: by `order` `activity` (pinned threads first, then the most
@@ -25,14 +51,32 @@
 //!   `before_seq`), at most `limit`
 //!   ([`CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT`] when absent, at most
 //!   [`CORD_FORUM_THREAD_LIST_LIMIT_MAX`]), with `has_more`; beside them,
-//!   `unread`, what the caller has left to read in each of the page's threads
-//!   that has anything, in `cord_forum_unread_list`'s shape.
+//!   `last_change`, the forum's newest change number as of the page, to read
+//!   later changes from (the first page's when reading several, since a later
+//!   page's is past changes to the pages before it), and `unread`, what the
+//!   caller has left to read in each of the page's threads that has anything,
+//!   in `cord_forum_unread_list`'s shape. A thread with no post left isn't
+//!   listed.
+//! - `cord_forum_thread_change_list`: any member who sees the space, any
+//!   credential. The threads that changed past `after_changed_seq`, in the
+//!   order they changed, answered as `cord_forum_thread_list` answers them
+//!   with the same `limit`s, a thread with no post left among them
+//!   (`live_count` `0`). A client reads on from the last one's `changed_seq`
+//!   while `has_more`, and is caught up to `last_change` once it's false.
 //! - `cord_forum_post_list`: any member who sees the space, any credential.
 //!   A thread and a page of its posts, oldest first, after `after_seq` when
 //!   given, at most `limit` ([`CORD_FORUM_POST_LIST_LIMIT_DEFAULT`] when
 //!   absent, at most [`CORD_FORUM_POST_LIST_LIMIT_MAX`]), with `has_more`; a
-//!   parent always comes before its replies. Beside them, `unread`, the `seq`s
-//!   of the page's posts the caller hasn't read.
+//!   parent always comes before its replies. Beside them, `last_change`, as
+//!   the thread list answers it, the first page's again the one to read later
+//!   changes from, and `unread`, the `seq`s of the page's posts the caller
+//!   hasn't read. A thread with no post left is
+//!   [`ERROR_CORD_FORUM_THREAD_NOT_FOUND`].
+//! - `cord_forum_post_change_list`: any member who sees the space, any
+//!   credential. The thread and its posts that changed past
+//!   `after_changed_seq`, in the order they changed, tombstones among them,
+//!   answered as `cord_forum_post_list` answers them with the same `limit`s. A
+//!   reply may come before its parent here, when the parent changed after it.
 //! - `cord_forum_read_set`: any member who sees the space, any credential.
 //!   Marks posts of a thread read for the caller (`seqs`, 1 to
 //!   [`CORD_FORUM_READ_SEQS_MAX`]) and answers `{ok: true}`. A number the
@@ -63,62 +107,73 @@
 //! another member's, and marking pushes nothing.
 //!
 //! The unread list names the cord; every other verb names the cord and the
-//! space, and a reply, the post list, and the verbs that mark a thread a post
-//! or a thread too. Anyone outside the cord gets `cord_not_found`, as
-//! for a cord that doesn't exist, before any space is looked up; a member
-//! naming a space that isn't a live forum space of the cord they see gets
-//! `cord_space_not_found`; and a thread or post the space doesn't hold
-//! (missing, or another space's or cord's) gets `cord_forum_thread_not_found`
-//! or `cord_forum_post_not_found`. The request's role-grant snapshot answers
+//! space, and one about a thread or a post names it too. Anyone outside the
+//! cord gets `cord_not_found`, as for a cord that doesn't exist, before any
+//! space is looked up; a member naming a space that isn't a live forum space of
+//! the cord they see gets `cord_space_not_found`; and a thread or post the
+//! space doesn't hold (missing, or another space's or cord's) gets
+//! `cord_forum_thread_not_found` or `cord_forum_post_not_found`, before who may
+//! change it is said. The request's role-grant snapshot answers
 //! `cord_not_found` early; each verb then passes the gate, which reads
 //! membership afresh ([`crate::cord_space_gate::query_cord_space_for_member`]).
 //!
-//! **Credentials.** A thread or a reply goes out in its author's name to
-//! everyone who sees the space, so the two writes take a cookie session only
-//! ([`CredentialGate::SESSION_ONLY`]), as chat's do; a token gets the spine's
-//! `credential_type_required`. The lists take any credential, and so do the
-//! verbs that mark posts read, which change what the caller alone sees.
+//! **Credentials.** A thread, a reply, or an edit goes out in its author's name
+//! to everyone who sees the space, a delete takes what they wrote down for
+//! everyone, and a pin or a lock changes the thread for everyone, so each takes
+//! a cookie session only ([`CredentialGate::SESSION_ONLY`]), as chat's do; a
+//! token gets the spine's `credential_type_required`. The lists take any
+//! credential, and so do the verbs that mark posts read, which change what the
+//! caller alone sees.
 //!
 //! **Budgets.** The writes, the read marks among them, charge the per-account
 //! mutation budget, the lists the per-account budget, as chat's do.
 //!
-//! **Pushes.** A thread create and a reply each publish one
+//! **Pushes.** Every write that changes something publishes one
 //! [`CORD_FORUM_EVENT_METHOD`], `{cord_id, space_id, thread, post}`: the
-//! thread as the write left it and the post it wrote, each as the lists
-//! answer it. It goes to the cord's presence set, behind its publish fence,
-//! so every tab subscribed to the cord hears it, the author's included, and
-//! a restricted space's only to the viewers read under the space's counter
-//! lock ([`crate::cord_sets`] §Restricted spaces). Two writes' pushes may
-//! arrive out of order, so a reader keeps, of two copies of a thread, the one
-//! with the higher `activity_seq`, which every reply moves and `reply_count`
-//! moves with, and of two copies of a post the one with the higher
-//! `revision`. A purge that nulls an author moves neither: a push written
-//! before it names them still, as a page read before it does. A purge only
-//! ever nulls an author, so of two copies of one thread or post a null
-//! `author_id` wins, whichever is newer.
+//! thread as the write left it and the post it wrote, edited, or deleted, each
+//! as the lists answer it, `post` null when only the thread changed (a pin or
+//! a lock). It goes to the cord's presence set, behind its publish fence, so
+//! every tab subscribed to the cord hears it, the writer's included, and a
+//! restricted space's only to the viewers read under the space's counter lock
+//! ([`crate::cord_sets`] §Restricted spaces). Two writes' pushes may arrive out
+//! of order, so a reader keeps, of two copies of a thread or of a post, the one
+//! with the higher `changed_seq`, which every write to it raises. A purge that
+//! nulls an author raises none: a push written before it names them still, as a
+//! page read before it does. A purge only ever nulls an author, so of two
+//! copies of one thread or post a null `author_id` wins, whichever is newer. A
+//! thread whose `live_count` is `0` is gone, and a reader lets it go.
 //!
-//! Nothing here is audited: a post is the record of itself, with its author.
+//! **Audit.** What an owner or steward does to what isn't theirs is audited, in
+//! the write's transaction: a delete of someone else's post, and a pin or a
+//! lock. Only ids, numbers, and flags, never a title or a word of a post. What
+//! someone does with their own posts isn't: a post is the record of itself,
+//! with its author.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_http::{
-    InputShape, JsonrpcError, internal_error_with_source, invalid_input_params, not_found,
-    parse_strict_params, parse_uuid_param, reject_unknown_keys,
+    InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
+    not_found, parse_strict_params, parse_uuid_param, reject_unknown_keys,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::cord_actions::{cord_not_found, parse_limit_param, parse_nonce_param, parse_seq_param};
+use crate::cord_actions::{
+    audit_cord_event, cord_not_found, parse_limit_param, parse_nonce_param, parse_seq_param,
+};
 use crate::cord_forum_queries::{
     CORD_FORUM_POST_LIST_LIMIT_DEFAULT, CORD_FORUM_POST_LIST_LIMIT_MAX,
     CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT, CORD_FORUM_THREAD_LIST_LIMIT_MAX,
-    CordForumActivityCursor, CordForumError, CordForumPostPage, CordForumPostRow,
-    CordForumReplyDraft, CordForumThreadDraft, CordForumThreadOrder, CordForumThreadPage,
-    CordForumThreadRow, query_cord_forum_post_list, query_cord_forum_reply_create,
-    query_cord_forum_thread_create, query_cord_forum_thread_list, validate_cord_forum_post_body,
-    validate_cord_forum_thread_title,
+    CordForumActivityCursor, CordForumChangePage, CordForumError, CordForumPostChanged,
+    CordForumPostPage, CordForumPostRow, CordForumPostTarget, CordForumPosts, CordForumReplyDraft,
+    CordForumThreadDraft, CordForumThreadFlags, CordForumThreadOrder, CordForumThreadPage,
+    CordForumThreadRow, CordForumThreads, query_cord_forum_post_change_list,
+    query_cord_forum_post_delete, query_cord_forum_post_list, query_cord_forum_post_update,
+    query_cord_forum_reply_create, query_cord_forum_thread_change_list,
+    query_cord_forum_thread_create, query_cord_forum_thread_list, query_cord_forum_thread_update,
+    validate_cord_forum_post_body, validate_cord_forum_thread_title,
 };
 use crate::cord_forum_read_queries::{
     CORD_FORUM_READ_SEQS_MAX, CordForumThreadUnread, CordForumUnread, query_cord_forum_read_set,
@@ -131,26 +186,49 @@ use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use crate::cord_space_write::CordSpaceWriter;
 
 /// Error reason: the thread title is missing, not a string, empty, too long,
-/// or has a forbidden or misplaced character — every refusal of `title` on
-/// `cord_forum_thread_create`.
+/// or has a forbidden or misplaced character.
+///
+/// Every refusal of `title` on `cord_forum_thread_create`, and on
+/// `cord_forum_post_update`, where it's also one given for a reply.
 pub const ERROR_CORD_FORUM_THREAD_TITLE_INVALID: &str = "cord_forum_thread_title_invalid";
 
 /// Error reason: the post body is missing, not a string, blank, or too long
-/// — every refusal of `body` on `cord_forum_thread_create` and
-/// `cord_forum_post_create`.
+/// — every refusal of `body` on `cord_forum_thread_create`,
+/// `cord_forum_post_create`, and `cord_forum_post_update`.
 pub const ERROR_CORD_FORUM_POST_BODY_INVALID: &str = "cord_forum_post_body_invalid";
 
-/// Error reason: no thread of the forum space has that id.
+/// Error reason: no thread of the forum space has that id, or every post of
+/// the one that does is deleted.
 pub const ERROR_CORD_FORUM_THREAD_NOT_FOUND: &str = "cord_forum_thread_not_found";
 
-/// Error reason: no post of the forum space has that id.
+/// Error reason: no post of the forum space has that id, or, for an edit, it's
+/// deleted.
 pub const ERROR_CORD_FORUM_POST_NOT_FOUND: &str = "cord_forum_post_not_found";
 
-/// The notification a new thread or a reply publishes to its cord's presence
+/// Error reason: the post isn't the caller's to edit, or its author's role in
+/// the cord is beyond the caller's to delete.
+pub const ERROR_CORD_FORUM_POST_FORBIDDEN: &str = "cord_forum_post_forbidden";
+
+/// Error reason: only an owner or steward pins or locks a thread.
+pub const ERROR_CORD_FORUM_THREAD_FORBIDDEN: &str = "cord_forum_thread_forbidden";
+
+/// Error reason: the thread is locked, where only an owner or steward replies
+/// or edits.
+pub const ERROR_CORD_FORUM_THREAD_LOCKED: &str = "cord_forum_thread_locked";
+
+/// Audit event: an owner or steward deleted a post someone else wrote.
+pub const CORD_FORUM_POST_DELETE_AUDIT_EVENT: &str = "cord_forum_post_delete";
+
+/// Audit event: an owner or steward pinned, unpinned, locked, or unlocked a
+/// thread.
+pub const CORD_FORUM_THREAD_UPDATE_AUDIT_EVENT: &str = "cord_forum_thread_update";
+
+/// The notification every write to a forum publishes to its cord's presence
 /// set.
 ///
 /// Its params are `{cord_id, space_id, thread, post}`: the thread as it now
-/// stands and the post just written, a new thread's its opening post. The TS
+/// stands and the post written, edited, or deleted, a new thread's its opening
+/// post, or null when only the thread changed. The TS
 /// twin is `cord_forum_event_action_spec` in `cord_action_specs.ts`.
 pub const CORD_FORUM_EVENT_METHOD: &str = "cord_forum_event";
 
@@ -208,6 +286,99 @@ struct CordForumPostCreateInput {
     body: String,
     /// Validated ([`crate::cord_nonce::is_cord_nonce`]).
     nonce: String,
+}
+
+/// The input of `cord_forum_post_update`. Decoded by hand
+/// ([`parse_cord_forum_post_update_params`]), as a thread create's is.
+#[derive(Debug)]
+struct CordForumPostUpdateInput {
+    cord_id: Uuid,
+    space_id: Uuid,
+    post_id: Uuid,
+    /// Validated and trimmed ([`validate_cord_forum_post_body`]).
+    body: String,
+    /// Validated and trimmed ([`validate_cord_forum_thread_title`]); `None`
+    /// leaves the title as it is.
+    title: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumPostDeleteInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    post_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumThreadUpdateInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    thread_id: Uuid,
+    // at least one of the two ([`parse_cord_forum_thread_update_params`])
+    #[serde(default, deserialize_with = "deserialize_optional_bool")]
+    pinned: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_bool")]
+    locked: Option<bool>,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumThreadChangeListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_int")]
+    after_changed_seq: u64,
+    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]
+    limit: Option<u32>,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumPostChangeListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    thread_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_int")]
+    after_changed_seq: u64,
+    #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_int")]
+    limit: Option<u32>,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
 }
 
 /// The order a thread list names, its wire spelling.
@@ -349,7 +520,7 @@ struct CordForumUnreadListInput {
 // -- Wire outputs -------------------------------------------------------------
 
 /// A thread as the space's readers see it: `CordForumThreadJson` in
-/// `cord_action_specs.ts`, its author its opening post's.
+/// `cord_action_specs.ts`, its author and title its opening post's.
 fn to_cord_forum_thread_json(thread: &CordForumThreadRow) -> Value {
     json!({
         "id": thread.id,
@@ -363,12 +534,15 @@ fn to_cord_forum_thread_json(thread: &CordForumThreadRow) -> Value {
         "reply_count": thread.reply_count,
         "pinned": thread.pinned,
         "locked": thread.locked,
+        "changed_seq": thread.changed_seq,
+        "live_count": thread.live_count,
     })
 }
 
 /// A post as the space's readers see it: `CordForumPostJson` in
 /// `cord_action_specs.ts`. Who deleted it isn't shown, only whether its
-/// author did; its nonce is, to everyone, as a chat message's is.
+/// author did; its nonce is, to everyone, as a chat message's is. An opening
+/// post's title is its thread's to show.
 fn to_cord_forum_post_json(post: &CordForumPostRow) -> Value {
     json!({
         "id": post.id,
@@ -385,21 +559,65 @@ fn to_cord_forum_post_json(post: &CordForumPostRow) -> Value {
         "nonce": post.nonce,
         "revision": post.revision,
         "deleted_by_author": post.deleted_by_author,
+        "changed_seq": post.changed_seq,
     })
 }
 
 /// The params of [`CORD_FORUM_EVENT_METHOD`]: `CordForumEventParams` in
-/// `cord_action_specs.ts`, the thread and the post as the lists answer them.
+/// `cord_action_specs.ts`, the thread and the post as the lists answer them,
+/// no post when only the thread changed.
 fn to_cord_forum_event_params(
     cord_id: Uuid,
     thread: &CordForumThreadRow,
-    post: &CordForumPostRow,
+    post: Option<&CordForumPostRow>,
 ) -> Value {
     json!({
         "cord_id": cord_id,
-        "space_id": post.space_id,
+        "space_id": thread.space_id,
         "thread": to_cord_forum_thread_json(thread),
-        "post": to_cord_forum_post_json(post),
+        "post": post.map(to_cord_forum_post_json),
+    })
+}
+
+/// What an edit and a delete answer: the thread and the post as they stand.
+fn to_cord_forum_post_changed_json(changed: &CordForumPostChanged) -> Value {
+    json!({
+        "thread": to_cord_forum_thread_json(&changed.thread),
+        "post": to_cord_forum_post_json(&changed.post),
+    })
+}
+
+/// What each list of threads answers: `CordForumThreadListOutput` in
+/// `cord_action_specs.ts`.
+fn to_cord_forum_threads_json(listed: &CordForumThreads) -> Value {
+    let threads: Vec<Value> = listed
+        .threads
+        .iter()
+        .map(to_cord_forum_thread_json)
+        .collect();
+    let unread: Vec<Value> = listed
+        .unread
+        .iter()
+        .map(to_cord_forum_thread_unread_json)
+        .collect();
+    json!({
+        "threads": threads,
+        "has_more": listed.has_more,
+        "last_change": listed.last_change,
+        "unread": unread,
+    })
+}
+
+/// What each list of a thread's posts answers: `CordForumPostListOutput` in
+/// `cord_action_specs.ts`.
+fn to_cord_forum_posts_json(listed: &CordForumPosts) -> Value {
+    let posts: Vec<Value> = listed.posts.iter().map(to_cord_forum_post_json).collect();
+    json!({
+        "thread": to_cord_forum_thread_json(&listed.thread),
+        "posts": posts,
+        "has_more": listed.has_more,
+        "last_change": listed.last_change,
+        "unread": listed.unread,
     })
 }
 
@@ -444,18 +662,33 @@ fn forum_error(method: &str, e: CordForumError) -> JsonrpcError {
         CordForumError::NonceTaken => {
             invalid_input_params("the nonce was used for a post of the other kind", None)
         }
+        CordForumError::PostForbidden => forbidden(
+            "this post isn't yours to change",
+            Some(ERROR_CORD_FORUM_POST_FORBIDDEN),
+        ),
+        CordForumError::ThreadForbidden => forbidden(
+            "only an owner or steward pins or locks a thread",
+            Some(ERROR_CORD_FORUM_THREAD_FORBIDDEN),
+        ),
+        CordForumError::ThreadLocked => {
+            forbidden("the thread is locked", Some(ERROR_CORD_FORUM_THREAD_LOCKED))
+        }
+        CordForumError::ReplyTitle => invalid_input_params(
+            "a reply has no title",
+            Some(ERROR_CORD_FORUM_THREAD_TITLE_INVALID),
+        ),
         CordForumError::Db(e) => internal_error_with_source(method, &e),
     }
 }
 
 // -- Params validation --------------------------------------------------------
 //
-// The two creates decode by hand, checking what the declared TS spec's schema
+// The creates and the post edit decode by hand, checking what the declared TS spec's schema
 // refuses before the handler runs, in its issue order: an unknown key, then
 // each field as the twin lists it. `title` and `body` carry their reasons;
 // every other field is refused with no reason, as the twin declares none for
-// them. The rest decode through serde, then check their cursors and bound
-// their `limit`, `seq`, and `seqs`, every refusal reasonless. `acting` is
+// them. The rest decode through serde, then check their cursors and flags and
+// bound their numbers, every refusal reasonless. `acting` is
 // declared on each, but the dispatcher's authorization phase reads and checks
 // it.
 
@@ -472,6 +705,10 @@ const CORD_FORUM_POST_CREATE_KEYS: &[&str] = &[
     "nonce",
     "acting",
 ];
+
+/// The keys of `CordForumPostUpdateInput`'s TS twin.
+const CORD_FORUM_POST_UPDATE_KEYS: &[&str] =
+    &["cord_id", "space_id", "post_id", "body", "title", "acting"];
 
 fn parse_cord_forum_thread_create_params(
     params: &Value,
@@ -507,6 +744,81 @@ fn parse_cord_forum_post_create_params(
         body,
         nonce,
     })
+}
+
+fn parse_cord_forum_post_update_params(
+    params: &Value,
+) -> Result<CordForumPostUpdateInput, JsonrpcError> {
+    reject_unknown_keys(params, CORD_FORUM_POST_UPDATE_KEYS)?;
+    let cord_id = parse_uuid_param(params, "cord_id")?;
+    let space_id = parse_uuid_param(params, "space_id")?;
+    let post_id = parse_uuid_param(params, "post_id")?;
+    let body = parse_body_param(params)?;
+    // absent leaves it; a null is refused, as the twin's `optional` refuses it
+    let title = match params.get("title") {
+        None => None,
+        Some(_) => Some(parse_title_param(params)?),
+    };
+    Ok(CordForumPostUpdateInput {
+        cord_id,
+        space_id,
+        post_id,
+        body,
+        title,
+    })
+}
+
+/// Decode `cord_forum_thread_update`'s params, which name at least one flag.
+fn parse_cord_forum_thread_update_params(
+    params: Value,
+) -> Result<CordForumThreadUpdateInput, JsonrpcError> {
+    let input: CordForumThreadUpdateInput = parse_strict_params(params)?;
+    if input.pinned.is_none() && input.locked.is_none() {
+        return Err(invalid_input_params("name pinned, locked, or both", None));
+    }
+    Ok(input)
+}
+
+/// Read a change list's cursor and `limit` as a page, the limit's default and
+/// most those of the ordinary list beside it.
+fn parse_change_page(
+    after_changed_seq: u64,
+    limit: Option<u32>,
+    limit_default: usize,
+    limit_max: usize,
+) -> Result<CordForumChangePage, JsonrpcError> {
+    Ok(CordForumChangePage {
+        after_changed_seq: parse_seq_param(after_changed_seq)?,
+        limit: parse_limit_param(limit, limit_default, limit_max)?,
+    })
+}
+
+/// Decode `cord_forum_thread_change_list`'s params and read them as a page.
+fn parse_cord_forum_thread_change_list_params(
+    params: Value,
+) -> Result<(CordForumThreadChangeListInput, CordForumChangePage), JsonrpcError> {
+    let input: CordForumThreadChangeListInput = parse_strict_params(params)?;
+    let page = parse_change_page(
+        input.after_changed_seq,
+        input.limit,
+        CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT,
+        CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+    )?;
+    Ok((input, page))
+}
+
+/// Decode `cord_forum_post_change_list`'s params and read them as a page.
+fn parse_cord_forum_post_change_list_params(
+    params: Value,
+) -> Result<(CordForumPostChangeListInput, CordForumChangePage), JsonrpcError> {
+    let input: CordForumPostChangeListInput = parse_strict_params(params)?;
+    let page = parse_change_page(
+        input.after_changed_seq,
+        input.limit,
+        CORD_FORUM_POST_LIST_LIMIT_DEFAULT,
+        CORD_FORUM_POST_LIST_LIMIT_MAX,
+    )?;
+    Ok((input, page))
 }
 
 /// Read and validate `params.title`, every refusal carrying
@@ -654,7 +966,7 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
             input.cord_id,
             audience,
             CORD_FORUM_EVENT_METHOD,
-            to_cord_forum_event_params(input.cord_id, &created.thread, &created.post),
+            to_cord_forum_event_params(input.cord_id, &created.thread, Some(&created.post)),
         );
     }
     Ok(json!({
@@ -689,10 +1001,155 @@ async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
             input.cord_id,
             written.audience,
             CORD_FORUM_EVENT_METHOD,
-            to_cord_forum_event_params(input.cord_id, &written.thread, &created.post),
+            to_cord_forum_event_params(input.cord_id, &written.thread, Some(&created.post)),
         );
     }
     Ok(json!({ "post": to_cord_forum_post_json(&created.post) }))
+}
+
+async fn handle_cord_forum_post_update<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordForumPostUpdateInput,
+    sets: &CordSets,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let mut changed = query_cord_forum_post_update(
+        client,
+        &CordForumPostTarget {
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
+            post_id: input.post_id,
+        },
+        &input.body,
+        input.title.as_deref(),
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_post_update", e))?;
+    if let Some(audience) = changed.written.take() {
+        sets.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            audience,
+            CORD_FORUM_EVENT_METHOD,
+            to_cord_forum_event_params(input.cord_id, &changed.thread, Some(&changed.post)),
+        );
+    }
+    Ok(to_cord_forum_post_changed_json(&changed))
+}
+
+async fn handle_cord_forum_post_delete<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordForumPostDeleteInput,
+    sets: &CordSets,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let mut changed = query_cord_forum_post_delete(
+        client,
+        &CordForumPostTarget {
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
+            post_id: input.post_id,
+        },
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_post_delete", e))?;
+    if let Some(audience) = changed.written.take() {
+        let post = &changed.post;
+        if post.deleted_by_author == Some(false) {
+            audit_cord_event(
+                client,
+                ctx,
+                Some(auth),
+                CORD_FORUM_POST_DELETE_AUDIT_EVENT,
+                json!({
+                    "cord_id": input.cord_id,
+                    "space_id": post.space_id,
+                    "thread_id": post.thread_id,
+                    "post_id": post.id,
+                    "seq": post.seq,
+                    "author_id": post.author_id,
+                }),
+            )
+            .await?;
+        }
+        sets.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            audience,
+            CORD_FORUM_EVENT_METHOD,
+            to_cord_forum_event_params(input.cord_id, &changed.thread, Some(post)),
+        );
+    }
+    Ok(to_cord_forum_post_changed_json(&changed))
+}
+
+async fn handle_cord_forum_thread_update<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    auth: &RequestActorContext,
+    input: &CordForumThreadUpdateInput,
+    sets: &CordSets,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let updated = query_cord_forum_thread_update(
+        client,
+        &CordForumThreadFlags {
+            writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
+            thread_id: input.thread_id,
+            pinned: input.pinned,
+            locked: input.locked,
+        },
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_thread_update", e))?;
+    let thread = &updated.thread;
+    if let Some(written) = updated.written {
+        audit_cord_event(
+            client,
+            ctx,
+            Some(auth),
+            CORD_FORUM_THREAD_UPDATE_AUDIT_EVENT,
+            to_cord_forum_thread_update_audit(
+                input.cord_id,
+                thread,
+                written.pinned,
+                written.locked,
+            ),
+        )
+        .await?;
+        sets.queue_publish(
+            ctx.post_commit_effects,
+            input.cord_id,
+            written.audience,
+            CORD_FORUM_EVENT_METHOD,
+            to_cord_forum_event_params(input.cord_id, thread, None),
+        );
+    }
+    Ok(json!({ "thread": to_cord_forum_thread_json(thread) }))
+}
+
+/// What [`CORD_FORUM_THREAD_UPDATE_AUDIT_EVENT`] records: the thread, and each
+/// flag that changed as it now is, one that didn't left out.
+fn to_cord_forum_thread_update_audit(
+    cord_id: Uuid,
+    thread: &CordForumThreadRow,
+    pinned: Option<bool>,
+    locked: Option<bool>,
+) -> Value {
+    let mut metadata = json!({
+        "cord_id": cord_id,
+        "space_id": thread.space_id,
+        "thread_id": thread.id,
+        "seq": thread.seq,
+    });
+    for (flag, changed) in [("pinned", pinned), ("locked", locked)] {
+        if let Some(now) = changed {
+            metadata[flag] = json!(now);
+        }
+    }
+    metadata
 }
 
 async fn handle_cord_forum_thread_list<C: GenericClient + ?Sized>(
@@ -706,17 +1163,26 @@ async fn handle_cord_forum_thread_list<C: GenericClient + ?Sized>(
         query_cord_forum_thread_list(client, input.cord_id, input.space_id, auth.actor.id, page)
             .await
             .map_err(|e| forum_error("cord_forum_thread_list", e))?;
-    let threads: Vec<Value> = listed
-        .threads
-        .iter()
-        .map(to_cord_forum_thread_json)
-        .collect();
-    let unread: Vec<Value> = listed
-        .unread
-        .iter()
-        .map(to_cord_forum_thread_unread_json)
-        .collect();
-    Ok(json!({ "threads": threads, "has_more": listed.has_more, "unread": unread }))
+    Ok(to_cord_forum_threads_json(&listed))
+}
+
+async fn handle_cord_forum_thread_change_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordForumThreadChangeListInput,
+    page: CordForumChangePage,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let listed = query_cord_forum_thread_change_list(
+        client,
+        input.cord_id,
+        input.space_id,
+        auth.actor.id,
+        page,
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_thread_change_list", e))?;
+    Ok(to_cord_forum_threads_json(&listed))
 }
 
 async fn handle_cord_forum_post_list<C: GenericClient + ?Sized>(
@@ -736,13 +1202,27 @@ async fn handle_cord_forum_post_list<C: GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| forum_error("cord_forum_post_list", e))?;
-    let posts: Vec<Value> = listed.posts.iter().map(to_cord_forum_post_json).collect();
-    Ok(json!({
-        "thread": to_cord_forum_thread_json(&listed.thread),
-        "posts": posts,
-        "has_more": listed.has_more,
-        "unread": listed.unread,
-    }))
+    Ok(to_cord_forum_posts_json(&listed))
+}
+
+async fn handle_cord_forum_post_change_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordForumPostChangeListInput,
+    page: CordForumChangePage,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let listed = query_cord_forum_post_change_list(
+        client,
+        input.cord_id,
+        input.space_id,
+        input.thread_id,
+        auth.actor.id,
+        page,
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_post_change_list", e))?;
+    Ok(to_cord_forum_posts_json(&listed))
 }
 
 async fn handle_cord_forum_read_set<C: GenericClient + ?Sized>(
@@ -813,8 +1293,8 @@ async fn handle_cord_forum_unread_list<C: GenericClient + ?Sized>(
 
 /// The forum's action specs, its writes publishing to `sets`.
 fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
-    let reply_sets = sets.clone();
-    let sets = sets.clone();
+    let [sets, reply_sets, update_sets, delete_sets, flag_sets] =
+        std::array::from_fn(|_| sets.clone());
     let space_access: &[(&str, IdAccess)] = &[
         ("cord_id", IdAccess::Member),
         ("space_id", IdAccess::Bound { to: "cord_id" }),
@@ -823,6 +1303,11 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
         ("cord_id", IdAccess::Member),
         ("space_id", IdAccess::Bound { to: "cord_id" }),
         ("thread_id", IdAccess::Bound { to: "cord_id" }),
+    ];
+    let post_access: &[(&str, IdAccess)] = &[
+        ("cord_id", IdAccess::Member),
+        ("space_id", IdAccess::Bound { to: "cord_id" }),
+        ("post_id", IdAccess::Bound { to: "cord_id" }),
     ];
     vec![
         ActionSpec::with_side_effects(
@@ -888,6 +1373,94 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
                     let auth = ctx.auth.require_actor()?;
                     let (input, page) = parse_cord_forum_post_list_params(params)?;
                     fuz_db::action_db_call!(ctx, handle_cord_forum_post_list(auth, &input, page))
+                })
+            }),
+        )
+        .with_id_access(thread_access)
+        .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::with_side_effects(
+            "cord_forum_post_update",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                let sets = update_sets.clone();
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input = parse_cord_forum_post_update_params(&params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_forum_post_update(auth, &input, &sets)
+                    )
+                })
+            }),
+        )
+        .with_id_access(post_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_forum_post_delete",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                let sets = delete_sets.clone();
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordForumPostDeleteInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_forum_post_delete(auth, &input, &sets)
+                    )
+                })
+            }),
+        )
+        .with_id_access(post_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_forum_thread_update",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            action_handler(move |params, ctx| {
+                let sets = flag_sets.clone();
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input = parse_cord_forum_thread_update_params(params)?;
+                    fuz_db::action_db_call_ctx!(
+                        ctx,
+                        handle_cord_forum_thread_update(auth, &input, &sets)
+                    )
+                })
+            }),
+        )
+        .with_id_access(thread_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::read_only(
+            "cord_forum_thread_change_list",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let (input, page) = parse_cord_forum_thread_change_list_params(params)?;
+                    fuz_db::action_db_call!(
+                        ctx,
+                        handle_cord_forum_thread_change_list(auth, &input, page)
+                    )
+                })
+            }),
+        )
+        .with_id_access(space_access)
+        .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::read_only(
+            "cord_forum_post_change_list",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let (input, page) = parse_cord_forum_post_change_list_params(params)?;
+                    fuz_db::action_db_call!(
+                        ctx,
+                        handle_cord_forum_post_change_list(auth, &input, page)
+                    )
                 })
             }),
         )
@@ -977,6 +1550,11 @@ mod tests {
                 "cord_forum_thread_list",
                 "cord_forum_post_create",
                 "cord_forum_post_list",
+                "cord_forum_post_update",
+                "cord_forum_post_delete",
+                "cord_forum_thread_update",
+                "cord_forum_thread_change_list",
+                "cord_forum_post_change_list",
                 "cord_forum_read_set",
                 "cord_forum_read_through",
                 "cord_forum_thread_read_through",
@@ -988,6 +1566,11 @@ mod tests {
             thread_list,
             post_create,
             post_list,
+            post_update,
+            post_delete,
+            thread_update,
+            thread_change_list,
+            post_change_list,
             read_set,
             read_through,
             thread_read_through,
@@ -1000,6 +1583,9 @@ mod tests {
         for (write, credentials) in [
             (thread_create, CredentialGate::SESSION_ONLY),
             (post_create, CredentialGate::SESSION_ONLY),
+            (post_update, CredentialGate::SESSION_ONLY),
+            (post_delete, CredentialGate::SESSION_ONLY),
+            (thread_update, CredentialGate::SESSION_ONLY),
             (read_set, CredentialGate::Any),
             (read_through, CredentialGate::Any),
             (thread_read_through, CredentialGate::Any),
@@ -1013,7 +1599,13 @@ mod tests {
                 write.method
             );
         }
-        for read in [thread_list, post_list, unread_list] {
+        for read in [
+            thread_list,
+            post_list,
+            thread_change_list,
+            post_change_list,
+            unread_list,
+        ] {
             assert!(!read.side_effects, "{}", read.method);
             assert_eq!(
                 read.auth.credentials,
@@ -1113,10 +1705,18 @@ mod tests {
             thread["title"] = json!("t");
             let mut reply = base();
             reply["parent_id"] = json!(PARENT_ID);
+            // an edit's bad title comes after its bad body
+            let mut edit = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "post_id": PARENT_ID, "title": "" });
             if let Some(body) = body {
                 thread["body"] = body.clone();
-                reply["body"] = body;
+                reply["body"] = body.clone();
+                edit["body"] = body;
             }
+            assert_refused(
+                parse_cord_forum_post_update_params(&edit),
+                Some(ERROR_CORD_FORUM_POST_BODY_INVALID),
+                &edit.to_string(),
+            );
             assert_refused(
                 parse_cord_forum_thread_create_params(&thread),
                 Some(ERROR_CORD_FORUM_POST_BODY_INVALID),
@@ -1173,6 +1773,154 @@ mod tests {
             parsed.parent_id,
             Uuid::from_u128(0x5555_5555_5555_4555_8555_5555_5555_5555)
         );
+    }
+
+    #[test]
+    fn a_post_edit_reads_a_title_only_when_given() {
+        let with = |title: Option<Value>| {
+            let mut params = json!({
+                "cord_id": CORD_ID,
+                "space_id": SPACE_ID,
+                "post_id": PARENT_ID,
+                "body": " a body ",
+            });
+            if let Some(title) = title {
+                params["title"] = title;
+            }
+            params
+        };
+        let parsed = parse_cord_forum_post_update_params(&with(None)).expect("parses");
+        assert_eq!((parsed.body.as_str(), parsed.title), ("a body", None));
+        let parsed =
+            parse_cord_forum_post_update_params(&with(Some(json!(" a title ")))).expect("parses");
+        assert_eq!(parsed.title.as_deref(), Some("a title"));
+        for title in [Value::Null, json!(""), json!(7), json!("two\nlines")] {
+            assert_refused(
+                parse_cord_forum_post_update_params(&with(Some(title.clone()))),
+                Some(ERROR_CORD_FORUM_THREAD_TITLE_INVALID),
+                &title.to_string(),
+            );
+        }
+        let mut extra = with(None);
+        extra["nonce"] = json!(NONCE);
+        assert_refused(
+            parse_cord_forum_post_update_params(&extra),
+            None,
+            "an extra key",
+        );
+    }
+
+    #[test]
+    fn a_thread_update_names_a_flag() {
+        let with = |extra: Value| {
+            let mut params =
+                json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "thread_id": PARENT_ID });
+            for (key, value) in extra.as_object().expect("an object") {
+                params[key] = value.clone();
+            }
+            params
+        };
+        for (extra, flags) in [
+            (json!({ "pinned": true }), (Some(true), None)),
+            (json!({ "locked": false }), (None, Some(false))),
+            (
+                json!({ "pinned": false, "locked": true }),
+                (Some(false), Some(true)),
+            ),
+        ] {
+            let parsed = parse_cord_forum_thread_update_params(with(extra)).expect("parses");
+            assert_eq!((parsed.pinned, parsed.locked), flags);
+        }
+        for extra in [
+            json!({}),
+            json!({ "pinned": null }),
+            json!({ "pinned": true, "locked": null }),
+            json!({ "locked": "yes" }),
+            json!({ "pinned": true, "title": "t" }),
+        ] {
+            assert_refused(
+                parse_cord_forum_thread_update_params(with(extra.clone())),
+                None,
+                &extra.to_string(),
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_list_reads_its_page() {
+        let threads = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID });
+        let mut posts = threads.clone();
+        posts["thread_id"] = json!(PARENT_ID);
+        let with = |params: &Value, extra: &Value| {
+            let mut params = params.clone();
+            for (key, value) in extra.as_object().expect("an object") {
+                params[key] = value.clone();
+            }
+            params
+        };
+        let cursor = json!({ "after_changed_seq": 0 });
+        let (_, page) =
+            parse_cord_forum_thread_change_list_params(with(&threads, &cursor)).expect("parses");
+        assert_eq!(
+            (page.after_changed_seq, page.limit),
+            (0, CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT)
+        );
+        let (_, page) =
+            parse_cord_forum_post_change_list_params(with(&posts, &cursor)).expect("parses");
+        assert_eq!(
+            (page.after_changed_seq, page.limit),
+            (0, CORD_FORUM_POST_LIST_LIMIT_DEFAULT)
+        );
+        for extra in [
+            json!({}),
+            json!({ "after_changed_seq": null }),
+            json!({ "after_changed_seq": -1 }),
+            json!({ "after_changed_seq": 1, "limit": 0 }),
+            json!({ "after_changed_seq": 1, "limit": CORD_FORUM_POST_LIST_LIMIT_MAX + 1 }),
+            json!({ "after_changed_seq": 1, "after_seq": 1 }),
+        ] {
+            assert_refused(
+                parse_cord_forum_thread_change_list_params(with(&threads, &extra)),
+                None,
+                &extra.to_string(),
+            );
+            assert_refused(
+                parse_cord_forum_post_change_list_params(with(&posts, &extra)),
+                None,
+                &extra.to_string(),
+            );
+        }
+    }
+
+    /// Only ids, the thread's number, and the flags that changed: never its
+    /// title.
+    #[test]
+    fn a_thread_updates_audit_names_what_changed() {
+        let thread = a_thread();
+        let ids = json!({
+            "cord_id": Uuid::from_u128(9),
+            "space_id": thread.space_id,
+            "thread_id": thread.id,
+            "seq": thread.seq,
+        });
+        for (pinned, locked, flags) in [
+            (Some(true), None, json!({ "pinned": true })),
+            (None, Some(false), json!({ "locked": false })),
+            (
+                Some(false),
+                Some(true),
+                json!({ "pinned": false, "locked": true }),
+            ),
+        ] {
+            let mut expected = ids.clone();
+            for (key, value) in flags.as_object().expect("an object") {
+                expected[key] = value.clone();
+            }
+            assert_eq!(
+                to_cord_forum_thread_update_audit(Uuid::from_u128(9), &thread, pinned, locked),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -1397,11 +2145,34 @@ mod tests {
             refusal(CordForumError::NonceTaken),
             (JsonrpcErrorCode::InvalidParams, None)
         );
+        for (error, reason) in [
+            (
+                CordForumError::PostForbidden,
+                ERROR_CORD_FORUM_POST_FORBIDDEN,
+            ),
+            (
+                CordForumError::ThreadForbidden,
+                ERROR_CORD_FORUM_THREAD_FORBIDDEN,
+            ),
+            (CordForumError::ThreadLocked, ERROR_CORD_FORUM_THREAD_LOCKED),
+        ] {
+            assert_eq!(
+                refusal(error),
+                (JsonrpcErrorCode::Forbidden, Some(json!(reason)))
+            );
+        }
+        assert_eq!(
+            refusal(CordForumError::ReplyTitle),
+            (
+                JsonrpcErrorCode::InvalidParams,
+                Some(json!(ERROR_CORD_FORUM_THREAD_TITLE_INVALID))
+            )
+        );
     }
 
-    #[test]
-    fn thread_and_post_json_carry_their_places() {
-        let thread = CordForumThreadRow {
+    /// A pinned thread with replies, one of them deleted.
+    fn a_thread() -> CordForumThreadRow {
+        CordForumThreadRow {
             id: Uuid::from_u128(1),
             space_id: Uuid::from_u128(2),
             seq: 3,
@@ -1412,8 +2183,15 @@ mod tests {
             reply_count: 4,
             pinned: true,
             locked: false,
+            changed_seq: 11,
+            live_count: 4,
             author_id: None,
-        };
+        }
+    }
+
+    #[test]
+    fn thread_and_post_json_carry_their_places() {
+        let thread = a_thread();
         assert_eq!(
             to_cord_forum_thread_json(&thread),
             json!({
@@ -1428,6 +2206,8 @@ mod tests {
                 "reply_count": 4,
                 "pinned": true,
                 "locked": false,
+                "changed_seq": 11,
+                "live_count": 4,
             })
         );
         let post = CordForumPostRow {
@@ -1446,6 +2226,8 @@ mod tests {
             deleted_by: Some(Uuid::from_u128(9)),
             revision: 0,
             deleted_by_author: None,
+            title: None,
+            changed_seq: 10,
         };
         assert_eq!(
             to_cord_forum_post_json(&post),
@@ -1464,17 +2246,23 @@ mod tests {
                 "nonce": "n",
                 "revision": 0,
                 "deleted_by_author": null,
+                "changed_seq": 10,
             })
         );
         // the push carries each as its list answers it
         assert_eq!(
-            to_cord_forum_event_params(Uuid::from_u128(9), &thread, &post),
+            to_cord_forum_event_params(Uuid::from_u128(9), &thread, Some(&post)),
             json!({
                 "cord_id": Uuid::from_u128(9),
                 "space_id": Uuid::from_u128(2),
                 "thread": to_cord_forum_thread_json(&thread),
                 "post": to_cord_forum_post_json(&post),
             })
+        );
+        // a pin or a lock wrote no post
+        assert_eq!(
+            to_cord_forum_event_params(Uuid::from_u128(9), &thread, None)["post"],
+            Value::Null
         );
     }
 }

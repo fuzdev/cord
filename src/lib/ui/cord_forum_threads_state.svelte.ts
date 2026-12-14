@@ -15,7 +15,8 @@
  * **Rows change in place and never move.** The state keeps the newest copy
  * of every thread it hears of (`cord_forum_thread_list.ts`'s rule), from a
  * page, a push (`receive`, a `cord_forum_event`), or a catch-up, so a row
- * shown (`threads`) has the latest reply count and time as they come. A
+ * shown (`threads`) has the latest title, reply count, and time as they come,
+ * and one whose last post is deleted leaves from where it stood. A
  * thread new to the list, and the order new activity gives, wait:
  * `changed` names the threads `apply_order` would add or move, none when
  * it would change nothing, and `apply_order` puts the list in order. Of
@@ -95,6 +96,7 @@ import {
 } from './cord_forum_sends.ts';
 import {
 	compare_cord_forum_threads,
+	is_cord_forum_thread_live,
 	to_cord_forum_threads_changed,
 	to_cord_forum_threads_in_order,
 	to_newer_cord_forum_thread,
@@ -168,7 +170,7 @@ export class CordForumThreadsState {
 	/** Whether more threads lie past the last page loaded. */
 	has_more = $state.raw(false);
 
-	/** The newest copy of every thread known, shown or not, by id. */
+	/** The newest copy of every thread known, shown or not, the ones gone among them, by id. */
 	#known: ReadonlyMap<Uuid, CordForumThreadJson> = $state.raw(new Map());
 	/** The ids shown, in the order shown. */
 	#shown: ReadonlyArray<Uuid> = $state.raw([]);
@@ -177,7 +179,10 @@ export class CordForumThreadsState {
 
 	/** The threads shown, in the order shown, each in its newest copy. */
 	readonly threads: ReadonlyArray<CordForumThreadJson> = $derived(
-		this.#shown.flatMap((id) => this.#known.get(id) ?? [])
+		this.#shown.flatMap((id) => {
+			const thread = this.#known.get(id);
+			return thread && is_cord_forum_thread_live(thread) ? thread : [];
+		})
 	);
 	/** The ids the list would hold in order, what's waiting among them. */
 	readonly #ordered: ReadonlyArray<Uuid> = $derived(
@@ -260,7 +265,7 @@ export class CordForumThreadsState {
 			this.#on_page?.(page);
 			const before = this.#known;
 			// what it holds, less anything it has dropped since it was last read
-			this.#known = new Map();
+			this.#known = to_gone(before);
 			this.#learn(page.threads);
 			this.#learn(this.#pushed_since_fetch);
 			this.#learn(page.threads.flatMap((t) => before.get(t.id) ?? []));
@@ -303,9 +308,8 @@ export class CordForumThreadsState {
 	}
 
 	/**
-	 * Take a thread or reply pushed as it was written (`cord_forum_event`),
-	 * for its thread as it then stood. One for another space is dropped.
-	 * Untracked.
+	 * Take a pushed change (`cord_forum_event`), for its thread as it then
+	 * stood. One for another space is dropped. Untracked.
 	 */
 	receive(params: CordForumEventParams): void {
 		untrack(() => {
@@ -315,6 +319,7 @@ export class CordForumThreadsState {
 			if (thread.space_id !== params.space_id) return;
 			this.#learn([thread]);
 			if (this.list.loading) this.#pushed_since_fetch.push(thread);
+			if (!post) return;
 			const self = this.#get_self_actor_id();
 			if (post.parent_id !== null || self === null || post.author_id !== self) return;
 			const settle = this.#starts.get(post.nonce);
@@ -426,12 +431,15 @@ export class CordForumThreadsState {
 		this.#catch_up.reset();
 	}
 
-	/** Forget what the order before loaded; what's being started, and what was read through, stay. */
+	/**
+	 * Forget what the order before loaded; what's being started, what was read
+	 * through, and the threads gone stay.
+	 */
 	#forget(): void {
 		this.list.reset();
 		this.more.reset();
 		this.#catch_up.reset();
-		this.#known = new Map();
+		this.#known = to_gone(this.#known);
 		this.#shown = [];
 		this.#cursor = null;
 		this.#first_page_seq = 0;
@@ -524,6 +532,10 @@ export class CordForumThreadsState {
 		this.#on_space_gone?.();
 	}
 }
+
+/** The ones of `known` gone, kept so that a late copy from before doesn't bring one back. */
+const to_gone = (known: ReadonlyMap<Uuid, CordForumThreadJson>): Map<Uuid, CordForumThreadJson> =>
+	new Map([...known].filter(([, thread]) => !is_cord_forum_thread_live(thread)));
 
 /** The activity order's cursor past the thread at `place`. */
 const to_activity_cursor = (

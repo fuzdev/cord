@@ -53,7 +53,7 @@ const create_held_api = () => {
 		input: ListInput;
 		signal: AbortSignal | undefined;
 		/** Answers the page, nothing on it unread. */
-		answer: (output: Omit<CordForumThreadListOutput, 'unread'>) => void;
+		answer: (output: Omit<CordForumThreadListOutput, 'unread' | 'last_change'>) => void;
 		fail: (error: unknown) => void;
 	}> = [];
 	const creates: Array<{
@@ -67,7 +67,7 @@ const create_held_api = () => {
 				lists.push({
 					input,
 					signal: options?.signal,
-					answer: (output) => resolve({ ...output, unread: [] }),
+					answer: (output) => resolve({ ...output, unread: [], last_change: 0 }),
 					fail: reject
 				});
 			}),
@@ -599,6 +599,67 @@ describe('CordForumThreadsState holding the order', () => {
 	test('a push for another space changes nothing', async () => {
 		const { state } = await open_live([thread(3)], false);
 		push(state, thread(4, { space_id: SHED }), { nonce: 'theirs', author_id: BEA });
+		assert.deepEqual(changed(state), []);
+	});
+});
+
+describe('CordForumThreadsState taking what changes', () => {
+	/** Push the thread `t` as a lock, a pin, or a delete of its last post leaves it. */
+	const push_change = (state: CordForumThreadsState, t: CordForumThreadJson): void =>
+		state.receive({ cord_id: PORCH, space_id: t.space_id, thread: t, post: null });
+
+	test('a new title shows where the thread stands, and nothing waits', async () => {
+		const { state } = await open_live([thread(9), thread(5)], false);
+		push_change(state, thread(5, { title: 'renamed', changed_seq: 10 }));
+		assert.deepEqual(titles(state), ['t9', 'renamed']);
+		assert.deepEqual(changed(state), []);
+		// an older copy with the same activity, late
+		push_change(state, thread(5));
+		assert.deepEqual(titles(state), ['t9', 'renamed']);
+	});
+
+	test('a pin changes its row in place, and its move waits', async () => {
+		const { state } = await open_live([thread(9), thread(5)], false);
+		push_change(state, thread(5, { pinned: true, changed_seq: 10 }));
+		assert.deepEqual(titles(state), ['t9', 't5']);
+		assert.isTrue(state.threads[1]!.pinned);
+		assert.deepEqual(changed(state), [5]);
+		state.apply_order();
+		assert.deepEqual(titles(state), ['t5', 't9']);
+	});
+
+	test('a thread with no post left leaves from where it stood, and stays gone', async () => {
+		const { state, lists } = await open_live([thread(9), thread(7), thread(5)], false);
+		push_change(state, thread(7, { title: '', live_count: 0, changed_seq: 12 }));
+		assert.deepEqual(titles(state), ['t9', 't5']);
+		assert.deepEqual(changed(state), []);
+		// a copy from before it, late: shown nowhere, and nothing waits for it
+		push(state, bumped(7, 11, 1));
+		assert.deepEqual(titles(state), ['t9', 't5']);
+		assert.deepEqual(changed(state), []);
+		assert.deepEqual(state.apply_order(), []);
+		// nor does a page read before it, a later one, or another order's
+		for (const order of ['activity', 'new'] as const) {
+			const fetched = state.fetch(order);
+			lists.at(-1)!.answer({ threads: [thread(9), thread(7)], has_more: false });
+			await fetched;
+			assert.deepEqual(titles(state), ['t9'], order);
+			push(state, bumped(7, 11, 1));
+			assert.deepEqual(changed(state), [], order);
+		}
+		// nor once a page read after it has left it out
+		const fetched = state.fetch('new');
+		lists.at(-1)!.answer({ threads: [thread(9)], has_more: false });
+		await fetched;
+		push(state, bumped(7, 11, 1));
+		assert.deepEqual(changed(state), []);
+	});
+
+	test('a waiting thread with no post left stops waiting', async () => {
+		const { state } = await open_live([thread(9)], false);
+		push(state, thread(10), { nonce: 'bea', author_id: BEA });
+		assert.deepEqual(changed(state), [10]);
+		push_change(state, thread(10, { title: '', live_count: 0, changed_seq: 11 }));
 		assert.deepEqual(changed(state), []);
 	});
 });

@@ -22,13 +22,16 @@
 	 *
 	 * The page hears the space's pushes (`CordSubscriptionsState.listen`),
 	 * and the state catches up on what one could have missed. A row shown
-	 * changes its count and time where it stands, on a line that never wraps,
-	 * and never moves: new threads, and the order new activity gives, wait
-	 * behind a `CordWaitingToast` below the list, which counts the threads a
-	 * press adds or moves, as new threads when all of them are, and isn't there
-	 * when it would change nothing. Pressing it puts the list in order, marks
-	 * those threads (`CordMark`, "new" or "new replies", fading once seen),
-	 * brings the list's start into view, and takes focus to the first of them.
+	 * changes its title, and its count and time, on a line that never wraps,
+	 * where it stands, and never moves. One whose every post is deleted leaves
+	 * from there, and one whose title went with its opening post reads as
+	 * `CORD_FORUM_THREAD_DELETED`. New threads, and the order new activity
+	 * gives, wait behind a `CordWaitingToast` below the list, which counts the
+	 * threads a press adds or moves, as new threads when all of them are, and
+	 * isn't there when it would change nothing. Pressing it puts the list in
+	 * order, marks those threads (`CordMark`, "new" or "new replies", fading
+	 * once seen), brings the list's start into view, and takes focus to the
+	 * first of them.
 	 *
 	 * In a build whose root has the forum's read state (`CordForumReadState`),
 	 * a row says how many of its thread's posts are unread, the opening one
@@ -59,6 +62,7 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
+	import { CORD_FORUM_THREAD_DELETED } from './cord_forum_thread_list.ts';
 	import { CordForumThreadsState } from './cord_forum_threads_state.svelte.ts';
 	import { use_format_cord_catch_up_error, use_format_cord_error } from './cord_errors.ts';
 	import { to_cord_isolated } from './cord_names.ts';
@@ -294,7 +298,9 @@
 			{@const unread = read_state?.thread_unread(space_id, thread.id)}
 			<li class="thread">
 				<a id="thread-{thread.id}" href={to_thread_href(thread.id)}>
-					<strong><bdi>{thread.title}</bdi></strong>
+					<strong>
+						{#if thread.title}<bdi>{thread.title}</bdi>{:else}{CORD_FORUM_THREAD_DELETED}{/if}
+					</strong>
 				</a>
 				<CordMark {marks} key={thread.id} word={mark_words.get(thread.id)} />
 				<!-- one line whatever its count and time come to, so a row's height holds -->

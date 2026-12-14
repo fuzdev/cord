@@ -89,6 +89,11 @@ export const ActionMethod = literals([
 	'cord_forum_thread_list',
 	'cord_forum_post_create',
 	'cord_forum_post_list',
+	'cord_forum_post_update',
+	'cord_forum_post_delete',
+	'cord_forum_thread_update',
+	'cord_forum_thread_change_list',
+	'cord_forum_post_change_list',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
@@ -197,6 +202,11 @@ export const RequestResponseActionMethod = literals([
 	'cord_forum_thread_list',
 	'cord_forum_post_create',
 	'cord_forum_post_list',
+	'cord_forum_post_update',
+	'cord_forum_post_delete',
+	'cord_forum_thread_update',
+	'cord_forum_thread_change_list',
+	'cord_forum_post_change_list',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
@@ -326,6 +336,11 @@ export const FrontendActionMethod = literals([
 	'cord_forum_thread_list',
 	'cord_forum_post_create',
 	'cord_forum_post_list',
+	'cord_forum_post_update',
+	'cord_forum_post_delete',
+	'cord_forum_thread_update',
+	'cord_forum_thread_change_list',
+	'cord_forum_post_change_list',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
@@ -441,6 +456,11 @@ export const BackendActionMethod = literals([
 	'cord_forum_thread_list',
 	'cord_forum_post_create',
 	'cord_forum_post_list',
+	'cord_forum_post_update',
+	'cord_forum_post_delete',
+	'cord_forum_thread_update',
+	'cord_forum_thread_change_list',
+	'cord_forum_post_change_list',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
@@ -547,6 +567,11 @@ export const BackendRequestResponseMethod = literals([
 	'cord_forum_thread_list',
 	'cord_forum_post_create',
 	'cord_forum_post_list',
+	'cord_forum_post_update',
+	'cord_forum_post_delete',
+	'cord_forum_thread_update',
+	'cord_forum_thread_change_list',
+	'cord_forum_post_change_list',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
@@ -990,6 +1015,36 @@ export interface FrontendActionsApi {
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_forum_post_list'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_post_update: (
+		input: ActionCallInputs['cord_forum_post_update'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_post_update'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_post_delete: (
+		input: ActionCallInputs['cord_forum_post_delete'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_post_delete'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_thread_update: (
+		input: ActionCallInputs['cord_forum_thread_update'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_thread_update'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_thread_change_list: (
+		input: ActionCallInputs['cord_forum_thread_change_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_thread_change_list'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_forum_post_change_list: (
+		input: ActionCallInputs['cord_forum_post_change_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_forum_post_change_list'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_forum_read_set: (
 		input: ActionCallInputs['cord_forum_read_set'],

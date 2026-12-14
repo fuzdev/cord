@@ -2,7 +2,7 @@
 //! who's online there, whatever kinds are mounted.
 //!
 //! The pushes are a chat message written, edited, or deleted, a reaction, a
-//! forum's thread or reply written, and a change to the cord's spaces.
+//! change to a forum's thread or post, and a change to the cord's spaces.
 //!
 //! [`CordSets`] sits on [`crate::app::CordApp`] beside the kinds
 //! ([`crate::cord_kinds`]): one [`PresenceRegistry`] over the backend's
@@ -94,22 +94,22 @@
 //!
 //! **The roster.** A cord's set also says who's online there: a member who
 //! chose to be seen in the cord (`crate::cord_presence_queries`: a per-cord
-//! override, else a global flag, hidden by default) holds the set from each
-//! tab (`presence_hold`), and is present while any tab holds it, so every
-//! watch of the set hears `presence_joined` on the member's first hold and
-//! `presence_left` on the end of their last, and nothing in between: the
-//! cord learns who's online, never how many tabs anyone has, nor whether
-//! they're away, nor which space they're in, which could name a restricted
-//! line to the whole cord. A hold admits a live member of a live cord shown there
+//! override, else a global flag, hidden by default) holds the set from each tab
+//! (`presence_hold`), and is present while any tab holds it, so every watch of
+//! the set hears `presence_joined` on the member's first hold and
+//! `presence_left` on the end of their last, and nothing in between: the cord
+//! learns who's online, never how many tabs anyone has, nor whether they're
+//! away, nor which space they're in, which could name a restricted line to the
+//! whole cord. A hold admits a live member of a live cord shown there
 //! ([`query_cord_roster_cord_ids`], inside the reserve window); anything else
 //! is absent from the answer (the IDOR mask), as is a cord whose set has
 //! [`CORD_ROSTER_MEMBER_MAX`] people present already, or one an eviction
 //! reached in flight. A cord the connection already holds as that actor is
 //! answered held with no new hold and no read (the registry's `holds`), so a
-//! repeated hold tells the set nothing. It charges the per-account budget
-//! once per call, for its read, and takes no per-connection room limiter: a
-//! new hold is at most one event, once per cord the caller is shown in until
-//! its hold ends. `presence_release` ends this connection's own holds.
+//! repeated hold tells the set nothing. It charges the per-account budget once
+//! per call, for its read, and takes no per-connection room limiter: a new hold
+//! is at most one event, once per cord the caller is shown in until its hold
+//! ends. `presence_release` ends this connection's own holds.
 //!
 //! **Hiding is exact.** After a set, the actor holds nothing in any cord its
 //! setting hides: every `cord_presence_set` queues, after commit, a

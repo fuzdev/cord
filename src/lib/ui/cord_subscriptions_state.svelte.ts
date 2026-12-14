@@ -56,7 +56,7 @@
  * after it misses nothing a push won't bring.
  *
  * **Routing.** What's pushed about one space (`CordSpaceEventMethod`: a chat
- * message, a message's reactions, a forum's thread or reply) comes to
+ * message, a message's reactions, a change to a forum's thread or post) comes to
  * `receive_space_event`, which hands it to the listeners of its method: first
  * those on every space (`listen_all_spaces`, the root's for
  * `CordChatReadState` and `CordForumReadState`, which count what's unread

@@ -27,12 +27,14 @@ import {
 	is_cord_connection_failure,
 	CORD_SPACE_NOT_FOUND_MESSAGE,
 	to_cord_call_ended_message,
+	to_cord_forum_send_failure,
 	to_cord_space_not_found_message,
 	to_cord_watch_ended_message
 } from '#lib/ui/cord_errors.ts';
 import {
 	CORD_LINE_MEMBER_MAX,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
+	ERROR_CORD_FORUM_THREAD_LOCKED,
 	ERROR_CORD_INVITE_NOT_FOUND
 } from '#lib/cord_action_specs.ts';
 
@@ -263,5 +265,13 @@ describe('is_cord_connection_failure', () => {
 			is_cord_connection_failure(rpc_error('rate_limited', JSONRPC_ERROR_CODES.rate_limited))
 		);
 		assert.isFalse(is_cord_connection_failure(new Error('a bug')));
+	});
+});
+
+test('a reply refused in a locked thread says who can write there', () => {
+	const error = rpc_error(ERROR_CORD_FORUM_THREAD_LOCKED, JSONRPC_ERROR_CODES.forbidden);
+	assert.deepEqual(to_cord_forum_send_failure(error), {
+		status: 'failed',
+		message: "This thread is locked. Only the cord's owners and stewards can write in it."
 	});
 });

@@ -5,10 +5,14 @@
  * threads belong in the part of the list loaded, and what putting them in
  * order would change.
  *
- * Of two copies of a thread the one with the higher `activity_seq` wins, an
- * equal one replacing what's held (its count and time move with it), except
- * that a null author wins whichever copy is newer: a purge nulls the author
- * without moving the activity, so a copy made before it can arrive after.
+ * Of two copies of a thread the one with the higher `changed_seq` wins, an
+ * equal one replacing what's held, except that a null author wins whichever
+ * copy is newer: a purge nulls the author without moving the number, so a
+ * copy made before it can arrive after.
+ *
+ * A thread with no post left (`live_count` 0) is in no order. Its copy is
+ * worth holding all the same, so that a late one from before isn't taken for
+ * a thread still there.
  *
  * The list is loaded a page at a time, so it has an end: the place of the
  * last thread a page answered, while more lie past it. A thread not shown
@@ -24,7 +28,7 @@ import type { CordForumThreadJson, CordForumThreadOrder } from '../cord_action_s
 
 /**
  * The copy of a thread to keep, of the one held and one that came in: the
- * higher `activity_seq`, the incoming at an equal one, with no author when
+ * higher `changed_seq`, the incoming at an equal one, with no author when
  * either has none.
  */
 export const to_newer_cord_forum_thread = (
@@ -32,10 +36,17 @@ export const to_newer_cord_forum_thread = (
 	incoming: CordForumThreadJson
 ): CordForumThreadJson => {
 	if (!held) return incoming;
-	const newer = incoming.activity_seq >= held.activity_seq ? incoming : held;
+	const newer = incoming.changed_seq >= held.changed_seq ? incoming : held;
 	const purged = held.author_id === null || incoming.author_id === null;
 	return purged && newer.author_id !== null ? { ...newer, author_id: null } : newer;
 };
+
+/** What stands in for the title of a thread whose opening post was deleted, its title with it. */
+export const CORD_FORUM_THREAD_DELETED = 'deleted thread';
+
+/** Whether a thread has a post left; one with none is gone. */
+export const is_cord_forum_thread_live = (thread: CordForumThreadJson): boolean =>
+	thread.live_count > 0;
 
 /** A thread's place in either order: what the list's cursors are made of. */
 export type CordForumThreadPlace = Pick<CordForumThreadJson, 'pinned' | 'activity_seq' | 'seq'>;
@@ -57,7 +68,7 @@ export const compare_cord_forum_threads = (
 
 /**
  * The list as it would stand in order: the threads shown and every other
- * known one that belongs in the part loaded, sorted.
+ * known one that belongs in the part loaded, sorted, less the ones gone.
  *
  * @param known - the newest copy of every thread known, by id
  * @param shown - the ids shown
@@ -73,7 +84,11 @@ export const to_cord_forum_threads_in_order = (
 ): Array<Uuid> => {
 	const held = new Set(shown);
 	return [...known.values()]
-		.filter((t) => held.has(t.id) || !end || compare_cord_forum_threads(order, t, end) < 0)
+		.filter(
+			(t) =>
+				is_cord_forum_thread_live(t) &&
+				(held.has(t.id) || !end || compare_cord_forum_threads(order, t, end) < 0)
+		)
 		.sort((a, b) => compare_cord_forum_threads(order, a, b))
 		.map((t) => t.id);
 };

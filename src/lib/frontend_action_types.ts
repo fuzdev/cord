@@ -1031,6 +1031,80 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_forum_post_list', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
+	cord_forum_post_update?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_forum_post_update', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_forum_post_update', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_forum_post_update', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_forum_post_update', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_forum_post_delete?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_forum_post_delete', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_forum_post_delete', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_forum_post_delete', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_forum_post_delete', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_forum_thread_update?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_forum_thread_update', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_forum_thread_update', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_forum_thread_update', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_forum_thread_update', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_forum_thread_change_list?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_forum_thread_change_list', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<
+				'cord_forum_thread_change_list',
+				'receive_response',
+				'handling'
+			>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_forum_thread_change_list', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_forum_thread_change_list', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
+	cord_forum_post_change_list?: {
+		send_request?: (
+			action_event: TypedActionEvent<'cord_forum_post_change_list', 'send_request', 'handling'>
+		) => void | Promise<void>;
+		receive_response?: (
+			action_event: TypedActionEvent<'cord_forum_post_change_list', 'receive_response', 'handling'>
+		) => void | Promise<void>;
+		send_error?: (
+			action_event: TypedActionEvent<'cord_forum_post_change_list', 'send_error', 'handling'>
+		) => void | Promise<void>;
+		receive_error?: (
+			action_event: TypedActionEvent<'cord_forum_post_change_list', 'receive_error', 'handling'>
+		) => void | Promise<void>;
+	};
 	cord_forum_read_set?: {
 		send_request?: (
 			action_event: TypedActionEvent<'cord_forum_read_set', 'send_request', 'handling'>

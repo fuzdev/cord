@@ -11,12 +11,14 @@
 //! Forward-only: append new entries and never edit one that has shipped.
 //! Every statement is idempotent (`IF NOT EXISTS`, `IF EXISTS`, or an
 //! `UPDATE` that a rerun finds done), so a partly migrated database
-//! converges.
+//! converges. `CORD_FORUM_CHANGE_SCHEMA` is the one exception, since it moves
+//! a column away: the spine runs a chain's pending migrations in one
+//! transaction, so it lands whole or not at all.
 //!
 //! ## Kind namespaces
 //!
-//! The base chain (auth, cell, facts, `cord`) always runs; a kind's namespace runs
-//! after it, and only while the kind is mounted
+//! The base chain (auth, cell, facts, `cord`) always runs; a kind's namespace
+//! runs after it, and only while the kind is mounted
 //! ([`crate::cord_space_queries::CordKindMounts::schemas`]). So:
 //!
 //! - a kind's namespace may reference the base chain's tables, never another
@@ -40,7 +42,9 @@
 //! of a namespace's migrations than the database has applied refuses to boot
 //! (the spine's `binary-older-than-db`). Two must never be forced past,
 //! [`CORD_STEWARD_RENAME`] and `CORD_SPACE_MEMBER_SCHEMA`; each one's doc
-//! says why. The spine checks only the namespaces a binary declares, so a
+//! says why. `CORD_FORUM_CHANGE_SCHEMA` takes a column an older binary reads,
+//! so one forced past it fails every read and write of a forum's threads, and
+//! harms nothing. The spine checks only the namespaces a binary declares, so a
 //! binary from before a kind existed boots over a database where the kind's
 //! namespace ran, leaves its tables alone, and reads a space of the kind as
 //! no space, which still counts toward the cord's cap.
@@ -68,7 +72,8 @@ use crate::cord_chat_queries::{
     CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
 };
 use crate::cord_forum_queries::{
-    CORD_FORUM_POST_COLUMNS, CORD_FORUM_SPACE_COLUMNS, CORD_FORUM_THREAD_COLUMNS,
+    CORD_FORUM_POST_COLUMNS, CORD_FORUM_REVISION_COLUMNS, CORD_FORUM_SPACE_COLUMNS,
+    CORD_FORUM_THREAD_COLUMNS,
 };
 use crate::cord_forum_read_queries::{
     CORD_FORUM_POST_READ_COLUMNS, CORD_FORUM_THREAD_READ_COLUMNS,
@@ -638,6 +643,7 @@ pub const CORD_FORUM_MIGRATIONS_NAMESPACE: &str = "cord_forum";
 ///   first: it numbers the space's threads and posts
 ///   ([`CORD_FORUM_THREAD_SCHEMA`], [`CORD_FORUM_POST_SCHEMA`]), so the
 ///   row's lock orders them as chat's orders its messages.
+///   `CORD_FORUM_CHANGE_SCHEMA` adds the number its changes take.
 const CORD_FORUM_SPACE_SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS cord_forum_space (
     space_id UUID PRIMARY KEY REFERENCES cell(id) ON DELETE CASCADE,
@@ -655,12 +661,12 @@ CREATE TABLE IF NOT EXISTS cord_forum_space (
 ///   opening post shares ([`CORD_FORUM_POST_SCHEMA`]); unique per space.
 /// - No author: the opening post holds it, so a purge of the author nulls it
 ///   there and never writes a thread's row.
-/// - `title` is as written, under the cord name rules.
+/// - `title` is as written, under the cord name rules. It's the opening
+///   post's now (`CORD_FORUM_CHANGE_SCHEMA`).
 /// - `activity_seq` and `activity_at` are the thread's newest post's number
 ///   and time, its own at first; `reply_count` counts the posts below its
-///   opening one. A reply moves all three under the thread row's lock.
-/// - `pinned` and `locked` are the thread's managers' to set; nothing sets
-///   them yet.
+///   opening one, deleted or not. A reply moves all three.
+/// - `pinned` and `locked` are the cord's owners' and stewards' to set.
 /// - `(space_id, id)` is unique so a post names its thread within its space.
 /// - The activity order is one keyset, pins first:
 ///   `(space_id, pinned DESC, activity_seq DESC)`; the new order reads the
@@ -708,8 +714,7 @@ CREATE INDEX IF NOT EXISTS cord_forum_thread_activity_idx
 ///   space across threads and replies (`(space_id, author_id, nonce)`; null
 ///   authors never collide), so a retried send finds what it wrote.
 /// - The edit and delete state is chat's (`edited_at`, `deleted_at`,
-///   `deleted_by`, `revision`, `deleted_by_author`, with its CHECKs), held
-///   now so a post's shape doesn't grow later; nothing writes it yet.
+///   `deleted_by`, `revision`, `deleted_by_author`, with its CHECKs).
 /// - `author_id` and `deleted_by` are indexed for the purge's cascade that
 ///   nulls them; `(thread_id, seq)` serves a thread's pages.
 /// - The tables hold `depth` at `0` exactly when `parent_id` is null; the
@@ -801,6 +806,100 @@ CREATE INDEX IF NOT EXISTS cord_forum_thread_activity_seq_idx
     ON cord_forum_thread (space_id, activity_seq DESC);
 ";
 
+/// What changes in a forum, and in what order: editing, deleting, locking, and
+/// pinning ([`crate::cord_forum_queries`]).
+///
+/// - `cord_forum_space.last_change` is the newest change number the space has
+///   given out. Every write to the space takes the next one, a new post and a
+///   change alike, so it's never below `last_seq`, which numbers posts alone.
+/// - `changed_seq`, on a thread and on a post, is the number of the last write
+///   that touched it. A post's write stamps its thread too, so a thread's is
+///   never below any of its posts'. Each write stamps at most one of each, so
+///   no two threads of a space share one, nor two posts, and reading past one
+///   in its order skips nothing. What was there before starts at the number
+///   it was last active at, its posts at their own.
+/// - The indexes that read past one, `(space_id, changed_seq)` and
+///   `(thread_id, changed_seq)`, aren't unique, though their values are: a
+///   column of a unique index is part of a row's key to PostgreSQL, and so
+///   each change would lock its row `FOR UPDATE` and meet every foreign key
+///   that names it, a reply's to its parent and a read mark's to its thread.
+/// - `cord_forum_post.title` is the thread's title, held by its opening post
+///   alone, so it's edited, kept as a revision, and deleted with that post:
+///   null exactly on a reply, and empty exactly once the post is deleted. It
+///   moves from `cord_forum_thread.title`, which goes.
+/// - `cord_forum_thread.live_count` is how many of the thread's posts aren't
+///   deleted, its opening post among them; at `0` the thread is gone from the
+///   lists and from every read of it.
+/// - `cord_forum_revision` keeps what each edit replaced, as
+///   `cord_chat_revision` does ([`CORD_CHAT_MESSAGE_REVISION`]), with the
+///   title an opening post had, null on a reply's. A delete drops the post's
+///   rows.
+///
+/// The two indexes on a thread's activity are made again around the column
+/// that goes, since pglet rebuilds none a dropped column comes before.
+const CORD_FORUM_CHANGE_SCHEMA: &str = r"
+ALTER TABLE cord_forum_space ADD COLUMN last_change BIGINT NOT NULL DEFAULT 0;
+UPDATE cord_forum_space SET last_change = last_seq WHERE last_change < last_seq;
+ALTER TABLE cord_forum_space ADD CONSTRAINT cord_forum_space_last_change_from_last_seq
+    CHECK (last_change >= last_seq);
+
+ALTER TABLE cord_forum_post ADD COLUMN title TEXT;
+UPDATE cord_forum_post p
+    SET title = CASE WHEN p.deleted_at IS NULL THEN t.title ELSE '' END
+    FROM cord_forum_thread t
+    WHERE t.id = p.thread_id AND p.parent_id IS NULL;
+ALTER TABLE cord_forum_post ADD CONSTRAINT cord_forum_post_title_on_opening
+    CHECK ((title IS NULL) = (parent_id IS NOT NULL));
+ALTER TABLE cord_forum_post ADD CONSTRAINT cord_forum_post_title_empty_once_deleted
+    CHECK (title IS NULL OR (title = '') = (deleted_at IS NOT NULL));
+
+ALTER TABLE cord_forum_post ADD COLUMN changed_seq BIGINT NOT NULL DEFAULT 0;
+UPDATE cord_forum_post SET changed_seq = seq WHERE changed_seq = 0;
+ALTER TABLE cord_forum_post ALTER COLUMN changed_seq DROP DEFAULT;
+ALTER TABLE cord_forum_post ADD CONSTRAINT cord_forum_post_changed_from_seq
+    CHECK (changed_seq >= seq);
+CREATE INDEX cord_forum_post_thread_changed_idx
+    ON cord_forum_post (thread_id, changed_seq);
+
+DROP INDEX cord_forum_thread_activity_idx;
+DROP INDEX cord_forum_thread_activity_seq_idx;
+ALTER TABLE cord_forum_thread DROP COLUMN title;
+CREATE INDEX cord_forum_thread_activity_idx
+    ON cord_forum_thread (space_id, pinned DESC, activity_seq DESC);
+CREATE INDEX cord_forum_thread_activity_seq_idx
+    ON cord_forum_thread (space_id, activity_seq DESC);
+
+ALTER TABLE cord_forum_thread ADD COLUMN changed_seq BIGINT NOT NULL DEFAULT 0;
+UPDATE cord_forum_thread SET changed_seq = activity_seq WHERE changed_seq = 0;
+ALTER TABLE cord_forum_thread ALTER COLUMN changed_seq DROP DEFAULT;
+ALTER TABLE cord_forum_thread ADD CONSTRAINT cord_forum_thread_changed_from_activity
+    CHECK (changed_seq >= activity_seq);
+CREATE INDEX cord_forum_thread_space_changed_idx
+    ON cord_forum_thread (space_id, changed_seq);
+
+ALTER TABLE cord_forum_thread ADD COLUMN live_count INTEGER NOT NULL DEFAULT 1;
+UPDATE cord_forum_thread t
+    SET live_count = standing.live
+    FROM (
+        SELECT p.thread_id AS id, COUNT(CASE WHEN p.deleted_at IS NULL THEN 1 END) AS live
+        FROM cord_forum_post p
+        GROUP BY p.thread_id
+    ) standing
+    WHERE standing.id = t.id;
+ALTER TABLE cord_forum_thread ADD CONSTRAINT cord_forum_thread_live_count_of_posts
+    CHECK (live_count >= 0 AND live_count <= reply_count + 1);
+
+CREATE TABLE cord_forum_revision (
+    post_id UUID NOT NULL REFERENCES cord_forum_post(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    title TEXT,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (post_id, revision),
+    CONSTRAINT cord_forum_revision_nonnegative CHECK (revision >= 0)
+);
+";
+
 const FORUM_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_forum_space_schema",
@@ -817,6 +916,10 @@ const FORUM_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_forum_read_schema",
         sql: CORD_FORUM_READ_SCHEMA,
+    },
+    Migration {
+        name: "cord_forum_change_schema",
+        sql: CORD_FORUM_CHANGE_SCHEMA,
     },
 ];
 
@@ -835,6 +938,7 @@ pub const CORD_FORUM_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_forum_space", &CORD_FORUM_SPACE_COLUMNS),
         ("cord_forum_thread", &CORD_FORUM_THREAD_COLUMNS),
         ("cord_forum_post", &CORD_FORUM_POST_COLUMNS),
+        ("cord_forum_revision", &CORD_FORUM_REVISION_COLUMNS),
         ("cord_forum_thread_read", &CORD_FORUM_THREAD_READ_COLUMNS),
         ("cord_forum_post_read", &CORD_FORUM_POST_READ_COLUMNS),
     ],

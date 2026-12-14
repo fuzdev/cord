@@ -21,6 +21,7 @@
 	import { cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import type { CordForumThreadJson } from '#lib/cord_action_specs.ts';
+	import { CORD_FORUM_THREAD_DELETED } from '#lib/ui/cord_forum_thread_list.ts';
 	import CordForumBackLink from '#lib/ui/CordForumBackLink.svelte';
 	import CordForumThread from '#lib/ui/CordForumThread.svelte';
 	import {
@@ -58,7 +59,7 @@
 			: thread === null || (space && !thread_id)
 				? 'thread not found - Cord'
 				: thread && space && cord
-					? `${thread.title} - ${space.name} - ${cord.name} - Cord`
+					? `${thread.title || CORD_FORUM_THREAD_DELETED} - ${space.name} - ${cord.name} - Cord`
 					: cord
 						? `${cord.name} - Cord`
 						: 'Cord'}

@@ -88,13 +88,17 @@ import {
 	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
 	CORD_FORUM_THREAD_TITLE_LENGTH_MAX,
 	CordForumPostBody,
+	CordForumPostChangeListInput,
 	CordForumPostCreateInput,
+	CordForumPostUpdateInput,
 	CordForumEventParams,
 	CordForumPostJson,
 	CordForumPostListInput,
 	CordForumReadSetInput,
+	CordForumThreadChangeListInput,
 	CordForumThreadCreateInput,
 	CordForumThreadJson,
+	CordForumThreadUpdateInput,
 	CordForumThreadListInput,
 	CordForumThreadTitle,
 	CordForumThreadUnreadJson,
@@ -313,6 +317,9 @@ describe('cord action specs', () => {
 			'cord_chat_read_set',
 			'cord_forum_thread_create',
 			'cord_forum_post_create',
+			'cord_forum_post_update',
+			'cord_forum_post_delete',
+			'cord_forum_thread_update',
 			'cord_forum_read_set',
 			'cord_forum_read_through',
 			'cord_forum_thread_read_through'
@@ -335,6 +342,9 @@ describe('cord action specs', () => {
 			'cord_chat_reaction_remove',
 			'cord_forum_thread_create',
 			'cord_forum_post_create',
+			'cord_forum_post_update',
+			'cord_forum_post_delete',
+			'cord_forum_thread_update',
 			'cord_invite_create',
 			'cord_invite_accept',
 			'cord_member_role_set',
@@ -378,6 +388,8 @@ describe('cord action specs', () => {
 			'cord_chat_unread_list',
 			'cord_forum_thread_list',
 			'cord_forum_post_list',
+			'cord_forum_thread_change_list',
+			'cord_forum_post_change_list',
 			'cord_forum_unread_list',
 			'cord_create',
 			'cord_invite_create',
@@ -996,8 +1008,10 @@ describe('the output shapes', () => {
 				activity_seq: 3,
 				activity_at: AT,
 				reply_count: 2,
+				live_count: 2,
 				pinned: false,
-				locked: true
+				locked: true,
+				changed_seq: 5
 			},
 			nullable: ['author_id']
 		},
@@ -1017,7 +1031,8 @@ describe('the output shapes', () => {
 				deleted_at: AT,
 				nonce: 'n-1',
 				revision: 1,
-				deleted_by_author: false
+				deleted_by_author: false,
+				changed_seq: 4
 			},
 			nullable: ['parent_id', 'author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
 		},
@@ -1130,10 +1145,19 @@ describe('the output shapes', () => {
 			activity_seq: 1,
 			activity_at: AT,
 			reply_count: 0,
+			live_count: 0,
 			pinned: false,
-			locked: false
+			locked: false,
+			changed_seq: 1
 		};
-		for (const bad of [{ seq: 0 }, { reply_count: -1 }, { reply_count: 0.5 }, { pinned: 'no' }]) {
+		for (const bad of [
+			{ seq: 0 },
+			{ reply_count: -1 },
+			{ reply_count: 0.5 },
+			{ live_count: -1 },
+			{ changed_seq: 0 },
+			{ pinned: 'no' }
+		]) {
 			assert.ok(!is(CordForumThreadJson, { ...thread, ...bad }), JSON.stringify(bad));
 		}
 		const post = {
@@ -1150,15 +1174,24 @@ describe('the output shapes', () => {
 			deleted_at: null,
 			nonce: 'n',
 			revision: 0,
-			deleted_by_author: null
+			deleted_by_author: null,
+			changed_seq: 1
 		};
 		assert.ok(is(CordForumPostJson, post));
-		for (const bad of [{ depth: -1 }, { seq: 0 }, { revision: -1 }, { nonce: 'a b' }]) {
+		for (const bad of [
+			{ depth: -1 },
+			{ seq: 0 },
+			{ revision: -1 },
+			{ changed_seq: 0 },
+			{ nonce: 'a b' }
+		]) {
 			assert.ok(!is(CordForumPostJson, { ...post, ...bad }), JSON.stringify(bad));
 		}
-		// the push carries the thread and the post whole, as the lists answer them
+		// the push carries the thread and the post whole, as the lists answer
+		// them, and no post when the change was to the thread alone
 		const forum_event = { cord_id: id, space_id: id, thread, post };
 		assert.ok(is(CordForumEventParams, forum_event));
+		assert.ok(is(CordForumEventParams, { ...forum_event, post: null }));
 		for (const bad of [{ thread: null }, { post: undefined }, { thread: { ...thread, seq: 0 } }]) {
 			assert.ok(!is(CordForumEventParams, { ...forum_event, ...bad }), JSON.stringify(bad));
 		}
@@ -1685,6 +1718,58 @@ describe('the forum inputs', () => {
 			assert.ok(!is(CordForumPostListInput, { ...thread, ...page }), JSON.stringify(page));
 		}
 		assert.ok(!is(CordForumPostListInput, ids));
+	});
+
+	test('an edit takes a body, and a title only as a title', () => {
+		const post = { ...ids, post_id: ids.cord_id };
+		assert.ok(is(CordForumPostUpdateInput, { ...post, body: 'b' }));
+		assert.ok(is(CordForumPostUpdateInput, { ...post, body: 'b', title: 't' }));
+		for (const [words, reason] of [
+			[{}, ERROR_CORD_FORUM_POST_BODY_INVALID],
+			[{ body: ' ' }, ERROR_CORD_FORUM_POST_BODY_INVALID],
+			[{ body: 'b', title: null }, ERROR_CORD_FORUM_THREAD_TITLE_INVALID],
+			[{ body: 'b', title: '' }, ERROR_CORD_FORUM_THREAD_TITLE_INVALID]
+		] as const) {
+			const input = { ...post, ...words };
+			const parsed = parse(CordForumPostUpdateInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(words));
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordForumPostUpdateInput, parsed.issues, input),
+				reason,
+				JSON.stringify(words)
+			);
+		}
+	});
+
+	test('a thread update sets at least one flag', () => {
+		const thread = { ...ids, thread_id: ids.cord_id };
+		for (const flags of [{ pinned: true }, { locked: false }, { pinned: false, locked: true }]) {
+			assert.ok(is(CordForumThreadUpdateInput, { ...thread, ...flags }), JSON.stringify(flags));
+		}
+		for (const flags of [{}, { pinned: null }, { pinned: true, locked: 'no' }]) {
+			assert.ok(!is(CordForumThreadUpdateInput, { ...thread, ...flags }), JSON.stringify(flags));
+		}
+	});
+
+	test('a change list reads after a number it must be given', () => {
+		const thread = { ...ids, thread_id: ids.cord_id };
+		for (const [schema, base, max] of [
+			[CordForumThreadChangeListInput, ids, CORD_FORUM_THREAD_LIST_LIMIT_MAX],
+			[CordForumPostChangeListInput, thread, CORD_FORUM_POST_LIST_LIMIT_MAX]
+		] as const) {
+			assert.ok(is(schema, { ...base, after_changed_seq: 0 }));
+			assert.ok(is(schema, { ...base, after_changed_seq: 8, limit: max }));
+			for (const page of [
+				{},
+				{ after_changed_seq: -1 },
+				{ after_changed_seq: null },
+				{ after_changed_seq: 0, limit: 0 },
+				{ after_changed_seq: 0, limit: max + 1 },
+				{ after_seq: 0 }
+			]) {
+				assert.ok(!is(schema, { ...base, ...page }), JSON.stringify(page));
+			}
+		}
 	});
 
 	test('owe no reason for a missing or bad nonce or parent behind a good body', () => {

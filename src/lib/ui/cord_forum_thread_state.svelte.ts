@@ -8,8 +8,9 @@
  * (`loaded`), so the tree is never shown partial: the pages come oldest first
  * by `seq`, a parent before its replies, each read after the last one's newest
  * `seq` (`cord_forum_tree.ts`'s `loaded_through_seq`) until the server says
- * there are no more. A thread the space doesn't hold (missing, or another
- * space's) is `not_found`; a space that isn't there for the reader
+ * there are no more. A thread the space doesn't hold (missing, another
+ * space's, or one whose every post is deleted) is `not_found`, an open one as
+ * soon as a push says so; a space that isn't there for the reader
  * (`is_cord_space_gone`) is told once (`on_space_gone`), so the page can load
  * the cord's spaces again and show the space as gone, or, when it's still
  * shown, `resume`.
@@ -83,7 +84,7 @@ import {
 	default_cord_catch_up_timers,
 	type CordCatchUpTimers
 } from './cord_catch_up.svelte.ts';
-import { to_newer_cord_forum_thread } from './cord_forum_thread_list.ts';
+import { is_cord_forum_thread_live, to_newer_cord_forum_thread } from './cord_forum_thread_list.ts';
 import {
 	CORD_FORUM_TREE_EMPTY,
 	cord_forum_tree_add_page,
@@ -180,7 +181,7 @@ export class CordForumThreadState {
 	tree: CordForumTree = $state.raw(CORD_FORUM_TREE_EMPTY);
 	/** Whether every page of the thread has loaded. */
 	loaded = $state.raw(false);
-	/** Whether the space holds no thread with the id. */
+	/** Whether the space holds no thread with the id, or the one it held is gone. */
 	not_found = $state.raw(false);
 	/** How many posts `show_waiting` would put in place. */
 	readonly waiting_count: number = $derived(
@@ -277,6 +278,7 @@ export class CordForumThreadState {
 		});
 		if (this.list.succeeded) {
 			this.#catch_up.covered(since);
+			this.#check_gone();
 			this.#check_short();
 		} else {
 			this.#check_refusal(this.list.error_data);
@@ -284,18 +286,20 @@ export class CordForumThreadState {
 	}
 
 	/**
-	 * Take a post pushed as it was written (`cord_forum_event`), with its
-	 * thread as it then stood; one of another thread is dropped. Untracked.
+	 * Take a pushed change (`cord_forum_event`): the thread as it then stood,
+	 * with the post written, edited, or deleted, if it was to one. A change to
+	 * another thread is dropped. Untracked.
 	 */
 	receive(params: CordForumEventParams): void {
 		untrack(() => {
 			const { thread, post } = params;
 			if (this.#disposed) return;
 			if (this.cord_id !== params.cord_id || this.space_id !== params.space_id) return;
-			if (this.thread_id !== post.thread_id || thread.id !== post.thread_id) return;
+			if (this.thread_id !== thread.id || (post && post.thread_id !== thread.id)) return;
 			if (this.loaded) this.thread = to_newer_cord_forum_thread(this.thread, thread);
 			else this.#early_thread = to_newer_cord_forum_thread(this.#early_thread, thread);
-			this.#take([post], false);
+			this.#check_gone();
+			this.#take(post ? [post] : [], false);
 		});
 	}
 
@@ -459,7 +463,7 @@ export class CordForumThreadState {
 
 	/** Give a short thread its grace, then read, unless it was as short when last read to its end. */
 	#check_short(): void {
-		if (!this.loaded || !this.thread || this.#reading) return;
+		if (!this.loaded || !this.thread || this.not_found || this.#reading) return;
 		if (!this.#is_short()) {
 			this.#clear_grace();
 			return;
@@ -472,6 +476,14 @@ export class CordForumThreadState {
 			if (this.#reading || this.#catch_up.retrying || !this.#is_short()) return;
 			void this.catch_up();
 		}, CORD_FORUM_THREAD_SHORT_GRACE);
+	}
+
+	/** Show the thread as not found, and read no more of it, once no post of it is left. */
+	#check_gone(): void {
+		if (!this.loaded || !this.thread || is_cord_forum_thread_live(this.thread)) return;
+		this.not_found = true;
+		this.#catch_up.stop();
+		this.#clear_grace();
 	}
 
 	#clear_grace(): void {

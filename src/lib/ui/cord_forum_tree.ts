@@ -5,9 +5,9 @@
  * A post comes in by a page of `cord_forum_post_list` (oldest first by
  * `seq`), by a push, or as the answer to a reply. Every way merges by id, so
  * a post held twice is one, and of two copies the one with the higher
- * `revision` wins, an equal one replacing what's held, except that a null
+ * `changed_seq` wins, an equal one replacing what's held, except that a null
  * author wins whichever copy is newer: a purge nulls a post's author without
- * moving its `revision`, so a copy made before it can arrive after. A post's
+ * moving the number, so a copy made before it can arrive after. A post's
  * replies are kept in `seq` order whatever order they arrived in.
  *
  * **Shown and waiting.** `posts` and `replies` are the tree a page shows.
@@ -66,7 +66,7 @@ export const CORD_FORUM_TREE_EMPTY: CordForumTree = {
 
 /**
  * The copy of a post to keep, of the one held and one that came in: the
- * higher `revision`, the incoming at an equal one, with no author when either
+ * higher `changed_seq`, the incoming at an equal one, with no author when either
  * has none.
  */
 export const to_newer_cord_forum_post = (
@@ -74,7 +74,7 @@ export const to_newer_cord_forum_post = (
 	incoming: CordForumPostJson
 ): CordForumPostJson => {
 	if (!held) return incoming;
-	const newer = incoming.revision >= held.revision ? incoming : held;
+	const newer = incoming.changed_seq >= held.changed_seq ? incoming : held;
 	const purged = held.author_id === null || incoming.author_id === null;
 	return purged && newer.author_id !== null ? { ...newer, author_id: null } : newer;
 };

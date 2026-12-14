@@ -14,15 +14,16 @@
 //! the message they leave, a reaction added or removed reaches every
 //! subscriber as the message's reactions, and a change that changes nothing
 //! reaches no one; a thread started and a reply each reach every subscriber
-//! once, the post with its thread as the write left it, while a repeated
-//! nonce and a refused write reach no one;
+//! once, the post with its thread as the write left it, an edit and a delete
+//! the same, and a lock or a pin the thread alone, while a repeated nonce, a
+//! change that changes nothing, and a refused write reach no one;
 //! remove, leave, and ban (every actor of the
 //! account) end the removed member's subscriptions as they answer, so nothing
 //! written after reaches them, while the members who stay hear it; a message's
 //! publish waits while a removal fences the cord's set; an unsubscribe ends
 //! the stream; and two removals and a message on one cord at once all answer.
 //! A restricted space's pushes (a message, its edit, its delete, a reaction,
-//! a forum's thread and reply)
+//! a forum's thread, reply, edit, delete, lock, and pin)
 //! reach its viewers alone; someone taken off its list, or a steward demoted
 //! while unlisted, hears nothing written there after while their
 //! subscription to the cord stays; opening it reaches everyone again; and
@@ -1154,6 +1155,70 @@ async fn forum_writes_reach_every_subscriber() {
         assert!(frames.is_empty(), "{frames:?}");
     }
 
+    // an edit and a delete carry the post they leave and its thread, and a
+    // lock or a pin the thread alone, with no post
+    let on_post = json!({ "cord_id": cord, "space_id": board, "post_id": first["id"] });
+    let on_thread =
+        json!({ "cord_id": cord, "space_id": board, "thread_id": started["thread"]["id"] });
+    for (actor, method, named, extra) in [
+        (
+            member,
+            "cord_forum_post_update",
+            &on_post,
+            json!({ "body": "another word" }),
+        ),
+        (
+            owner,
+            "cord_forum_thread_update",
+            &on_thread,
+            json!({ "pinned": true }),
+        ),
+        (
+            owner,
+            "cord_forum_thread_update",
+            &on_thread,
+            json!({ "pinned": false, "locked": true }),
+        ),
+        (
+            owner,
+            "cord_forum_thread_update",
+            &on_thread,
+            json!({ "locked": false }),
+        ),
+        (owner, "cord_forum_post_delete", &on_post, json!({})),
+    ] {
+        let params = common::with_params(named.clone(), extra);
+        let changed = world.ok(actor, method, params.clone()).await;
+        let expected = event(
+            &changed["thread"],
+            changed.get("post").unwrap_or(&Value::Null),
+        );
+        // the same again changes nothing, and is told to no one
+        assert_eq!(world.ok(actor, method, params).await, changed);
+        for receiver in [&mut owners, &mut members] {
+            assert_eq!(forum_events(&frames(receiver)), [&expected], "{method}");
+        }
+    }
+    for (method, params) in [
+        (
+            "cord_forum_post_update",
+            common::with_params(on_post, json!({ "body": "back" })),
+        ),
+        (
+            "cord_forum_thread_update",
+            common::with_params(on_thread, json!({ "pinned": true })),
+        ),
+    ] {
+        let refused = world
+            .perform(member, CredentialType::Session, None, method, params)
+            .await;
+        assert!(refused.is_err(), "{method}: {refused:?}");
+    }
+    for receiver in [&mut owners, &mut members] {
+        let frames = frames(receiver);
+        assert!(frames.is_empty(), "{frames:?}");
+    }
+
     // the opening post's author purged, the next push's thread names no one
     let account = account_of(pool, guest).await;
     Remover::seed(pool)
@@ -1193,7 +1258,7 @@ async fn forum_writes_reach_every_subscriber() {
     assert_eq!(forum_events(&frames(&mut owners)).len(), 2);
 }
 
-/// A restricted forum space's threads and replies reach its viewers alone;
+/// A restricted forum space's writes reach its viewers alone;
 /// someone taken off its list hears nothing written there after, their
 /// subscription staying; opened, it reaches everyone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1220,6 +1285,35 @@ async fn a_restricted_forum_pushes_to_its_viewers_alone() {
     let unheard = frames(&mut unlisteds);
     assert!(unheard.is_empty(), "{unheard:?}");
 
+    // an edit, a delete, a lock, and a pin too
+    let change = async |post: &Value| {
+        for (method, extra) in [
+            (
+                "cord_forum_post_update",
+                json!({ "post_id": post["id"], "body": "another word" }),
+            ),
+            ("cord_forum_post_delete", json!({ "post_id": post["id"] })),
+            (
+                "cord_forum_thread_update",
+                json!({ "thread_id": post["thread_id"], "pinned": true, "locked": true }),
+            ),
+            (
+                "cord_forum_thread_update",
+                json!({ "thread_id": post["thread_id"], "pinned": false, "locked": false }),
+            ),
+        ] {
+            let params = common::with_params(json!({ "cord_id": cord, "space_id": board }), extra);
+            world.ok(owner, method, params).await;
+        }
+    };
+    let passing = world.reply(owner, cord, board, opening, "r-passing").await;
+    change(&passing).await;
+    for viewer in [&mut owners, &mut listeds] {
+        assert_eq!(heard_posts(&frames(viewer)).len(), 5);
+    }
+    let unheard = frames(&mut unlisteds);
+    assert!(unheard.is_empty(), "{unheard:?}");
+
     world
         .ok(
             owner,
@@ -1228,11 +1322,12 @@ async fn a_restricted_forum_pushes_to_its_viewers_alone() {
         )
         .await;
     world.thread(owner, cord, board, "without-them").await;
-    world.reply(owner, cord, board, opening, "r-2").await;
+    let unheard_of = world.reply(owner, cord, board, opening, "r-2").await;
+    change(&unheard_of).await;
     let after_removal = frames(&mut listeds);
     assert!(forum_events(&after_removal).is_empty(), "{after_removal:?}");
     assert_eq!(count_of(&after_removal, "presence_watch_ended"), 0);
-    assert_eq!(heard_posts(&frames(&mut owners)).len(), 2);
+    assert_eq!(heard_posts(&frames(&mut owners)).len(), 6);
 
     world
         .ok(
@@ -1327,8 +1422,24 @@ async fn a_write_and_a_visibility_change_meet_at_the_counter() {
     scenario_a_write_after_a_restriction_reads_it(&world).await;
     scenario_a_restriction_after_the_write_waits_for_it(&world).await;
     for reply in [false, true] {
-        scenario_a_forum_write_after_the_change_reads_it(&world, reply).await;
         scenario_a_forum_write_before_the_change_reads_before_it(&world, reply).await;
+    }
+    for (method, words) in [
+        (
+            "cord_forum_thread_create",
+            json!({ "title": "after", "body": "after", "nonce": "after" }),
+        ),
+        (
+            "cord_forum_post_create",
+            json!({ "body": "after", "nonce": "after" }),
+        ),
+        ("cord_forum_post_update", json!({ "body": "after" })),
+        ("cord_forum_post_delete", json!({})),
+        ("cord_forum_thread_update", json!({ "locked": true })),
+    ] {
+        scenario_a_forum_write_after_the_change_reads_it(&world, method, words.clone()).await;
+        scenario_a_forum_write_by_someone_taken_off_meanwhile_is_refused(&world, method, words)
+            .await;
     }
     scenario_a_demotion_waits_for_a_forum_write(&world).await;
     scenario_a_write_by_someone_taken_off_meanwhile_is_refused(&world).await;
@@ -1826,12 +1937,85 @@ async fn veiled_board(world: &World, reply: bool, when: &str) -> (Uuid, Uuid, Uu
     (cord, board, owner, listed, opening)
 }
 
-/// The change holds the forum's counter first, held open: the thread or the
-/// reply waits there, then reads the audience the change left, so its push
-/// reaches the owner and not the member taken off the list.
-async fn scenario_a_forum_write_after_the_change_reads_it(world: &World, reply: bool) {
+/// `words` with what `method` names in the forum space `board`: the thread or
+/// the post that `opening` opens, or the space alone.
+fn forum_write_params(
+    cord: Uuid,
+    board: Uuid,
+    opening: &Value,
+    method: &str,
+    words: Value,
+) -> Value {
+    let mut params = common::with_params(json!({ "cord_id": cord, "space_id": board }), words);
+    match method {
+        "cord_forum_post_create" => params["parent_id"] = opening["id"].clone(),
+        "cord_forum_post_update" | "cord_forum_post_delete" => {
+            params["post_id"] = opening["id"].clone();
+        }
+        "cord_forum_thread_update" => params["thread_id"] = opening["thread_id"].clone(),
+        _ => {}
+    }
+    params
+}
+
+/// Someone taken off the space's list while their write waits at the counter
+/// is refused there as for a space they can't see, and nothing is written.
+async fn scenario_a_forum_write_by_someone_taken_off_meanwhile_is_refused(
+    world: &World,
+    method: &'static str,
+    words: Value,
+) {
     let pool = &world.pool;
-    let (cord, board, owner, listed, opening) = veiled_board(world, reply, "after").await;
+    let (cord, board, owner, listed) = veiled(world, &format!("taken_off_{method}"), "forum").await;
+    let started = world.thread(listed, cord, board, "inside").await;
+    held_tx!(pool, change);
+    let locked = cord_server::cord_space_queries::query_cord_space_lock_for_visibility(
+        &change,
+        cord,
+        board,
+        owner,
+        &[listed],
+        CordKindMounts::ALL,
+    )
+    .await
+    .expect("the change's locks");
+    query_cord_space_counter_audience_lock(&change, CordCountedKind::Forum, board)
+        .await
+        .expect("the audience lock");
+    cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
+        .await
+        .expect("off the list");
+    let writing = world.spawn_call(
+        listed,
+        method,
+        forum_write_params(cord, board, &started["post"], method, words),
+    );
+    let refused =
+        commit_once_waited_on(pool, change, writing, "the write waits at the counter").await;
+    assert_eq!(
+        rpc_refusal(&refused),
+        (StatusCode::NOT_FOUND, Some("cord_space_not_found"))
+    );
+    assert_eq!(
+        world
+            .listed_thread(owner, cord, board, &started["thread"]["id"])
+            .await,
+        started["thread"],
+        "{method}"
+    );
+}
+
+/// The change holds the forum's counter first, held open: the write waits
+/// there, then reads the audience the change left, so its push
+/// reaches the owner and not the member taken off the list.
+async fn scenario_a_forum_write_after_the_change_reads_it(
+    world: &World,
+    method: &'static str,
+    words: Value,
+) {
+    let pool = &world.pool;
+    let (cord, board, owner, listed) = veiled(world, &format!("after_{method}"), "forum").await;
+    let opening = world.thread(owner, cord, board, "inside").await["post"].clone();
     let (_, mut owners) = world.subscribed(owner, cord).await;
     let (_, mut listeds) = world.subscribed(listed, cord).await;
     held_tx!(pool, change);
@@ -1851,24 +2035,18 @@ async fn scenario_a_forum_write_after_the_change_reads_it(world: &World, reply: 
     cord_server::cord_space_queries::query_cord_space_members_remove(&change, &locked, &[listed])
         .await
         .expect("off the list");
-    let (method, params) = if reply {
-        (
-            "cord_forum_post_create",
-            reply_params(cord, board, &opening, "after"),
-        )
-    } else {
-        (
-            "cord_forum_thread_create",
-            thread_params(cord, board, "after"),
-        )
-    };
-    let writing = world.spawn_call(owner, method, params);
+    let writing = world.spawn_call(
+        owner,
+        method,
+        forum_write_params(cord, board, &opening, method, words),
+    );
     let written = assert_rpc_ok(
         commit_once_waited_on(pool, change, writing, "the write waits at the counter").await,
     );
     assert_eq!(
         heard_posts(&frames(&mut owners)),
-        [written["post"]["id"].clone()]
+        [written["post"]["id"].clone()],
+        "{method}"
     );
     let unheard = frames(&mut listeds);
     assert!(forum_events(&unheard).is_empty(), "{unheard:?}");

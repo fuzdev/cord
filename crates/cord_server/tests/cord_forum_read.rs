@@ -715,8 +715,10 @@ async fn fill(pool: &Pool, board: &Board, author: Uuid, threads: i64, posts: i64
     let client = pool.get().await.expect("pool.get");
     client
         .execute(
-            "INSERT INTO cord_forum_thread (space_id, seq, title, activity_seq, reply_count)
-             SELECT $1, (n - 1) * $3::bigint + 1, 't', n * $3::bigint, ($3::bigint - 1)::integer
+            "INSERT INTO cord_forum_thread
+                 (space_id, seq, activity_seq, reply_count, changed_seq, live_count)
+             SELECT $1, (n - 1) * $3::bigint + 1, n * $3::bigint, ($3::bigint - 1)::integer,
+                 n * $3::bigint, $3::bigint::integer
              FROM generate_series(1, $2::bigint) n",
             &[&board.space, &threads, &posts],
         )
@@ -724,8 +726,9 @@ async fn fill(pool: &Pool, board: &Board, author: Uuid, threads: i64, posts: i64
         .expect("fill the threads");
     client
         .execute(
-            "INSERT INTO cord_forum_post (space_id, thread_id, depth, seq, author_id, body, nonce)
-             SELECT t.space_id, t.id, 0, t.seq, $2, 'b', 'n' || t.seq
+            "INSERT INTO cord_forum_post
+                 (space_id, thread_id, depth, seq, author_id, title, body, nonce, changed_seq)
+             SELECT t.space_id, t.id, 0, t.seq, $2, 't', 'b', 'n' || t.seq, t.seq
              FROM cord_forum_thread t WHERE t.space_id = $1",
             &[&board.space, &author],
         )
@@ -734,8 +737,9 @@ async fn fill(pool: &Pool, board: &Board, author: Uuid, threads: i64, posts: i64
     client
         .execute(
             "INSERT INTO cord_forum_post
-                 (space_id, thread_id, parent_id, depth, seq, author_id, body, nonce)
-             SELECT p.space_id, p.thread_id, p.id, 1, p.seq + n, $2, 'b', 'n' || (p.seq + n)
+                 (space_id, thread_id, parent_id, depth, seq, author_id, body, nonce, changed_seq)
+             SELECT p.space_id, p.thread_id, p.id, 1, p.seq + n, $2, 'b', 'n' || (p.seq + n),
+                 p.seq + n
              FROM cord_forum_post p CROSS JOIN generate_series(1, $3::bigint - 1) n
              WHERE p.space_id = $1 AND p.parent_id IS NULL",
             &[&board.space, &author, &posts],
@@ -744,7 +748,7 @@ async fn fill(pool: &Pool, board: &Board, author: Uuid, threads: i64, posts: i64
         .expect("fill the replies");
     client
         .execute(
-            "UPDATE cord_forum_space SET last_seq = $2 WHERE space_id = $1",
+            "UPDATE cord_forum_space SET last_seq = $2, last_change = $2 WHERE space_id = $1",
             &[&board.space, &(threads * posts)],
         )
         .await

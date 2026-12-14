@@ -74,7 +74,11 @@ export const to_deleted = (m: CordChatMessageJson, by_author = true): CordChatMe
 	revision: m.revision + 1
 });
 
-/** The forum thread numbered `seq`, as started: `t1`, with no replies. */
+/**
+ * The forum thread numbered `seq`, as started: `t1`, with no replies. With
+ * some, each stands unless `live_count` says otherwise, and its newest change
+ * is its newest activity unless `changed_seq` does.
+ */
 export const create_forum_thread = (
 	seq: number,
 	overrides: Partial<CordForumThreadJson> = {}
@@ -88,14 +92,17 @@ export const create_forum_thread = (
 	activity_seq: seq,
 	activity_at: CREATED_AT,
 	reply_count: 0,
+	live_count: (overrides.reply_count ?? 0) + 1,
 	pinned: false,
 	locked: false,
+	changed_seq: overrides.activity_seq ?? seq,
 	...overrides
 });
 
 /**
  * The forum post numbered `seq`, as first written: `p1`, under the nonce `n1`,
- * answering the post numbered `parent` (`null`: the opening post).
+ * answering the post numbered `parent` (`null`: the opening post). Each
+ * `revision` is a change number later, unless `changed_seq` says otherwise.
  */
 export const create_forum_post = (
 	seq: number,
@@ -117,6 +124,7 @@ export const create_forum_post = (
 	nonce: `n${seq}`,
 	revision: 0,
 	deleted_by_author: null,
+	changed_seq: seq + (overrides.revision ?? 0),
 	...overrides
 });
 

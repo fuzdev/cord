@@ -250,7 +250,7 @@ describe('a forum-only build', () => {
 			const frame = await socket.wait_for(
 				is_notification_with<CordForumEventParams>(
 					'cord_forum_event',
-					(p) => p.post.id === post_id
+					(p) => p.post?.id === post_id
 				),
 				5000
 			);
@@ -269,7 +269,7 @@ describe('a forum-only build', () => {
 			const held = await socket.request('presence_hold', { set_ids: [cord.id] });
 			assert.deepEqual(held, { set_ids: [cord.id] });
 
-			const where = { cord_id: cord.id, space_id: board };
+			const where = { cord_id: cord.id, space_id: board as Uuid };
 			const { thread, post: opening } = expect_output(
 				await call(fixture, fixture, 'cord_forum_thread_create', {
 					...where,

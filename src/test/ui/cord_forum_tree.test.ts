@@ -65,7 +65,7 @@ describe('cord_forum_tree_add_page', () => {
 		assert.deepEqual(replies_of(tree, 1), [2, 3]);
 	});
 
-	test('of two copies the higher revision wins, an equal one replacing', () => {
+	test('of two copies the higher change wins, an equal one replacing', () => {
 		let tree = cord_forum_tree_add_page(CORD_FORUM_TREE_EMPTY, [
 			post(1, null, 0),
 			post(2, 1, 1, { body: 'edited', revision: 1 })
@@ -73,6 +73,10 @@ describe('cord_forum_tree_add_page', () => {
 		tree = cord_forum_tree_add_page(tree, [post(2, 1, 1, { body: 'old', revision: 0 })]);
 		assert.strictEqual(tree.posts.get(id(2))!.body, 'edited');
 		tree = cord_forum_tree_add_page(tree, [post(2, 1, 1, { body: 'again', revision: 1 })]);
+		assert.strictEqual(tree.posts.get(id(2))!.body, 'again');
+		// the change number says it, whatever the revisions
+		const before = post(2, 1, 1, { body: 'before', revision: 1, changed_seq: 2 });
+		tree = cord_forum_tree_add_page(tree, [before]);
 		assert.strictEqual(tree.posts.get(id(2))!.body, 'again');
 		assert.deepEqual(replies_of(tree, 1), [2]);
 	});

@@ -238,8 +238,9 @@ use crate::cord_space_gate::{
 };
 use crate::cord_space_queries::CordSpaceKind;
 use crate::cord_space_write::{
-    CordSpaceWriter, query_cord_space_next_seq, query_cord_space_write_gate,
-    query_cord_space_write_lock_to_change, query_cord_space_write_lock_to_number,
+    CordSpaceWriter, query_cord_space_next_seq, query_cord_space_write_author_lock,
+    query_cord_space_write_gate, query_cord_space_write_lock_to_change,
+    query_cord_space_write_lock_to_number,
 };
 use crate::cord_text::{CordTextBodyError, validate_cord_text_body};
 
@@ -801,26 +802,7 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
             query_cord_mention_resolve(client, cord_id, space_id, account_id, body).await?
         }
         CordChatMessageChange::Delete => {
-            // read unlocked, then locked: a purge of the author that commits
-            // meanwhile is waited out here, holding nothing it writes, and
-            // nulls the author the row lock below then reads
-            if let Some(author) = client
-                .query_opt(
-                    "SELECT a.account_id FROM cord_chat_message m
-                     JOIN actor a ON a.id = m.author_id
-                     WHERE m.id = $1 AND m.space_id = $2",
-                    &[&message_id, &space_id],
-                )
-                .await?
-            {
-                let author_account_id: Uuid = author.get(0);
-                client
-                    .query_opt(
-                        "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
-                        &[&author_account_id],
-                    )
-                    .await?;
-            }
+            query_cord_space_write_author_lock(client, &gated, message_id).await?;
             Vec::new()
         }
         CordChatMessageChange::React => Vec::new(),

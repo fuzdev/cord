@@ -444,7 +444,7 @@ describe('CordSubscriptionsState', () => {
 		subscriptions.listen('cord_chat_reaction_event', HEARTH, (p) =>
 			heard.push(`reactions ${p.seq}@${p.reaction_revision}`)
 		);
-		subscriptions.listen('cord_forum_event', HEARTH, (p) => heard.push(`post ${p.post.seq}`));
+		subscriptions.listen('cord_forum_event', HEARTH, (p) => heard.push(`post ${p.post?.seq}`));
 
 		subscriptions.receive_space_event('cord_chat_event', chat_event(1));
 		assert.deepEqual(heard.splice(0), ['a 1', 'b 1']);
@@ -490,7 +490,7 @@ describe('CordSubscriptionsState', () => {
 		};
 		subscriptions.listen_all_spaces('cord_forum_event', fail('all'));
 		subscriptions.listen('cord_forum_event', HEARTH, fail('space'));
-		subscriptions.listen('cord_forum_event', HEARTH, (p) => heard.push(`post ${p.post.seq}`));
+		subscriptions.listen('cord_forum_event', HEARTH, (p) => heard.push(`post ${p.post?.seq}`));
 		subscriptions.receive_space_event('cord_forum_event', forum_event(1));
 		assert.deepEqual(heard, ['all', 'space', 'post 1']);
 	});

@@ -92,7 +92,7 @@ const create_held_api = () => {
 					input,
 					signal: options?.signal,
 					answer: (posts, has_more, thread = THREAD_JSON) =>
-						resolve({ thread, posts, has_more, unread: [] }),
+						resolve({ thread, posts, has_more, unread: [], last_change: thread.changed_seq }),
 					fail: reject
 				});
 			}),
@@ -443,7 +443,16 @@ const thread_at = (
 	reply_count: number,
 	activity_seq: number,
 	overrides: Partial<CordForumThreadJson> = {}
-): CordForumThreadJson => ({ ...THREAD_JSON, reply_count, activity_seq, ...overrides });
+): CordForumThreadJson =>
+	create_forum_thread(1, {
+		id: THREAD,
+		space_id: GARDEN,
+		title: 'the garden',
+		author_id: ADA,
+		reply_count,
+		activity_seq,
+		...overrides
+	});
 
 /** A state signed in as ada on fake timers, `posts` loaded as one page. */
 const open_live = async (
@@ -569,6 +578,83 @@ describe('CordForumThreadState holding what others write', () => {
 		assert.isNull(state.thread!.author_id);
 		assert.strictEqual(state.thread!.reply_count, 2);
 		assert.strictEqual(state.tree.waiting.size, 0);
+	});
+});
+
+describe('CordForumThreadState taking what changes', () => {
+	const gone = thread_at(1, 2, { title: '', live_count: 0, changed_seq: 9 });
+
+	test('an edit and a delete land in place, and nothing waits or is read', async () => {
+		const { state, push, timers, lists } = await open_live([
+			post(1, null, 0),
+			post(2, 1, 1, by_bea),
+			post(3, 2, 2)
+		]);
+		push(
+			post(2, 1, 1, { ...by_bea, body: 'better', revision: 1, changed_seq: 4 }),
+			thread_at(2, 3, { changed_seq: 4 })
+		);
+		const deleted = { body: '', deleted_at: '2026-01-01T00:00:03Z', deleted_by_author: true };
+		push(
+			post(1, null, 0, { ...deleted, revision: 1, changed_seq: 5 }),
+			thread_at(2, 3, { title: '', live_count: 2, changed_seq: 5 })
+		);
+		assert.strictEqual(state.tree.posts.get(id(2))!.body, 'better');
+		assert.isNotNull(state.opening!.deleted_at);
+		assert.strictEqual(state.thread?.title, '');
+		assert.isFalse(state.not_found, 'replies stand under it');
+		assert.strictEqual(state.waiting_count, 0);
+		assert.deepEqual(shape(to_cord_forum_nodes(state.tree, 5)), [[2, false, [[3, false, []]]]]);
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 4);
+		assert.strictEqual(lists.length, 1);
+	});
+
+	test('a lock or a pin has no post, and changes the thread alone', async () => {
+		const { state } = await open_live([post(1, null, 0)]);
+		const { tree } = state;
+		const locked = thread_at(0, 1, { locked: true, changed_seq: 2 });
+		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: locked, post: null });
+		assert.deepEqual(state.thread, locked);
+		assert.deepEqual(state.tree, tree);
+		// another thread's
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: { ...locked, id: OTHER_THREAD, changed_seq: 3 },
+			post: null
+		});
+		assert.deepEqual(state.thread, locked);
+	});
+
+	test('its last post deleted, an open thread is not found, and stays so', async () => {
+		const { state, timers, lists } = await open_live([post(1, null, 0), post(2, 1, 1)]);
+		state.set_subscribed(1);
+		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: gone, post: null });
+		assert.isTrue(state.not_found);
+		// one from before, late, brings nothing back, and nothing more is read
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: thread_at(3, 4, { changed_seq: 4 }),
+			post: null
+		});
+		assert.isTrue(state.not_found);
+		const read = lists.length;
+		state.set_subscribed(2);
+		timers.advance(60_000);
+		assert.strictEqual(lists.length, read);
+	});
+
+	test('one whose last post is deleted as it loads opens as not found', async () => {
+		const { api, lists } = create_held_api();
+		const state = new CordForumThreadState({ api, ...IDS, timers: new FakeTimers() });
+		const fetched = state.fetch();
+		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: gone, post: null });
+		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], false, thread_at(1, 2));
+		await fetched;
+		assert.isTrue(state.not_found);
+		// its count short of what's held or not, nothing is read again
+		assert.strictEqual(lists.length, 1);
 	});
 });
 

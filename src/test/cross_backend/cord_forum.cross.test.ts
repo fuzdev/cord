@@ -14,6 +14,7 @@ import { SocketTab } from '@fuzdev/fuz_app/testing/cross_backend/socket_tab.ts';
 import {
 	assert_invalid_params,
 	assert_refused,
+	audit_events,
 	call,
 	close_all,
 	create_cord,
@@ -28,18 +29,26 @@ import {
 	type Fixture
 } from './cord_cross_helpers.ts';
 import {
+	CordForumPostChangeListOutput,
 	CordForumPostCreateOutput,
+	CordForumPostDeleteOutput,
 	CordForumPostListOutput,
+	CordForumPostUpdateOutput,
 	CordForumReadThroughOutput,
 	CordForumReadSetOutput,
+	CordForumThreadChangeListOutput,
 	CordForumThreadCreateOutput,
 	CordForumThreadListOutput,
 	CordForumThreadReadThroughOutput,
+	CordForumThreadUpdateOutput,
 	CordForumUnreadListOutput,
 	CordSpaceListOutput,
 	CordSpaceUpdateOutput,
 	ERROR_CORD_FORUM_POST_BODY_INVALID,
+	ERROR_CORD_FORUM_POST_FORBIDDEN,
 	ERROR_CORD_FORUM_POST_NOT_FOUND,
+	ERROR_CORD_FORUM_THREAD_FORBIDDEN,
+	ERROR_CORD_FORUM_THREAD_LOCKED,
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	ERROR_CORD_NOT_FOUND,
@@ -67,7 +76,11 @@ import {
  * other finds read, and marking everything leaves what's posted since; a
  * member who joins starts with nothing unread; anyone outside the cord gets `cord_not_found`, a member
  * naming a space that isn't a forum space of the cord `cord_space_not_found`,
- * and a thread or post the space doesn't hold its own not-found; and a
+ * and a thread or post the space doesn't hold its own not-found; an author
+ * edits their post and title and deletes it, an owner deletes another's,
+ * audited, and pins and locks a thread, where a member then writes nothing;
+ * the change lists read on from the number a list answered, a thread with
+ * every post deleted among them and out of every other read; and a
  * forum space lists among the cord's spaces. The client's own states over a
  * socket (`CordForumThreadsState`, `CordForumThreadState`) list threads in
  * both orders and page, start a thread, load every page of a thread longer
@@ -76,8 +89,9 @@ import {
  * wrote; a space closed to the reader reads as gone to each state; every
  * send settles promptly, never left pending; and hearing the cord through
  * `CordSubscriptionsState`, both hold what another member writes until it's
- * asked for, show their own at once, and catch up on what was written while
- * the connection was down, as the reader's `CordForumReadState` counts it
+ * asked for, show their own at once, catch up on what was written while the
+ * connection was down, and take an edit, a pin, and a thread's last delete as
+ * they come, as the reader's `CordForumReadState` counts it
  * unread, marks it, and finds what another of its tabs read. Each test starts from a fresh
  * keeper and no cords (`_testing_reset`).
  */
@@ -503,6 +517,35 @@ describe('cord forum', () => {
 			}),
 			ERROR_CREDENTIAL_TYPE_REQUIRED
 		);
+		const in_board = { cord_id: cord.id, space_id: board };
+		for (const [method, params] of [
+			['cord_forum_post_update', { post_id: post.id, body: 'in my name?' }],
+			['cord_forum_post_delete', { post_id: post.id }],
+			['cord_forum_thread_update', { thread_id: thread.id, pinned: true }]
+		] as const) {
+			assert_refused(
+				await bearer(method, { ...in_board, ...params }),
+				ERROR_CREDENTIAL_TYPE_REQUIRED
+			);
+		}
+		assert.deepEqual(
+			expect_output(
+				await bearer('cord_forum_thread_change_list', { ...in_board, after_changed_seq: 0 }),
+				CordForumThreadChangeListOutput
+			).threads,
+			[thread]
+		);
+		assert.deepEqual(
+			expect_output(
+				await bearer('cord_forum_post_change_list', {
+					...in_board,
+					thread_id: thread.id,
+					after_changed_seq: 0
+				}),
+				CordForumPostChangeListOutput
+			).posts,
+			[post]
+		);
 		const threads = expect_output(
 			await bearer('cord_forum_thread_list', {
 				cord_id: cord.id,
@@ -568,6 +611,14 @@ describe('cord forum', () => {
 					{ cord_id: cord.id, space_id, parent_id, body: 'b', nonce: crypto.randomUUID() }
 				],
 				['cord_forum_post_list', { cord_id: cord.id, space_id, thread_id }],
+				['cord_forum_post_update', { cord_id: cord.id, space_id, post_id: parent_id, body: 'b' }],
+				['cord_forum_post_delete', { cord_id: cord.id, space_id, post_id: parent_id }],
+				['cord_forum_thread_update', { cord_id: cord.id, space_id, thread_id, locked: true }],
+				['cord_forum_thread_change_list', { cord_id: cord.id, space_id, after_changed_seq: 0 }],
+				[
+					'cord_forum_post_change_list',
+					{ cord_id: cord.id, space_id, thread_id, after_changed_seq: 0 }
+				],
 				['cord_forum_read_set', { cord_id: cord.id, space_id, thread_id, seqs: [1] }],
 				['cord_forum_thread_read_through', { cord_id: cord.id, space_id, thread_id, seq: 1 }],
 				['cord_forum_read_through', { cord_id: cord.id, space_id, seq: 1 }]
@@ -588,19 +639,174 @@ describe('cord forum', () => {
 			[theirs.thread.id, theirs.post.id],
 			[crypto.randomUUID(), crypto.randomUUID()]
 		]) {
-			const [, , [post_method, post_params], list, read_set, read_through] = every(
-				board,
-				thread_id!,
-				post_id!
-			);
-			assert_refused(
-				await call(fixture, ada, post_method, post_params),
-				ERROR_CORD_FORUM_POST_NOT_FOUND
-			);
-			for (const [method, params] of [list, read_set, read_through]) {
-				assert_refused(await call(fixture, ada, method, params), ERROR_CORD_FORUM_THREAD_NOT_FOUND);
+			for (const [method, params] of every(board, thread_id!, post_id!)) {
+				// the ones that name neither answer
+				const reason =
+					'thread_id' in params
+						? ERROR_CORD_FORUM_THREAD_NOT_FOUND
+						: 'post_id' in params || 'parent_id' in params
+							? ERROR_CORD_FORUM_POST_NOT_FOUND
+							: null;
+				if (reason) assert_refused(await call(fixture, ada, method, params), reason);
 			}
 		}
+	});
+
+	test('an author edits and deletes their posts, and an owner deletes another’s, audited', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const { thread, post } = await start(fixture, ada, cord.id, board, 'the picnic');
+		const answer = await reply(fixture, bea, cord.id, board, post.id);
+		const where = { cord_id: cord.id, space_id: board };
+		const edit = (caller: Caller, post_id: string, words: Record<string, unknown>) =>
+			call(fixture, caller, 'cord_forum_post_update', { ...where, post_id, ...words });
+		const erase = (caller: Caller, post_id: string) =>
+			call(fixture, caller, 'cord_forum_post_delete', { ...where, post_id });
+
+		const edited = expect_output(
+			await edit(ada, post.id, { body: ' who comes? ', title: ' the big picnic ' }),
+			CordForumPostUpdateOutput
+		);
+		assert.strictEqual(edited.thread.title, 'the big picnic');
+		assert.deepEqual([edited.post.body, edited.post.revision], ['who comes?', 1]);
+		assert.strictEqual(edited.post.changed_seq, edited.thread.changed_seq);
+		assert.isAbove(edited.thread.changed_seq, answer.changed_seq);
+		assert.strictEqual(edited.thread.activity_seq, answer.seq, 'an edit is no activity');
+		for (const caller of [fixture, bea]) {
+			assert_refused(await edit(caller, post.id, { body: 'x' }), ERROR_CORD_FORUM_POST_FORBIDDEN);
+		}
+		// a reply has no title
+		assert_refused(
+			await edit(bea, answer.id, { body: 'x', title: 't' }),
+			ERROR_CORD_FORUM_THREAD_TITLE_INVALID
+		);
+
+		// a plain member deletes their own alone
+		assert_refused(await erase(bea, post.id), ERROR_CORD_FORUM_POST_FORBIDDEN);
+		const own = expect_output(await erase(ada, post.id), CordForumPostDeleteOutput);
+		assert.deepEqual([own.post.body, own.post.deleted_by_author], ['', true]);
+		assert.deepEqual([own.thread.title, own.thread.live_count], ['', 1]);
+		assert_refused(await edit(ada, post.id, { body: 'x' }), ERROR_CORD_FORUM_POST_NOT_FOUND);
+		const listed = expect_output(
+			await call(fixture, bea, 'cord_forum_post_list', { ...where, thread_id: thread.id }),
+			CordForumPostListOutput
+		);
+		assert.deepEqual(listed.posts, [own.post, answer], 'the reply stays below it');
+
+		// the last one gone, so is the thread, but to a reader of its changes
+		const last = expect_output(await erase(fixture, answer.id), CordForumPostDeleteOutput);
+		assert.strictEqual(last.post.deleted_by_author, false);
+		assert.strictEqual(last.thread.live_count, 0);
+		const threads = expect_output(
+			await call(fixture, bea, 'cord_forum_thread_list', { ...where, order: 'activity' }),
+			CordForumThreadListOutput
+		);
+		assert.deepEqual(threads.threads, []);
+		assert.strictEqual(threads.last_change, last.thread.changed_seq);
+		for (const [method, params] of [
+			['cord_forum_post_list', { thread_id: thread.id }],
+			['cord_forum_post_change_list', { thread_id: thread.id, after_changed_seq: 0 }],
+			['cord_forum_thread_update', { thread_id: thread.id, pinned: true }],
+			['cord_forum_post_create', { parent_id: answer.id, body: 'late', nonce: crypto.randomUUID() }]
+		] as const) {
+			assert_refused(
+				await call(fixture, fixture, method, { ...where, ...params }),
+				ERROR_CORD_FORUM_THREAD_NOT_FOUND
+			);
+		}
+		const changed = expect_output(
+			await call(fixture, bea, 'cord_forum_thread_change_list', {
+				...where,
+				after_changed_seq: edited.thread.changed_seq
+			}),
+			CordForumThreadChangeListOutput
+		);
+		assert.deepEqual(changed.threads, [last.thread]);
+
+		const events = await audit_events(fixture, 'cord_forum_post_delete');
+		assert.deepEqual(
+			events.map((e) => e.metadata),
+			[
+				{
+					...where,
+					thread_id: thread.id,
+					post_id: answer.id,
+					seq: answer.seq,
+					author_id: bea.actor.id
+				}
+			]
+		);
+	});
+
+	test('an owner pins and locks a thread, where a member then only deletes', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const { thread, post } = await start(fixture, ada, cord.id, board, 'settled');
+		await start(fixture, ada, cord.id, board, 'newer');
+		const where = { cord_id: cord.id, space_id: board };
+		const flag = (caller: Caller, flags: Record<string, boolean>) =>
+			call(fixture, caller, 'cord_forum_thread_update', {
+				...where,
+				thread_id: thread.id,
+				...flags
+			});
+		assert_refused(await flag(ada, { pinned: true }), ERROR_CORD_FORUM_THREAD_FORBIDDEN);
+		assert_invalid_params(await flag(fixture, {}), 'no flag');
+		const { thread: flagged } = expect_output(
+			await flag(fixture, { pinned: true, locked: true }),
+			CordForumThreadUpdateOutput
+		);
+		assert.deepEqual([flagged.pinned, flagged.locked], [true, true]);
+		// pinned, it lists first; asked again, nothing changes
+		const { threads, last_change } = expect_output(
+			await call(fixture, ada, 'cord_forum_thread_list', { ...where, order: 'activity' }),
+			CordForumThreadListOutput
+		);
+		assert.deepEqual(threads[0], flagged);
+		expect_output(await flag(fixture, { pinned: true }), CordForumThreadUpdateOutput);
+
+		for (const [method, params] of [
+			['cord_forum_post_create', { parent_id: post.id, body: 'b', nonce: crypto.randomUUID() }],
+			['cord_forum_post_update', { post_id: post.id, body: 'b' }]
+		] as const) {
+			assert_refused(
+				await call(fixture, ada, method, { ...where, ...params }),
+				ERROR_CORD_FORUM_THREAD_LOCKED
+			);
+		}
+		const closing = await reply(fixture, fixture, cord.id, board, post.id);
+		expect_output(
+			await call(fixture, ada, 'cord_forum_post_delete', { ...where, post_id: post.id }),
+			CordForumPostDeleteOutput
+		);
+		// one read on from the list holds it all, in the order it happened
+		const changes = expect_output(
+			await call(fixture, ada, 'cord_forum_post_change_list', {
+				...where,
+				thread_id: thread.id,
+				after_changed_seq: last_change
+			}),
+			CordForumPostChangeListOutput
+		);
+		assert.deepEqual(
+			changes.posts.map((p) => p.id),
+			[closing.id, post.id]
+		);
+		assert.isFalse(changes.has_more);
+		assert.strictEqual(changes.last_change, last_change + 2);
+		const events = await audit_events(fixture, 'cord_forum_thread_update');
+		assert.deepEqual(
+			events.map((e) => e.metadata),
+			[{ ...where, thread_id: thread.id, seq: thread.seq, pinned: true, locked: true }]
+		);
 	});
 });
 
@@ -1034,6 +1240,45 @@ describe("the forum's client states over a socket", () => {
 			assert.deepEqual(titles(), ['the swap', 'the rota', 'the picnic']);
 			assert.isNull(state.catching_up.error);
 			assert.isNull(threads.catching_up.error);
+
+			// a change to what's shown lands where it stands, and waits for nothing
+			const where = { cord_id: cord.id, space_id: board };
+			expect_output(
+				await call(fixture, fixture, 'cord_forum_post_update', {
+					...where,
+					post_id: rota.post.id,
+					title: 'the new rota',
+					body: 'for spring'
+				}),
+				CordForumPostUpdateOutput
+			);
+			await tab.until(() => state.thread?.title === 'the new rota', 'the edit');
+			assert.strictEqual(state.opening?.body, 'for spring');
+			assert.strictEqual(state.waiting_count, 0);
+			assert.deepEqual(titles(), ['the swap', 'the new rota', 'the picnic']);
+			assert.deepEqual(threads.changed, []);
+			expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_update', {
+					...where,
+					thread_id: rota.thread.id,
+					pinned: true
+				}),
+				CordForumThreadUpdateOutput
+			);
+			await tab.until(() => state.thread?.pinned === true, 'the pin');
+			assert.deepEqual(titles(), ['the swap', 'the new rota', 'the picnic']);
+			assert.deepEqual(threads.changed, [rota.thread.id]);
+			// every post of it deleted, it leaves the list, and its page has none
+			for (const post_id of [rota.post.id, first.id, own.post.id, missed.id]) {
+				assert.isFalse(state.not_found);
+				expect_output(
+					await call(fixture, fixture, 'cord_forum_post_delete', { ...where, post_id }),
+					CordForumPostDeleteOutput
+				);
+			}
+			await tab.until(() => state.not_found, 'the last delete');
+			assert.deepEqual(titles(), ['the swap', 'the picnic']);
+			assert.deepEqual(threads.changed, []);
 		} finally {
 			threads.dispose();
 			state.dispose();

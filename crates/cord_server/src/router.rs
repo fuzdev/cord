@@ -41,12 +41,12 @@
 //!
 //! cord runs the spine's `fuz_auth::AUTH_MIGRATIONS`,
 //! `fuz_cell::CELL_MIGRATIONS` (cords are cells), and
-//! `fuz_fact::FACT_MIGRATIONS` (chat's attachments are facts), then its own `cord`
-//! namespace ([`crate::migrations::CORD_MIGRATIONS`], the tables every kind
-//! shares or none owns), via `fuz_db::run_migrations`; then the namespace of
-//! each mounted space kind with tables of its own, and only those
-//! ([`crate::migrations`] §Kind namespaces). `/ready` expects the same set:
-//! the base fixture merged with each mounted kind's fragment
+//! `fuz_fact::FACT_MIGRATIONS` (chat's attachments are facts), then its own
+//! `cord` namespace ([`crate::migrations::CORD_MIGRATIONS`], the tables every
+//! kind shares or none owns), via `fuz_db::run_migrations`; then the namespace
+//! of each mounted space kind with tables of its own, and only those
+//! ([`crate::migrations`] §Kind namespaces). `/ready` expects the same set: the
+//! base fixture merged with each mounted kind's fragment
 //! ([`cord_backend_spec`]).
 
 use std::sync::Arc;
@@ -593,10 +593,11 @@ mod tests {
                             "cord_forum_post",
                             "cord_forum_thread_read",
                             "cord_forum_post_read",
+                            "cord_forum_revision",
                         ] {
                             assert!(expected.contains_key(table), "{table}");
                         }
-                        expected_len += 5;
+                        expected_len += 6;
                     } else {
                         assert!(!expected.contains_key("cord_forum_space"));
                     }

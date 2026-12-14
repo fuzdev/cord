@@ -5,7 +5,8 @@
 	 * builds the thread's `CordForumThreadState`, so the route keys it by the
 	 * space and the thread, and shows nothing of the thread until every page
 	 * of its posts has loaded. A thread the space doesn't hold shows a quiet
-	 * not-found view with the way back, as the route does for a malformed id.
+	 * not-found view with the way back, as the route does for a malformed id,
+	 * and an open one turns into it once its last post is deleted.
 	 *
 	 * The replies are nested lists (`ul` in `li`) by what each answers, in the
 	 * order they were written, rendered through one recursive snippet; each
@@ -83,6 +84,7 @@
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
 	import { CordForumReading } from './cord_forum_reading.svelte.ts';
+	import { CORD_FORUM_THREAD_DELETED } from './cord_forum_thread_list.ts';
 	import { CordForumThreadState } from './cord_forum_thread_state.svelte.ts';
 	import {
 		CORD_FORUM_INDENT_MAX,
@@ -401,12 +403,16 @@
 		<p class="text_50">loading thread…</p>
 	{/if}
 {:else}
-	<h2><bdi>{thread.title}</bdi></h2>
+	<h2>
+		{#if thread.title}<bdi>{thread.title}</bdi>{:else}{CORD_FORUM_THREAD_DELETED}{/if}
+	</h2>
 	{#if reading && read_state}
 		{@const error = read_state.marking_thread.error(thread_id)}
 		<CordMarkAllRead
 			unread={reading.count > 0}
-			label="mark all read in {to_cord_isolated(thread.title)}"
+			label="mark all read in {thread.title
+				? to_cord_isolated(thread.title)
+				: CORD_FORUM_THREAD_DELETED}"
 			pending={reading.marking}
 			error={error ? `Couldn't mark it all read: ${format_error(error)}` : null}
 			onpress={() => void reading.mark_all_read()}

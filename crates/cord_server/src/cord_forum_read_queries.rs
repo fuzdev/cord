@@ -46,7 +46,9 @@
 //! ([`crate::cord_space_gate`]), and a thread the space doesn't hold is
 //! [`CordForumError::ThreadNotFound`]. A number the thread holds no post
 //! under is ignored, whether it's another thread's, another space's, or no
-//! post's, so it tells nothing.
+//! post's, so it tells nothing. A thread with no post left undeleted has
+//! nothing unread, and marking it still stands, changing nothing anyone sees,
+//! so a mark sent as the last post was deleted isn't refused.
 //!
 //! **Locks.** A write here takes the first of the steps in
 //! [`crate::cord_space_write`], the reader's account `FOR KEY SHARE` and the
@@ -61,15 +63,15 @@
 //!   looks at their rows, so a read set it waited for keeps what it read past
 //!   the baseline. A read set reads the baseline without locking it.
 //!
-//! It takes no counter: the numbers it's bounded by only grow, and being
-//! behind them leaves a post unread. Nor does it check its reader against the
-//! space's audience again: it answers nothing about the space and pushes
-//! nothing, and what lands as the space closes to them, or is deleted, is
-//! read by no one until they can see it again, when the baseline moves past
-//! it. The inserts' foreign keys key-share the reader's actor, whose account
-//! is held, and the thread's row, which a reply's `FOR NO KEY UPDATE` doesn't
-//! conflict with, so a read never waits on a writer. A purge of the reader is
-//! waited out at the account, or waits there and then cascades to these rows.
+//! It takes no counter: the numbers it's bounded by only grow, and being behind
+//! them leaves a post unread. Nor does it check its reader against the space's
+//! audience again: it answers nothing about the space and pushes nothing, and
+//! what lands as the space closes to them, or is deleted, is read by no one
+//! until they can see it again, when the baseline moves past it. The inserts'
+//! foreign keys key-share the reader's actor, whose account is held, and the
+//! thread's row, which a write to the thread updates with no key of it touched,
+//! so neither waits on the other. A purge of the reader is waited out at the
+//! account, or waits there and then cascades to these rows.
 //!
 //! The reads take no lock. What the unread list and the thread list answer is
 //! read after their threads, so it may be newer than the `last_seq` or the

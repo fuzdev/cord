@@ -173,19 +173,29 @@ export const ERROR_CORD_CHAT_MESSAGE_FORBIDDEN = 'cord_chat_message_forbidden';
 /**
  * Error reason: the thread title is missing, not a string, empty, too long,
  * or has a forbidden or misplaced character — every refusal of `title` on
- * `cord_forum_thread_create`.
+ * `cord_forum_thread_create`, and on `cord_forum_post_update`, where it's
+ * also one given for a reply.
  */
 export const ERROR_CORD_FORUM_THREAD_TITLE_INVALID = 'cord_forum_thread_title_invalid';
 /**
  * Error reason: the post body is missing, not a string, blank, or too long —
- * every refusal of `body` on `cord_forum_thread_create` and
- * `cord_forum_post_create`.
+ * every refusal of `body` on `cord_forum_thread_create`,
+ * `cord_forum_post_create`, and `cord_forum_post_update`.
  */
 export const ERROR_CORD_FORUM_POST_BODY_INVALID = 'cord_forum_post_body_invalid';
-/** Error reason: no thread of the forum space has that id. */
+/** Error reason: no thread of the forum space has that id, or every post of the one that does is deleted. */
 export const ERROR_CORD_FORUM_THREAD_NOT_FOUND = 'cord_forum_thread_not_found';
-/** Error reason: no post of the forum space has that id. */
+/** Error reason: no post of the forum space has that id, or, for an edit, it's deleted. */
 export const ERROR_CORD_FORUM_POST_NOT_FOUND = 'cord_forum_post_not_found';
+/**
+ * Error reason: the post isn't the caller's to edit, or its author's role in
+ * the cord is beyond the caller's to delete.
+ */
+export const ERROR_CORD_FORUM_POST_FORBIDDEN = 'cord_forum_post_forbidden';
+/** Error reason: only an owner or steward pins or locks a thread. */
+export const ERROR_CORD_FORUM_THREAD_FORBIDDEN = 'cord_forum_thread_forbidden';
+/** Error reason: the thread is locked, where only an owner or steward replies or edits. */
+export const ERROR_CORD_FORUM_THREAD_LOCKED = 'cord_forum_thread_locked';
 
 /** The shortest expiry an invite link may be given, in seconds; the twin of the server's constant. */
 export const CORD_INVITE_EXPIRES_IN_SECONDS_MIN = 60;
@@ -315,16 +325,16 @@ export const CORD_FORUM_THREAD_TITLE_LENGTH_MAX = 200;
  */
 export const CORD_FORUM_POST_MAX = 10000;
 
-/** How many threads `cord_forum_thread_list` answers by default; the twin of the server's constant. */
+/** How many threads `cord_forum_thread_list` and `cord_forum_thread_change_list` answer by default; the twin of the server's constant. */
 export const CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT = 50;
 
-/** The most threads one `cord_forum_thread_list` answers; the twin of the server's constant. */
+/** The most threads one `cord_forum_thread_list` or `cord_forum_thread_change_list` answers; the twin of the server's constant. */
 export const CORD_FORUM_THREAD_LIST_LIMIT_MAX = 100;
 
-/** How many posts `cord_forum_post_list` answers by default; the twin of the server's constant. */
+/** How many posts `cord_forum_post_list` and `cord_forum_post_change_list` answer by default; the twin of the server's constant. */
 export const CORD_FORUM_POST_LIST_LIMIT_DEFAULT = 100;
 
-/** The most posts one `cord_forum_post_list` answers; the twin of the server's constant. */
+/** The most posts one `cord_forum_post_list` or `cord_forum_post_change_list` answers; the twin of the server's constant. */
 export const CORD_FORUM_POST_LIST_LIMIT_MAX = 200;
 
 /** The most posts one `cord_forum_read_set` names; the twin of the server's constant. */
@@ -1499,11 +1509,15 @@ export type CordChatReactionEventParams = Infer<typeof CordChatReactionEventPara
 /**
  * A forum thread as the space's readers see it. `seq` is its number in the
  * space, from 1, which its opening post shares; `author_id` is its opening
- * post's author, `null` once their account is purged. `activity_seq` and
- * `activity_at` are its newest post's number and time, its own until a reply,
- * and `reply_count` counts every reply written below its opening post.
- * `pinned` threads list first in the activity order; no verb sets `pinned`
- * or `locked` yet.
+ * post's author, `null` once their account is purged, and `title` that
+ * post's, `''` once it's deleted. `activity_seq` and `activity_at` are its
+ * newest post's number and time, its own until a reply, and `reply_count`
+ * counts every reply written below its opening post, deleted or not.
+ * `live_count` counts its posts not deleted, the opening one among them: at 0
+ * the thread is gone. `pinned` threads list first in the activity order, and
+ * in a `locked` one only owners and stewards reply and edit. `changed_seq` is
+ * the number of the newest change to it or to a post in it, in the space's
+ * own count of changes, so of two copies the higher is the newer.
  */
 export const CordForumThreadJson = object({
 	id: Uuid,
@@ -1515,8 +1529,10 @@ export const CordForumThreadJson = object({
 	activity_seq: pipe(number, safe_integer, min_value(1)),
 	activity_at: Timestamp,
 	reply_count: pipe(number, safe_integer, min_value(0)),
+	live_count: pipe(number, safe_integer, min_value(0)),
 	pinned: boolean,
-	locked: boolean
+	locked: boolean,
+	changed_seq: pipe(number, safe_integer, min_value(1))
 });
 export type CordForumThreadJson = Infer<typeof CordForumThreadJson>;
 
@@ -1529,8 +1545,10 @@ export type CordForumThreadJson = Infer<typeof CordForumThreadJson>;
  * once their account is purged. The edit and delete fields are a chat
  * message's (`CordChatMessageJson`): `edited_at` and `deleted_at` `null`
  * until then, `revision` counting its changes from 0, `deleted_by_author`
- * `null` while it stands. `nonce` is its author's client's key for it, shown
- * to everyone, opaque.
+ * `null` while it stands. `changed_seq` is the number of its newest change,
+ * from the count its thread's comes from, so of two copies the higher is the
+ * newer. `nonce` is its author's client's key for it, shown to everyone,
+ * opaque.
  */
 export const CordForumPostJson = object({
 	id: Uuid,
@@ -1546,20 +1564,22 @@ export const CordForumPostJson = object({
 	deleted_at: nullable(Timestamp),
 	nonce: CordNonce,
 	revision: pipe(number, safe_integer, min_value(0)),
-	deleted_by_author: nullable(boolean)
+	deleted_by_author: nullable(boolean),
+	changed_seq: pipe(number, safe_integer, min_value(1))
 });
 export type CordForumPostJson = Infer<typeof CordForumPostJson>;
 
 /**
- * What `cord_forum_event` carries: a post just written in the forum space
- * `space_id` of the cord `cord_id`, a new thread's opening post or a reply,
- * and its thread as the write left it, each as the lists answer it.
+ * What `cord_forum_event` carries: a thread of the forum space `space_id` of
+ * the cord `cord_id` as a change left it, and the post the change was to, just
+ * written, edited, or deleted, or `null` when it was to the thread alone, each
+ * as the lists answer it.
  */
 export const CordForumEventParams = object({
 	cord_id: Uuid,
 	space_id: Uuid,
 	thread: CordForumThreadJson,
-	post: CordForumPostJson
+	post: nullable(CordForumPostJson)
 });
 export type CordForumEventParams = Infer<typeof CordForumEventParams>;
 
@@ -1644,6 +1664,9 @@ export const CordForumThreadListInput = pipe(
 );
 export type CordForumThreadListInput = Infer<typeof CordForumThreadListInput>;
 
+/** A forum space's newest change number, as of the page it's answered with. */
+const CordForumLastChange = pipe(number, safe_integer, min_value(0));
+
 /**
  * What the caller has left to read in one forum thread: the `seq`s of the
  * posts another actor wrote that they haven't read and nobody deleted, its
@@ -1669,7 +1692,13 @@ export const CordForumThreadListOutput = object({
 	 * What the caller has left to read in the page's threads, in their order; a
 	 * thread with nothing unread has no entry.
 	 */
-	unread: array(CordForumThreadUnreadJson)
+	unread: array(CordForumThreadUnreadJson),
+	/**
+	 * The space's newest change number as of the page. Of a list read in pages,
+	 * read on with `cord_forum_thread_change_list` from the first page's: a
+	 * later page's is past changes to the threads before it.
+	 */
+	last_change: CordForumLastChange
 });
 export type CordForumThreadListOutput = Infer<typeof CordForumThreadListOutput>;
 
@@ -1728,9 +1757,169 @@ export const CordForumPostListOutput = object({
 	/** Whether more posts lie past the last one. */
 	has_more: boolean,
 	/** The `seq`s of the page's posts the caller hasn't read, oldest first. */
-	unread: array(pipe(number, safe_integer, min_value(1)))
+	unread: array(pipe(number, safe_integer, min_value(1))),
+	/**
+	 * The space's newest change number as of the page. Of a thread read in
+	 * pages, read on with `cord_forum_post_change_list` from the first page's: a
+	 * later page's is past changes to the posts before it.
+	 */
+	last_change: CordForumLastChange
 });
 export type CordForumPostListOutput = Infer<typeof CordForumPostListOutput>;
+
+export const CordForumPostUpdateInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The post's forum space."
+	}),
+	post_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The post to edit.'
+	}),
+	body: meta(CordForumPostBody, {
+		description: "The post's new text.",
+		invalid_reason: ERROR_CORD_FORUM_POST_BODY_INVALID
+	}),
+	title: meta(optional(CordForumThreadTitle), {
+		description:
+			"The thread's new title, only with its opening post; absent, the title stays as it is.",
+		invalid_reason: ERROR_CORD_FORUM_THREAD_TITLE_INVALID
+	}),
+	acting: ActingActor
+});
+export type CordForumPostUpdateInput = Infer<typeof CordForumPostUpdateInput>;
+
+export const CordForumPostUpdateOutput = object({
+	thread: CordForumThreadJson,
+	post: CordForumPostJson
+});
+export type CordForumPostUpdateOutput = Infer<typeof CordForumPostUpdateOutput>;
+
+export const CordForumPostDeleteInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The post's forum space."
+	}),
+	post_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The post to delete.'
+	}),
+	acting: ActingActor
+});
+export type CordForumPostDeleteInput = Infer<typeof CordForumPostDeleteInput>;
+
+export const CordForumPostDeleteOutput = object({
+	thread: CordForumThreadJson,
+	/** The post as the delete left it: a tombstone. */
+	post: CordForumPostJson
+});
+export type CordForumPostDeleteOutput = Infer<typeof CordForumPostDeleteOutput>;
+
+/**
+ * `cord_forum_thread_update`'s input: at least one of `pinned` and `locked`,
+ * one left out staying as it is.
+ */
+export const CordForumThreadUpdateInput = pipe(
+	object({
+		cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+		space_id: meta(Uuid, {
+			id_access: { kind: 'bound', to: 'cord_id' },
+			description: "The thread's forum space."
+		}),
+		thread_id: meta(Uuid, {
+			id_access: { kind: 'bound', to: 'cord_id' },
+			description: 'The thread to pin or lock.'
+		}),
+		pinned: meta(optional(boolean), {
+			description: 'Whether the thread lists first; absent, as it is.'
+		}),
+		locked: meta(optional(boolean), {
+			description: 'Whether only owners and stewards reply and edit in it; absent, as it is.'
+		}),
+		acting: ActingActor
+	}),
+	message(
+		check_at('pinned', (input) => input.pinned !== undefined || input.locked !== undefined),
+		'at least one of pinned and locked'
+	)
+);
+export type CordForumThreadUpdateInput = Infer<typeof CordForumThreadUpdateInput>;
+
+export const CordForumThreadUpdateOutput = object({ thread: CordForumThreadJson });
+export type CordForumThreadUpdateOutput = Infer<typeof CordForumThreadUpdateOutput>;
+
+/** A change number a reader has read through, as a change list's cursor. */
+const CordForumAfterChangedSeq = meta(pipe(number, safe_integer, min_value(0)), {
+	description:
+		'Only what changed after this number: the `last_change` the first page of a list answered, or, reading on while `has_more`, the `changed_seq` of the last one answered.'
+});
+
+export const CordForumThreadChangeListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The forum space to read.'
+	}),
+	after_changed_seq: CordForumAfterChangedSeq,
+	limit: meta(
+		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_THREAD_LIST_LIMIT_MAX))),
+		{
+			description: `The most threads to answer; absent, ${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT}.`
+		}
+	),
+	acting: ActingActor
+});
+export type CordForumThreadChangeListInput = Infer<typeof CordForumThreadChangeListInput>;
+
+/** As `CordForumThreadListOutput`, its threads in the order they last changed. */
+export const CordForumThreadChangeListOutput = object({
+	/** The threads that changed, those with no post left among them. */
+	threads: array(CordForumThreadJson),
+	/** Whether more changed past the last one. */
+	has_more: boolean,
+	/** What the caller has left to read in the page's threads, in their order. */
+	unread: array(CordForumThreadUnreadJson),
+	/** The space's newest change number as of the page. */
+	last_change: CordForumLastChange
+});
+export type CordForumThreadChangeListOutput = Infer<typeof CordForumThreadChangeListOutput>;
+
+export const CordForumPostChangeListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The thread's forum space."
+	}),
+	thread_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The thread to read.'
+	}),
+	after_changed_seq: CordForumAfterChangedSeq,
+	limit: meta(
+		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_POST_LIST_LIMIT_MAX))),
+		{
+			description: `The most posts to answer; absent, ${CORD_FORUM_POST_LIST_LIMIT_DEFAULT}.`
+		}
+	),
+	acting: ActingActor
+});
+export type CordForumPostChangeListInput = Infer<typeof CordForumPostChangeListInput>;
+
+/** As `CordForumPostListOutput`, its posts in the order they last changed. */
+export const CordForumPostChangeListOutput = object({
+	thread: CordForumThreadJson,
+	/** The posts that changed; a reply can come before the post it answers. */
+	posts: array(CordForumPostJson),
+	/** Whether more changed past the last one. */
+	has_more: boolean,
+	/** The `seq`s of the page's posts the caller hasn't read, the lowest first. */
+	unread: array(pipe(number, safe_integer, min_value(1))),
+	/** The space's newest change number as of the page. */
+	last_change: CordForumLastChange
+});
+export type CordForumPostChangeListOutput = Infer<typeof CordForumPostChangeListOutput>;
 
 export const CordForumReadSetInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
@@ -2456,7 +2645,7 @@ export const cord_forum_thread_list_action_spec = {
 	output: CordForumThreadListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` what the caller has left to read in the page's threads. Members who see the space.`
+	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` what the caller has left to read in the page's threads, and \`last_change\` the number to read later changes from, the first page's when reading several. A thread whose every post is deleted isn't listed. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_create_action_spec = {
@@ -2470,7 +2659,7 @@ export const cord_forum_post_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Reply to a post in a forum space, below it in its thread. Any member who sees the space. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. A `nonce` its author already used in the space for a reply answers that reply, writing and pushing nothing; one used for a thread is refused. A cookie session only, since it speaks in its author's name."
+		"Reply to a post in a forum space, below it in its thread. Any member who sees the space; in a locked thread, owners and stewards alone. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. A `nonce` its author already used in the space for a reply answers that reply, writing and pushing nothing; one used for a thread is refused. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_list_action_spec = {
@@ -2483,7 +2672,75 @@ export const cord_forum_post_list_action_spec = {
 	output: CordForumPostListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` which of the page's posts the caller hasn't read. Members who see the space.`
+	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` which of the page's posts the caller hasn't read, and \`last_change\` the number to read later changes from, the first page's when reading several. Members who see the space.`
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_post_update_action_spec = {
+	method: 'cord_forum_post_update',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordForumPostUpdateInput,
+	output: CordForumPostUpdateOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Edit a forum post: its author only, never a deleted one, and in a locked thread only while its author is an owner or steward. `title` is for a thread's opening post, whose title it is; left out, the title stays. What it replaces is kept on the server, and the post's `revision` goes up; the post and its thread are answered and pushed as `cord_forum_event`. An edit that changes nothing writes and pushes nothing. A cookie session only, since it speaks in its author's name."
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_post_delete_action_spec = {
+	method: 'cord_forum_post_delete',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordForumPostDeleteInput,
+	output: CordForumPostDeleteOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Delete a forum post: its author, in a locked thread too, or an owner or steward whose role may remove its author's (its role now, or a former member's last role; any owner or steward once its author's account is purged). Its text, an opening post's title, and every earlier version of them are gone; it keeps its place, with the replies below it, as an empty post saying whether its author deleted it, answered with its thread and pushed as `cord_forum_event`. A thread whose every post is deleted is gone from the lists. One already deleted changes nothing for anyone who may delete it. An owner's or steward's delete of another's post is audited, without its text. A cookie session only."
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_thread_update_action_spec = {
+	method: 'cord_forum_thread_update',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: true,
+	input: CordForumThreadUpdateInput,
+	output: CordForumThreadUpdateOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		'Pin, unpin, lock, or unlock a forum thread: owners and stewards. A pinned thread lists first in the activity order; in a locked one only owners and stewards reply and edit, and anyone else may still delete their own posts. The thread is answered, and pushed as `cord_forum_event` with a `null` post. Flags already as asked change nothing. Audited, without any text. A cookie session only.'
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_thread_change_list_action_spec = {
+	method: 'cord_forum_thread_change_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordForumThreadChangeListInput,
+	output: CordForumThreadChangeListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `A page of a forum space's threads that changed after \`after_changed_seq\`, in the order they last changed: started, replied to, pinned, locked, or with a post edited or deleted. One whose every post is deleted is among them, with a \`live_count\` of 0. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` what the caller has left to read in the page's threads. Members who see the space.`
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_post_change_list_action_spec = {
+	method: 'cord_forum_post_change_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordForumPostChangeListInput,
+	output: CordForumPostChangeListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `A forum thread and a page of its posts that changed after \`after_changed_seq\`, in the order they last changed: written, edited, or deleted. A reply can come before the post it answers. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` which of the page's posts the caller hasn't read. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_read_set_action_spec = {
@@ -2543,18 +2800,18 @@ export const cord_forum_unread_list_action_spec = {
 } satisfies RequestResponseActionSpec;
 
 /**
- * A thread started or a reply written: pushed to every socket subscribed to
- * its cord (`presence_watch`), its author's included, once it has committed;
- * a restricted space's only to its viewers. It carries the thread whole
- * beside the post, so a reader merges it into a thread list or an open
- * thread without a read. Pushes can arrive out of order: of two copies of a
- * thread the higher `activity_seq` is the newer, since every reply moves it
- * and `reply_count` with it, and of two copies of a post the higher
- * `revision`. A purge only ever nulls an author, and moves neither, so of
- * two copies of one thread or post a null `author_id` wins, whichever is
- * newer. A post whose parent a reader of its thread doesn't hold means an
- * earlier one is still on its way or was missed. It mounts with the forum
- * kind.
+ * A thread started, a reply written, a post edited or deleted, or a thread
+ * pinned, unpinned, locked, or unlocked, with a `null` post for the last four:
+ * pushed to every socket subscribed to its cord (`presence_watch`), its
+ * author's included, once it has committed; a restricted space's only to its
+ * viewers. It carries the thread whole beside the post, so a reader merges it
+ * into a thread list or an open thread without a read. Pushes can arrive out
+ * of order: of two copies of one thread, or of one post, the higher
+ * `changed_seq` is the newer. A purge only ever nulls an author, and moves no
+ * number, so of two copies of one thread or post a null `author_id` wins,
+ * whichever is newer. A post whose parent a reader of its thread doesn't hold
+ * means an earlier one is still on its way or was missed. It mounts with the
+ * forum kind.
  */
 export const cord_forum_event_action_spec = {
 	method: 'cord_forum_event',
@@ -2566,7 +2823,7 @@ export const cord_forum_event_action_spec = {
 	output: fuz_void,
 	async: true,
 	description:
-		"A thread started or a reply written in a cord's forum space, the post with its thread as it now stands, to every socket subscribed to the cord that may see the space, the author's included. Of two copies of one thread, the higher `activity_seq` is the newer; of one post, the higher `revision`."
+		"A change in a cord's forum space: a thread started, a reply written, a post edited or deleted, each the post with its thread as it now stands, or a thread pinned, unpinned, locked, or unlocked, its `post` `null`. To every socket subscribed to the cord that may see the space, the one who made it included. Of two copies of one thread, or of one post, the higher `changed_seq` is the newer."
 } satisfies RemoteNotificationActionSpec;
 
 /** Read the caller's roster setting. Private to the caller. */
@@ -2639,6 +2896,11 @@ export const cord_forum_action_specs: Array<ActionSpecUnion> = [
 	cord_forum_thread_list_action_spec,
 	cord_forum_post_create_action_spec,
 	cord_forum_post_list_action_spec,
+	cord_forum_post_update_action_spec,
+	cord_forum_post_delete_action_spec,
+	cord_forum_thread_update_action_spec,
+	cord_forum_thread_change_list_action_spec,
+	cord_forum_post_change_list_action_spec,
 	cord_forum_read_set_action_spec,
 	cord_forum_read_through_action_spec,
 	cord_forum_thread_read_through_action_spec,

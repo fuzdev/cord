@@ -6,15 +6,18 @@
 //!    SHARE`, then the gate ([`crate::cord_space_gate`]), answering the
 //!    writer's role.
 //! 2. What the write locks that must come before the counter, if anything: a
-//!    create's files, a body's mentioned accounts, a delete's author's account
-//!    (`crate::cord_chat_queries` §Locks).
+//!    create's files, a body's mentioned accounts
+//!    (`crate::cord_chat_queries` §Locks), a delete's author's account
+//!    ([`query_cord_space_write_author_lock`]).
 //! 3. The counter, in the mode of what the write does, then the writer checked
 //!    again against the space's audience, which this step answers
 //!    ([`CordPushAudience`]): [`query_cord_space_write_lock_to_number`] for a
-//!    write of a new row, which then takes its number
-//!    ([`query_cord_space_next_seq`]), or
+//!    write that takes a number, which then takes it
+//!    ([`query_cord_space_next_seq`] for a new message), or
 //!    [`query_cord_space_write_lock_to_change`] for a change to a row already
-//!    numbered.
+//!    numbered that takes none. Every write to a forum takes one, a change
+//!    included ([`crate::cord_forum_queries`] §Change numbers), so only chat's
+//!    changes lock to change.
 //!
 //! Each step takes what the one before it answered, so the order holds by
 //! type (that step 2 comes before the counter, and that all run in one
@@ -34,13 +37,13 @@
 //! soft delete.
 //!
 //! The counter orders the space's writes
-//! ([`crate::cord_space_counter_queries`] §Locks). Numbering a row takes it
+//! ([`crate::cord_space_counter_queries`] §Locks). Taking a number takes it
 //! `FOR NO KEY UPDATE`: numbering writes to one space run one at a time from
 //! there to commit, and those to different spaces don't meet, so a lookup of a
 //! nonce under it is exact (a repeat sees the first once that commits, and
-//! takes no number, leaving no gap). Changing a row takes it `FOR KEY SHARE`,
-//! which doesn't conflict with a numbering write's, so a change never waits on
-//! one.
+//! takes no number, leaving no gap). Changing a row with no number takes it
+//! `FOR KEY SHARE`, which doesn't conflict with a numbering write's, so such a
+//! change never waits on one.
 //!
 //! **The re-check.** The gate read came before the counter, which a change to
 //! who sees the space locks too
@@ -129,7 +132,7 @@ impl CordSpaceWriteGated {
     }
 }
 
-/// A space's counter held to number a new row. Made only by
+/// A space's counter held to take a number from it. Made only by
 /// [`query_cord_space_write_lock_to_number`].
 #[derive(Debug)]
 pub struct CordSpaceNumbering {
@@ -137,6 +140,14 @@ pub struct CordSpaceNumbering {
     pub audience: CordPushAudience,
     space_id: Uuid,
     counted: CordCountedKind,
+}
+
+impl CordSpaceNumbering {
+    /// The space whose counter is held.
+    #[must_use]
+    pub const fn space_id(&self) -> Uuid {
+        self.space_id
+    }
 }
 
 /// Lock `writer`'s account row `FOR KEY SHARE`, then pass the gate of the
@@ -177,7 +188,47 @@ pub async fn query_cord_space_write_gate<C: GenericClient + ?Sized>(
     })
 }
 
-/// Lock the space's counter `FOR NO KEY UPDATE`, to number a new row, then
+/// Lock `FOR KEY SHARE` the account that wrote the row `id` of the space, a
+/// delete's step between the gate and the counter.
+///
+/// A purge of the author writes the row, so the delete waits it out before
+/// the counter, or makes it wait, never meeting it at the row. The author is
+/// read unlocked, then locked: a purge that commits meanwhile is waited out
+/// here, holding nothing it writes, and nulls the author the caller then
+/// reads under the counter. A row the space doesn't hold, or one whose author
+/// is purged, locks nothing.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_space_write_author_lock<C: GenericClient + ?Sized>(
+    client: &C,
+    gated: &CordSpaceWriteGated,
+    id: Uuid,
+) -> Result<(), CellError> {
+    let sql = format!(
+        "SELECT a.account_id FROM {} w
+         JOIN actor a ON a.id = w.author_id
+         WHERE w.id = $1 AND w.space_id = $2",
+        gated.counted.written_table(),
+    );
+    let Some(author) = client
+        .query_opt(&sql, &[&id, &gated.writer.space_id])
+        .await?
+    else {
+        return Ok(());
+    };
+    let account_id: Uuid = author.get(0);
+    client
+        .query_opt(
+            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
+            &[&account_id],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Lock the space's counter `FOR NO KEY UPDATE`, to take a number, then
 /// check the writer again against the space's audience (module doc §The
 /// re-check).
 ///
@@ -213,6 +264,9 @@ pub async fn query_cord_space_write_lock_to_change<C: GenericClient + ?Sized>(
 }
 
 /// Take the space's next number from its counter, which `numbering` holds.
+///
+/// Chat's alone: a forum's post takes its change number in the same update
+/// ([`crate::cord_forum_queries`] §Change numbers).
 ///
 /// # Errors
 ///

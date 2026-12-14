@@ -72,7 +72,10 @@ import {
 	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	ERROR_CORD_FORUM_POST_BODY_INVALID,
+	ERROR_CORD_FORUM_POST_FORBIDDEN,
 	ERROR_CORD_FORUM_POST_NOT_FOUND,
+	ERROR_CORD_FORUM_THREAD_FORBIDDEN,
+	ERROR_CORD_FORUM_THREAD_LOCKED,
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	ERROR_CORD_INVITE_EXHAUSTED,
@@ -340,6 +343,11 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_FORUM_POST_BODY_INVALID]: () => CORD_FORUM_POST_RULE,
 	[ERROR_CORD_FORUM_THREAD_NOT_FOUND]: () => "That thread isn't here anymore.",
 	[ERROR_CORD_FORUM_POST_NOT_FOUND]: () => "That post isn't here anymore.",
+	[ERROR_CORD_FORUM_POST_FORBIDDEN]: () => "That post isn't yours to change.",
+	[ERROR_CORD_FORUM_THREAD_FORBIDDEN]: () =>
+		"Only the cord's owners and stewards can pin or lock a thread.",
+	[ERROR_CORD_FORUM_THREAD_LOCKED]: () =>
+		"This thread is locked. Only the cord's owners and stewards can write in it.",
 	[ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD]: () =>
 		"One of those files didn't finish uploading here. Try adding it again.",
 	[ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND]: () =>

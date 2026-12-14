@@ -9,7 +9,10 @@
 //! it has given out, `0` before the first. A number is taken only by a write
 //! that holds the counter to number a row
 //! ([`crate::cord_space_write::query_cord_space_next_seq`]), so numbers follow
-//! commit order, strictly increasing, with no gap a committed write leaves.
+//! commit order, strictly increasing, with no gap a committed write leaves. A
+//! forum's counter gives out a second run of numbers beside it, `last_change`,
+//! one to every write to the space ([`crate::cord_forum_queries`] §Change
+//! numbers).
 //!
 //! **Locks.** The counter's row is where a space's writes, a change to who
 //! sees it, and its delete meet:
@@ -17,7 +20,8 @@
 //! - a write numbering a new row takes it `FOR NO KEY UPDATE`, and one
 //!   changing a row already numbered `FOR KEY SHARE`
 //!   ([`crate::cord_space_write`]): two numbering writes run one at a time,
-//!   while a change never waits on one;
+//!   while a change never waits on one. A forum numbers its changes too, so
+//!   each of its writes takes it `FOR NO KEY UPDATE`;
 //! - a change to who sees the space takes it `FOR UPDATE`
 //!   ([`query_cord_space_counter_audience_lock`]), and the space's delete
 //!   drops it, both after the space's row; each conflicts with either write's
@@ -91,11 +95,20 @@ impl CordCountedKind {
         }
     }
 
-    /// Its counters' table, `(space_id, last_seq)`.
+    /// Its counters' table, `space_id` and `last_seq` among its columns.
     pub(crate) const fn table(self) -> &'static str {
         match self {
             Self::Chat => "cord_chat_space",
             Self::Forum => "cord_forum_space",
+        }
+    }
+
+    /// The table of what's written in its spaces, `id`, `space_id`, and
+    /// `author_id` among its columns.
+    pub(crate) const fn written_table(self) -> &'static str {
+        match self {
+            Self::Chat => "cord_chat_message",
+            Self::Forum => "cord_forum_post",
         }
     }
 }

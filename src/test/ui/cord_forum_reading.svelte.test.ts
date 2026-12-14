@@ -60,7 +60,13 @@ const create = (unread: Array<number> = [1, 2, 3, 4, 5]) => {
 	read_state.sync();
 	const thread = create_forum_thread(1, { id: THREAD, space_id: BOARD, activity_seq: 5 });
 	const page = { tree: cord_forum_tree_add_page(CORD_FORUM_TREE_EMPTY, POSTS) };
-	read_state.learn_posts(PORCH, BOARD, 0, { thread, posts: POSTS, has_more: false, unread });
+	read_state.learn_posts(PORCH, BOARD, 0, {
+		thread,
+		posts: POSTS,
+		has_more: false,
+		unread,
+		last_change: 5
+	});
 	const marks = new CordMarks({ timers });
 	const reading = new CordForumReading({
 		...IDS,
