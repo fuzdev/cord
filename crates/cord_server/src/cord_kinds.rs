@@ -4,7 +4,9 @@
 //! on [`crate::runtime::RunAppOptions`]; `cordd` mounts them all), and
 //! [`CordKinds`] holds each mounted kind's state on [`crate::app::CordApp`],
 //! `None` for a kind left out, so an unmounted kind has no state and no
-//! verbs. A kind's own verbs mount with it ([`CordKinds::action_specs`]):
+//! verbs. A frontend names its mounts in code too (the TS twin of
+//! [`CordKindMounts`]), the same set as the server it talks to. A kind's own
+//! verbs mount with it ([`CordKinds::action_specs`]):
 //! lines bring the spine's room verbs, so a binary without lines mounts
 //! none of them, chat its message verbs ([`crate::cord_chat_actions`]), and
 //! the forum its thread and post verbs ([`crate::cord_forum_actions`]).
@@ -173,6 +175,10 @@ impl CordKinds {
     /// live chat space up to its newest message, so they start with nothing
     /// unread ([`query_cord_space_read_all`]). Lines and the forum keep
     /// nothing.
+    ///
+    /// Accept is the one verb that brings in someone who held no role: a
+    /// cord's create grants its owner on a cord with no spaces yet, and a
+    /// role set changes a member's role.
     ///
     /// # Errors
     ///

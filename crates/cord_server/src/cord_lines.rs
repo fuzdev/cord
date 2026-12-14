@@ -31,8 +31,12 @@
 //! A member sits on one line across the instance, as the spine's rooms seat
 //! an actor once, the newest join winning (the seat it displaces is told
 //! where the member went), and a line seats at most [`CORD_LINE_MEMBER_MAX`],
-//! the full mesh's voice size. The per-connection room limit stays at the
-//! spine's default.
+//! the full mesh's voice size. Rooms live in memory, so a restart empties
+//! every line.
+//!
+//! **Budgets.** Join and watch, which read the database, charge the spine's
+//! per-account budget, and join, send, and state set its per-connection room
+//! limiter, left at its default.
 //!
 //! **Eviction.** Each verb that ends someone's place in a line queues the
 //! eviction on its `post_commit_effects` (through
@@ -58,8 +62,10 @@
 //! [`IceEnv::join_extra`] as its `extra`, `{ice_servers: [...]}`: the
 //! operator's STUN and TURN servers, with a TURN credential minted for the
 //! seat, or an empty list when none are configured (host candidates only, so
-//! a call connects only within one network). The client hands the list to
-//! its peer connections.
+//! a call connects only within one network). The credential's username names
+//! the seat, never the account, so the relay's logs name no one. The client
+//! hands the list to its peer connections, afresh on each seat, so a rejoin
+//! gets new credentials.
 
 use std::future::Future;
 use std::num::NonZeroUsize;

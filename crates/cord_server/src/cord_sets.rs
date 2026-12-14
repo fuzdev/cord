@@ -98,8 +98,9 @@
 //! tab (`presence_hold`), and is present while any tab holds it, so every
 //! watch of the set hears `presence_joined` on the member's first hold and
 //! `presence_left` on the end of their last, and nothing in between: the
-//! cord learns who's online, never how many tabs anyone has, nor where they
-//! are. A hold admits a live member of a live cord shown there
+//! cord learns who's online, never how many tabs anyone has, nor whether
+//! they're away, nor which space they're in, which could name a restricted
+//! line to the whole cord. A hold admits a live member of a live cord shown there
 //! ([`query_cord_roster_cord_ids`], inside the reserve window); anything else
 //! is absent from the answer (the IDOR mask), as is a cord whose set has
 //! [`CORD_ROSTER_MEMBER_MAX`] people present already, or one an eviction
@@ -127,9 +128,16 @@
 //! by an override; that cord is one the set leaves hidden, so its withdrawal
 //! reaches the hold in flight or admitted either way. One that turns the
 //! actor shown publishes `cord_presence_changed` (`{cord_id}`) to the actor's
-//! own subscriptions of the cord, so its tabs hold it. Removal, leave, and
-//! ban reach the holds too: they're admitted under the cord's scope, which
-//! those evictions target.
+//! own subscriptions of the cord, so its tabs hold it. Two sets of one actor
+//! whose effects run out of order (a hide's withdrawal landing after a later
+//! show's hold) leave the actor hidden until its tabs hold again: they fail
+//! closed.
+//!
+//! **What else ends a hold.** Removal, leave, and ban reach the holds too:
+//! they're admitted under the cord's scope, which those evictions target. An
+//! account's soft delete or purge closes its sockets, and the holds with
+//! them. An actor soft-deleted alone would keep its holds, as its watches,
+//! until its sockets close; no verb does that today.
 
 use std::collections::HashSet;
 use std::num::NonZeroUsize;

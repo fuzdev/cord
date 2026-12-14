@@ -46,6 +46,14 @@
 //! role afresh in their transaction ([`crate::cord_space_queries`]).
 //! Instance admins get no implicit access.
 //!
+//! **Audit.** The create's event carries the space's `restricted` and its
+//! starting list, the update's the name and `restricted` as it leaves them,
+//! and the list verbs' the actors they changed: ids, never names.
+//!
+//! **Budgets.** The writes charge the per-account mutation budget, and the
+//! member list, which a client repeats as it shows spaces, the per-account
+//! one.
+//!
 //! The verbs follow the binary's mounts ([`CordKindMounts`]): create refuses
 //! an unmounted kind at params validation as it refuses one that doesn't
 //! exist, and a space of an unmounted kind is left out of the list and is
@@ -91,8 +99,11 @@ pub const ERROR_CORD_SPACE_LIMIT_REACHED: &str = "cord_space_limit_reached";
 ///
 /// Its params are `{cord_id}`, nameless, so a client
 /// refetches its spaces and unread counts (`crate::cord_sets` §Restricted
-/// spaces). The TS twin is `cord_spaces_changed_action_spec` in
-/// `cord_action_specs.ts`.
+/// spaces). A space's create, update, and delete publish it, and so do a
+/// list change that changed anyone, a demotion that closed a space to its
+/// member, and a promotion in a cord that holds a restricted space
+/// ([`crate::cord_member_actions`]). The TS twin is
+/// `cord_spaces_changed_action_spec` in `cord_action_specs.ts`.
 pub const CORD_SPACES_CHANGED_METHOD: &str = "cord_spaces_changed";
 
 /// Once the request's transaction commits, tell everyone subscribed to the

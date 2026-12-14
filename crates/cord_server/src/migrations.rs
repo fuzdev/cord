@@ -34,6 +34,19 @@
 //!   place (`/ready` ignores tables it doesn't expect), and mounting it again
 //!   resumes its chain where it stopped.
 //!
+//! ## Rollback
+//!
+//! Every migration fences a rollback past it: a binary that declares fewer
+//! of a namespace's migrations than the database has applied refuses to boot
+//! (the spine's `binary-older-than-db`). Two must never be forced past,
+//! [`CORD_STEWARD_RENAME`] and `CORD_SPACE_MEMBER_SCHEMA`; each one's doc
+//! says why. The spine checks only the namespaces a binary declares, so a
+//! binary from before a kind existed boots over a database where the kind's
+//! namespace ran, leaves its tables alone, and reads a space of the kind as
+//! no space, which still counts toward the cord's cap.
+//!
+//! ## The restricting foreign key
+//!
 //! One foreign key neither cascades nor sets null:
 //! `cord_chat_attachment.hash` references the spine's `fact(hash)` `ON
 //! DELETE RESTRICT` (`CORD_CHAT_ATTACHMENT_SCHEMA`). The fact chain's orphan
@@ -257,6 +270,9 @@ CREATE INDEX IF NOT EXISTS cord_space_member_actor_idx ON cord_space_member (act
 ///   last changed.
 /// - `cord_id` is indexed for the cascade that deletes a cord's rows; the
 ///   primary keys serve an actor's reads.
+///
+/// A binary from before this migration has no roster, so one forced past it
+/// shows no one.
 const CORD_PRESENCE_SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS cord_presence (
     actor_id UUID PRIMARY KEY REFERENCES actor(id) ON DELETE CASCADE,

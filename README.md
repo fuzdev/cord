@@ -283,8 +283,10 @@ The server's routes:
 - `/api/rpc` (GET and POST): JSON-RPC 2.0 with the account, instance-admin,
   role-grant offer, and cord actions
 - `/api/ws`: the same actions over a WebSocket, and the notifications the
-  server pushes; the frontend holds it open while signed in and sends every
-  signed-in request over it, using `/api/rpc` only while signed out
+  server pushes; the frontend holds it open while signed in and sends its
+  signed-in JSON-RPC over it, using `/api/rpc` only while signed out
+- `/api/attachments`: with chat, a message's files: the upload, over a
+  session, and the read
 - `GET /api/admin/audit/stream`: the audit log as a live server-sent event
   stream, for instance admins signed in with a session
 
@@ -304,15 +306,16 @@ test creates and drops a database of its own:
 FUZ_TEST_POSTGRES_URL=postgres://localhost/postgres cargo test --workspace -- --include-ignored
 ```
 
-The end-to-end tests run `testing_cordd` over a `pglet_server` of their
-own, or, with `FUZ_TEST_POSTGRES_URL` set, a PostgreSQL database created
-and dropped for the run:
+The end-to-end tests run three `testing_cordd` servers, each over a
+`pglet_server` of its own, or, with `FUZ_TEST_POSTGRES_URL` set, a
+PostgreSQL database created and dropped for the run:
 
 ```bash
 # end-to-end tests of auth, cords, members, invites, newcomer links,
-# spaces, lines, and chat, plus fuz_app's shared spine suites: build
-# testing_cordd and pglet_server, and drive testing_cordd over HTTP, and a
-# second testing_cordd that mounts no space kind
+# spaces, lines, chat and its files, forums, and the online roster, plus
+# fuz_app's shared spine suites: build testing_cordd and pglet_server, and
+# drive three testing_cordd servers over HTTP and WebSocket, one with every
+# space kind, one with none, and one with forums alone
 npm run test:cross
 ```
 

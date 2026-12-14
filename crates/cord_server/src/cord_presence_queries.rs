@@ -46,7 +46,9 @@
 //! No one else writes these rows, the cascade of a purge aside, which the
 //! account lock waits out; the cord's cell is only key-shared, which a
 //! membership change's `FOR NO KEY UPDATE` on it never meets. So a set adds
-//! no edge to cord's lock graph.
+//! no edge to cord's lock graph. Nor does a hold: its one statement may wait
+//! on a set, holding no other lock, and a set waits on a hold only for that
+//! statement.
 
 use std::collections::{HashMap, HashSet};
 

@@ -19,7 +19,10 @@
 //! fact chain's orphan sweep is the only writer that takes a `fact` row any
 //! stronger, `FOR UPDATE SKIP LOCKED`, so it skips a fact a write holds; a
 //! write reaching a fact the sweep holds waits, then finds the fact and its
-//! holders gone and is refused as for an unheld one.
+//! holders gone and is refused as for an unheld one. A purge of the author,
+//! whose cascade drops their holds, is waited out before that, at the
+//! author's account, the first lock a write takes
+//! ([`crate::cord_space_write`]).
 
 use deadpool_postgres::GenericClient;
 use uuid::Uuid;

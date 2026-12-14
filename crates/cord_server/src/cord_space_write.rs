@@ -65,7 +65,9 @@
 //! **A membership change** that commits before the gate's read is honored. One
 //! that commits after it takes no lock a write holds (a demotion that closes a
 //! restricted space aside) and doesn't stop a write to an open space: the two
-//! serialize as the write first. In a restricted space the re-check reads the
+//! serialize as the write first, and the cord set's publish fence holds the
+//! write's push until the change's eviction has run ([`crate::cord_sets`]).
+//! In a restricted space the re-check reads the
 //! viewers afresh, so one that commits before it refuses the write.
 //!
 //! Call these inside one transaction; the locks are held until it ends.

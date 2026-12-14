@@ -35,8 +35,11 @@
 //! (a listed steward keeps seeing the space after a demotion), and remove,
 //! leave, and ban drop the actor's rows in their transaction
 //! ([`query_cord_space_members_drop`]); a purge takes them with the actor. A
-//! listed actor who is soft-deleted keeps the row, which no read admits
-//! (every reader is a live member first).
+//! listed actor who is soft-deleted keeps the row, which no read admits or
+//! shows (every reader, and everyone a list answers, is a live member
+//! first). It can't be taken off by name, since the list verbs name live
+//! members only, and it admits the actor again if they're undeleted, as
+//! their grants do.
 //!
 //! Every managing write reads the caller's role afresh in its transaction
 //! ([`query_cord_member_role`]), never the request's snapshot:
@@ -69,7 +72,10 @@
 //!   member is then gone, `CordSpaceError::MemberNotFound`) or waits for the
 //!   change, its cascade then taking the new row. `FOR KEY SHARE` meets only
 //!   a purge. A purge never writes the cord's row, a space's, or a counter,
-//!   so holding them while waiting on an account closes no cycle.
+//!   so holding them while waiting on an account closes no cycle. Nor does
+//!   waiting at the counter: a kind's write there has locked accounts only
+//!   `FOR KEY SHARE`, as the change does, and facts, which the change never
+//!   locks.
 //!
 //! A space names no actor, as its cord doesn't: `created_by` and
 //! `updated_by` stay `NULL` through create, rename, and delete. The audit

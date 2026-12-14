@@ -10,7 +10,10 @@
  * made then (an invite link's preview and redemption) go over HTTP on
  * `/api/rpc`, where fuz_app derives each call's method from its spec: a read
  * goes as a `GET` (a `POST` when its input carries a secret or personal
- * value, or its URL runs too long), everything else as a `POST`.
+ * value, or its URL runs too long), everything else as a `POST`. What isn't
+ * JSON-RPC stays on HTTP, signed in or not: a chat message's files
+ * (`/api/attachments`), the account routes (`/api/account`), and the admin
+ * audit stream.
  *
  * Both carry the same session cookie and answer with the same JSON-RPC
  * envelopes, and the server's per-action rate limits count calls from both

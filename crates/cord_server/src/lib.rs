@@ -61,6 +61,78 @@
 //! [`cord_forum_queries`] and [`cord_forum_actions`], over the `cord_forum`
 //! tables; and each actor's place in a space, in
 //! [`cord_read_marker_queries`].
+//!
+//! ## Lock order
+//!
+//! Every transaction takes the locks it needs in this one order, whatever
+//! module it's in, and skips the rest. A new lock states its place here; the
+//! module named holds why it's there and what it closes out. All of it rests
+//! on READ COMMITTED, so a read after a wait sees what the holder committed.
+//!
+//! 1. **The cord's scope lock**, shared, holding no row yet: role set,
+//!    remove, leave, ban, lifting a ban, and an invite accept
+//!    ([`cord_member_queries`]). A cord create takes it inside its grant,
+//!    holding only the cord row it just inserted, which no one else can see.
+//! 2. **The cord's row**, `FOR NO KEY UPDATE`: those, a space create, and a
+//!    change to who sees a space ([`cord_space_queries`]). Each then reads
+//!    the caller's role afresh. A cord rename takes it alone.
+//! 3. **The restricted spaces a role set may close or open**, their rows
+//!    `FOR NO KEY UPDATE` in id order, then, for a demotion, their counters
+//!    `FOR UPDATE` ([`cord_member_actions`]). They come before the member's
+//!    account, where a visibility change takes accounts first; those two
+//!    never meet, since both hold the cord's row. A write to the space does
+//!    meet it, holding its writer's account and waiting at the counter: that
+//!    closes no cycle only because a write locks accounts `FOR KEY SHARE`,
+//!    which the revoke's mode doesn't conflict with, so a write never takes
+//!    one any stronger.
+//! 4. **Accounts** ([`cord_member_queries`], [`invite::queries`],
+//!    [`cord_space_write`]). In id order where there are several:
+//!    - the member's, `FOR NO KEY UPDATE`, through the spine's grant revoke
+//!      (role set, remove, leave, ban), with their grants and offers after
+//!      it; a ban takes the account `FOR KEY SHARE` before its first revoke
+//!    - a link's minter's, `FOR SHARE` (redeem, a link's revoke, and the
+//!      invite sweep, which skips a busy one), or `FOR KEY SHARE` (accept)
+//!    - the members a visibility change names, `FOR KEY SHARE`
+//!    - the writer's own, `FOR KEY SHARE`, the first lock of every write to a
+//!      persisted space, of a read set, and of a presence set
+//! 5. **Links**, in id order where there are several.
+//! 6. **What a link leads to**: for a redeem, the minter's global `admin`
+//!    grant, `FOR SHARE` (a newcomer link's mint takes it too, holding no
+//!    link); then the link's redemptions and the spine invites those reserve
+//!    ([`invite::redemption_queries`]).
+//! 7. **The facts a write's files name**, `FOR KEY SHARE` in hash order
+//!    ([`cord_attachments`]), then the accounts its body mentions, or a
+//!    deleted message's author's, `FOR KEY SHARE`
+//!    ([`cord_mention_queries`], [`cord_chat_queries`]).
+//! 8. **The space's row**, `FOR NO KEY UPDATE`: a visibility change, and a
+//!    space's rename and delete, which take nothing before it.
+//! 9. **The space's counter** ([`cord_space_counter_queries`]): `FOR NO KEY
+//!    UPDATE` to number a row, `FOR KEY SHARE` to change one, `FOR UPDATE` to
+//!    change who sees the space, and dropped by the space's delete.
+//! 10. **The thread's row or the message's**, `FOR NO KEY UPDATE`, before any
+//!     post's ([`cord_forum_queries`], [`cord_chat_queries`]).
+//! 11. **An actor's own rows**: its read markers, its places on spaces'
+//!     lists, and its roster setting, whose `cord_presence` row a presence
+//!     set takes `FOR UPDATE` and a hold's read `FOR KEY SHARE`, alone
+//!     ([`cord_presence_queries`]).
+//! 12. **The cord set's publish fence**, in memory, the last thing remove,
+//!     leave, and ban take in their transaction ([`cord_sets`]).
+//!
+//! An account `FOR KEY SHARE` may also come late: a chat delete takes the
+//! mentioned and reacting actors' under the message's row, opening a chat
+//! space takes the members it lets in under the counter, and a foreign key
+//! takes one wherever a row names an account or an actor. It closes no cycle, since that
+//! mode meets only a purge's `FOR UPDATE`, a purge takes its accounts before
+//! anything it writes, and it never writes a cord's row, a space's, a
+//! counter, or a thread's. The messages a purge writes are its actors' own
+//! and ones they deleted: a chat delete took the author's account first, and
+//! stops before these locks at a message already deleted. A lock of any
+//! stronger mode on an account keeps its place.
+//!
+//! The attachment sweep stands apart: it waits on no writer of a fact
+//! ([`cord_chat_attachment_sweep`]). What the spine's own writers take on an
+//! account, and the order a purge works in, is `fuz_auth::account_queries`'
+//! contract.
 
 pub mod app;
 pub mod cord_actions;

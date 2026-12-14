@@ -42,8 +42,9 @@
 //! space: a create naming a nonce its author already used in the space
 //! answers that message, writing nothing (whatever body it carries), so a
 //! send retried after a lost answer posts once, and a reader catching up
-//! can tell its own message by it. A purge nulls the author, after which no
-//! one can repeat their nonce; rows with a null author never collide.
+//! can tell its own message by it. One deleted since is answered as its
+//! tombstone. A purge nulls the author, after which no one can repeat their
+//! nonce; rows with a null author never collide.
 //!
 //! **Edits and deletes.** A message's author may replace its body
 //! ([`query_cord_chat_message_update`]); nobody else may, and a purged
@@ -185,7 +186,8 @@
 //! doesn't write (the author's account is held already, so it's another's);
 //! one that comes after waits at the account until the delete commits, its
 //! cascade then finding the rows gone. No edge is added: `FOR KEY SHARE`
-//! meets only a purge.
+//! meets only a purge. It drops the message's attachment rows too, which need
+//! no account: no purge's cascade reaches them.
 //!
 //! A reaction inserts or deletes only its own actor's row on the message,
 //! after the row lock; the insert's foreign-key `KEY SHARE` locks fall on the

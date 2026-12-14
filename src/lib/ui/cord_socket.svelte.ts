@@ -1,8 +1,9 @@
 /**
  * cord's WebSocket on `/api/ws`: open while an account is signed in, the only
- * way that account's requests reach the server, and the session re-check when
- * the server closes it. This module doc is where the socket's whole story
- * lives; `ui/rpc.ts`, the root layout, and the repo's docs point here.
+ * way that account's JSON-RPC requests reach the server, and the session
+ * re-check when the server closes it. This module doc is where the socket's
+ * whole story lives; `ui/rpc.ts`, the root layout, and the repo's docs point
+ * here.
  *
  * **Routing.** `CordSocket` is the connection `ui/rpc.ts` hands fuz_app's
  * WebSocket transport (with `queue: true`), which takes a request while the
