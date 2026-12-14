@@ -281,8 +281,8 @@ cargo xtask check-release
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
 ```
 
-`git add` and `git commit` are pre-approved here, at sensible stopping
-points and following the ecosystem's commit conventions.
+`git add` and `git commit` are pre-approved here once the work is reviewed,
+following the ecosystem's commit conventions.
 
 ## Testing
 
