@@ -24,15 +24,47 @@
 //!   last thread of the page before) or `new` (the newest first, below
 //!   `before_seq`), at most `limit`
 //!   ([`CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT`] when absent, at most
-//!   [`CORD_FORUM_THREAD_LIST_LIMIT_MAX`]), with `has_more`.
+//!   [`CORD_FORUM_THREAD_LIST_LIMIT_MAX`]), with `has_more`; beside them,
+//!   `unread`, what the caller has left to read in each of the page's threads
+//!   that has anything, in `cord_forum_unread_list`'s shape.
 //! - `cord_forum_post_list`: any member who sees the space, any credential.
 //!   A thread and a page of its posts, oldest first, after `after_seq` when
 //!   given, at most `limit` ([`CORD_FORUM_POST_LIST_LIMIT_DEFAULT`] when
 //!   absent, at most [`CORD_FORUM_POST_LIST_LIMIT_MAX`]), with `has_more`; a
-//!   parent always comes before its replies.
+//!   parent always comes before its replies. Beside them, `unread`, the `seq`s
+//!   of the page's posts the caller hasn't read.
+//! - `cord_forum_read_set`: any member who sees the space, any credential.
+//!   Marks posts of a thread read for the caller (`seqs`, 1 to
+//!   [`CORD_FORUM_READ_SEQS_MAX`]) and answers `{ok: true}`. A number the
+//!   thread holds no post under is ignored, as is one already read.
+//! - `cord_forum_read_through`: any member who sees the space, any credential.
+//!   Marks the whole forum read for the caller through `seq`, the newest
+//!   number their client knows of, never past the newest written, and answers
+//!   how far it's read as stored (`read_seq`). What's posted meanwhile stays
+//!   unread.
+//! - `cord_forum_thread_read_through`: any member who sees the space, any
+//!   credential. The same for one thread, its `seq` the newest of its posts
+//!   the client knows of. A verb of its own, not the forum's with an optional
+//!   thread: a client that dropped the thread's id by mistake would mark the
+//!   whole forum read, which nothing undoes.
+//! - `cord_forum_unread_list`: any member, any credential. For each live forum
+//!   space of a cord they see, its newest number (`last_seq`) and the threads
+//!   with something unread, the most recently active first (`threads`, at most
+//!   [`crate::cord_forum_read_queries::CORD_FORUM_UNREAD_THREADS_MAX`], with
+//!   `has_more`), each with the `seq`s of what's unread, the lowest first
+//!   (`seqs`, at most
+//!   [`crate::cord_forum_read_queries::CORD_FORUM_UNREAD_SEQS_MAX`], with
+//!   `has_more`). The numbers, not a count, so a reader merges them with what
+//!   it hears and what it marks.
 //!
-//! Every verb names the cord and the space, and a reply and the post list a
-//! post or a thread too. Anyone outside the cord gets `cord_not_found`, as
+//! **What's unread** to a caller is every post another actor wrote that they
+//! haven't read and nobody deleted, a thread's opening post among them
+//! ([`crate::cord_forum_read_queries`]). It's private to them: no verb shows
+//! another member's, and marking pushes nothing.
+//!
+//! The unread list names the cord; every other verb names the cord and the
+//! space, and a reply, the post list, and the verbs that mark a thread a post
+//! or a thread too. Anyone outside the cord gets `cord_not_found`, as
 //! for a cord that doesn't exist, before any space is looked up; a member
 //! naming a space that isn't a live forum space of the cord they see gets
 //! `cord_space_not_found`; and a thread or post the space doesn't hold
@@ -44,10 +76,11 @@
 //! **Credentials.** A thread or a reply goes out in its author's name to
 //! everyone who sees the space, so the two writes take a cookie session only
 //! ([`CredentialGate::SESSION_ONLY`]), as chat's do; a token gets the spine's
-//! `credential_type_required`. The lists take any credential.
+//! `credential_type_required`. The lists take any credential, and so do the
+//! verbs that mark posts read, which change what the caller alone sees.
 //!
-//! **Budgets.** The writes charge the per-account mutation budget, the lists
-//! the per-account budget, as chat's do.
+//! **Budgets.** The writes, the read marks among them, charge the per-account
+//! mutation budget, the lists the per-account budget, as chat's do.
 //!
 //! **Pushes.** A thread create and a reply each publish one
 //! [`CORD_FORUM_EVENT_METHOD`], `{cord_id, space_id, thread, post}`: the
@@ -86,6 +119,11 @@ use crate::cord_forum_queries::{
     CordForumThreadRow, query_cord_forum_post_list, query_cord_forum_reply_create,
     query_cord_forum_thread_create, query_cord_forum_thread_list, validate_cord_forum_post_body,
     validate_cord_forum_thread_title,
+};
+use crate::cord_forum_read_queries::{
+    CORD_FORUM_READ_SEQS_MAX, CordForumThreadUnread, CordForumUnread, query_cord_forum_read_set,
+    query_cord_forum_read_through, query_cord_forum_thread_read_through,
+    query_cord_forum_unread_list,
 };
 use crate::cord_member_actions::require_member;
 use crate::cord_sets::CordSets;
@@ -234,6 +272,80 @@ struct CordForumPostListInput {
     _acting: Option<Uuid>,
 }
 
+/// A post's number on the wire: the twin's safe integer, from `1` once
+/// [`parse_cord_forum_read_set_params`] has read it.
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+struct CordForumSeq(#[serde(deserialize_with = "fuz_http::deserialize_wire_int")] u64);
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumReadSetInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    thread_id: Uuid,
+    /// Bounded by [`parse_cord_forum_read_set_params`].
+    seqs: Vec<CordForumSeq>,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumReadThroughInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_int")]
+    seq: u64,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumThreadReadThroughInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    thread_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_int")]
+    seq: u64,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordForumUnreadListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
 // -- Wire outputs -------------------------------------------------------------
 
 /// A thread as the space's readers see it: `CordForumThreadJson` in
@@ -291,6 +403,32 @@ fn to_cord_forum_event_params(
     })
 }
 
+/// What the caller has left to read in one thread: `CordForumThreadUnreadJson`
+/// in `cord_action_specs.ts`.
+fn to_cord_forum_thread_unread_json(unread: &CordForumThreadUnread) -> Value {
+    json!({
+        "thread_id": unread.thread_id,
+        "seqs": unread.seqs,
+        "has_more": unread.has_more,
+    })
+}
+
+/// What the caller has left to read in one forum space: `CordForumUnreadJson`
+/// in `cord_action_specs.ts`.
+fn to_cord_forum_unread_json(unread: &CordForumUnread) -> Value {
+    let threads: Vec<Value> = unread
+        .threads
+        .iter()
+        .map(to_cord_forum_thread_unread_json)
+        .collect();
+    json!({
+        "space_id": unread.space_id,
+        "last_seq": unread.last_seq,
+        "threads": threads,
+        "has_more": unread.has_more,
+    })
+}
+
 // -- Helpers ------------------------------------------------------------------
 
 fn forum_error(method: &str, e: CordForumError) -> JsonrpcError {
@@ -316,9 +454,10 @@ fn forum_error(method: &str, e: CordForumError) -> JsonrpcError {
 // refuses before the handler runs, in its issue order: an unknown key, then
 // each field as the twin lists it. `title` and `body` carry their reasons;
 // every other field is refused with no reason, as the twin declares none for
-// them. The lists decode through serde, then check their cursors and bound
-// their `limit`, every refusal reasonless. `acting` is declared on each, but
-// the dispatcher's authorization phase reads and checks it.
+// them. The rest decode through serde, then check their cursors and bound
+// their `limit`, `seq`, and `seqs`, every refusal reasonless. `acting` is
+// declared on each, but the dispatcher's authorization phase reads and checks
+// it.
 
 /// The keys of `CordForumThreadCreateInput`'s TS twin.
 const CORD_FORUM_THREAD_CREATE_KEYS: &[&str] =
@@ -464,6 +603,29 @@ fn parse_cord_forum_post_list_params(
     Ok((input, page))
 }
 
+/// Decode `cord_forum_read_set`'s params and read its `seqs`, 1 to
+/// [`CORD_FORUM_READ_SEQS_MAX`] of them.
+fn parse_cord_forum_read_set_params(
+    params: Value,
+) -> Result<(CordForumReadSetInput, Vec<i64>), JsonrpcError> {
+    let input: CordForumReadSetInput = parse_strict_params(params)?;
+    if !(1..=CORD_FORUM_READ_SEQS_MAX).contains(&input.seqs.len()) {
+        return Err(invalid_input_params(
+            &format!("seqs must name 1 to {CORD_FORUM_READ_SEQS_MAX} posts"),
+            None,
+        ));
+    }
+    let seqs = input
+        .seqs
+        .iter()
+        .map(|seq| match seq.0 {
+            0 => Err(invalid_input_params("a post's seq is at least 1", None)),
+            seq => parse_seq_param(seq),
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((input, seqs))
+}
+
 // -- Handlers -----------------------------------------------------------------
 
 async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
@@ -549,7 +711,12 @@ async fn handle_cord_forum_thread_list<C: GenericClient + ?Sized>(
         .iter()
         .map(to_cord_forum_thread_json)
         .collect();
-    Ok(json!({ "threads": threads, "has_more": listed.has_more }))
+    let unread: Vec<Value> = listed
+        .unread
+        .iter()
+        .map(to_cord_forum_thread_unread_json)
+        .collect();
+    Ok(json!({ "threads": threads, "has_more": listed.has_more, "unread": unread }))
 }
 
 async fn handle_cord_forum_post_list<C: GenericClient + ?Sized>(
@@ -574,7 +741,72 @@ async fn handle_cord_forum_post_list<C: GenericClient + ?Sized>(
         "thread": to_cord_forum_thread_json(&listed.thread),
         "posts": posts,
         "has_more": listed.has_more,
+        "unread": listed.unread,
     }))
+}
+
+async fn handle_cord_forum_read_set<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordForumReadSetInput,
+    seqs: &[i64],
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    query_cord_forum_read_set(
+        client,
+        &CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
+        input.thread_id,
+        seqs,
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_read_set", e))?;
+    Ok(json!({ "ok": true }))
+}
+
+async fn handle_cord_forum_read_through<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordForumReadThroughInput,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let read_seq = query_cord_forum_read_through(
+        client,
+        &CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
+        parse_seq_param(input.seq)?,
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_read_through", e))?;
+    Ok(json!({ "read_seq": read_seq }))
+}
+
+async fn handle_cord_forum_thread_read_through<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordForumThreadReadThroughInput,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let read_seq = query_cord_forum_thread_read_through(
+        client,
+        &CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
+        input.thread_id,
+        parse_seq_param(input.seq)?,
+    )
+    .await
+    .map_err(|e| forum_error("cord_forum_thread_read_through", e))?;
+    Ok(json!({ "read_seq": read_seq }))
+}
+
+async fn handle_cord_forum_unread_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordForumUnreadListInput,
+) -> Result<Value, JsonrpcError> {
+    require_member(auth, input.cord_id)?;
+    let unread = query_cord_forum_unread_list(client, input.cord_id, auth.actor.id)
+        .await
+        .map_err(|e| forum_error("cord_forum_unread_list", e))?;
+    let spaces: Vec<Value> = unread.iter().map(to_cord_forum_unread_json).collect();
+    Ok(json!({ "spaces": spaces }))
 }
 
 // -- Specs --------------------------------------------------------------------
@@ -586,6 +818,11 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
     let space_access: &[(&str, IdAccess)] = &[
         ("cord_id", IdAccess::Member),
         ("space_id", IdAccess::Bound { to: "cord_id" }),
+    ];
+    let thread_access: &[(&str, IdAccess)] = &[
+        ("cord_id", IdAccess::Member),
+        ("space_id", IdAccess::Bound { to: "cord_id" }),
+        ("thread_id", IdAccess::Bound { to: "cord_id" }),
     ];
     vec![
         ActionSpec::with_side_effects(
@@ -654,11 +891,66 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
                 })
             }),
         )
-        .with_id_access(&[
-            ("cord_id", IdAccess::Member),
-            ("space_id", IdAccess::Bound { to: "cord_id" }),
-            ("thread_id", IdAccess::Bound { to: "cord_id" }),
-        ])
+        .with_id_access(thread_access)
+        .with_rate_limit(RateLimitClass::Account),
+        ActionSpec::with_side_effects(
+            "cord_forum_read_set",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let (input, seqs) = parse_cord_forum_read_set_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_forum_read_set(auth, &input, &seqs))
+                })
+            }),
+        )
+        .with_id_access(thread_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_forum_read_through",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordForumReadThroughInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_forum_read_through(auth, &input))
+                })
+            }),
+        )
+        .with_id_access(space_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::with_side_effects(
+            "cord_forum_thread_read_through",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordForumThreadReadThroughInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(
+                        ctx,
+                        handle_cord_forum_thread_read_through(auth, &input)
+                    )
+                })
+            }),
+        )
+        .with_id_access(thread_access)
+        .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::read_only(
+            "cord_forum_unread_list",
+            AuthSpec::authenticated(CredentialGate::Any),
+            InputShape::Object,
+            action_handler(|params, ctx| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input: CordForumUnreadListInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_forum_unread_list(auth, &input))
+                })
+            }),
+        )
+        .with_id_access(&[("cord_id", IdAccess::Member)])
         .with_rate_limit(RateLimitClass::Account),
     ]
 }
@@ -685,19 +977,35 @@ mod tests {
                 "cord_forum_thread_list",
                 "cord_forum_post_create",
                 "cord_forum_post_list",
+                "cord_forum_read_set",
+                "cord_forum_read_through",
+                "cord_forum_thread_read_through",
+                "cord_forum_unread_list",
             ]
         );
-        let [thread_create, thread_list, post_create, post_list] = specs.as_slice() else {
+        let [
+            thread_create,
+            thread_list,
+            post_create,
+            post_list,
+            read_set,
+            read_through,
+            thread_read_through,
+            unread_list,
+        ] = specs.as_slice()
+        else {
             panic!("the forum specs");
         };
-        for write in [thread_create, post_create] {
+        // marking posts read changes what the caller alone sees, so a token may
+        for (write, credentials) in [
+            (thread_create, CredentialGate::SESSION_ONLY),
+            (post_create, CredentialGate::SESSION_ONLY),
+            (read_set, CredentialGate::Any),
+            (read_through, CredentialGate::Any),
+            (thread_read_through, CredentialGate::Any),
+        ] {
             assert!(write.side_effects, "{}", write.method);
-            assert_eq!(
-                write.auth.credentials,
-                CredentialGate::SESSION_ONLY,
-                "{}",
-                write.method
-            );
+            assert_eq!(write.auth.credentials, credentials, "{}", write.method);
             assert_eq!(
                 write.rate_limit,
                 Some(RateLimitClass::Mutation),
@@ -705,7 +1013,7 @@ mod tests {
                 write.method
             );
         }
-        for read in [thread_list, post_list] {
+        for read in [thread_list, post_list, unread_list] {
             assert!(!read.side_effects, "{}", read.method);
             assert_eq!(
                 read.auth.credentials,
@@ -982,6 +1290,85 @@ mod tests {
                 &params.to_string(),
             );
         }
+    }
+
+    /// The twin's `CordForumReadSetInput` cases, in
+    /// `cord_action_specs.test.ts`.
+    #[test]
+    fn a_read_set_reads_its_seqs() {
+        let with = |seqs: Value| {
+            json!({
+                "cord_id": CORD_ID,
+                "space_id": SPACE_ID,
+                "thread_id": PARENT_ID,
+                "seqs": seqs,
+            })
+        };
+        let full: Vec<usize> = (1..=CORD_FORUM_READ_SEQS_MAX).collect();
+        for (seqs, read) in [
+            (json!([1]), vec![1]),
+            (json!([7, 7.0, 3]), vec![7, 7, 3]),
+            (
+                json!(full),
+                full.iter()
+                    .map(|seq| i64::try_from(*seq).expect("a seq"))
+                    .collect(),
+            ),
+        ] {
+            let (_, parsed) = parse_cord_forum_read_set_params(with(seqs)).expect("parses");
+            assert_eq!(parsed, read);
+        }
+        let over: Vec<usize> = (1..=CORD_FORUM_READ_SEQS_MAX + 1).collect();
+        for seqs in [
+            json!([]),
+            json!(over),
+            json!([0]),
+            json!([-1]),
+            json!([1.5]),
+            json!(["1"]),
+            json!([null]),
+            json!(1),
+            Value::Null,
+        ] {
+            assert_refused(
+                parse_cord_forum_read_set_params(with(seqs.clone())),
+                None,
+                &seqs.to_string(),
+            );
+        }
+        let mut extra = with(json!([1]));
+        extra["seq"] = json!(1);
+        assert_refused(
+            parse_cord_forum_read_set_params(extra),
+            None,
+            "an extra key",
+        );
+    }
+
+    #[test]
+    fn unread_json_names_its_threads_and_posts() {
+        assert_eq!(
+            to_cord_forum_unread_json(&CordForumUnread {
+                space_id: Uuid::from_u128(1),
+                last_seq: 9,
+                threads: vec![CordForumThreadUnread {
+                    thread_id: Uuid::from_u128(2),
+                    seqs: vec![3, 8],
+                    has_more: true,
+                }],
+                has_more: false,
+            }),
+            json!({
+                "space_id": Uuid::from_u128(1),
+                "last_seq": 9,
+                "threads": [{
+                    "thread_id": Uuid::from_u128(2),
+                    "seqs": [3, 8],
+                    "has_more": true,
+                }],
+                "has_more": false,
+            })
+        );
     }
 
     #[test]

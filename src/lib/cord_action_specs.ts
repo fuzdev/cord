@@ -3,7 +3,7 @@
  * reading, and renaming cords, the instance admins' ops list, a cord's invite
  * links (including newcomer links and their redemption), its members, its
  * spaces, its chat spaces' messages and read state, and its forum spaces'
- * threads and posts.
+ * threads, posts, and read state.
  *
  * The server's handlers are in `crates/cord_server/src/cord_actions.rs`,
  * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`,
@@ -326,6 +326,18 @@ export const CORD_FORUM_POST_LIST_LIMIT_DEFAULT = 100;
 
 /** The most posts one `cord_forum_post_list` answers; the twin of the server's constant. */
 export const CORD_FORUM_POST_LIST_LIMIT_MAX = 200;
+
+/** The most posts one `cord_forum_read_set` names; the twin of the server's constant. */
+export const CORD_FORUM_READ_SEQS_MAX = 200;
+
+/** The most threads `cord_forum_unread_list` answers for one forum; the twin of the server's constant. */
+export const CORD_FORUM_UNREAD_THREADS_MAX = 100;
+
+/**
+ * The most unread posts `cord_forum_unread_list` and `cord_forum_thread_list`
+ * name in one thread; the twin of the server's constant.
+ */
+export const CORD_FORUM_UNREAD_SEQS_MAX = 100;
 
 /**
  * The most cords one socket watches at once (`presence_watch`), and the most
@@ -1632,10 +1644,32 @@ export const CordForumThreadListInput = pipe(
 );
 export type CordForumThreadListInput = Infer<typeof CordForumThreadListInput>;
 
+/**
+ * What the caller has left to read in one forum thread: the `seq`s of the
+ * posts another actor wrote that they haven't read and nobody deleted, its
+ * opening post among them, the lowest first (`seqs`, at least one, at most
+ * `CORD_FORUM_UNREAD_SEQS_MAX`). `has_more` says more lie past the last one.
+ */
+export const CordForumThreadUnreadJson = object({
+	thread_id: Uuid,
+	seqs: pipe(
+		array(pipe(number, safe_integer, min_value(1))),
+		min_length(1),
+		max_length(CORD_FORUM_UNREAD_SEQS_MAX)
+	),
+	has_more: boolean
+});
+export type CordForumThreadUnreadJson = Infer<typeof CordForumThreadUnreadJson>;
+
 export const CordForumThreadListOutput = object({
 	threads: array(CordForumThreadJson),
 	/** Whether more threads lie past the last one, in the page's order. */
-	has_more: boolean
+	has_more: boolean,
+	/**
+	 * What the caller has left to read in the page's threads, in their order; a
+	 * thread with nothing unread has no entry.
+	 */
+	unread: array(CordForumThreadUnreadJson)
 });
 export type CordForumThreadListOutput = Infer<typeof CordForumThreadListOutput>;
 
@@ -1692,9 +1726,115 @@ export const CordForumPostListOutput = object({
 	/** The thread's posts, oldest first: a parent before its replies. */
 	posts: array(CordForumPostJson),
 	/** Whether more posts lie past the last one. */
-	has_more: boolean
+	has_more: boolean,
+	/** The `seq`s of the page's posts the caller hasn't read, oldest first. */
+	unread: array(pipe(number, safe_integer, min_value(1)))
 });
 export type CordForumPostListOutput = Infer<typeof CordForumPostListOutput>;
+
+export const CordForumReadSetInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The thread's forum space."
+	}),
+	thread_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The thread read in.'
+	}),
+	seqs: meta(
+		pipe(
+			array(pipe(number, safe_integer, min_value(1))),
+			min_length(1),
+			max_length(CORD_FORUM_READ_SEQS_MAX)
+		),
+		{
+			description: `The \`seq\`s of the thread's posts read, 1 to ${CORD_FORUM_READ_SEQS_MAX}, in any order; one the thread holds no post under is ignored.`
+		}
+	),
+	acting: ActingActor
+});
+export type CordForumReadSetInput = Infer<typeof CordForumReadSetInput>;
+
+export const CordForumReadSetOutput = object({ ok: literal(true) });
+export type CordForumReadSetOutput = Infer<typeof CordForumReadSetOutput>;
+
+export const CordForumReadThroughInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The forum space to mark read.'
+	}),
+	seq: meta(pipe(number, safe_integer, min_value(0)), {
+		description:
+			"The newest `seq` in the space the client knows of; past the space's newest, its newest."
+	}),
+	acting: ActingActor
+});
+export type CordForumReadThroughInput = Infer<typeof CordForumReadThroughInput>;
+
+export const CordForumReadThroughOutput = object({
+	/**
+	 * Every post of the space up to it is read. It's lower than `seq` when that
+	 * was past the newest, and higher when more was read already.
+	 */
+	read_seq: pipe(number, safe_integer, min_value(0))
+});
+export type CordForumReadThroughOutput = Infer<typeof CordForumReadThroughOutput>;
+
+export const CordForumThreadReadThroughInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
+	space_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: "The thread's forum space."
+	}),
+	thread_id: meta(Uuid, {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: 'The thread to mark read.'
+	}),
+	seq: meta(pipe(number, safe_integer, min_value(0)), {
+		description:
+			"The newest `seq` among the thread's posts the client knows of; past the thread's newest, its newest."
+	}),
+	acting: ActingActor
+});
+export type CordForumThreadReadThroughInput = Infer<typeof CordForumThreadReadThroughInput>;
+
+export const CordForumThreadReadThroughOutput = object({
+	/**
+	 * Every post of the thread up to it is read. It's lower than `seq` when that
+	 * was past the newest, and higher when more was read already.
+	 */
+	read_seq: pipe(number, safe_integer, min_value(0))
+});
+export type CordForumThreadReadThroughOutput = Infer<typeof CordForumThreadReadThroughOutput>;
+
+/**
+ * What the caller has left to read in one forum space: the newest `seq` it has
+ * given out (`last_seq`, `0` before the first), and its threads with something
+ * unread, the most recently active first (`threads`, at most
+ * `CORD_FORUM_UNREAD_THREADS_MAX`). `has_more` says more threads have something
+ * unread. The `seqs` may be newer than `last_seq`, read after it.
+ */
+export const CordForumUnreadJson = object({
+	space_id: Uuid,
+	last_seq: pipe(number, safe_integer, min_value(0)),
+	threads: pipe(array(CordForumThreadUnreadJson), max_length(CORD_FORUM_UNREAD_THREADS_MAX)),
+	has_more: boolean
+});
+export type CordForumUnreadJson = Infer<typeof CordForumUnreadJson>;
+
+export const CordForumUnreadListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord.' }),
+	acting: ActingActor
+});
+export type CordForumUnreadListInput = Infer<typeof CordForumUnreadListInput>;
+
+export const CordForumUnreadListOutput = object({
+	/** The cord's live forum spaces the caller sees, oldest first. */
+	spaces: array(CordForumUnreadJson)
+});
+export type CordForumUnreadListOutput = Infer<typeof CordForumUnreadListOutput>;
 
 /** A cord's override, as the setting answers it. */
 export const CordPresenceCordJson = object({
@@ -2316,7 +2456,7 @@ export const cord_forum_thread_list_action_spec = {
 	output: CordForumThreadListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one. Members who see the space.`
+	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` what the caller has left to read in the page's threads. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_create_action_spec = {
@@ -2343,7 +2483,63 @@ export const cord_forum_post_list_action_spec = {
 	output: CordForumPostListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one. Members who see the space.`
+	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` which of the page's posts the caller hasn't read. Members who see the space.`
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_read_set_action_spec = {
+	method: 'cord_forum_read_set',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: true,
+	input: CordForumReadSetInput,
+	output: CordForumReadSetOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Mark posts of a forum thread read, by their `seq`s, for the caller alone: no other member sees it. They're seen in any order, so one left out stays unread, and a `seq` the thread holds no post under is ignored. Members who see the space."
+} satisfies RequestResponseActionSpec;
+
+/** Nothing undoes it, so it's a verb apart from the thread's, never that one with no thread named. */
+export const cord_forum_read_through_action_spec = {
+	method: 'cord_forum_read_through',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: true,
+	input: CordForumReadThroughInput,
+	output: CordForumReadThroughOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Mark a whole forum space read through `seq`, the newest the client knows of, for the caller alone, so what's posted meanwhile stays unread. It only moves forward, and never past the space's newest; answers how far the space is read. Members who see the space."
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_thread_read_through_action_spec = {
+	method: 'cord_forum_thread_read_through',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: true,
+	input: CordForumThreadReadThroughInput,
+	output: CordForumThreadReadThroughOutput,
+	async: true,
+	rate_limit: 'mutation',
+	description:
+		"Mark a forum thread read through `seq`, the newest of its posts the client knows of, for the caller alone, so what's posted meanwhile stays unread. It only moves forward, and never past the thread's newest; answers how far the thread is read. Members who see the space."
+} satisfies RequestResponseActionSpec;
+
+export const cord_forum_unread_list_action_spec = {
+	method: 'cord_forum_unread_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required' },
+	side_effects: false,
+	input: CordForumUnreadListInput,
+	output: CordForumUnreadListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `What the caller has left to read in each of a cord's forum spaces they see: the newest \`seq\`, and the threads with something unread, the most recently active first, up to ${CORD_FORUM_UNREAD_THREADS_MAX}, each with the \`seq\`s of its unread posts, up to ${CORD_FORUM_UNREAD_SEQS_MAX}. Members only.`
 } satisfies RequestResponseActionSpec;
 
 /**
@@ -2442,7 +2638,11 @@ export const cord_forum_action_specs: Array<ActionSpecUnion> = [
 	cord_forum_thread_create_action_spec,
 	cord_forum_thread_list_action_spec,
 	cord_forum_post_create_action_spec,
-	cord_forum_post_list_action_spec
+	cord_forum_post_list_action_spec,
+	cord_forum_read_set_action_spec,
+	cord_forum_read_through_action_spec,
+	cord_forum_thread_read_through_action_spec,
+	cord_forum_unread_list_action_spec
 ];
 
 /** The notifications chat pushes, which mount with the chat kind. */

@@ -84,6 +84,7 @@ import {
 	to_cord_chat_attachment_path,
 	CORD_FORUM_POST_LIST_LIMIT_MAX,
 	CORD_FORUM_POST_MAX,
+	CORD_FORUM_READ_SEQS_MAX,
 	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
 	CORD_FORUM_THREAD_TITLE_LENGTH_MAX,
 	CordForumPostBody,
@@ -91,10 +92,13 @@ import {
 	CordForumEventParams,
 	CordForumPostJson,
 	CordForumPostListInput,
+	CordForumReadSetInput,
 	CordForumThreadCreateInput,
 	CordForumThreadJson,
 	CordForumThreadListInput,
 	CordForumThreadTitle,
+	CordForumThreadUnreadJson,
+	CordForumUnreadJson,
 	CordSpaceListOutput,
 	ERROR_CORD_FORUM_POST_BODY_INVALID,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
@@ -308,7 +312,10 @@ describe('cord action specs', () => {
 			'cord_chat_reaction_remove',
 			'cord_chat_read_set',
 			'cord_forum_thread_create',
-			'cord_forum_post_create'
+			'cord_forum_post_create',
+			'cord_forum_read_set',
+			'cord_forum_read_through',
+			'cord_forum_thread_read_through'
 		]);
 	});
 
@@ -371,6 +378,7 @@ describe('cord action specs', () => {
 			'cord_chat_unread_list',
 			'cord_forum_thread_list',
 			'cord_forum_post_list',
+			'cord_forum_unread_list',
 			'cord_create',
 			'cord_invite_create',
 			'cord_invite_revoke',
@@ -403,6 +411,34 @@ describe('cord action specs', () => {
 						: ['required', 'required'];
 			assert.deepEqual([spec.auth?.account, spec.auth?.actor], expected, spec.method);
 		}
+	});
+});
+
+describe('CordForumReadSetInput', () => {
+	const id = '11111111-1111-4111-8111-111111111111';
+	const ids = { cord_id: id, space_id: id, thread_id: id };
+	const full = Array.from({ length: CORD_FORUM_READ_SEQS_MAX }, (_, i) => i + 1);
+
+	// the server's `a_read_set_reads_its_seqs`, case for case
+	test("names a page's worth of posts at most, by their numbers", () => {
+		for (const seqs of [[1], [7, 7.0, 3], full]) {
+			assert.ok(is(CordForumReadSetInput, { ...ids, seqs }), JSON.stringify(seqs).slice(0, 80));
+		}
+		for (const seqs of [
+			[],
+			[...full, full.length + 1],
+			[0],
+			[-1],
+			[1.5],
+			['1'],
+			[null],
+			1,
+			null,
+			undefined
+		]) {
+			assert.ok(!is(CordForumReadSetInput, { ...ids, seqs }), JSON.stringify(seqs)?.slice(0, 80));
+		}
+		assert.ok(!is(CordForumReadSetInput, { ...ids, seqs: [1], seq: 1 }), 'an extra key');
 	});
 });
 
@@ -984,6 +1020,21 @@ describe('the output shapes', () => {
 				deleted_by_author: false
 			},
 			nullable: ['parent_id', 'author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
+		},
+		{
+			schema: CordForumThreadUnreadJson,
+			value: { thread_id: id, seqs: [3, 8], has_more: true },
+			nullable: none
+		},
+		{
+			schema: CordForumUnreadJson,
+			value: {
+				space_id: id,
+				last_seq: 0,
+				threads: [{ thread_id: id, seqs: [1], has_more: false }],
+				has_more: false
+			},
+			nullable: none
 		},
 		{
 			schema: CordChatAttachmentUploadOutput,

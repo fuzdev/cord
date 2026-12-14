@@ -51,8 +51,7 @@ before adding a lock, and add the lock's place to it.
 - `cord_space_counter_queries.rs` — the counters that number what's written,
   and starting someone read through a space
 - `cord_read_marker_queries.rs` — each actor's place in a space, one table
-  for every persisted kind: a kind that gains read state starts from it, with
-  its arms in `member_joined_rows` and `space_viewers_gained_rows`
+  for every persisted kind
 - `cord_text.rs`, `cord_text_word_chars.rs` — the rules for written text, and
   the `@username` tokenizer
 - `cord_mention_queries.rs`, `cord_nonce.rs`, `cord_reactions.rs`,
@@ -75,7 +74,11 @@ before adding a lock, and add the lock's place to it.
   `cord_chat_attachment_sweep.rs` — a message's files, the upload and the
   read (`/api/attachments`, outside the action registry), and erasing bytes
   no message carries
-- `cord_forum_queries.rs`, `cord_forum_actions.rs` — threads and posts
+- `cord_forum_queries.rs`, `cord_forum_actions.rs` — threads and posts; the
+  forum's verbs
+- `cord_forum_read_queries.rs` — what a reader has left to read in a forum:
+  the one definition of unread, the marker per thread and the rows past it,
+  and marking posts, a thread, or a forum read
 
 A verb's inputs, answers, gates, and budget are in its `*_actions.rs` module
 doc and its spec there.
@@ -104,12 +107,12 @@ In the transaction:
 
 - `create_space_rows`, `delete_space_rows` — the rows a space's kind keeps
   for it: a chat or forum space's counter
-- `member_joined_rows` — an accept brought someone in: chat reads them
-  through its spaces
+- `member_joined_rows` — an accept brought someone in: chat and the forum
+  read them through their spaces
 - `lock_space_audience` — before a change to who sees a space writes: chat's
   and the forum's counter
-- `space_viewers_gained_rows` — who a space opened to: chat reads them
-  through it
+- `space_viewers_gained_rows` — who a space opened to: chat and the forum
+  read them through it
 
 After it:
 
@@ -123,7 +126,8 @@ After it:
 Unit tests are in each module's `#[cfg(test)]`. The suites in `tests/` are
 one per module family (`cords`, `cord_members`, `cord_invites`,
 `cord_newcomers`, `cord_spaces`, `cord_kinds`, `cord_lines`, `cord_sets`,
-`cord_roster`, `cord_chat`, `cord_attachments`, `cord_forum`), beside:
+`cord_roster`, `cord_chat`, `cord_attachments`, `cord_forum`,
+`cord_forum_read`), beside:
 
 - `cord_rpc` — every verb through the assembled router
 - `schema_ready`, `kind_schemas`, `columns` — the `/ready` fixtures, the

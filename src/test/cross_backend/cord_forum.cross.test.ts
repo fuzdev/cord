@@ -19,6 +19,7 @@ import {
 	create_cord,
 	create_space,
 	join_cord,
+	open_socket,
 	request_rpc,
 	rpc_path,
 	setup_test,
@@ -29,8 +30,12 @@ import {
 import {
 	CordForumPostCreateOutput,
 	CordForumPostListOutput,
+	CordForumReadThroughOutput,
+	CordForumReadSetOutput,
 	CordForumThreadCreateOutput,
 	CordForumThreadListOutput,
+	CordForumThreadReadThroughOutput,
+	CordForumUnreadListOutput,
 	CordSpaceListOutput,
 	CordSpaceUpdateOutput,
 	ERROR_CORD_FORUM_POST_BODY_INVALID,
@@ -56,8 +61,10 @@ import {
  * parent and the thread's activity and count moved; threads list by
  * activity and newest first, paging; a nonce's repeat answers what it first
  * wrote, and one used for the other shape is refused with no reason; the
- * title and body refusals carry their reasons; a member's token reads but
- * can't write; anyone outside the cord gets `cord_not_found`, a member
+ * title and body refusals carry their reasons; a member's token reads, and
+ * marks what's read, but can't write; what one of a reader's tabs reads, the
+ * other finds read, and marking everything leaves what's posted since; a
+ * member who joins starts with nothing unread; anyone outside the cord gets `cord_not_found`, a member
  * naming a space that isn't a forum space of the cord `cord_space_not_found`,
  * and a thread or post the space doesn't hold its own not-found; and a
  * forum space lists among the cord's spaces. The client's own states over a
@@ -367,7 +374,99 @@ describe('cord forum', () => {
 		}
 	});
 
-	test("a member's API token reads but can't write", async () => {
+	test("what one tab reads, a reader's other tab finds read", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
+		const where = { cord_id: cord.id, space_id: board };
+		const before = await start(fixture, fixture, cord.id, board, 'before');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const tab = await open_socket(ada);
+		const other = await open_socket(ada);
+		try {
+			const unread = async (
+				socket: WsTransportClient
+			): Promise<CordForumUnreadListOutput['spaces']> =>
+				parse_or_throw(
+					CordForumUnreadListOutput,
+					await socket.request('cord_forum_unread_list', { cord_id: cord.id })
+				).spaces;
+			// what was written before they joined is read
+			assert.deepEqual(await unread(tab), [
+				{ space_id: board, last_seq: 1, threads: [], has_more: false }
+			]);
+			const { thread, post } = await start(fixture, fixture, cord.id, board, 'the picnic');
+			const first = await reply(fixture, fixture, cord.id, board, post.id);
+			const second = await reply(fixture, fixture, cord.id, board, first.id);
+			// their own is never unread
+			const own = await reply(fixture, ada, cord.id, board, second.id);
+			const entry = (seqs: Array<number>) => ({ thread_id: thread.id, seqs, has_more: false });
+			for (const socket of [tab, other]) {
+				assert.deepEqual(await unread(socket), [
+					{
+						space_id: board,
+						last_seq: own.seq,
+						threads: [entry([post.seq, first.seq, second.seq])],
+						has_more: false
+					}
+				]);
+			}
+
+			// read out of order, with numbers of no post of the thread's
+			parse_or_throw(
+				CordForumReadSetOutput,
+				await tab.request('cord_forum_read_set', {
+					...where,
+					thread_id: thread.id,
+					seqs: [second.seq, before.post.seq, post.seq, 999]
+				})
+			);
+			assert.deepEqual((await unread(other))[0]!.threads, [entry([first.seq])]);
+			const threads = parse_or_throw(
+				CordForumThreadListOutput,
+				await other.request('cord_forum_thread_list', { ...where, order: 'activity' })
+			);
+			assert.deepEqual(threads.unread, [entry([first.seq])]);
+			const posts = parse_or_throw(
+				CordForumPostListOutput,
+				await other.request('cord_forum_post_list', { ...where, thread_id: thread.id })
+			);
+			assert.deepEqual(posts.unread, [first.seq]);
+
+			// each tab marks everything it knew of; what came since stays unread
+			const late = await reply(fixture, fixture, cord.id, board, post.id);
+			const { read_seq } = parse_or_throw(
+				CordForumThreadReadThroughOutput,
+				await other.request('cord_forum_thread_read_through', {
+					...where,
+					thread_id: thread.id,
+					seq: second.seq
+				})
+			);
+			assert.strictEqual(read_seq, late.seq - 1, 'past their own reply, up to the late one');
+			assert.deepEqual((await unread(tab))[0]!.threads, [entry([late.seq])]);
+			assert.deepEqual(
+				parse_or_throw(
+					CordForumReadThroughOutput,
+					await tab.request('cord_forum_read_through', { ...where, seq: late.seq + 5 })
+				),
+				{ read_seq: late.seq }
+			);
+			assert.deepEqual((await unread(other))[0]!.threads, []);
+
+			// ada's reading is ada's
+			const keeper = expect_output(
+				await call(fixture, fixture, 'cord_forum_unread_list', { cord_id: cord.id }),
+				CordForumUnreadListOutput
+			);
+			assert.deepEqual(keeper.spaces[0]!.threads, [entry([own.seq])]);
+		} finally {
+			await close_all([tab, other]);
+		}
+	});
+
+	test("a member's API token reads, and marks what's read, but can't write", async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const board = await create_space(fixture, cord.id, 'forum', 'the board');
@@ -423,6 +522,25 @@ describe('cord forum', () => {
 			CordForumPostListOutput
 		);
 		assert.deepEqual(posts.posts, [post], 'nothing was written');
+		const where = { cord_id: cord.id, space_id: board };
+		assert.deepEqual(posts.unread, [post.seq]);
+		expect_output(
+			await bearer('cord_forum_read_set', { ...where, thread_id: thread.id, seqs: [post.seq] }),
+			CordForumReadSetOutput
+		);
+		const { spaces } = expect_output(
+			await bearer('cord_forum_unread_list', { cord_id: cord.id }),
+			CordForumUnreadListOutput
+		);
+		assert.deepEqual(spaces[0]!.threads, []);
+		expect_output(
+			await bearer('cord_forum_thread_read_through', { ...where, thread_id: thread.id, seq: 1 }),
+			CordForumThreadReadThroughOutput
+		);
+		expect_output(
+			await bearer('cord_forum_read_through', { ...where, seq: 1 }),
+			CordForumReadThroughOutput
+		);
 	});
 
 	test('the masks: the cord, then the space, then the thread or post', async () => {
@@ -447,11 +565,18 @@ describe('cord forum', () => {
 					'cord_forum_post_create',
 					{ cord_id: cord.id, space_id, parent_id, body: 'b', nonce: crypto.randomUUID() }
 				],
-				['cord_forum_post_list', { cord_id: cord.id, space_id, thread_id }]
+				['cord_forum_post_list', { cord_id: cord.id, space_id, thread_id }],
+				['cord_forum_read_set', { cord_id: cord.id, space_id, thread_id, seqs: [1] }],
+				['cord_forum_thread_read_through', { cord_id: cord.id, space_id, thread_id, seq: 1 }],
+				['cord_forum_read_through', { cord_id: cord.id, space_id, seq: 1 }]
 			] as const;
 		for (const [method, params] of every(board, ours.thread.id, ours.post.id)) {
 			assert_refused(await call(fixture, outsider, method, params), ERROR_CORD_NOT_FOUND);
 		}
+		assert_refused(
+			await call(fixture, outsider, 'cord_forum_unread_list', { cord_id: cord.id }),
+			ERROR_CORD_NOT_FOUND
+		);
 		for (const space of [table, crypto.randomUUID()]) {
 			for (const [method, params] of every(space, ours.thread.id, ours.post.id)) {
 				assert_refused(await call(fixture, ada, method, params), ERROR_CORD_SPACE_NOT_FOUND);
@@ -461,7 +586,7 @@ describe('cord forum', () => {
 			[theirs.thread.id, theirs.post.id],
 			[crypto.randomUUID(), crypto.randomUUID()]
 		]) {
-			const [, , [post_method, post_params], [list_method, list_params]] = every(
+			const [, , [post_method, post_params], list, read_set, read_through] = every(
 				board,
 				thread_id!,
 				post_id!
@@ -470,10 +595,9 @@ describe('cord forum', () => {
 				await call(fixture, ada, post_method, post_params),
 				ERROR_CORD_FORUM_POST_NOT_FOUND
 			);
-			assert_refused(
-				await call(fixture, ada, list_method, list_params),
-				ERROR_CORD_FORUM_THREAD_NOT_FOUND
-			);
+			for (const [method, params] of [list, read_set, read_through]) {
+				assert_refused(await call(fixture, ada, method, params), ERROR_CORD_FORUM_THREAD_NOT_FOUND);
+			}
 		}
 	});
 });

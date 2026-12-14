@@ -368,6 +368,36 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
+        "cord_forum_read_set",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "thread_id": w.row("forum_thread_id"),
+            "seqs": [1],
+        })]),
+    ),
+    (
+        "cord_forum_read_through",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "seq": 1,
+        })]),
+    ),
+    (
+        "cord_forum_thread_read_through",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("forum_space_id"),
+            "thread_id": w.row("forum_thread_id"),
+            "seq": 1,
+        })]),
+    ),
+    (
+        "cord_forum_unread_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
         "cord_presence_set",
         seed!(|w| vec![json!({"cords": [{"cord_id": w.row("cord_id"), "visible": true}]})]),
     ),

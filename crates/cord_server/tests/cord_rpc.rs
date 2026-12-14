@@ -561,6 +561,37 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "limit": 0 }),
             None,
         ),
+        (
+            "cord_forum_read_set",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "seqs": [] }),
+            None,
+        ),
+        (
+            "cord_forum_read_through",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum }),
+            None,
+        ),
+        // a thread named to the forum's verb is refused, never ignored
+        (
+            "cord_forum_read_through",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "seq": 1 }),
+            None,
+        ),
+        (
+            "cord_forum_thread_read_through",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": forum, "seq": 1 }),
+            None,
+        ),
+        (
+            "cord_forum_unread_list",
+            Admits::Actors,
+            json!({ "cord_id": "not-a-uuid" }),
+            None,
+        ),
         // the roster setting (`cord_presence_actions.rs`)
         (
             "cord_presence_get",
@@ -1073,7 +1104,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_forum_thread_list",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": forum, "order": "activity" }),
-            Expect::Ok(&["has_more", "threads"]),
+            Expect::Ok(&["has_more", "threads", "unread"]),
         ),
         (
             "cord_forum_post_create",
@@ -1085,7 +1116,56 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_forum_post_list",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id }),
-            Expect::Ok(&["has_more", "posts", "thread"]),
+            Expect::Ok(&["has_more", "posts", "thread", "unread"]),
+        ),
+        // its read state: any credential, the caller's own, masked outside
+        (
+            "cord_forum_read_set",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "seqs": [1] }),
+            Expect::Ok(&["ok"]),
+        ),
+        (
+            "cord_forum_thread_read_through",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "seq": 1 }),
+            Expect::Ok(&["read_seq"]),
+        ),
+        (
+            "cord_forum_read_through",
+            Caller::AdminToken,
+            json!({ "cord_id": id, "space_id": forum, "seq": 1 }),
+            Expect::Ok(&["read_seq"]),
+        ),
+        (
+            "cord_forum_unread_list",
+            Caller::AdminToken,
+            json!({ "cord_id": id }),
+            Expect::Ok(&["spaces"]),
+        ),
+        (
+            "cord_forum_read_set",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "seqs": [1] }),
+            cord_not_found(),
+        ),
+        (
+            "cord_forum_thread_read_through",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "seq": 1 }),
+            cord_not_found(),
+        ),
+        (
+            "cord_forum_read_through",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": forum, "seq": 1 }),
+            cord_not_found(),
+        ),
+        (
+            "cord_forum_unread_list",
+            Caller::Outsider,
+            json!({ "cord_id": id }),
+            cord_not_found(),
         ),
         (
             "cord_forum_thread_create",

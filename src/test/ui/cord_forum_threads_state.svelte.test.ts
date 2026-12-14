@@ -52,7 +52,8 @@ const create_held_api = () => {
 	const lists: Array<{
 		input: ListInput;
 		signal: AbortSignal | undefined;
-		answer: (output: CordForumThreadListOutput) => void;
+		/** Answers the page, nothing on it unread. */
+		answer: (output: Omit<CordForumThreadListOutput, 'unread'>) => void;
 		fail: (error: unknown) => void;
 	}> = [];
 	const creates: Array<{
@@ -63,7 +64,12 @@ const create_held_api = () => {
 	const api = create_stub_api<Api>({
 		cord_forum_thread_list: (input: ListInput, options?: { signal?: AbortSignal }) =>
 			new Promise<CordForumThreadListOutput>((resolve, reject) => {
-				lists.push({ input, signal: options?.signal, answer: resolve, fail: reject });
+				lists.push({
+					input,
+					signal: options?.signal,
+					answer: (output) => resolve({ ...output, unread: [] }),
+					fail: reject
+				});
 			}),
 		cord_forum_thread_create: (input: CreateInput) =>
 			new Promise<CordForumThreadCreateOutput>((resolve, reject) => {

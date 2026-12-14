@@ -29,8 +29,8 @@
 //!   off (`actor_ids`, at most
 //!   [`crate::cord_space_queries::CORD_SPACE_MEMBER_IDS_MAX`]), answering the
 //!   list as it stands (`{restricted, actor_ids}`); one already on it, or not
-//!   on it, changes nothing. Someone the add lets see a chat space starts
-//!   read through its newest message. Audited as the verb, with the actors
+//!   on it, changes nothing. Someone the add lets see a chat or forum
+//!   space starts read through it. Audited as the verb, with the actors
 //!   it changed, when it changed any.
 //! - `cord_space_member_list`: anyone who may see the space. Its list
 //!   (`{restricted, actor_ids}`, the listed live members); on an open space

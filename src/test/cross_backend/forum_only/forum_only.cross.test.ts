@@ -1,6 +1,7 @@
 import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import type { RequestResponseActionSpec } from '@fuzdev/fuz_app/actions/action_spec.ts';
+import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { create_db } from '@fuzdev/fuz_app/db/create_db.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
@@ -14,8 +15,10 @@ import {
 	CordForumEventParams,
 	CordForumPostCreateOutput,
 	CordForumPostListOutput,
+	CordForumReadSetOutput,
 	CordForumThreadCreateOutput,
 	CordForumThreadListOutput,
+	CordForumUnreadListOutput,
 	CordSpaceKind,
 	CordSpaceListOutput,
 	type CordKindMounts
@@ -27,6 +30,7 @@ import {
 	call,
 	create_cord,
 	create_space,
+	join_cord,
 	setup_test,
 	ws_target
 } from '../cord_cross_helpers.ts';
@@ -35,7 +39,8 @@ import {
  * A forum-only build, end to end: `testing_cordd` with the forum alone
  * mounted (`CORD_TESTING_KINDS`), as a forum site's binary would mount it.
  * The forum's verbs work, a thread and its replies at depth read back in
- * both orders; a line's and chat's verbs answer exactly as a method no
+ * both orders; a member who joins starts read through it, with no chat to
+ * read through, and reads what comes after; a line's and chat's verbs answer exactly as a method no
  * server mounts does, over HTTP and over `/api/ws`; chat's file routes
  * aren't there, answering as an unrouted path; space create refuses a line
  * and a chat as kinds it doesn't know, and makes a forum; a subscription to
@@ -114,6 +119,47 @@ describe('a forum-only build', () => {
 			CordForumPostListOutput
 		);
 		assert.deepEqual(posts, [picnic.post, first, second]);
+	});
+
+	test('a member who joins has nothing unread, then reads what comes after', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
+		const where = { cord_id: cord.id, space_id: board };
+		const start = async (title: string): Promise<CordForumThreadCreateOutput> =>
+			expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_create', {
+					...where,
+					title,
+					body: title,
+					nonce: crypto.randomUUID()
+				}),
+				CordForumThreadCreateOutput
+			);
+		await start('before');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const unread = async (): Promise<CordForumUnreadListOutput['spaces']> =>
+			expect_output(
+				await call(fixture, ada, 'cord_forum_unread_list', { cord_id: cord.id }),
+				CordForumUnreadListOutput
+			).spaces;
+		assert.deepEqual(await unread(), [
+			{ space_id: board, last_seq: 1, threads: [], has_more: false }
+		]);
+		const { thread, post } = await start('after');
+		assert.deepEqual((await unread())[0]!.threads, [
+			{ thread_id: thread.id, seqs: [post.seq], has_more: false }
+		]);
+		expect_output(
+			await call(fixture, ada, 'cord_forum_read_set', {
+				...where,
+				thread_id: thread.id,
+				seqs: [post.seq]
+			}),
+			CordForumReadSetOutput
+		);
+		assert.deepEqual((await unread())[0]!.threads, []);
 	});
 
 	test("a line's and chat's verbs answer as a method no server mounts", async () => {
@@ -286,7 +332,13 @@ describe('a forum-only build', () => {
 				)
 			).map((row) => row.table_name);
 			assert.include(tables, 'cord_ban', 'the base chain migrated');
-			for (const table of ['cord_forum_space', 'cord_forum_thread', 'cord_forum_post']) {
+			for (const table of [
+				'cord_forum_space',
+				'cord_forum_thread',
+				'cord_forum_post',
+				'cord_forum_thread_read',
+				'cord_forum_post_read'
+			]) {
 				assert.include(tables, table, 'the cord_forum namespace migrated');
 			}
 			assert.deepEqual(

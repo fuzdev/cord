@@ -91,7 +91,8 @@ const create_held_api = () => {
 				lists.push({
 					input,
 					signal: options?.signal,
-					answer: (posts, has_more, thread = THREAD_JSON) => resolve({ thread, posts, has_more }),
+					answer: (posts, has_more, thread = THREAD_JSON) =>
+						resolve({ thread, posts, has_more, unread: [] }),
 					fail: reject
 				});
 			}),

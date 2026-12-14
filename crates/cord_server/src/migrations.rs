@@ -70,6 +70,9 @@ use crate::cord_chat_queries::{
 use crate::cord_forum_queries::{
     CORD_FORUM_POST_COLUMNS, CORD_FORUM_SPACE_COLUMNS, CORD_FORUM_THREAD_COLUMNS,
 };
+use crate::cord_forum_read_queries::{
+    CORD_FORUM_POST_READ_COLUMNS, CORD_FORUM_THREAD_READ_COLUMNS,
+};
 use crate::cord_presence_queries::{CORD_PRESENCE_COLUMNS, CORD_PRESENCE_CORD_COLUMNS};
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::cord_space_queries::CORD_SPACE_MEMBER_COLUMNS;
@@ -204,8 +207,9 @@ ALTER TABLE cord_ban ADD CONSTRAINT cord_ban_banned_as_manager
 /// per actor and space ([`crate::cord_read_marker_queries`]).
 ///
 /// - `seq` is the place in the space the actor has read through: a chat
-///   space's messages up to it count as read. It only moves forward. No row
-///   reads as `0`, nothing read.
+///   space's messages up to it count as read, and a forum space's posts,
+///   beside what they've read past it ([`CORD_FORUM_READ_SCHEMA`]). It only
+///   moves forward. No row reads as `0`, nothing read.
 /// - In the base namespace, as a table the persisted kinds share: a kind's
 ///   namespace references none of another's tables (§Kind namespaces).
 /// - The row goes with the actor (a purge) and with the space's cell; a
@@ -753,6 +757,50 @@ CREATE INDEX IF NOT EXISTS cord_forum_post_author_idx ON cord_forum_post (author
 CREATE INDEX IF NOT EXISTS cord_forum_post_deleted_by_idx ON cord_forum_post (deleted_by);
 ";
 
+/// What each actor has read of a forum past their place in its space
+/// ([`crate::cord_forum_read_queries`]): `cord_forum_thread_read`, a marker
+/// per actor and thread, and `cord_forum_post_read`, a row per post seen past
+/// that marker.
+///
+/// - A marker's `seq` is the number in the space its actor has read the
+///   thread through; it only moves forward, and no row reads as `0`. A thread
+///   is a tree, seen out of `seq` order, so a post read past it has a row of
+///   its own until the marker reaches it.
+/// - A marker goes with its actor (a purge) and with its thread, whose key is
+///   indexed for that cascade; a post's row goes with its marker, which its
+///   key is a prefix for. Leaving a cord and a space's delete keep them, as
+///   they keep `cord_read_marker`'s.
+/// - A post's row names the post by its number, with no key to it: a post
+///   goes only with its thread, whose cascade takes the marker and its rows.
+/// - Private to their actor: no verb shows another member's.
+/// - `cord_forum_thread_activity_seq_idx` reads a space's threads from the
+///   most recently active down to a reader's place, whatever is pinned.
+///
+/// A binary from before it keeps no read state in a forum, so one forced past
+/// it loses none, but someone who joins or comes to see a forum meanwhile
+/// finds what was written before them unread.
+const CORD_FORUM_READ_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_forum_thread_read (
+    actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    thread_id UUID NOT NULL REFERENCES cord_forum_thread(id) ON DELETE CASCADE,
+    seq BIGINT NOT NULL,
+    PRIMARY KEY (actor_id, thread_id),
+    CONSTRAINT cord_forum_thread_read_seq_nonnegative CHECK (seq >= 0)
+);
+CREATE INDEX IF NOT EXISTS cord_forum_thread_read_thread_idx ON cord_forum_thread_read (thread_id);
+CREATE TABLE IF NOT EXISTS cord_forum_post_read (
+    actor_id UUID NOT NULL,
+    thread_id UUID NOT NULL,
+    seq BIGINT NOT NULL,
+    PRIMARY KEY (actor_id, thread_id, seq),
+    CONSTRAINT cord_forum_post_read_thread_read_fk FOREIGN KEY (actor_id, thread_id)
+        REFERENCES cord_forum_thread_read (actor_id, thread_id) ON DELETE CASCADE,
+    CONSTRAINT cord_forum_post_read_seq_positive CHECK (seq > 0)
+);
+CREATE INDEX IF NOT EXISTS cord_forum_thread_activity_seq_idx
+    ON cord_forum_thread (space_id, activity_seq DESC);
+";
+
 const FORUM_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_forum_space_schema",
@@ -766,9 +814,14 @@ const FORUM_MIGRATIONS: &[Migration] = &[
         name: "cord_forum_post_schema",
         sql: CORD_FORUM_POST_SCHEMA,
     },
+    Migration {
+        name: "cord_forum_read_schema",
+        sql: CORD_FORUM_READ_SCHEMA,
+    },
 ];
 
-/// The forum kind's tables ([`crate::cord_forum_queries`]), which migrate and
+/// The forum kind's tables ([`crate::cord_forum_queries`],
+/// [`crate::cord_forum_read_queries`]), which migrate and
 /// which `/ready` expects only while the forum is mounted.
 pub const CORD_FORUM_SCHEMA: CordKindSchema = CordKindSchema {
     namespace: MigrationNamespace::new(CORD_FORUM_MIGRATIONS_NAMESPACE, FORUM_MIGRATIONS),
@@ -782,6 +835,8 @@ pub const CORD_FORUM_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_forum_space", &CORD_FORUM_SPACE_COLUMNS),
         ("cord_forum_thread", &CORD_FORUM_THREAD_COLUMNS),
         ("cord_forum_post", &CORD_FORUM_POST_COLUMNS),
+        ("cord_forum_thread_read", &CORD_FORUM_THREAD_READ_COLUMNS),
+        ("cord_forum_post_read", &CORD_FORUM_POST_READ_COLUMNS),
     ],
     exempt: &[],
 };

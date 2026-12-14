@@ -59,8 +59,9 @@
 //! (`fuz_fact`), whose bytes [`cord_chat_attachment_sweep`] erases once no
 //! message carries them; its forum spaces' threads and posts, in
 //! [`cord_forum_queries`] and [`cord_forum_actions`], over the `cord_forum`
-//! tables; and each actor's place in a space, in
-//! [`cord_read_marker_queries`].
+//! tables; each actor's place in a space, in
+//! [`cord_read_marker_queries`]; and what they've read of a forum past it, in
+//! [`cord_forum_read_queries`].
 //!
 //! ## Lock order
 //!
@@ -111,23 +112,25 @@
 //!    change who sees the space, and dropped by the space's delete.
 //! 10. **The thread's row or the message's**, `FOR NO KEY UPDATE`, before any
 //!     post's ([`cord_forum_queries`], [`cord_chat_queries`]).
-//! 11. **An actor's own rows**: its read markers, its places on spaces'
-//!     lists, and its roster setting, whose `cord_presence` row a presence
-//!     set takes `FOR UPDATE` and a hold's read `FOR KEY SHARE`, alone
+//! 11. **An actor's own rows**: its read markers, a space's before its threads'
+//!     ([`cord_forum_read_queries`]), those in thread order, and each thread's
+//!     before the rows of posts read past it; its places on spaces' lists; and
+//!     its roster setting, whose `cord_presence` row a presence set takes `FOR
+//!     UPDATE` and a hold's read `FOR KEY SHARE`, alone
 //!     ([`cord_presence_queries`]).
 //! 12. **The cord set's publish fence**, in memory, the last thing remove,
 //!     leave, and ban take in their transaction ([`cord_sets`]).
 //!
 //! An account `FOR KEY SHARE` may also come late: a chat delete takes the
-//! mentioned and reacting actors' under the message's row, opening a chat
-//! space takes the members it lets in under the counter, and a foreign key
-//! takes one wherever a row names an account or an actor. It closes no cycle, since that
-//! mode meets only a purge's `FOR UPDATE`, a purge takes its accounts before
-//! anything it writes, and it never writes a cord's row, a space's, a
-//! counter, or a thread's. The messages a purge writes are its actors' own
-//! and ones they deleted: a chat delete took the author's account first, and
-//! stops before these locks at a message already deleted. A lock of any
-//! stronger mode on an account keeps its place.
+//! mentioned and reacting actors' under the message's row, opening a chat or
+//! forum space takes the members it lets in under the counter, and a foreign
+//! key takes one wherever a row names an account or an actor. It closes no
+//! cycle, since that mode meets only a purge's `FOR UPDATE`, a purge takes its
+//! accounts before anything it writes, and it never writes a cord's row, a
+//! space's, a counter, or a thread's. The messages a purge writes are its
+//! actors' own and ones they deleted: a chat delete took the author's account
+//! first, and stops before these locks at a message already deleted. A lock of
+//! any stronger mode on an account keeps its place.
 //!
 //! The attachment sweep stands apart: it waits on no writer of a fact
 //! ([`cord_chat_attachment_sweep`]). What the spine's own writers take on an
@@ -146,6 +149,7 @@ pub mod cord_chat_attachment_sweep;
 pub mod cord_chat_queries;
 pub mod cord_forum_actions;
 pub mod cord_forum_queries;
+pub mod cord_forum_read_queries;
 pub mod cord_kinds;
 pub mod cord_lines;
 pub mod cord_member_actions;

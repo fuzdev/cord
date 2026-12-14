@@ -79,7 +79,7 @@
 //! opens the restricted spaces the member isn't listed on: after the cord's
 //! locks it locks those spaces' rows (`FOR NO KEY UPDATE`, in id order) while
 //! the member is still one, then makes the change, then starts the member
-//! read through the newest message of each such chat space
+//! read through each such chat or forum space's newest number
 //! (`CordKinds::space_viewers_gained_rows`), holding their account through
 //! the grant revoke. The spaces and counters come
 //! before the member's account and offers (which the grant revoke locks), so
@@ -540,8 +540,8 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
             }
         } else {
             // a promotion opens every restricted space to the member, who
-            // starts read through the newest message of each chat space it
-            // opened, as someone added to its list does
+            // starts read through each chat or forum space it opened, as
+            // someone added to its list does
             for space in &opened {
                 kinds
                     .space_viewers_gained_rows(client, space, &[input.actor_id])

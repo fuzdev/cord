@@ -16,6 +16,11 @@
     "space_id",
     "thread_id"
   ],
+  "cord_forum_post_read": [
+    "actor_id",
+    "seq",
+    "thread_id"
+  ],
   "cord_forum_space": [
     "last_seq",
     "space_id"
@@ -31,5 +36,10 @@
     "seq",
     "space_id",
     "title"
+  ],
+  "cord_forum_thread_read": [
+    "actor_id",
+    "seq",
+    "thread_id"
   ]
 }

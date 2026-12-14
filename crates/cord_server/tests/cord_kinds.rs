@@ -401,6 +401,61 @@ async fn an_accept_commits_with_chat_unmounted() {
     assert_eq!(unread["spaces"][0]["unread"], json!(1));
 }
 
+/// A joiner is started read through a forum only where it's mounted, as
+/// through a chat space.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accept_reads_through_the_mounted_kinds_alone() {
+    let db = full_chain_db().await;
+    let pool = db.pool().clone();
+    let all = CordDispatcher::new(pool.clone());
+    let forum_unmounted = CordDispatcher::mounting(pool.clone(), FORUM_UNMOUNTED);
+    let owner = seed_account_actor(&pool, "loft_owner").await.1;
+    let cord = create_cord(&pool, "loft", owner).await.id;
+    for (kind, method, params) in [
+        (
+            "chat",
+            "cord_chat_message_create",
+            json!({ "body": "old letters", "nonce": "n" }),
+        ),
+        (
+            "forum",
+            "cord_forum_thread_create",
+            json!({ "title": "old plans", "body": "b", "nonce": "n" }),
+        ),
+    ] {
+        let space = all
+            .create_space(
+                owner,
+                json!({ "cord_id": cord, "kind": kind, "name": "the trunk" }),
+            )
+            .await;
+        let named = json!({ "cord_id": cord, "space_id": space });
+        all.ok(owner, method, common::with_params(named, params))
+            .await;
+    }
+    for (through, username, forum_threads) in
+        [(&all, "loft_joiner", 0), (&forum_unmounted, "loft_late", 1)]
+    {
+        let joiner = seed_account_actor(&pool, username).await.1;
+        let (token, _) = mint(&pool, cord, owner, None, None, false).await;
+        through
+            .ok(joiner, "cord_invite_accept", json!({ "token": token }))
+            .await;
+        let chats = all
+            .ok(joiner, "cord_chat_unread_list", json!({ "cord_id": cord }))
+            .await;
+        assert_eq!(chats["spaces"][0]["unread"], json!(0), "{username}");
+        let forums = all
+            .ok(joiner, "cord_forum_unread_list", json!({ "cord_id": cord }))
+            .await;
+        assert_eq!(
+            forums["spaces"][0]["threads"].as_array().map(Vec::len),
+            Some(forum_threads),
+            "{username}"
+        );
+    }
+}
+
 /// How many counter rows `cord_forum_space` holds for `space`.
 async fn forum_counters(pool: &Pool, space: &Value) -> i64 {
     let space: Uuid = serde_json::from_value(space.clone()).expect("a space id");

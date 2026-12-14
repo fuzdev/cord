@@ -12,7 +12,9 @@
 //! as they join its cord or come to see it is
 //! [`crate::cord_space_counter_queries`] §Reading through, and what a marker
 //! counts against is the kind's, so its gates and bounds are there (chat's in
-//! [`crate::cord_chat_queries`]).
+//! [`crate::cord_chat_queries`]). A forum's posts are seen out of order, so
+//! there it's the baseline under what's read past it
+//! ([`crate::cord_forum_read_queries`]).
 
 use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;

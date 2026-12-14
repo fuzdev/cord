@@ -32,7 +32,8 @@
 //! `(pinned, activity_seq)`, both descending), or newest first by `seq`. A
 //! thread's posts list oldest first by `seq`, after a cursor, read in one
 //! statement with the thread, so its counts and activity are as of the same
-//! moment as the page.
+//! moment as the page. Beside its page, each list answers what of it its
+//! reader has left to read ([`crate::cord_forum_read_queries`]).
 //!
 //! **Who sees a forum space.** Every read and write goes through the gate
 //! ([`crate::cord_space_gate`], with [`CordSpaceKind::Forum`]): anyone
@@ -92,6 +93,9 @@ use fuz_db::tokio_postgres::types::ToSql;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
+use crate::cord_forum_read_queries::{
+    CordForumThreadUnread, cord_forum_unread_sql, query_cord_forum_threads_unread,
+};
 use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
 use crate::cord_sets::CordPushAudience;
 use crate::cord_space_counter_queries::CordCountedKind;
@@ -687,6 +691,9 @@ pub struct CordForumThreads {
     pub threads: Vec<CordForumThreadRow>,
     /// Whether more threads lie past the last one, in the page's order.
     pub has_more: bool,
+    /// What the reader has left to read in the page's threads, in their
+    /// order; a thread with nothing unread has no entry.
+    pub unread: Vec<CordForumThreadUnread>,
 }
 
 /// A page of the threads in the forum space `space_id` of the cord
@@ -735,12 +742,18 @@ pub async fn query_cord_forum_thread_list<C: GenericClient + ?Sized>(
     );
     let rows = client.query(&sql, &params).await?;
     let has_more = rows.len() > page.limit;
-    let threads = rows
+    let threads: Vec<CordForumThreadRow> = rows
         .iter()
         .take(page.limit)
         .map(decode_authored_thread_row)
         .collect();
-    Ok(CordForumThreads { threads, has_more })
+    let thread_ids: Vec<Uuid> = threads.iter().map(|thread| thread.id).collect();
+    let unread = query_cord_forum_threads_unread(client, actor_id, &thread_ids).await?;
+    Ok(CordForumThreads {
+        threads,
+        has_more,
+        unread,
+    })
 }
 
 /// Which of a thread's posts a list reads: those after `after_seq` when
@@ -762,6 +775,8 @@ pub struct CordForumPosts {
     pub posts: Vec<CordForumPostRow>,
     /// Whether more posts lie past the last one.
     pub has_more: bool,
+    /// The numbers of the page's posts unread to the reader, oldest first.
+    pub unread: Vec<i64>,
 }
 
 /// The thread `thread_id` of the forum space `space_id` of the cord
@@ -787,7 +802,7 @@ pub async fn query_cord_forum_post_list<C: GenericClient + ?Sized>(
     // snapshot as its posts; a thread with no post past `after_seq` reads
     // as one row with the post's columns null
     let sql = format!(
-        "SELECT {}, o.author_id, {} FROM cord_forum_thread t
+        "SELECT {}, o.author_id, {}, {} FROM cord_forum_thread t
          JOIN cord_forum_post o ON o.thread_id = t.id AND o.parent_id IS NULL
          LEFT JOIN LATERAL (
              SELECT {} FROM cord_forum_post p
@@ -799,10 +814,14 @@ pub async fn query_cord_forum_post_list<C: GenericClient + ?Sized>(
          ORDER BY p.seq",
         thread_columns("t"),
         post_columns("p"),
+        cord_forum_unread_sql("$5", "$2", "$1"),
         CORD_FORUM_POST_COLUMNS.join(", "),
     );
     let rows = client
-        .query(&sql, &[&thread_id, &space_id, &after_seq, &limit])
+        .query(
+            &sql,
+            &[&thread_id, &space_id, &after_seq, &limit, &actor_id],
+        )
         .await?;
     let thread = rows
         .first()
@@ -810,16 +829,22 @@ pub async fn query_cord_forum_post_list<C: GenericClient + ?Sized>(
         .ok_or(CordForumError::ThreadNotFound)?;
     let base = CORD_FORUM_THREAD_COLUMNS.len() + 1;
     let id_at = base + col!(CORD_FORUM_POST_COLUMNS, "id");
-    let posts: Vec<_> = rows
-        .iter()
-        .filter(|row| row.get::<_, Option<Uuid>>(id_at).is_some())
-        .map(|row| decode_post_row_at(row, base))
-        .collect();
-    let has_more = posts.len() > page.limit;
-    let posts = posts.into_iter().take(page.limit).collect();
+    let unread_at = base + CORD_FORUM_POST_COLUMNS.len();
+    let has_post = |row: &&Row| row.get::<_, Option<Uuid>>(id_at).is_some();
+    let has_more = rows.iter().filter(has_post).count() > page.limit;
+    let mut posts = Vec::new();
+    let mut unread = Vec::new();
+    for row in rows.iter().filter(has_post).take(page.limit) {
+        let post = decode_post_row_at(row, base);
+        if row.get(unread_at) {
+            unread.push(post.seq);
+        }
+        posts.push(post);
+    }
     Ok(CordForumPosts {
         thread,
         posts,
         has_more,
+        unread,
     })
 }

@@ -9,7 +9,7 @@
 //! verbs mount with it ([`CordKinds::action_specs`]):
 //! lines bring the spine's room verbs, so a binary without lines mounts
 //! none of them, chat its message verbs ([`crate::cord_chat_actions`]), and
-//! the forum its thread and post verbs ([`crate::cord_forum_actions`]).
+//! the forum its thread, post, and read verbs ([`crate::cord_forum_actions`]).
 //!
 //! The core verbs know no kind. A space create tells
 //! `CordKinds::create_space_rows` which space it made, and a space delete
@@ -18,10 +18,10 @@
 //! space's message counter, and a forum space's). An invite accept that
 //! grants a role tells `CordKinds::member_joined_rows` whom it brought into
 //! the cord, in its transaction, so each kind sets what it keeps of a member
-//! (chat starts them read through every chat space's newest message; the
-//! forum keeps nothing of a member), and a change to who sees a space tells
-//! `CordKinds::space_viewers_gained_rows` whom it let in (chat starts them
-//! read through that space's newest; the forum sets nothing), after locking
+//! (chat and the forum start them read through the newest number of every
+//! space of theirs), and a change to who sees a space tells
+//! `CordKinds::space_viewers_gained_rows` whom it let in (chat and the forum
+//! start them read through that space's newest), after locking
 //! the space's audience (a promotion, which only opens spaces, locks their
 //! rows alone) (`CordKinds::lock_space_audience`: a chat or forum space's
 //! counter); once it commits, `CordKinds::queue_space_viewers_lost` tells
@@ -171,9 +171,9 @@ impl CordKinds {
 
     /// In the transaction whose invite accept brings the actor `actor_id`
     /// into the cord `cord_id`, after their grant lands, set what the
-    /// mounted kinds keep of a member: chat moves their read marker in each
-    /// live chat space up to its newest message, so they start with nothing
-    /// unread ([`query_cord_space_read_all`]). Lines and the forum keep
+    /// mounted kinds keep of a member: chat and the forum move their read
+    /// marker in each live space of theirs up to its newest number, so they
+    /// start with nothing unread ([`query_cord_space_read_all`]). Lines keep
     /// nothing.
     ///
     /// Accept is the one verb that brings in someone who held no role: a
@@ -191,6 +191,9 @@ impl CordKinds {
     ) -> Result<(), CellError> {
         if self.chat.is_some() {
             query_cord_space_read_all(client, CordCountedKind::Chat, cord_id, actor_id).await?;
+        }
+        if self.forum.is_some() {
+            query_cord_space_read_all(client, CordCountedKind::Forum, cord_id, actor_id).await?;
         }
         Ok(())
     }
@@ -220,10 +223,9 @@ impl CordKinds {
 
     /// In the transaction that lets `actor_ids` see `space` (added to its
     /// list, the space opened, or promoted from member past its list), set
-    /// what the space's kind keeps of a viewer: chat moves their read marker
-    /// up to the space's newest message, so they start with nothing unread
-    /// there ([`query_cord_space_read_through`]). A line and a forum space keep
-    /// nothing.
+    /// what the space's kind keeps of a viewer: a chat or forum space's read
+    /// marker moves up to its newest number, so they start with nothing unread
+    /// there ([`query_cord_space_read_through`]). A line keeps nothing.
     ///
     /// # Errors
     ///
@@ -234,15 +236,12 @@ impl CordKinds {
         space: &CordSpaceRow,
         actor_ids: &[Uuid],
     ) -> Result<(), CellError> {
-        match space.kind {
-            CordSpaceKind::Line | CordSpaceKind::Forum => Ok(()),
-            // a space of an unmounted kind is no space to the verbs that
-            // change who sees it, so chat is mounted here
-            CordSpaceKind::Chat => {
-                query_cord_space_read_through(client, CordCountedKind::Chat, space.id, actor_ids)
-                    .await
-            }
+        // a space of an unmounted kind is no space to the verbs that change who
+        // sees it, so the space's kind is mounted here
+        if let Some(counted) = CordCountedKind::of(space.kind) {
+            query_cord_space_read_through(client, counted, space.id, actor_ids).await?;
         }
+        Ok(())
     }
 
     /// Once the request's transaction commits, or its commit step fails, tell
@@ -400,6 +399,10 @@ mod tests {
                 "cord_forum_thread_list",
                 "cord_forum_post_create",
                 "cord_forum_post_list",
+                "cord_forum_read_set",
+                "cord_forum_read_through",
+                "cord_forum_thread_read_through",
+                "cord_forum_unread_list",
             ]
         );
         assert!(

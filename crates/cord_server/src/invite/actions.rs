@@ -50,7 +50,7 @@
 //!   event names it (`claimed_signup_invite_id`). An account banned from the
 //!   cord is refused first, `forbidden` with `cord_banned`, unmasked: the
 //!   token's holder already knows the cord. Joining starts the caller read
-//!   through each live chat space's newest message, a returning former
+//!   through each live chat and forum space, a returning former
 //!   member moved forward, so the history they find isn't counted unread
 //!   (`CordKinds::member_joined_rows`).
 //!

@@ -253,5 +253,23 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		space_id: r.forum_space_id,
 		thread_id: r.forum_thread_id
 	})),
+	cord_forum_read_set: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.forum_space_id,
+		thread_id: r.forum_thread_id,
+		seqs: [1]
+	})),
+	cord_forum_read_through: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.forum_space_id,
+		seq: 1
+	})),
+	cord_forum_thread_read_through: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.forum_space_id,
+		thread_id: r.forum_thread_id,
+		seq: 1
+	})),
+	cord_forum_unread_list: seed((r) => ({ cord_id: r.cord_id })),
 	cord_presence_set: seed((r) => ({ cords: [{ cord_id: r.cord_id, visible: true }] }))
 };
