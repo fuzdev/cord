@@ -165,6 +165,32 @@ describe('CordForumThreadState loading', () => {
 		assert.strictEqual(lists.length, 3);
 	});
 
+	test('each page is told of, with what it was read after, before any of it shows', async () => {
+		const { api, lists } = create_held_api();
+		const pages: Array<[after_seq: number, seqs: Array<number>, shown: number]> = [];
+		const state = new CordForumThreadState({
+			api,
+			...IDS,
+			page_size: 2,
+			on_page: (page, after_seq) =>
+				pages.push([after_seq, page.posts.map((p) => p.seq), state.tree.posts.size])
+		});
+		const fetched = state.fetch();
+		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], true);
+		await settle();
+		lists[1]!.answer([post(3, 1, 1)], false);
+		await fetched;
+		assert.deepEqual(pages, [
+			[0, [1, 2], 0],
+			[2, [3], 0]
+		]);
+		const caught = state.catch_up();
+		lists[2]!.answer([post(5, 1, 1)], false);
+		await caught;
+		assert.deepEqual(pages[2], [3, [5], 3]);
+		state.dispose();
+	});
+
 	test('a page saying more with nothing in it ends the read', async () => {
 		const { api, lists } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS });

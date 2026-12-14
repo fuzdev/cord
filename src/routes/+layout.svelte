@@ -39,6 +39,11 @@
 		cord_chat_read_state_context
 	} from '#lib/ui/cord_chat_read_state.svelte.ts';
 	import {
+		CordForumReadState,
+		cord_forum_read_state_context
+	} from '#lib/ui/cord_forum_read_state.svelte.ts';
+	import { cord_space_read_states_context } from '#lib/ui/cord_space_read_states.ts';
+	import {
 		CordPresenceState,
 		cord_presence_state_context
 	} from '#lib/ui/cord_presence_state.svelte.ts';
@@ -119,33 +124,46 @@
 			on_spaces_changed: ({ cord_id }) => {
 				void spaces_state.reload(cord_id);
 				void audience_state.reload_cord(cord_id);
-				read_state?.reload(cord_id);
+				for (const read_state of Object.values(read_states)) read_state.reload(cord_id);
 			}
 		})
 	);
-	// whether this page is visible: a chat message counts as read only once
-	// it's been in view on a visible page
+	// whether this page is visible: a chat message or a forum's post counts as
+	// read only once it's been in view on a visible page
 	const visibility = cord_page_visibility_context.set(new CordPageVisibility());
-	// what's left to read in each chat space of the rail's cords, loaded as
-	// each cord's subscription is answered and as the page comes back into
-	// view, and counted as messages are pushed; a build without chat has none
-	const read_state = mounts.chat
-		? cord_chat_read_state_context.set(
-				new CordChatReadState({
-					api,
-					get_cord_ids: () => cords_state.cords.map((c) => c.id),
-					get_subscribed: () => subscriptions.subscribed,
-					visibility,
-					get_self_actor_id: () => auth_state.actor?.id ?? null
-				})
-			)
-		: null;
-	// the counts hear every chat message, whichever space is open, before its page
-	if (read_state) {
+	// what's left to read in each space of the rail's cords, a state per kind
+	// mounted that has something to read, loaded as each cord's subscription is
+	// answered and as the page comes back into view, and counted as messages,
+	// threads, and replies are pushed
+	const read_options = {
+		api,
+		get_cord_ids: () => cords_state.cords.map((c) => c.id),
+		get_subscribed: () => subscriptions.subscribed,
+		visibility,
+		get_self_actor_id: () => auth_state.actor?.id ?? null
+	};
+	const chat_read_state = mounts.chat
+		? cord_chat_read_state_context.set(new CordChatReadState(read_options))
+		: undefined;
+	const forum_read_state = mounts.forum
+		? cord_forum_read_state_context.set(new CordForumReadState(read_options))
+		: undefined;
+	// each hears every push of its kind, whichever space is open, before its page
+	if (chat_read_state) {
 		subscriptions.listen_all_spaces('cord_chat_event', (params) =>
-			read_state.receive_chat_event(params)
+			chat_read_state.receive_chat_event(params)
 		);
 	}
+	if (forum_read_state) {
+		subscriptions.listen_all_spaces('cord_forum_event', (params) =>
+			forum_read_state.receive_forum_event(params)
+		);
+	}
+	// the rail's, whatever the kinds
+	const read_states = cord_space_read_states_context.set({
+		...(chat_read_state && { chat: chat_read_state }),
+		...(forum_read_state && { forum: forum_read_state })
+	});
 	// a cord's set's pushes go to the subscriptions, a line's room events to
 	// the call state's room client
 	Object.assign(
@@ -185,7 +203,7 @@
 		call_state?.reset();
 		subscriptions.reset();
 		presence_state.reset();
-		read_state?.reset();
+		for (const read_state of Object.values(read_states)) read_state.reset();
 		if (account_id) {
 			void cords_state.fetch();
 			void presence_state.fetch();

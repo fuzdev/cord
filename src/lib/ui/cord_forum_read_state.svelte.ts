@@ -1,0 +1,479 @@
+/**
+ * What the signed-in account has left to read in each forum of the cords in
+ * the rail: per thread, the `seq`s of the posts unread, as sets
+ * (`CordForumThreadUnread`, `cord_forum_unread.svelte.ts`, which has the
+ * rules they merge by). The rail counts a forum's threads with something
+ * unread, a thread's row and page its posts.
+ *
+ * One `CordForumReadState` lives in the root layout's context in a build that
+ * mounts the forum, beside `CordSubscriptionsState`, and the rail reads it as
+ * one of the mounted kinds' (`CordSpaceReadState`). What's unread comes from:
+ *
+ * - **The unread list** (`cord_forum_unread_list`), a cord's forums at once,
+ *   loaded when `CordUnreadLoader` says. It names at most
+ *   `CORD_FORUM_UNREAD_THREADS_MAX` of a forum's threads, the most recently
+ *   active, and at most `CORD_FORUM_UNREAD_SEQS_MAX` of each one's posts, and
+ *   covers everything up to the `last_seq` beside them. A thread a capped
+ *   answer leaves out stays as it was known. Once this tab has read what's
+ *   held of a capped one down to `CORD_FORUM_UNREAD_LOW`, it loads again for
+ *   the rest.
+ * - **Pushes** (`receive_forum_event`, every `cord_forum_event`, whether or
+ *   not its forum is open, before its page hears it). Another's standing post
+ *   is unread; the reader's own and a deleted one never are. A push for a
+ *   forum the cord's answer doesn't hold loads the cord again.
+ * - **The pages an open forum reads** (`learn_threads`, `learn_posts`), which
+ *   say what's unread beside what they show. They reach past the list's caps,
+ *   and can come before it: what's learned of a forum not yet loaded is held
+ *   for its threads, and not shown in the rail.
+ *
+ * **Marking read.** `mark_seen` takes posts as read at once, so every count
+ * drops as they're seen, and has them sent in their own time
+ * (`CordForumMarkSender`), flushed as the page hides. `mark_thread_read` and
+ * `mark_space_read` mark everything up to a `seq` with one call, each with a
+ * slot for its failure, and drop what's held up to the `read_seq` answered,
+ * which can be past what they named when more was read already. A forum is
+ * named through the newest `seq` up to which every one is known here: an
+ * answer's `last_seq`, raised by pushes only while none is missing between,
+ * since a late one can be under a newer one. So what's posted meanwhile,
+ * heard or not, stays unread.
+ *
+ * Nothing is pushed between a reader's own tabs: another tab's reading shows
+ * here on the next load, as the page comes back into view.
+ *
+ * A forum closed to the reader, or deleted, leaves with its cord's next
+ * answer, which `cord_spaces_changed` asks for (`reload`). A purged author's
+ * post stays as it was: it's still another's.
+ *
+ * Every method reads nothing trackably but `sync`, which the state's own
+ * effect calls, so a component may call them from an `$effect`; what's
+ * documented as reactive is read in one.
+ *
+ * @module
+ */
+
+import { untrack } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
+import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
+import { KeyedAsyncSlot } from '@fuzdev/fuz_app/ui/keyed_async_slot.svelte.ts';
+import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
+
+import type { FrontendActionsApi } from '../action_metatypes.ts';
+import type {
+	CordForumEventParams,
+	CordForumPostListOutput,
+	CordForumThreadListOutput,
+	CordForumThreadUnreadJson,
+	CordForumUnreadJson,
+	CordForumUnreadListOutput
+} from '../cord_action_specs.ts';
+import { CordForumMarkSender, type CordForumThreadPath } from './cord_forum_mark_sender.ts';
+import { CordForumThreadUnread, format_cord_forum_unread } from './cord_forum_unread.svelte.ts';
+import type { CordSpaceReadState, CordSpaceUnread } from './cord_space_read_states.ts';
+import { CordUnreadLoader, type CordUnreadSources } from './cord_unread_loader.svelte.ts';
+
+/**
+ * How few of a capped answer's threads or posts are left, as this tab reads
+ * them, for the rest to be loaded: half a full one.
+ */
+export const CORD_FORUM_UNREAD_LOW = 50;
+
+/** What `CordForumReadState` needs. */
+export interface CordForumReadStateOptions extends CordUnreadSources {
+	api: ThrowingApi<FrontendActionsApi>;
+	/** The signed-in actor, whose own posts are never unread; `null` while unknown. */
+	get_self_actor_id: () => Uuid | null;
+}
+
+/** One forum's threads, as far as what's unread in them is known. */
+class CordForumReadSpace {
+	readonly cord_id: Uuid;
+	readonly space_id: Uuid;
+	/** By thread: those with something unread, and those whose read posts are still kept by number. */
+	readonly threads: SvelteMap<Uuid, CordForumThreadUnread> = new SvelteMap();
+	/** Whether an unread list has answered for it; until then only its open pages have. */
+	loaded = $state.raw(false);
+	/** Whether more threads may have something unread than are held. */
+	has_more = $state.raw(false);
+	/** Every thread not held has nothing unread up to this `seq`. */
+	complete_through = 0;
+	/** Every `seq` up to this one is known here: what marking the forum read names. */
+	known_through = 0;
+	/** The `seq`s pushed past `known_through`, one before them not heard. */
+	readonly #heard: Set<number> = new Set();
+
+	constructor(cord_id: Uuid, space_id: Uuid) {
+		this.cord_id = cord_id;
+		this.space_id = space_id;
+	}
+
+	/** How many threads have something unread. Reactive. */
+	get unread_threads(): number {
+		let count = 0;
+		for (const thread of this.threads.values()) if (thread.has_unread) count++;
+		return count;
+	}
+
+	/** The thread `thread_id`, held from now on if it wasn't. */
+	thread(thread_id: Uuid): CordForumThreadUnread {
+		let thread = this.threads.get(thread_id);
+		if (!thread) {
+			this.threads.set(thread_id, (thread = new CordForumThreadUnread(this.complete_through)));
+		}
+		return thread;
+	}
+
+	/** A push was heard under `seq`. */
+	hear(seq: number): void {
+		if (seq > this.known_through) this.#heard.add(seq);
+		this.#close_gap();
+	}
+
+	/** An answer covered every `seq` up to this one. */
+	know_through(seq: number): void {
+		if (seq <= this.known_through) return;
+		this.known_through = seq;
+		for (const heard of this.#heard) if (heard <= seq) this.#heard.delete(heard);
+		this.#close_gap();
+	}
+
+	#close_gap(): void {
+		while (this.#heard.delete(this.known_through + 1)) this.known_through++;
+	}
+
+	/** Let go of the threads that say nothing more than `complete_through` does. */
+	settle(): void {
+		for (const [thread_id, thread] of this.threads) {
+			if (thread.is_settled(this.complete_through)) this.threads.delete(thread_id);
+		}
+	}
+}
+
+/** What each forum of the rail's cords has left to read. See the module doc. */
+export class CordForumReadState implements CordSpaceReadState {
+	readonly #api: ThrowingApi<FrontendActionsApi>;
+	readonly #get_self_actor_id: () => Uuid | null;
+	readonly #visibility: CordUnreadSources['visibility'];
+	readonly #loader: CordUnreadLoader<CordForumUnreadListOutput, CordForumEventParams>;
+	readonly #sender: CordForumMarkSender;
+
+	readonly #spaces: SvelteMap<Uuid, CordForumReadSpace> = new SvelteMap();
+
+	/** Marking a forum read, by its space; a failure stays until it's tried again. */
+	readonly marking_space: KeyedAsyncSlot<Uuid> = new KeyedAsyncSlot();
+	/** Marking a thread read, by the thread; a failure stays until it's tried again. */
+	readonly marking_thread: KeyedAsyncSlot<Uuid> = new KeyedAsyncSlot();
+
+	constructor(options: CordForumReadStateOptions) {
+		this.#api = options.api;
+		this.#get_self_actor_id = options.get_self_actor_id;
+		this.#visibility = options.visibility;
+		this.#loader = new CordUnreadLoader({
+			...options,
+			name: 'cord_forum_read',
+			load: (cord_id) => options.api.cord_forum_unread_list({ cord_id }),
+			apply: (cord_id, output, heard) => this.#apply(cord_id, output, heard),
+			on_dropped: (cord_ids) => this.#drop((space) => cord_ids.has(space.cord_id))
+		});
+		this.#sender = new CordForumMarkSender({
+			api: options.api,
+			on_sent: (path) => this.#refill(path),
+			log: options.log,
+			timers: options.timers
+		});
+		// on the server the compiler makes this a no-op, and the root
+		// layout's state lives as long as the page
+		$effect.root(() => {
+			$effect(() => this.sync());
+		});
+	}
+
+	/** Whether the forum `space_id` has anything left to read. Reactive. */
+	space_has_unread(space_id: Uuid): boolean {
+		const space = this.#spaces.get(space_id);
+		return !!space?.loaded && (space.has_more || space.unread_threads > 0);
+	}
+
+	/** What the rail shows for `space_id`: its threads with something unread. */
+	space_unread(space_id: Uuid): CordSpaceUnread | null {
+		const space = this.#spaces.get(space_id);
+		if (!space || !this.space_has_unread(space_id)) return null;
+		const threads = space.unread_threads;
+		const count = format_cord_forum_unread(threads, space.has_more);
+		return {
+			count,
+			mentions: false,
+			words: `${count} unread ${count === '1' ? 'thread' : 'threads'}`
+		};
+	}
+
+	/** Whether any forum of `cord_id` has something left to read. */
+	cord_has_unread(cord_id: Uuid): boolean {
+		for (const space of this.#spaces.values()) {
+			if (space.cord_id === cord_id && this.space_has_unread(space.space_id)) return true;
+		}
+		return false;
+	}
+
+	/** A forum's posts mention no one yet. */
+	cord_has_mention(_cord_id: Uuid): boolean {
+		return false;
+	}
+
+	/** What's unread in the thread `thread_id`, `undefined` for nothing, or while unknown. Reactive. */
+	thread(space_id: Uuid, thread_id: Uuid): CordForumThreadUnread | undefined {
+		return this.#spaces.get(space_id)?.threads.get(thread_id);
+	}
+
+	/** How many posts of the thread are unread, as its row shows it; `null` for none. Reactive. */
+	thread_unread(space_id: Uuid, thread_id: Uuid): string | null {
+		const thread = this.thread(space_id, thread_id);
+		if (!thread?.has_unread) return null;
+		return format_cord_forum_unread(thread.count, thread.has_more);
+	}
+
+	/**
+	 * Read the rail's cords, their subscriptions, and the page's visibility,
+	 * the only reads tracked: load whatever they call for, and as the page
+	 * hides, send the marks that wait. The state's own effect calls it on every
+	 * change; tests call it themselves.
+	 */
+	sync(): void {
+		this.#loader.sync();
+		if (!this.#visibility.visible) untrack(() => this.#sender.flush());
+	}
+
+	/** Forget everything, the marks not yet sent among it, as on an account change. Untracked. */
+	reset(): void {
+		untrack(() => {
+			this.#sender.reset();
+			this.#spaces.clear();
+			this.marking_space.reset();
+			this.marking_thread.reset();
+			this.#loader.reset();
+		});
+	}
+
+	/** Load `cord_id`'s again, as when its spaces or who sees them changed. Untracked. */
+	reload(cord_id: Uuid): void {
+		untrack(() => this.#loader.load(cord_id));
+	}
+
+	/** Take a pushed thread or reply. Untracked. */
+	receive_forum_event(params: CordForumEventParams): void {
+		untrack(() => {
+			const { cord_id } = params;
+			if (!this.#loader.hear(cord_id, params)) return;
+			// a load on its way may predate the space, so this queues another
+			if (!this.#take(params)) this.#loader.load(cord_id);
+		});
+	}
+
+	/** Learn what's unread in the threads of a page of `cord_forum_thread_list`. Untracked. */
+	learn_threads(cord_id: Uuid, space_id: Uuid, page: CordForumThreadListOutput): void {
+		untrack(() => {
+			const space = this.#space(cord_id, space_id);
+			const unread = new Map(page.unread.map((t) => [t.thread_id, t]));
+			for (const { id, activity_seq } of page.threads) {
+				const named = unread.get(id);
+				// what's unread is read after the page, so it covers the page's activity
+				if (named || space.threads.has(id)) learn_thread(space, id, named, activity_seq);
+			}
+		});
+	}
+
+	/**
+	 * Learn which posts of a page of `cord_forum_post_list` are unread.
+	 * Untracked.
+	 *
+	 * @param after_seq - what the page was read after
+	 */
+	learn_posts(
+		cord_id: Uuid,
+		space_id: Uuid,
+		after_seq: number,
+		{ thread, posts, has_more, unread }: CordForumPostListOutput
+	): void {
+		untrack(() => {
+			// the page and the thread's activity are of one moment, so the last
+			// page reaches the thread's newest post
+			const through_seq = has_more ? (posts.at(-1)?.seq ?? after_seq) : thread.activity_seq;
+			this.#space(cord_id, space_id)
+				.thread(thread.id)
+				.learn({ after_seq, through_seq, seqs: unread, has_more: has_more ? null : false });
+		});
+	}
+
+	/** Mark the posts numbered `seqs` read, as they're seen: here at once, and on the server soon. Untracked. */
+	mark_seen(space_id: Uuid, thread_id: Uuid, seqs: Iterable<number>): void {
+		untrack(() => {
+			const space = this.#spaces.get(space_id);
+			const thread = space?.threads.get(thread_id);
+			if (!space || !thread) return;
+			const seen = [...seqs].filter((seq) => thread.remove(seq));
+			if (seen.length) this.#sender.add({ cord_id: space.cord_id, space_id, thread_id }, seen);
+		});
+	}
+
+	/**
+	 * Mark a thread read through `seq`.
+	 *
+	 * @returns resolves once it's answered; never rejects, its failure on
+	 * `marking_thread`
+	 */
+	mark_thread_read(cord_id: Uuid, space_id: Uuid, thread_id: Uuid, seq: number): Promise<void> {
+		return this.marking_thread.run(thread_id, async (signal) => {
+			const { read_seq } = await this.#api.cord_forum_thread_read_through({
+				cord_id,
+				space_id,
+				thread_id,
+				seq
+			});
+			const thread = this.#spaces.get(space_id)?.threads.get(thread_id);
+			if (signal.aborted || !thread) return;
+			this.#sender.drop((path, sent) => path.thread_id === thread_id && sent <= read_seq);
+			const { has_more } = thread;
+			thread.read_through(read_seq);
+			if (has_more) this.#loader.load(cord_id);
+			else this.#refill({ cord_id, space_id, thread_id });
+		});
+	}
+
+	/**
+	 * Mark a forum read through the newest post known here (the module doc).
+	 * Does nothing before its cord has loaded.
+	 *
+	 * @returns resolves once it's answered; never rejects, its failure on
+	 * `marking_space`
+	 */
+	async mark_space_read(space_id: Uuid): Promise<void> {
+		const space = untrack(() => this.#spaces.get(space_id));
+		if (!space?.loaded) return;
+		const { cord_id, known_through } = space;
+		await this.marking_space.run(space_id, async (signal) => {
+			const { read_seq } = await this.#api.cord_forum_read_through({
+				cord_id,
+				space_id,
+				seq: known_through
+			});
+			if (signal.aborted || this.#spaces.get(space_id) !== space) return;
+			this.#sender.drop((path, sent) => path.space_id === space_id && sent <= read_seq);
+			let { has_more } = space;
+			space.has_more = false;
+			space.complete_through = Math.max(space.complete_through, read_seq);
+			for (const thread of space.threads.values()) {
+				has_more ||= thread.has_more;
+				thread.read_through(read_seq);
+			}
+			space.settle();
+			// more than is held was unread, maybe past what was marked
+			if (has_more) this.#loader.load(cord_id);
+		});
+	}
+
+	/** The forum `space_id`, held from now on if it wasn't. */
+	#space(cord_id: Uuid, space_id: Uuid): CordForumReadSpace {
+		let space = this.#spaces.get(space_id);
+		if (!space) this.#spaces.set(space_id, (space = new CordForumReadSpace(cord_id, space_id)));
+		return space;
+	}
+
+	/** Forget the forums `is_gone` names, and the marks that wait for them. */
+	#drop(is_gone: (space: CordForumReadSpace) => boolean): void {
+		const gone = new Set([...this.#spaces.values()].filter(is_gone).map((s) => s.space_id));
+		if (!gone.size) return;
+		for (const space_id of gone) this.#spaces.delete(space_id);
+		this.#sender.drop((path) => gone.has(path.space_id));
+	}
+
+	/**
+	 * Take an unread list's answer for a cord, then the pushes heard while it
+	 * was on its way, which it may predate.
+	 */
+	#apply(
+		cord_id: Uuid,
+		output: CordForumUnreadListOutput,
+		heard: ReadonlyArray<CordForumEventParams>
+	): boolean {
+		const answered = new Set(output.spaces.map((s) => s.space_id));
+		// one only a page has told of may be newer than the answer
+		this.#drop((s) => s.cord_id === cord_id && s.loaded && !answered.has(s.space_id));
+		for (const unread of output.spaces) this.#learn_space(cord_id, unread);
+		for (const params of heard) this.#take(params);
+		return false;
+	}
+
+	#learn_space(
+		cord_id: Uuid,
+		{ space_id, last_seq, threads, has_more }: CordForumUnreadJson
+	): void {
+		const space = this.#space(cord_id, space_id);
+		const named = new Set(threads.map((t) => t.thread_id));
+		for (const unread of threads) learn_thread(space, unread.thread_id, unread, last_seq);
+		space.has_more = has_more;
+		// a capped answer says nothing of the threads it leaves out
+		if (!has_more) {
+			for (const thread_id of space.threads.keys()) {
+				if (!named.has(thread_id)) learn_thread(space, thread_id, undefined, last_seq);
+			}
+			space.complete_through = Math.max(space.complete_through, last_seq);
+		}
+		space.know_through(last_seq);
+		space.loaded = true;
+		space.settle();
+	}
+
+	/**
+	 * Take one pushed post.
+	 *
+	 * @returns whether an answer has its forum
+	 */
+	#take({ cord_id, space_id, post }: CordForumEventParams): boolean {
+		const space = this.#spaces.get(space_id);
+		if (!space || space.cord_id !== cord_id) return false;
+		const { seq, thread_id } = post;
+		space.hear(seq);
+		if (post.deleted_at !== null) {
+			space.thread(thread_id).remove(seq);
+		} else {
+			const self = this.#get_self_actor_id();
+			if (self === null || post.author_id !== self) space.thread(thread_id).add(seq);
+		}
+		return space.loaded;
+	}
+
+	/** Load the rest of what a capped answer left out, once little of what's held is left. */
+	#refill({ cord_id, space_id, thread_id }: CordForumThreadPath): void {
+		const space = this.#spaces.get(space_id);
+		if (!space) return;
+		const thread = space.threads.get(thread_id);
+		const is_low =
+			(space.has_more && space.unread_threads <= CORD_FORUM_UNREAD_LOW) ||
+			(!!thread?.has_more && thread.count <= CORD_FORUM_UNREAD_LOW);
+		if (is_low) this.#loader.load(cord_id);
+	}
+}
+
+/**
+ * Take what a list says of a whole thread: `unread`, or nothing unread, up to
+ * `through_seq`, or a capped answer's last post.
+ *
+ * @mutates space - the thread's entry, made if there's something to hold
+ */
+const learn_thread = (
+	space: CordForumReadSpace,
+	thread_id: Uuid,
+	unread: CordForumThreadUnreadJson | undefined,
+	through_seq: number
+): void => {
+	const { seqs = [], has_more = false } = unread ?? {};
+	space.thread(thread_id).learn({
+		after_seq: 0,
+		through_seq: has_more ? (seqs.at(-1) ?? 0) : through_seq,
+		seqs,
+		has_more
+	});
+};
+
+/** Svelte context for the one `CordForumReadState`, which the root layout provides with the forum. */
+export const cord_forum_read_state_context = create_context<CordForumReadState>();

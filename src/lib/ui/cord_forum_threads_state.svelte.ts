@@ -62,6 +62,9 @@
  * A thread list carries no nonces, so a thread whose outcome was unknown and
  * that only a catch-up finds waits as anyone's does; sent again, it lists.
  *
+ * What a page says is unread isn't kept here: it goes to `on_page`, which the
+ * list's page gives the root's `CordForumReadState`.
+ *
  * `fetch`, `receive`, and the `set_*` methods read nothing trackably, so a
  * component may call them from an `$effect`.
  *
@@ -131,6 +134,8 @@ export interface CordForumThreadsStateOptions {
 	 * is told.
 	 */
 	on_space_gone?: () => void;
+	/** Called with each page read, for what's unread in its threads. */
+	on_page?: (page: CordForumThreadListOutput) => void;
 	/** What a failed catch-up's retry waits on; the global timers by default. */
 	timers?: CordCatchUpTimers;
 }
@@ -143,6 +148,7 @@ export class CordForumThreadsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #on_space_gone: (() => void) | null;
+	readonly #on_page: ((page: CordForumThreadListOutput) => void) | null;
 	readonly #nonces: CordForumNonces;
 	readonly #catch_up: CordCatchUp;
 
@@ -224,6 +230,7 @@ export class CordForumThreadsState {
 		this.space_id = options.space_id;
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#on_space_gone = options.on_space_gone ?? null;
+		this.#on_page = options.on_page ?? null;
 		this.#nonces = new CordForumNonces(options.create_nonce);
 		this.#catch_up = new CordCatchUp({
 			read: (signal) => this.#read_activity(signal),
@@ -250,6 +257,7 @@ export class CordForumThreadsState {
 		await this.list.run(async (signal) => {
 			const page = await this.#api.cord_forum_thread_list({ cord_id, space_id, order }, { signal });
 			if (signal.aborted) return;
+			this.#on_page?.(page);
 			const before = this.#known;
 			// what it holds, less anything it has dropped since it was last read
 			this.#known = new Map();
@@ -286,6 +294,7 @@ export class CordForumThreadsState {
 		await this.more.run(async (signal) => {
 			const page = await this.#api.cord_forum_thread_list(input, { signal });
 			if (signal.aborted) return;
+			this.#on_page?.(page);
 			this.#learn(page.threads);
 			this.#end_at(page.threads, page.has_more);
 			this.#shown = [...new Set([...this.#shown, ...page.threads.map((t) => t.id)])];
@@ -476,6 +485,7 @@ export class CordForumThreadsState {
 				{ signal }
 			);
 			if (signal.aborted) return;
+			this.#on_page?.(page);
 			first ??= page.threads;
 			this.#learn(page.threads);
 			const last = page.threads.at(-1);

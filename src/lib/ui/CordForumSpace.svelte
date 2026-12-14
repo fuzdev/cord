@@ -30,6 +30,11 @@
 	 * those threads (`CordMark`, "new" or "new replies", fading once seen),
 	 * brings the list's start into view, and takes focus to the first of them.
 	 *
+	 * In a build whose root has the forum's read state (`CordForumReadState`),
+	 * a row says how many of its thread's posts are unread, the opening one
+	 * among them, and "mark all read" (`CordMarkAllRead`) marks the whole forum,
+	 * the threads not listed yet included.
+	 *
 	 * @module
 	 */
 
@@ -53,6 +58,7 @@
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
+	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
 	import { CordForumThreadsState } from './cord_forum_threads_state.svelte.ts';
 	import { use_format_cord_catch_up_error, use_format_cord_error } from './cord_errors.ts';
 	import { to_cord_isolated } from './cord_names.ts';
@@ -61,6 +67,7 @@
 	import { CordMarks } from './cord_marks.svelte.ts';
 	import { to_cord_new_threads_words, to_cord_thread_mark_word } from './cord_waiting_toast.ts';
 	import CordCatchUpNotice from './CordCatchUpNotice.svelte';
+	import CordMarkAllRead from './CordMarkAllRead.svelte';
 	import CordMark from './CordMark.svelte';
 	import CordWaitingToast from './CordWaitingToast.svelte';
 	import CordForumThreadForm from './CordForumThreadForm.svelte';
@@ -84,6 +91,8 @@
 	const audience_state = cord_space_audience_state_context.get();
 	const visibility = cord_page_visibility_context.get_maybe();
 	const subscriptions = cord_subscriptions_state_context.get_maybe();
+	// none in a build without the forum's read state
+	const read_state = cord_forum_read_state_context.get_maybe();
 
 	// the page keys this component by the space, so its first ids are its only
 	// ones, which a rename or a reload of the space list, replacing `space`,
@@ -98,6 +107,9 @@
 		cord_id,
 		space_id,
 		get_self_actor_id: () => cord_page.self_actor_id,
+		on_page: read_state
+			? (threads_page) => read_state.learn_threads(cord_id, space_id, threads_page)
+			: undefined,
 		// the space is gone or closed to the reader: the cord's spaces load
 		// again, and the page shows it as not found; one still shown catches
 		// up again
@@ -108,6 +120,8 @@
 	$effect(() => () => {
 		closed.abort();
 		threads.dispose();
+		// what a failed "mark all read" said goes with the page
+		if (!read_state?.marking_space.loading(space_id)) read_state?.marking_space.delete(space_id);
 	});
 
 	const order: CordForumThreadOrder = $derived(
@@ -214,10 +228,24 @@
 	can read them, and so can the instance's operator.
 </p>
 
-<nav class="row gap_sm" aria-label="thread order">
-	<a href={space_href} aria-current={order === 'activity' ? 'true' : undefined}>recent activity</a>
-	<a href="{space_href}?order=new" aria-current={order === 'new' ? 'true' : undefined}>newest</a>
-</nav>
+<div class="row flex-wrap:wrap justify-content:space-between column_gap_md">
+	<nav class="row gap_sm mb_0" aria-label="thread order">
+		<a href={space_href} aria-current={order === 'activity' ? 'true' : undefined}>
+			recent activity
+		</a>
+		<a href="{space_href}?order=new" aria-current={order === 'new' ? 'true' : undefined}>newest</a>
+	</nav>
+	{#if read_state}
+		{@const error = read_state.marking_space.error(space_id)}
+		<CordMarkAllRead
+			unread={read_state.space_has_unread(space_id)}
+			label="mark all read in {to_cord_isolated(space.name)}"
+			pending={read_state.marking_space.loading(space_id)}
+			error={error ? `Couldn't mark it all read: ${format_error(error)}` : null}
+			onpress={() => void read_state.mark_space_read(space_id)}
+		/>
+	{/if}
+</div>
 
 {#if form_open}
 	<section>
@@ -263,6 +291,7 @@
 	>
 		{#each threads.threads as thread (thread.id)}
 			{@const author = cord_page.actor_name(thread.author_id)}
+			{@const unread = read_state?.thread_unread(space_id, thread.id)}
 			<li class="thread">
 				<a id="thread-{thread.id}" href={to_thread_href(thread.id)}>
 					<strong><bdi>{thread.title}</bdi></strong>
@@ -278,6 +307,7 @@
 						<time datetime={thread.activity_at}>
 							{format_relative_time(thread.activity_at, now)}
 						</time>
+						{#if unread}<span class="text_80">· {unread} unread</span>{/if}
 					</span>
 				</div>
 			</li>

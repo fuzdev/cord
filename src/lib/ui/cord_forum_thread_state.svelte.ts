@@ -53,6 +53,9 @@
  * outcome is unknown, sent again unchanged, repeats it, and the server
  * answers the reply it first wrote; once one lands, the next starts fresh.
  *
+ * What a page says is unread isn't kept here: it goes to `on_page`, which the
+ * thread's page gives the root's `CordForumReadState`.
+ *
  * `fetch`, `receive`, and the `set_*` methods read nothing trackably, so a
  * component may call them from an `$effect`.
  *
@@ -71,6 +74,7 @@ import {
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	type CordForumEventParams,
 	type CordForumPostJson,
+	type CordForumPostListOutput,
 	type CordForumThreadJson
 } from '../cord_action_specs.ts';
 import { is_cord_space_gone, rpc_error_reason, to_cord_forum_send_failure } from './cord_errors.ts';
@@ -134,6 +138,11 @@ export interface CordForumThreadStateOptions {
 	 */
 	on_space_gone?: () => void;
 	/**
+	 * Called with each page read, and the `seq` it was read after, before any of
+	 * it shows, for which of its posts are unread.
+	 */
+	on_page?: (page: CordForumPostListOutput, after_seq: number) => void;
+	/**
 	 * Called when a reply that had settled as failed or unknown turns out to
 	 * have landed, with the text it carried, so a form still holding it lets it
 	 * go; not once something else has been sent from that form.
@@ -150,6 +159,7 @@ export class CordForumThreadState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #on_space_gone: (() => void) | null;
+	readonly #on_page: ((page: CordForumPostListOutput, after_seq: number) => void) | null;
 	readonly #on_own_landed: ((post: CordForumPostJson, text: string) => void) | null;
 	readonly #nonces: CordForumNonces;
 	readonly #page_size: number;
@@ -203,6 +213,7 @@ export class CordForumThreadState {
 		this.thread_id = options.thread_id;
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#on_space_gone = options.on_space_gone ?? null;
+		this.#on_page = options.on_page ?? null;
 		this.#on_own_landed = options.on_own_landed ?? null;
 		this.#nonces = new CordForumNonces(options.create_nonce);
 		this.#page_size = options.page_size ?? CORD_FORUM_POST_LIST_LIMIT_MAX;
@@ -233,17 +244,19 @@ export class CordForumThreadState {
 			let thread: CordForumThreadJson;
 			let has_more: boolean;
 			do {
+				const after_seq = tree.loaded_through_seq;
 				const page = await this.#api.cord_forum_post_list(
 					{
 						cord_id,
 						space_id,
 						thread_id,
-						after_seq: tree.loaded_through_seq,
+						after_seq,
 						limit: this.#page_size
 					},
 					{ signal }
 				);
 				if (signal.aborted) return;
+				this.#on_page?.(page, after_seq);
 				tree = cord_forum_tree_add_page(tree, page.posts);
 				thread = page.thread;
 				// a page that held nothing can't move the cursor, so it ends the read
@@ -409,17 +422,19 @@ export class CordForumThreadState {
 		this.#reading = true;
 		try {
 			do {
+				const after_seq = this.tree.loaded_through_seq;
 				const page = await this.#api.cord_forum_post_list(
 					{
 						cord_id,
 						space_id,
 						thread_id,
-						after_seq: this.tree.loaded_through_seq,
+						after_seq,
 						limit: this.#page_size
 					},
 					{ signal }
 				);
 				if (signal.aborted) return;
+				this.#on_page?.(page, after_seq);
 				this.thread = to_newer_cord_forum_thread(this.thread, page.thread);
 				this.#take(page.posts, true);
 				activity_seq = page.thread.activity_seq;

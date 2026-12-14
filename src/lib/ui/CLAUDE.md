@@ -33,10 +33,16 @@ it when the signed-in account changes:
   text, and the lines watched
 - `cord_chat_read_state.svelte.ts` — with chat mounted: your place in each
   chat space and what's unread
+- `cord_forum_read_state.svelte.ts` — with the forum mounted: the posts left
+  to read in each thread (`cord_forum_unread.svelte.ts`), and sending the
+  ones seen (`cord_forum_mark_sender.ts`)
+- `cord_space_read_states.ts` — those two by kind, as the rail reads them.
+  When each loads a cord is one `CordUnreadLoader`'s
+  (`cord_unread_loader.svelte.ts`)
 
 It names the build's kinds once (`CORD_KIND_MOUNTS_ALL`), for
-`create_cord_rpc` and `CordSpacesState`. A build without lines or chat makes
-none of that kind's state, and its views do without.
+`create_cord_rpc` and `CordSpacesState`. A build without a kind makes none of
+that kind's state, and its views do without.
 
 ## A page's state
 
@@ -51,6 +57,8 @@ Built by the page that shows it:
 - `cord_attachment_uploads.svelte.ts` — a chat form's files and their nonce
 - `cord_forum_threads_state.svelte.ts`, `cord_forum_thread_state.svelte.ts` —
   an open forum's thread list, and an open thread
+- `cord_forum_reading.svelte.ts` — which of an open thread's posts are unread,
+  and reading them as they're seen
 - `cord_join_state.svelte.ts` — an invite link and a newcomer's way in
 
 Shared under them: `cord_catch_up.svelte.ts` (when a view reads what it could
@@ -82,7 +90,8 @@ Rules and words kept apart from the page, so they're tested without one:
 - **A chat space** — `CordChatSpace`, with `CordAttachmentPicker` and
   `CordMessageAttachments`
 - **A forum** — `CordForumSpace`, `CordForumThreadForm`, `CordForumThread`,
-  `CordForumBackLink`, with `CordWaitingToast` and `CordMark`
+  `CordForumBackLink`, with `CordWaitingToast`, `CordMark`,
+  `CordForumUnreadButton`, and `CordMarkAllRead`
 - **Shared by the kinds** — `CordMessageLog` (a line's text and chat),
   `CordMessageForm` (those and a forum's replies), `CordMentionPicker`,
   `CordReactionChips`, `CordReactionPalette`, and `CordCatchUpNotice` (chat
@@ -117,6 +126,11 @@ Rules and words kept apart from the page, so they're tested without one:
   the cord's spaces loaded again, so the page turns into its not-found view.
 - **In a forum nothing others write moves what's being read.** It waits
   behind a `CordWaitingToast`; what this tab writes shows at once.
+- **What's unread counts the same wherever it shows**, from the kind's one
+  read state: a page tells it what its own reads answered and what's been
+  seen, and keeps no count of its own. A post behind the toast hasn't been
+  seen, so it stays unread. Whatever shows every kind's counts asks
+  `cord_space_read_states_context`, never which kind a space is.
 - A nonce marks a write as this tab's own only with the signed-in actor as
   its author, since every reader sees the nonces. A form that keeps its words
   until a send lands keeps the nonce with them, so sending again can't post
@@ -184,4 +198,5 @@ an input method, and touch. Don't describe it as verified:
   forms
 - a forum: the thread list, nested replies and their flat run past the cap,
   the forms and Ctrl+Enter, the waiting toast's announcements and where focus
-  goes once it's pressed, the marks
+  goes once it's pressed, the marks, "{n} unread" and the next one's button,
+  and "mark all read"

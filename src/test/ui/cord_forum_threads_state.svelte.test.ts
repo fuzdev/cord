@@ -115,6 +115,28 @@ describe('CordForumThreadsState listing', () => {
 		assert.isFalse(state.has_more);
 	});
 
+	test('every page read is told of, the catch-up’s too', async () => {
+		const { api, lists } = create_held_api();
+		const pages: Array<Array<string>> = [];
+		const state = new CordForumThreadsState({
+			api,
+			cord_id: PORCH,
+			space_id: GARDEN,
+			on_page: (page) => pages.push(page.threads.map((t) => t.title))
+		});
+		const fetched = state.fetch('activity');
+		lists[0]!.answer({ threads: [thread(9)], has_more: true });
+		await fetched;
+		const more = state.load_more();
+		lists[1]!.answer({ threads: [thread(4)], has_more: false });
+		await more;
+		const caught = state.catch_up();
+		lists[2]!.answer({ threads: [thread(10), thread(9)], has_more: true });
+		await caught;
+		assert.deepEqual(pages, [['t9'], ['t4'], ['t10', 't9']]);
+		state.dispose();
+	});
+
 	test('the activity order pages past the last thread’s pinned and activity_seq', async () => {
 		const { state, lists } = await open(
 			[thread(9, { pinned: true }), thread(5, { activity_seq: 12 })],

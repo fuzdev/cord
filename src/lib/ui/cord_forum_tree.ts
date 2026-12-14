@@ -185,11 +185,14 @@ export const cord_forum_tree_release = (tree: CordForumTree): CordForumTreeRelea
 	if (!insertable.length) return { tree, ids: [] };
 	const released = cord_forum_tree_take(tree, insertable, { shows: () => true });
 	const placed = new Set(insertable.map((post) => post.id));
-	return { tree: released, ids: to_reading_order(released).filter((id) => placed.has(id)) };
+	return {
+		tree: released,
+		ids: cord_forum_tree_reading_order(released).filter((id) => placed.has(id))
+	};
 };
 
 /** Every post shown, each followed by everything below it: the order a page reads in. */
-const to_reading_order = (tree: CordForumTree): Array<Uuid> => {
+export const cord_forum_tree_reading_order = (tree: CordForumTree): Array<Uuid> => {
 	const out: Array<Uuid> = [];
 	const stack: Array<Uuid> = tree.opening_id === null ? [] : [tree.opening_id];
 	for (let id = stack.pop(); id !== undefined; id = stack.pop()) {

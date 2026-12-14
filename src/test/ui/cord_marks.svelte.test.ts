@@ -72,6 +72,17 @@ describe('CordMarks', () => {
 		assert.strictEqual(marks.status('a'), 'standing');
 	});
 
+	test('fading takes a standing mark at once, its clock with it, and no other', () => {
+		const { timers, marks } = create();
+		marks.mark(['a', 'b']);
+		marks.set_in_view('a', true);
+		marks.fade(['a', 'c']);
+		assert.strictEqual(timers.pending_count, 0);
+		assert.strictEqual(marks.status('a'), 'faded');
+		assert.strictEqual(marks.status('b'), 'standing');
+		assert.isUndefined(marks.status('c'));
+	});
+
 	test('reset forgets the marks and their clocks', () => {
 		const { timers, marks } = create();
 		marks.mark(['a']);

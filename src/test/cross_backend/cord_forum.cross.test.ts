@@ -46,6 +46,7 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND
 } from '#lib/cord_action_specs.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
+import { CordForumReadState } from '#lib/ui/cord_forum_read_state.svelte.ts';
 import { CordForumThreadsState } from '#lib/ui/cord_forum_threads_state.svelte.ts';
 import { CordForumThreadState } from '#lib/ui/cord_forum_thread_state.svelte.ts';
 import { CORD_SOCKET_LOST_REASON, rpc_error_reason } from '#lib/ui/cord_errors.ts';
@@ -76,7 +77,8 @@ import {
  * send settles promptly, never left pending; and hearing the cord through
  * `CordSubscriptionsState`, both hold what another member writes until it's
  * asked for, show their own at once, and catch up on what was written while
- * the connection was down. Each test starts from a fresh
+ * the connection was down, as the reader's `CordForumReadState` counts it
+ * unread, marks it, and finds what another of its tabs read. Each test starts from a fresh
  * keeper and no cords (`_testing_reset`).
  */
 
@@ -1035,6 +1037,111 @@ describe("the forum's client states over a socket", () => {
 		} finally {
 			threads.dispose();
 			state.dispose();
+			await close_all(sockets);
+		}
+	});
+
+	test('a reader counts what others write, reads it, and finds it read after a drop and in another tab', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+
+		let handlers: Record<string, { receive?: (event: unknown) => unknown } | undefined> = {};
+		const tab = new SocketTab(
+			{
+				receive: (method, params) => void handlers[method]?.receive?.({ data: { input: params } }),
+				sync_connection: () => subscriptions.client.sync_connection()
+			},
+			{ wait_ms: SETTLE_MS }
+		);
+		const subscriptions: CordSubscriptionsState = new CordSubscriptionsState({
+			rpc: create_presence_rpc(tab),
+			get_cord_ids: () => [cord.id]
+		});
+		handlers = create_cord_subscription_handlers(subscriptions) as typeof handlers;
+		/** The calls answered, by method. */
+		const answered: Array<string> = [];
+		const api = Object.fromEntries(
+			[
+				'cord_forum_unread_list',
+				'cord_forum_read_set',
+				'cord_forum_read_through',
+				'cord_forum_thread_read_through'
+			].map((method) => [
+				method,
+				async (input: unknown) => {
+					const output = await tab.request(method, input);
+					answered.push(method);
+					return output;
+				}
+			])
+		) as unknown as ThrowingApi<FrontendActionsApi>;
+		const visibility = { visible: true };
+		/** What a tab of ada's holds, following the one connection. */
+		const create_read = (): CordForumReadState =>
+			new CordForumReadState({
+				api,
+				get_cord_ids: () => [cord.id],
+				get_subscribed: () => subscriptions.subscribed,
+				visibility,
+				get_self_actor_id: () => ada.actor.id
+			});
+		const read = create_read();
+		subscriptions.listen_all_spaces('cord_forum_event', (params) =>
+			read.receive_forum_event(params)
+		);
+		const threads_unread = (of = read): string => of.space_unread(board)?.count ?? '0';
+
+		const sockets = [await open_session_ws(ws_target, ada, { admitted: true })];
+		try {
+			tab.connect(sockets[0]!);
+			subscriptions.sync();
+			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscription');
+			read.sync();
+			const rota = await start(fixture, fixture, cord.id, board, 'the rota');
+			const first = await reply(fixture, fixture, cord.id, board, rota.post.id);
+			const swap = await start(fixture, fixture, cord.id, board, 'the swap');
+			await tab.until(() => threads_unread() === '2', 'both threads');
+			await tab.until(() => read.thread_unread(board, rota.thread.id) === '2', 'both posts');
+
+			// ada's own is never unread, and reading one sends it as the page hides
+			await reply(fixture, ada, cord.id, board, rota.post.id);
+			read.mark_seen(board, rota.thread.id, [rota.post.seq]);
+			visibility.visible = false;
+			read.sync();
+			assert.strictEqual(read.thread_unread(board, rota.thread.id), '1');
+			await tab.until(() => answered.includes('cord_forum_read_set'), 'the mark');
+
+			// another of her tabs finds it so
+			visibility.visible = true;
+			const other = create_read();
+			other.sync();
+			await tab.until(() => threads_unread(other) === '2', "the other tab's list");
+			assert.deepEqual(other.thread(board, rota.thread.id)?.seqs, [first.seq]);
+			await other.mark_thread_read(cord.id, board, rota.thread.id, first.seq);
+			assert.strictEqual(threads_unread(other), '1');
+
+			// written while the connection is down, heard by no push
+			await tab.drop();
+			const missed = await reply(fixture, fixture, cord.id, board, swap.post.id);
+			sockets.push(await open_session_ws(ws_target, ada, { admitted: true }));
+			tab.connect(sockets[1]!);
+			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscription');
+			read.sync();
+			await tab.until(() => read.thread_unread(board, swap.thread.id) === '2', 'the missed one');
+			assert.strictEqual(threads_unread(), '1', 'the rota was read in the other tab');
+			assert.deepEqual(read.thread(board, swap.thread.id)?.seqs, [swap.post.seq, missed.seq]);
+
+			await read.mark_space_read(board);
+			assert.isNull(read.marking_space.error(board));
+			assert.strictEqual(threads_unread(), '0');
+			const late = await reply(fixture, fixture, cord.id, board, swap.post.id);
+			await tab.until(() => threads_unread() === '1', 'one posted since');
+			assert.deepEqual(read.thread(board, swap.thread.id)?.seqs, [late.seq]);
+		} finally {
+			read.reset();
 			await close_all(sockets);
 		}
 	});

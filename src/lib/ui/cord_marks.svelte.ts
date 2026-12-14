@@ -1,10 +1,12 @@
 /**
  * Which of a page's items are marked, and until when. A page marks items
- * that have just taken their place somewhere a reader may have to look for
- * them (a thread's replies, a list's threads); each mark stands until its
- * item has been in view for `CORD_MARK_DURATION` while the page is visible,
- * then fades. The clock starts on being seen, not on being marked, and
- * starts over if the item leaves the view, or the page does, before it's up.
+ * that a reader may have to look for: those that have just taken their place
+ * (a thread's replies, a list's threads), and a thread's unread posts; each
+ * mark stands until its item has been in view for `CORD_MARK_DURATION` while
+ * the page is visible, then fades. The clock starts on being seen, not on
+ * being marked, and starts over if the item leaves the view, or the page
+ * does, before it's up.
+ * A mark whose reason has gone fades at once (`fade`).
  *
  * It knows nothing of why an item is marked or how a mark looks:
  * `CordMark.svelte` draws one, and says whether it's in view.
@@ -58,6 +60,18 @@ export class CordMarks {
 				this.#stop_clock(key);
 				this.#marks.set(key, 'standing');
 				this.#start_clock(key);
+			}
+		});
+	}
+
+	/** Fade items' standing marks now, seen or not, as when what they say stops being so. Untracked. */
+	fade(keys: Iterable<string>): void {
+		untrack(() => {
+			for (const key of keys) {
+				if (this.#marks.get(key) !== 'standing') continue;
+				this.#stop_clock(key);
+				this.#in_view.delete(key);
+				this.#marks.set(key, 'faded');
 			}
 		});
 	}

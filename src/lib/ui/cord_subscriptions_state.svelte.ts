@@ -59,8 +59,9 @@
  * message, a message's reactions, a forum's thread or reply) comes to
  * `receive_space_event`, which hands it to the listeners of its method: first
  * those on every space (`listen_all_spaces`, the root's for
- * `CordChatReadState`, which counts unread messages whether or not their
- * space is open; a reaction is never unread), then those on its space
+ * `CordChatReadState` and `CordForumReadState`, which count what's unread
+ * whether or not its space is open; a reaction is never unread), then those
+ * on its space
  * (`listen`, an open space's or thread's page). One that throws keeps no
  * other from hearing. An event for a cord the tab no longer hears (`hears`)
  * is dropped.

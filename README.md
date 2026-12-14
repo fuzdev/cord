@@ -129,7 +129,10 @@ database.
   instance, where its operator can read them too. New replies and threads
   arrive as they're written without moving what you're reading: reply
   counts change in place, and a button at the bottom says what's new, then
-  puts it where it belongs, marked until you've seen it
+  puts it where it belongs, marked until you've seen it. A post is unread
+  until it's been on your screen: the rail counts the threads with something
+  unread, each thread says how many of its posts are, and a button in it goes
+  to the next one; a forum or a thread can also be marked all read
 - who's online: each member chooses whether the members of their cords
   can see when they have Cord open, off until they turn it on, and can
   choose differently for any cord; the rail lists who's online in the cord

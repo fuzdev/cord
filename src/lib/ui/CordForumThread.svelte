@@ -48,11 +48,22 @@
 	 * written later, is let go from the form that still holds it, as it would
 	 * have been had the answer come.
 	 *
+	 * **What's unread** (`CordForumReading`, in a build whose root has the
+	 * forum's read state) is marked as a new reply is, and is read as any of
+	 * its `article` comes on the screen, its replies, which its list item
+	 * holds too, saying nothing of it. The thread opens at its top, whatever is
+	 * unread. `CordForumUnreadButton` counts what's left of the posts shown and
+	 * goes to the next one below what's on the screen, then from the top again;
+	 * the post it goes to takes focus and offers the next one itself, in a
+	 * button seen once focus reaches it. "mark all read" (`CordMarkAllRead`)
+	 * marks the posts shown, and nothing that waits behind the toast.
+	 *
 	 * @module
 	 */
 
 	import { tick } from 'svelte';
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
+	import { intersect } from '@fuzdev/fuz_ui/intersect.svelte.ts';
 	import { sidebar_state_context } from '@fuzdev/fuz_ui/sidebar_state.svelte.ts';
 	import { format_relative_time } from '@fuzdev/fuz_app/ui/ui_format.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
@@ -68,6 +79,8 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
+	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
+	import { CordForumReading } from './cord_forum_reading.svelte.ts';
 	import { CordForumThreadState } from './cord_forum_thread_state.svelte.ts';
 	import {
 		CORD_FORUM_INDENT_MAX,
@@ -75,7 +88,7 @@
 		to_cord_forum_nodes,
 		type CordForumNode
 	} from './cord_forum_tree.ts';
-	import { to_cord_actor_label, type CordActorName } from './cord_names.ts';
+	import { to_cord_actor_label, to_cord_isolated, type CordActorName } from './cord_names.ts';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
 	import {
 		CORD_FORUM_THREAD_NOT_FOUND_MESSAGE,
@@ -86,6 +99,8 @@
 	import { to_cord_new_replies_words } from './cord_waiting_toast.ts';
 	import CordForumBackLink from './CordForumBackLink.svelte';
 	import CordCatchUpNotice from './CordCatchUpNotice.svelte';
+	import CordForumUnreadButton from './CordForumUnreadButton.svelte';
+	import CordMarkAllRead from './CordMarkAllRead.svelte';
 	import CordMark from './CordMark.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
 	import CordWaitingToast from './CordWaitingToast.svelte';
@@ -117,6 +132,8 @@
 	const spaces_state = cord_spaces_state_context.get();
 	const visibility = cord_page_visibility_context.get_maybe();
 	const subscriptions = cord_subscriptions_state_context.get_maybe();
+	// none in a build without the forum's read state
+	const read_state = cord_forum_read_state_context.get_maybe();
 	const get_sidebar = sidebar_state_context.get_maybe();
 
 	// the route keys this component by the space and the thread, so its first
@@ -140,6 +157,9 @@
 		on_space_gone: async () => {
 			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) thread_state.resume();
 		},
+		on_page: read_state
+			? (page, after_seq) => read_state.learn_posts(cord_id, space_id, after_seq, page)
+			: undefined,
 		on_own_landed: (post, text) => landed_late(post, text)
 	});
 	$effect(() => () => {
@@ -164,11 +184,26 @@
 	// the marks on the replies a press put in place
 	const marks = new CordMarks();
 	$effect(() => () => marks.reset());
+	// what's unread of the posts shown, and reading it
+	// svelte-ignore state_referenced_locally
+	const reading = read_state
+		? new CordForumReading({
+				read_state,
+				cord_id,
+				space_id,
+				thread_id,
+				get_tree: () => thread_state.tree,
+				marks
+			})
+		: null;
+	$effect(() => () => reading?.dispose());
 	$effect(() => {
 		const visible = visibility?.visible ?? false;
 		thread_state.set_visible(visible);
 		marks.set_visible(visible);
+		reading?.set_visible(visible);
 	});
+	$effect(() => reading?.sync_marks());
 	// the member list names the authors, loaded again for one who joined since
 	$effect(() => {
 		void cord_page.fetch_members(cord_id);
@@ -324,6 +359,27 @@
 		if (ids[0]) focus_post(ids[0]);
 	};
 
+	/** The post "{n} unread" last went to, which offers the next. */
+	let landed_on: Uuid | null = $state.raw(null);
+	let next_el: HTMLElement | undefined = $state.raw();
+
+	/** Go to the next unread post below the view, else to the first. */
+	const go_to_unread = (): void => {
+		const next = reading?.next_unread((post_id) => {
+			const el = document.getElementById(`post-${post_id}`);
+			return !!el && el.getBoundingClientRect().top > 0;
+		});
+		if (!next) return;
+		landed_on = next;
+		focus_post(next);
+	};
+	// its button goes with the last unread post: focus on it stays on its post
+	$effect.pre(() => {
+		if (!reading?.count && next_el && next_el === document.activeElement) {
+			next_el.closest('article')?.focus({ preventScroll: true });
+		}
+	});
+
 	// the form at the foot answers the opening post
 	const foot_draft = new CordTextDraft();
 </script>
@@ -344,6 +400,17 @@
 	{/if}
 {:else}
 	<h2><bdi>{thread.title}</bdi></h2>
+	{#if reading && read_state}
+		{@const error = read_state.marking_thread.error(thread_id)}
+		<CordForumUnreadButton count={reading.count} onpress={go_to_unread} />
+		<CordMarkAllRead
+			unread={reading.count > 0}
+			label="mark all read in {to_cord_isolated(thread.title)}"
+			pending={reading.marking}
+			error={error ? `Couldn't mark it all read: ${format_error(error)}` : null}
+			onpress={() => void reading.mark_all_read()}
+		/>
+	{/if}
 	{@render post_view(opening, false, null)}
 	{#if nodes.length}
 		<ul class="replies" aria-label="replies">
@@ -395,7 +462,21 @@
 {#snippet post_view(post: CordForumPostJson, is_reply: boolean, named_parent_id: Uuid | null)}
 	{@const author = author_of(post)}
 	{@const parent = named_parent_id ? thread_state.tree.posts.get(named_parent_id) : undefined}
-	<article id="post-{post.id}" class="post" tabindex="-1">
+	<!-- a pixel in, since edges that only touch count as intersecting -->
+	<article
+		id="post-{post.id}"
+		class="post"
+		tabindex="-1"
+		{@attach intersect(() =>
+			reading?.is_unread(post)
+				? {
+						onintersect: ({ intersecting }) => reading.set_in_view(post, intersecting),
+						ondisconnect: () => reading.set_in_view(post, false),
+						options: { rootMargin: '-1px' }
+					}
+				: null
+		)}
+	>
 		<div class="row gap_xs text_50 font_size_sm">
 			<strong class="ellipsis text_70">
 				{#if author.name}<bdi>{author.text}</bdi>{:else}{author.text}{/if}
@@ -419,6 +500,17 @@
 			<p class="text_50">{tombstone(post.deleted_by_author)}</p>
 		{:else}
 			<p class="body">{post.body}</p>
+		{/if}
+		{#if landed_on === post.id && reading?.count}
+			<button
+				type="button"
+				class="next sized_sm"
+				bind:this={next_el}
+				aria-label="{reading.count} unread, go to the next"
+				onclick={go_to_unread}
+			>
+				{reading.count} unread
+			</button>
 		{/if}
 		{#if is_reply && !post.deleted_at}
 			<button
@@ -472,6 +564,15 @@
 		outline-offset: var(--space_xs);
 		/* room above its focus ring when it's brought to the top of the view */
 		scroll-margin-top: var(--space_md);
+	}
+	/* in its post's corner, over nothing until focus reaches it */
+	.next {
+		position: absolute;
+		right: 0;
+		bottom: 0;
+	}
+	.next:not(:focus) {
+		clip-path: inset(50%);
 	}
 	.post > p {
 		margin-bottom: var(--space_xs);

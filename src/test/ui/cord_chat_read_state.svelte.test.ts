@@ -108,6 +108,25 @@ const loaded = async (spaces: Array<CordChatUnreadJson>) => {
 const push = (read: CordChatReadState, m: CordChatMessageJson, cord_id: Uuid = PORCH): void =>
 	read.receive_chat_event({ cord_id, space_id: m.space_id, message: m });
 
+describe('CordChatReadState in the rail', () => {
+	test('a count in words, the mentions among them', async () => {
+		const { read } = await loaded([
+			unread_json(HEARTH, 5, 2, 3),
+			unread_json(TABLE, 5, 2, 3, 1),
+			unread_json(LOFT, 5, 5, 0)
+		]);
+		assert.deepEqual(read.space_unread(HEARTH), {
+			count: '3',
+			mentions: false,
+			words: '3 unread'
+		});
+		const mentioned = read.space_unread(TABLE);
+		assert.strictEqual(mentioned?.words, '3 unread, 1 mentioning you');
+		assert.isTrue(mentioned?.mentions);
+		assert.isNull(read.space_unread(LOFT));
+	});
+});
+
 describe('CordChatReadState loading', () => {
 	test("loads a cord's counts once its subscription is answered", async () => {
 		const { read, lists, inputs } = create_read_state();

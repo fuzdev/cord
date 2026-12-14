@@ -32,11 +32,12 @@
 	 * without lines (`CordRpc.mounts`) has
 	 * no call state, so the rail has no call bar and watches nothing.
 	 *
-	 * In a build with chat, a chat space nested under the cord you're on
-	 * shows how many messages are left to read in it, as a plain count
-	 * (`CordChatReadState`; past the server's cap, the cap less one with a
-	 * `+`), and a cord whose spaces aren't nested under it shows a quiet dot
-	 * while any of its chat spaces has something unread. The cord you're on
+	 * A space nested under the cord you're on shows what's left to read in it,
+	 * as a plain count, in the terms of its kind: a chat's messages, a forum's
+	 * threads with something unread. The rail asks whichever kinds' read states
+	 * the build mounts (`CordSpaceReadStates`), and names no kind. A cord whose
+	 * spaces aren't nested under it shows a quiet dot while any of its spaces
+	 * has something unread. The cord you're on
 	 * shows no dot while its spaces are nested, since their counts are there.
 	 * While something unread in a space mentions you, its count reads `@3`,
 	 * and its name for a screen reader says how many mention you; a cord's dot
@@ -76,10 +77,7 @@
 	import { cord_call_state_context, type CordCallPhase } from './cord_call_state.svelte.ts';
 	import { to_cord_call_ended_message, use_format_cord_error } from './cord_errors.ts';
 	import CordCallControls from './CordCallControls.svelte';
-	import {
-		cord_chat_read_state_context,
-		format_cord_chat_unread
-	} from './cord_chat_read_state.svelte.ts';
+	import { cord_space_read_states_context } from './cord_space_read_states.ts';
 	import { prevent_double_click_selection } from './double_click.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import CordAudienceGlyph from './CordAudienceGlyph.svelte';
@@ -97,8 +95,9 @@
 	const { socket } = cord_rpc_context.get();
 	// none in a build without lines
 	const call_state = cord_call_state_context.get_maybe();
-	// none in a build without chat
-	const read_state = cord_chat_read_state_context.get_maybe();
+	// what's left to read, by kind, for the kinds the build mounts
+	const read_states = cord_space_read_states_context.get();
+	const read_states_all = Object.values(read_states);
 
 	const signed_out = $derived(auth_state.session_checked && !auth_state.verified);
 
@@ -285,8 +284,8 @@
 				{@const spaces =
 					cord.id === selected_cord_id ? spaces_state.loaded_spaces(cord.id) : undefined}
 				<!-- the dot only where the spaces and their counts aren't nested below -->
-				{@const marked = !spaces?.length && !!read_state?.cord_has_unread(cord.id)}
-				{@const mentioned = marked && !!read_state?.cord_has_mention(cord.id)}
+				{@const marked = !spaces?.length && read_states_all.some((s) => s.cord_has_unread(cord.id))}
+				{@const mentioned = marked && read_states_all.some((s) => s.cord_has_mention(cord.id))}
 				{@const cord_label = mentioned
 					? `${to_cord_isolated(cord.name)}, unread, mentioning you`
 					: marked
@@ -318,24 +317,11 @@
 									})}
 									{@const on_line =
 										space.kind === 'line' ? (call_state?.occupancy(space.id)?.length ?? 0) : 0}
-									{@const unread =
-										space.kind === 'chat' && read_state
-											? format_cord_chat_unread(read_state.unread(space.id))
-											: '0'}
-									{@const mentions =
-										space.kind === 'chat' && read_state
-											? format_cord_chat_unread(read_state.mentions(space.id))
-											: '0'}
+									{@const unread = read_states[space.kind]?.space_unread(space.id)}
 									{@const audience = space.restricted
 										? `seen by ${audience_state.phrase(space, auth_state.actor?.id ?? null, true)}`
 										: null}
-									{@const state_words =
-										on_line > 0
-											? `${on_line} on the line`
-											: unread !== '0'
-												? `${unread} unread` +
-													(mentions !== '0' ? `, ${mentions} mentioning you` : '')
-												: null}
+									{@const state_words = on_line > 0 ? `${on_line} on the line` : unread?.words}
 									{@const label =
 										audience || state_words
 											? [to_cord_isolated(space.name), audience, state_words]
@@ -364,12 +350,12 @@
 											{/if}
 											{#if on_line > 0}
 												<span class="text_50 font_size_sm" aria-hidden="true">{on_line}</span>
-											{:else if unread !== '0'}
+											{:else if unread}
 												<span
-													class={['font_size_sm', mentions !== '0' && 'bold']}
+													class={['font_size_sm', unread.mentions && 'bold']}
 													aria-hidden="true"
 												>
-													{mentions !== '0' ? '@' : ''}{unread}
+													{unread.mentions ? '@' : ''}{unread.count}
 												</span>
 											{/if}
 										</a>
