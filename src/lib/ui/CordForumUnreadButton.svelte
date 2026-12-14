@@ -1,11 +1,15 @@
 <script lang="ts">
 	/**
-	 * A thread's "{n} unread", which goes to the next unread post. It stays at
-	 * the top of the view as the thread scrolls, over the content on the side
-	 * away from where a post's words start, and takes no room of its own, so
-	 * nothing moves as its number drops and it goes. Focus on it as it goes
+	 * A thread's "{n} unread", which goes to the next unread post. It stays in
+	 * the bottom corner of the view as the thread scrolls, over the content on
+	 * the side away from where a post's words start, beside the place of the
+	 * page's `CordWaitingToast`, or a row above it where the two wouldn't fit.
+	 * Nothing moves as its number drops and it goes. Focus on it as it goes
 	 * moves to its place. The number isn't announced as it drops, which would
 	 * talk over what's being read.
+	 *
+	 * The page gives it a layer over the posts to stick in, rendered ahead of
+	 * them, so a keyboard meets it before them and not after.
 	 *
 	 * It's one of two ways to the next unread post: the one it goes to offers
 	 * the same, since going back up to this by keyboard would pass everything
@@ -51,16 +55,21 @@
 <style>
 	.place {
 		position: sticky;
-		top: var(--space_sm);
+		bottom: var(--space_sm);
 		/* over the content, under the shell's sidebar and its toggle */
 		z-index: 1;
 		display: flex;
 		justify-content: flex-end;
+		align-items: center;
 		height: var(--input_height);
-		/* what follows starts on the same line */
-		margin-bottom: calc(-1 * var(--input_height));
 		pointer-events: none;
 		outline: none;
+	}
+	/* too narrow for the toast beside it */
+	@media (max-width: 24rem) {
+		.place {
+			bottom: calc(var(--input_height) + 2 * var(--space_sm));
+		}
 	}
 	.unread {
 		/* the button's own fills, opaque, since it lies over words */

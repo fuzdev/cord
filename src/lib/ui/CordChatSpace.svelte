@@ -15,7 +15,8 @@
 	 * listens on the root's `CordSubscriptionsState` for its space's pushes
 	 * and tells the chat state when its cord's subscription changes, so it
 	 * catches up on what it could have missed. While that keeps failing, a
-	 * line under the form says so (`CordCatchUpNotice`). A place in the log where
+	 * line between the log and the form says so (`CordCatchUpNotice`), in room
+	 * kept for it, so nothing moves. A place in the log where
 	 * messages are still missing once a read to fill it settles is marked,
 	 * and a message that failed or may not have gone through can be sent
 	 * again.
@@ -159,12 +160,10 @@
 	import {
 		CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
 		CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS,
-		use_format_cord_catch_up_error,
 		use_format_cord_error
 	} from './cord_errors.ts';
 
 	const format_error = use_format_cord_error();
-	const format_catch_up_error = use_format_cord_catch_up_error();
 	const format_remove_error = use_format_cord_error(CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS);
 
 	const {
@@ -621,6 +620,11 @@
 		{reactions}
 		bind:this={log}
 	/>
+	<!-- in few words, not why it failed, to fit a phone's one line -->
+	<CordCatchUpNotice
+		words={chat.catching_up.error ? "Couldn't load the latest messages. Trying again." : ''}
+		line_kept
+	/>
 	<CordMessageForm
 		{draft}
 		{send}
@@ -644,11 +648,6 @@
 			/>
 		{/snippet}
 	</CordMessageForm>
-	<CordCatchUpNotice
-		words={chat.catching_up.error
-			? `Couldn't load the latest messages: ${format_catch_up_error(chat.catching_up.error)}`
-			: ''}
-	/>
 {/if}
 
 <!-- where earlier messages load: as it comes into view, or on its button; a log

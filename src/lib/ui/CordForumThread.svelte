@@ -55,7 +55,9 @@
 	 * unread. `CordForumUnreadButton` counts what's left of the posts shown and
 	 * goes to the next one below what's on the screen, then from the top again;
 	 * the post it goes to takes focus and offers the next one itself, in a
-	 * button seen once focus reaches it. "mark all read" (`CordMarkAllRead`)
+	 * button seen once focus reaches it. The count hides while that one shows,
+	 * or while an inline reply is being written, so it's never over what has
+	 * focus. "mark all read" (`CordMarkAllRead`)
 	 * marks the posts shown, and nothing that waits behind the toast.
 	 *
 	 * @module
@@ -402,7 +404,6 @@
 	<h2><bdi>{thread.title}</bdi></h2>
 	{#if reading && read_state}
 		{@const error = read_state.marking_thread.error(thread_id)}
-		<CordForumUnreadButton count={reading.count} onpress={go_to_unread} />
 		<CordMarkAllRead
 			unread={reading.count > 0}
 			label="mark all read in {to_cord_isolated(thread.title)}"
@@ -411,18 +412,25 @@
 			onpress={() => void reading.mark_all_read()}
 		/>
 	{/if}
-	{@render post_view(opening, false, null)}
-	{#if nodes.length}
-		<ul class="replies" aria-label="replies">
-			{#each nodes as node (node.post.id)}
-				{@render reply_item(node)}
-			{/each}
-		</ul>
-	{/if}
-	<CordWaitingToast
-		words={to_cord_new_replies_words(thread_state.waiting_count)}
-		onpress={show_waiting}
-	/>
+	<div class="posts">
+		{#if reading}
+			<div class="unread-layer">
+				<CordForumUnreadButton count={reading.count} onpress={go_to_unread} />
+			</div>
+		{/if}
+		{@render post_view(opening, false, null)}
+		{#if nodes.length}
+			<ul class="replies" aria-label="replies">
+				{#each nodes as node (node.post.id)}
+					{@render reply_item(node)}
+				{/each}
+			</ul>
+		{/if}
+		<CordWaitingToast
+			words={to_cord_new_replies_words(thread_state.waiting_count)}
+			onpress={show_waiting}
+		/>
+	</div>
 	<CordMessageForm
 		draft={foot_draft}
 		send={(text) => send_reply(opening.id, text)}
@@ -547,6 +555,26 @@
 {/snippet}
 
 <style>
+	/* holds the toast's margins, so its place is a fixed way up from the end */
+	.posts {
+		position: relative;
+		display: flow-root;
+	}
+	/* over the posts, for the count to stick to the bottom of the view in, and
+	   at their end rest in line with the toast's place */
+	.unread-layer {
+		position: absolute;
+		inset: 0 0 var(--space_sm);
+		/* over the posts' own layers, under the shell's sidebar and its toggle */
+		z-index: 1;
+		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
+		pointer-events: none;
+	}
+	.posts:has(:global(form:focus-within), .next:focus) > .unread-layer {
+		visibility: hidden;
+	}
 	.replies {
 		list-style: none;
 		margin: 0;
