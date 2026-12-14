@@ -4,8 +4,8 @@
 	 * the thread's title, the opening post, and the replies as a tree. It
 	 * builds the thread's `CordForumThreadState`, so the route keys it by the
 	 * space and the thread, and shows nothing of the thread until every page
-	 * of its posts has loaded. A thread the space doesn't hold, or a malformed
-	 * id, shows a quiet not-found view with the way back.
+	 * of its posts has loaded. A thread the space doesn't hold shows a quiet
+	 * not-found view with the way back, as the route does for a malformed id.
 	 *
 	 * The replies are nested lists (`ul` in `li`) by what each answers, in the
 	 * order they were written, rendered through one recursive snippet; each
@@ -34,7 +34,7 @@
 	 * closes the form, focus going back to its "reply" button, except while
 	 * a send is on its way, when neither does anything and no other post's
 	 * form opens, so its outcome and its words aren't lost. The back link
-	 * keeps the thread list's order (`?order=new`).
+	 * (`CordForumBackLink`) keeps the thread list's order.
 	 *
 	 * The page hears the space's pushes (`CordSubscriptionsState.listen`),
 	 * and the state catches up on what one could have missed, but nothing
@@ -52,8 +52,6 @@
 	 */
 
 	import { tick } from 'svelte';
-	import { resolve } from '$app/paths';
-	import { page } from '$app/state';
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
 	import { sidebar_state_context } from '@fuzdev/fuz_ui/sidebar_state.svelte.ts';
 	import { format_relative_time } from '@fuzdev/fuz_app/ui/ui_format.ts';
@@ -86,6 +84,7 @@
 	} from './cord_errors.ts';
 	import { CordMarks } from './cord_marks.svelte.ts';
 	import { to_cord_new_replies_words } from './cord_waiting_toast.ts';
+	import CordForumBackLink from './CordForumBackLink.svelte';
 	import CordCatchUpNotice from './CordCatchUpNotice.svelte';
 	import CordMark from './CordMark.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
@@ -101,8 +100,8 @@
 	}: {
 		/** The forum space; the route keys this component by it and the thread. */
 		space: CordKnownSpace;
-		/** The thread, `undefined` for a malformed id, which names none. */
-		thread_id: Uuid | undefined;
+		/** The thread. */
+		thread_id: Uuid;
 		/**
 		 * Told what the page's title names: the thread once loaded, `null`
 		 * when there's none, `undefined` while it loads.
@@ -120,26 +119,34 @@
 	const subscriptions = cord_subscriptions_state_context.get_maybe();
 	const get_sidebar = sidebar_state_context.get_maybe();
 
+	// the route keys this component by the space and the thread, so its first
+	// ids are its only ones, which a rename or a reload of the space list,
+	// replacing `space`, leaves as they are
+	// svelte-ignore state_referenced_locally
+	const { cord_id, id: space_id } = space;
+
 	/** Aborted as the component closes. */
 	const closed = new AbortController();
+	// svelte-ignore state_referenced_locally
 	const thread_state = new CordForumThreadState({
 		api,
+		cord_id,
+		space_id,
+		thread_id,
 		get_self_actor_id: () => cord_page.self_actor_id,
 		// the space is gone or closed to the reader: the cord's spaces load
 		// again, and the page shows it as not found; one still shown catches
 		// up again
-		on_space_gone: async (cord_id, space_id) => {
+		on_space_gone: async () => {
 			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) thread_state.resume();
 		},
 		on_own_landed: (post, text) => landed_late(post, text)
 	});
 	$effect(() => () => {
 		closed.abort();
-		thread_state.reset();
+		thread_state.dispose();
 	});
 
-	const cord_id = $derived(space.cord_id);
-	const space_id = $derived(space.id);
 	// the space's pushes, and its cord's subscription, ahead of the fetch, so
 	// pages read after the subscription need no catch-up
 	$effect(() =>
@@ -149,11 +156,10 @@
 		thread_state.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
 	});
 	$effect(() => {
-		if (thread_id) void thread_state.fetch(cord_id, space_id, thread_id);
+		void thread_state.fetch();
 	});
-	const not_found = $derived(!thread_id || thread_state.not_found);
 	$effect(() => {
-		onfound?.(not_found ? null : (thread_state.thread ?? undefined));
+		onfound?.(thread_state.not_found ? null : (thread_state.thread ?? undefined));
 	});
 	// the marks on the replies a press put in place
 	const marks = new CordMarks();
@@ -175,7 +181,6 @@
 		return () => clearInterval(interval);
 	});
 
-	const space_href = $derived(resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id }));
 	const thread = $derived(thread_state.thread);
 	const opening = $derived(thread_state.opening);
 	const cap = $derived(
@@ -321,16 +326,11 @@
 
 	// the form at the foot answers the opening post
 	const foot_draft = new CordTextDraft();
-
-	// the thread list's order, which the back link keeps
-	const back_href = $derived(
-		page.url.searchParams.get('order') === 'new' ? `${space_href}?order=new` : space_href
-	);
 </script>
 
-<p><a href={back_href}>back to <bdi>{space.name}</bdi></a></p>
+<CordForumBackLink {space} />
 
-{#if not_found}
+{#if thread_state.not_found}
 	<h2>thread not found</h2>
 	<p>{CORD_FORUM_THREAD_NOT_FOUND_MESSAGE}</p>
 {:else if !thread_state.loaded || !thread || !opening}
@@ -338,12 +338,7 @@
 		<Alert status="error">
 			<p>Couldn't load the thread: {format_error(thread_state.list.error)}</p>
 		</Alert>
-		<button
-			type="button"
-			onclick={() => thread_id && thread_state.fetch(cord_id, space_id, thread_id)}
-		>
-			try again
-		</button>
+		<button type="button" onclick={() => thread_state.fetch()}>try again</button>
 	{:else}
 		<p class="text_50">loading thread…</p>
 	{/if}

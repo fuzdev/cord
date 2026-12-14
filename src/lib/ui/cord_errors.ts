@@ -230,10 +230,6 @@ export const CORD_FORUM_POST_EMPTY_MESSAGE = "There's nothing to post.";
 /** What a forum's forms say for a post over `CORD_FORUM_POST_MAX`. */
 export const CORD_FORUM_POST_TOO_LONG_MESSAGE = `That's too long to post. A post is up to ${CORD_FORUM_POST_MAX} characters.`;
 
-/** What a forum's forms say for a post written before its space or thread has loaded. */
-export const CORD_FORUM_NOT_OPEN_MESSAGE =
-	"This hasn't finished loading yet, so nothing was posted.";
-
 /** What a forum's forms say for a thread or reply on the wire when the connection dropped. */
 export const CORD_FORUM_POST_UNKNOWN_MESSAGE =
 	"The connection dropped while this was on its way, so it may or may not have been posted. Posting it again won't post it twice.";

@@ -2,14 +2,15 @@
  * Reactive state for one open forum space's thread list, and starting a
  * thread.
  *
- * A forum space's page (`CordForumSpace.svelte`) builds one. `fetch` loads
- * the first page in an order, `activity` (pinned threads first, then the
- * most recently active) or `new` (the newest first), and `load_more` the
- * page after the last one, by the order's keyset cursor: the place of the
- * last thread a page answered, as it answered it, whatever has been pushed
- * about that thread since. So a thread bumped between two pages isn't
- * listed twice, and the one a later page then lacks, having moved above the
- * cursor, is known by its push or a catch-up and waits (below).
+ * A forum space's page (`CordForumSpace.svelte`) builds one for its space and
+ * calls `dispose` as it closes. `fetch` loads the first page in an order,
+ * `activity` (pinned threads first, then the most recently active) or `new`
+ * (the newest first), and `load_more` the page after the last one, by the
+ * order's keyset cursor: the place of the last thread a page answered, as it
+ * answered it, whatever has been pushed about that thread since. So a thread
+ * bumped between two pages isn't listed twice, and the one a later page then
+ * lacks, having moved above the cursor, is known by its push or a catch-up and
+ * waits (below).
  *
  * **Rows change in place and never move.** The state keeps the newest copy
  * of every thread it hears of (`cord_forum_thread_list.ts`'s rule), from a
@@ -35,12 +36,12 @@
  * more active than everything it had read through before: every thread past
  * that one has had nothing new.
  *
- * Changing the space or the order forgets the threads loaded, and an answer
- * for a space or order the state has moved off is dropped. A read refused
- * because the space isn't there for the reader (`is_cord_space_gone`) ends
- * the catching up and is told once (`on_space_gone`), so the page can load
- * the cord's spaces again and show the space as gone, or, when it's still
- * shown, `resume`.
+ * Changing the order forgets the threads loaded, and an answer for the order
+ * before is dropped, as is any that comes once the page has closed
+ * (`dispose`). A read refused because the space isn't there for the reader
+ * (`is_cord_space_gone`) ends the catching up and is told once
+ * (`on_space_gone`), so the page can load the cord's spaces again and show the
+ * space as gone, or, when it's still shown, `resume`.
  *
  * `start_thread` answers at once whether it took a title and an opening
  * post (`CordTextSent`), refusing with words what the server would refuse
@@ -61,8 +62,8 @@
  * A thread list carries no nonces, so a thread whose outcome was unknown and
  * that only a catch-up finds waits as anyone's does; sent again, it lists.
  *
- * `fetch`, `reset`, `receive`, and the `set_*` methods read nothing
- * trackably, so a component may call them from an `$effect`.
+ * `fetch`, `receive`, and the `set_*` methods read nothing trackably, so a
+ * component may call them from an `$effect`.
  *
  * @module
  */
@@ -88,7 +89,6 @@ import {
 } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import {
-	CORD_FORUM_NOT_OPEN_MESSAGE,
 	CORD_FORUM_POST_EMPTY_MESSAGE,
 	CORD_FORUM_POST_RULE,
 	CORD_FORUM_POST_TOO_LONG_MESSAGE,
@@ -150,11 +150,6 @@ export class CordForumNonces {
 		}
 		return null;
 	}
-
-	/** Let every nonce go. */
-	clear_all(): void {
-		this.#held.clear();
-	}
 }
 
 /**
@@ -204,6 +199,10 @@ export type CordForumStartSent = Result<
 /** What `CordForumThreadsState` needs. */
 export interface CordForumThreadsStateOptions {
 	api: ThrowingApi<FrontendActionsApi>;
+	/** The cord of the space. */
+	cord_id: Uuid;
+	/** The forum space whose threads these are. */
+	space_id: Uuid;
 	/** Mints a nonce; `crypto.randomUUID` by default. */
 	create_nonce?: () => string;
 	/**
@@ -216,7 +215,7 @@ export interface CordForumThreadsStateOptions {
 	 * anymore, so the page can load the cord's spaces again; omitted, nothing
 	 * is told.
 	 */
-	on_space_gone?: (cord_id: Uuid, space_id: Uuid) => void;
+	on_space_gone?: () => void;
 	/** What a failed catch-up's retry waits on; the global timers by default. */
 	timers?: CordCatchUpTimers;
 }
@@ -228,7 +227,7 @@ const THREAD_NONCE_KEY = 'thread';
 export class CordForumThreadsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
-	readonly #on_space_gone: ((cord_id: Uuid, space_id: Uuid) => void) | null;
+	readonly #on_space_gone: (() => void) | null;
 	readonly #nonces: CordForumNonces;
 	readonly #catch_up: CordCatchUp;
 
@@ -239,13 +238,11 @@ export class CordForumThreadsState {
 	/** A read of the activity since the list loaded; a failure stays until one succeeds. */
 	readonly catching_up: AsyncSlot;
 
-	/** The cord of the space, or `null` before the first fetch. */
-	cord_id: Uuid | null = $state.raw(null);
-	/** The space, or `null` before the first fetch. */
-	space_id: Uuid | null = $state.raw(null);
+	readonly cord_id: Uuid;
+	readonly space_id: Uuid;
 	/** The order the threads are listed in. */
 	order: CordForumThreadOrder = $state.raw('activity');
-	/** Whether the first page of the space, in the order, has loaded. */
+	/** Whether the first page, in the order, has loaded. */
 	loaded = $state.raw(false);
 	/** Whether more threads lie past the last page loaded. */
 	has_more = $state.raw(false);
@@ -303,15 +300,19 @@ export class CordForumThreadsState {
 	readonly #starts: Map<string, (settled: CordForumStartSettled) => void> = new Map();
 	/** A read found the space isn't there for the reader, and said so. */
 	#space_gone = false;
+	/** The page closed: nothing that comes after changes anything. */
+	#disposed = false;
 
 	constructor(options: CordForumThreadsStateOptions) {
 		this.#api = options.api;
+		this.cord_id = options.cord_id;
+		this.space_id = options.space_id;
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#on_space_gone = options.on_space_gone ?? null;
 		this.#nonces = new CordForumNonces(options.create_nonce);
 		this.#catch_up = new CordCatchUp({
 			read: (signal) => this.#read_activity(signal),
-			is_ready: () => this.loaded,
+			is_ready: () => this.loaded && !this.#disposed,
 			stops: is_cord_space_gone,
 			on_stopped: (error) => this.#check_gone(error),
 			timers: options.timers
@@ -319,21 +320,12 @@ export class CordForumThreadsState {
 		this.catching_up = this.#catch_up.slot;
 	}
 
-	/**
-	 * Load the first page of `space_id`'s threads in `order`, forgetting what
-	 * another space or order loaded.
-	 */
-	async fetch(cord_id: Uuid, space_id: Uuid, order: CordForumThreadOrder): Promise<void> {
+	/** Load the first page of the threads in `order`, forgetting what another order loaded. */
+	async fetch(order: CordForumThreadOrder): Promise<void> {
+		const { cord_id, space_id } = this;
 		// the subscription this page is read under: one read after it covers it
 		const since = untrack(() => {
-			if (this.cord_id !== cord_id || this.space_id !== space_id) {
-				this.#forget();
-				this.#forget_space();
-			} else if (this.order !== order) {
-				this.#forget();
-			}
-			this.cord_id = cord_id;
-			this.space_id = space_id;
+			if (this.order !== order) this.#forget();
 			this.order = order;
 			// a later page read against the page this replaces would follow the wrong cursor
 			this.more.reset();
@@ -342,7 +334,7 @@ export class CordForumThreadsState {
 		});
 		await this.list.run(async (signal) => {
 			const page = await this.#api.cord_forum_thread_list({ cord_id, space_id, order }, { signal });
-			if (signal.aborted || !this.#is_on(cord_id, space_id, order)) return;
+			if (signal.aborted) return;
 			const before = this.#known;
 			// what it holds, less anything it has dropped since it was last read
 			this.#known = new Map();
@@ -363,13 +355,13 @@ export class CordForumThreadsState {
 			this.loaded = true;
 			this.#catch_up.covered(since);
 		});
-		if (this.#is_on(cord_id, space_id, order)) this.#check_gone(this.list.error_data);
+		this.#check_gone(this.list.error_data);
 	}
 
 	/** Load the page after the last one, unless one is loading or there's none. */
 	async load_more(): Promise<void> {
 		const { cord_id, space_id, order } = this;
-		if (!cord_id || !space_id || !this.loaded || !this.has_more || this.more.loading) return;
+		if (!this.loaded || !this.has_more || this.more.loading) return;
 		const cursor = this.#cursor;
 		if (!cursor) return;
 		const input: CordForumThreadListInput =
@@ -378,12 +370,12 @@ export class CordForumThreadsState {
 				: { cord_id, space_id, order, before_seq: cursor.seq };
 		await this.more.run(async (signal) => {
 			const page = await this.#api.cord_forum_thread_list(input, { signal });
-			if (signal.aborted || !this.#is_on(cord_id, space_id, order)) return;
+			if (signal.aborted) return;
 			this.#learn(page.threads);
 			this.#end_at(page.threads, page.has_more);
 			this.#shown = [...new Set([...this.#shown, ...page.threads.map((t) => t.id)])];
 		});
-		if (this.#is_on(cord_id, space_id, order)) this.#check_gone(this.more.error_data);
+		this.#check_gone(this.more.error_data);
 	}
 
 	/**
@@ -394,6 +386,7 @@ export class CordForumThreadsState {
 	receive(params: CordForumEventParams): void {
 		untrack(() => {
 			const { thread, post } = params;
+			if (this.#disposed) return;
 			if (this.cord_id !== params.cord_id || this.space_id !== params.space_id) return;
 			if (thread.space_id !== params.space_id) return;
 			this.#learn([thread]);
@@ -457,15 +450,12 @@ export class CordForumThreadsState {
 	 * the form (the module doc).
 	 */
 	start_thread(title: string, body: string): CordForumStartSent {
-		const { cord_id, space_id } = this;
-		if (!cord_id || !space_id) return { ok: false, message: CORD_FORUM_NOT_OPEN_MESSAGE };
 		const checked_title = to_cord_forum_thread_title(title);
 		if (!checked_title.ok) return checked_title;
 		const checked_body = to_cord_forum_post_body(body);
 		if (!checked_body.ok) return checked_body;
 		// a title holds no line break, so this joins the two unambiguously
 		const nonce = this.#nonces.take(THREAD_NONCE_KEY, `${title}\n${body}`);
-		const is_here = (): boolean => this.cord_id === cord_id && this.space_id === space_id;
 		const settled = new Promise<CordForumStartSettled>((resolve) => {
 			// its push settles it too, when that comes first
 			this.#starts.set(nonce, (outcome) => {
@@ -475,15 +465,15 @@ export class CordForumThreadsState {
 			});
 			this.#api
 				.cord_forum_thread_create({
-					cord_id,
-					space_id,
+					cord_id: this.cord_id,
+					space_id: this.space_id,
 					title: checked_title.title,
 					body: checked_body.body,
 					nonce
 				})
 				.then(
 					({ thread }) => {
-						if (is_here()) {
+						if (!this.#disposed) {
 							this.#learn([thread]);
 							if (this.list.loading) this.#pushed_since_fetch.push(thread);
 							this.#list_started(thread);
@@ -493,7 +483,7 @@ export class CordForumThreadsState {
 						resolve({ ok: true, thread });
 					},
 					(error: unknown) => {
-						if (is_here()) this.#check_gone(error);
+						this.#check_gone(error);
 						// sent again unchanged, it finds the thread if it was written, so
 						// a push that comes later only lists it
 						if (this.#starts.has(nonce)) this.#starts.set(nonce, () => this.#starts.delete(nonce));
@@ -504,17 +494,15 @@ export class CordForumThreadsState {
 		return { ok: true, settled, keep: true };
 	}
 
-	/** Forget the space, abort what's loading, and let every nonce go. Untracked. */
-	reset(): void {
-		untrack(() => {
-			this.#forget();
-			this.#forget_space();
-			this.cord_id = null;
-			this.space_id = null;
-			this.order = 'activity';
-		});
+	/** Abort what's loading, stop the timers, and take nothing more: the page closed. */
+	dispose(): void {
+		this.#disposed = true;
+		this.list.reset();
+		this.more.reset();
+		this.#catch_up.reset();
 	}
 
+	/** Forget what the order before loaded; what's being started, and what was read through, stay. */
 	#forget(): void {
 		this.list.reset();
 		this.more.reset();
@@ -526,17 +514,6 @@ export class CordForumThreadsState {
 		this.#pushed_since_fetch = [];
 		this.has_more = false;
 		this.loaded = false;
-	}
-
-	#forget_space(): void {
-		this.#nonces.clear_all();
-		this.#starts.clear();
-		this.#read_through = 0;
-		this.#space_gone = false;
-	}
-
-	#is_on(cord_id: Uuid, space_id: Uuid, order: CordForumThreadOrder): boolean {
-		return this.cord_id === cord_id && this.space_id === space_id && this.order === order;
 	}
 
 	/** Keep the newer copy of each thread, moving nothing. */
@@ -568,8 +545,7 @@ export class CordForumThreadsState {
 
 	/** Read the activity order from the top down to what was read through before (the module doc). */
 	async #read_activity(signal: AbortSignal): Promise<void> {
-		const { cord_id, space_id, order } = this;
-		if (!cord_id || !space_id) return;
+		const { cord_id, space_id } = this;
 		const read_through = this.#read_through;
 		let first: ReadonlyArray<CordForumThreadJson> | null = null;
 		let cursor: CordForumThreadPlace | null = null;
@@ -584,7 +560,7 @@ export class CordForumThreadsState {
 				},
 				{ signal }
 			);
-			if (signal.aborted || !this.#is_on(cord_id, space_id, order)) return;
+			if (signal.aborted) return;
 			first ??= page.threads;
 			this.#learn(page.threads);
 			const last = page.threads.at(-1);
@@ -616,13 +592,11 @@ export class CordForumThreadsState {
 
 	/** End the catching up and say once that the space isn't there for the reader, when `error` says so. */
 	#check_gone(error: unknown): void {
-		if (!is_cord_space_gone(error)) return;
+		if (this.#disposed || !is_cord_space_gone(error)) return;
 		this.#catch_up.stop();
 		if (this.#space_gone) return;
-		const { cord_id, space_id } = this;
-		if (!cord_id || !space_id) return;
 		this.#space_gone = true;
-		this.#on_space_gone?.(cord_id, space_id);
+		this.#on_space_gone?.();
 	}
 }
 

@@ -682,12 +682,16 @@ describe("a cord's presence set over the WebSocket", () => {
 		const socket = await open(bea);
 		try {
 			await send(fixture, ada, cord.id, table, 'before');
-			const chat = new CordChatState({ api: socket_chat_api(socket) });
+			const chat = new CordChatState({
+				api: socket_chat_api(socket),
+				cord_id: cord.id,
+				space_id: table as Uuid
+			});
 			const bodies = (): Array<string> =>
 				chat.entries.map((e) => (e.kind === 'message' ? e.body : e.kind));
 			// the page is read before the cord is subscribed, so what's written
 			// in between reaches neither: the catch-up after the subscribe reads it
-			await chat.fetch(cord.id, table as Uuid);
+			await chat.fetch();
 			await send(fixture, ada, cord.id, table, 'between');
 
 			const subscriptions = new CordSubscriptionsState({
@@ -743,7 +747,9 @@ describe("a cord's presence set over the WebSocket", () => {
 		const chat = new CordChatState({
 			api: {
 				cord_chat_message_list: (input: unknown) => tab.request('cord_chat_message_list', input)
-			} as unknown as ThrowingApi<FrontendActionsApi>
+			} as unknown as ThrowingApi<FrontendActionsApi>,
+			cord_id: cord.id,
+			space_id: table
 		});
 		const sockets = [await open(bea)];
 		try {
@@ -753,7 +759,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			subscriptions.sync();
 			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscribe');
 			chat.set_subscribed(subscriptions.subscribed_since(cord.id));
-			await chat.fetch(cord.id, table);
+			await chat.fetch();
 			const bodies = (): Array<string> => chat.messages.map((e) => e.body);
 			assert.deepEqual(bodies(), ['a slip', 'at noon']);
 
@@ -783,7 +789,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			assert.deepEqual(bodies(), ['', 'at one']);
 			assert.isNotNull(chat.messages[0]!.message.deleted_at);
 		} finally {
-			chat.reset();
+			chat.dispose();
 			await close_all(sockets);
 		}
 	});
@@ -804,9 +810,11 @@ describe("a cord's presence set over the WebSocket", () => {
 			const bea_actor = own.author_id;
 			const chat = new CordChatState({
 				api: socket_chat_api(socket),
+				cord_id: cord.id,
+				space_id: table as Uuid,
 				get_self_actor_id: () => bea_actor
 			});
-			await chat.fetch(cord.id, table as Uuid);
+			await chat.fetch();
 			const entry = (id: string) => chat.messages.find((e) => e.message.id === id);
 
 			// another's edit, then the keeper's delete of it, over HTTP
@@ -882,9 +890,11 @@ describe("a cord's presence set over the WebSocket", () => {
 			const bea_actor = own.author_id!;
 			const chat = new CordChatState({
 				api: socket_chat_api(socket),
+				cord_id: cord.id,
+				space_id: table as Uuid,
 				get_self_actor_id: () => bea_actor
 			});
-			await chat.fetch(cord.id, table as Uuid);
+			await chat.fetch();
 			const entry = () => chat.messages.find((e) => e.message.id === message.id);
 
 			// ada reacts twice over HTTP; the pushes are taken newest first
@@ -1044,10 +1054,12 @@ describe("a cord's presence set over the WebSocket", () => {
 				get_self_actor_id: () => bea.actor.id
 			});
 			subscriptions.listen_all_spaces('cord_chat_event', (p) => read.receive_chat_event(p));
-			const gone: Array<Uuid> = [];
+			const gone = { count: 0 };
 			const chat = new CordChatState({
 				api,
-				on_space_gone: (_cord_id, space_id) => gone.push(space_id)
+				cord_id: cord.id,
+				space_id: snug,
+				on_space_gone: () => gone.count++
 			});
 			await spaces.fetch(cord.id);
 			assert.deepEqual(
@@ -1062,7 +1074,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			const since = subscriptions.subscribed_since(cord.id);
 			read.sync();
 			await until(() => read.get(snug) !== undefined, 'the counts');
-			await chat.fetch(cord.id, snug);
+			await chat.fetch();
 			chat.set_subscribed(since);
 			assert.deepEqual(
 				chat.messages.map((e) => e.body),
@@ -1093,8 +1105,8 @@ describe("a cord's presence set over the WebSocket", () => {
 
 			// a reconnect's catch-up for the open snug is refused, and stops
 			chat.set_subscribed((since ?? 0) + 1);
-			await until(() => gone.length > 0, 'the catch-up to stop');
-			assert.deepEqual(gone, [snug]);
+			await until(() => gone.count > 0, 'the catch-up to stop');
+			assert.strictEqual(gone.count, 1);
 			const before = list_reads;
 			chat.set_subscribed((since ?? 0) + 2);
 			await settle(socket);

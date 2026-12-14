@@ -100,6 +100,9 @@ const create_held_api = () => {
 	};
 };
 
+/** The space every state here is for. */
+const IDS = { cord_id: PORCH, space_id: HEARTH };
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const open = async (page: Array<CordChatMessageJson> = [message(1)]) => {
@@ -107,10 +110,11 @@ const open = async (page: Array<CordChatMessageJson> = [message(1)]) => {
 	held.set_page({ messages: page.toReversed(), has_more: false });
 	const chat = new CordChatState({
 		api: held.api,
+		...IDS,
 		timers: new FakeTimers(),
 		get_self_actor_id: () => ME
 	});
-	await chat.fetch(PORCH, HEARTH);
+	await chat.fetch();
 	return { ...held, chat };
 };
 
@@ -310,8 +314,8 @@ describe('CordChatState files', () => {
 		const { chat, creates } = await open();
 		const { files, finish } = held_files();
 		const sent = chat.send('look', files);
-		chat.reset();
-		finish({ ok: true, attachments: [] });
+		chat.dispose();
+		finish({ ok: true, attachments: [FILE] });
 		assert.strictEqual((await settled_of(sent)).ok, false);
 		await settle();
 		assert.strictEqual(creates.length, 0);
@@ -323,11 +327,12 @@ describe('CordChatState files', () => {
 		const landed: Array<string> = [];
 		const chat = new CordChatState({
 			api: held.api,
+			...IDS,
 			timers: new FakeTimers(),
 			get_self_actor_id: () => ME,
 			on_own_landed: (nonce) => landed.push(nonce)
 		});
-		await chat.fetch(PORCH, HEARTH);
+		await chat.fetch();
 		assert.deepEqual(landed, [], 'someone else’s isn’t');
 		const own = mine_with_file(message(2, 'look'));
 		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: own });

@@ -94,7 +94,7 @@ export class CordBackoff {
 export interface CordCatchUpOptions {
 	/**
 	 * Reads everything missed, page by page, merging as it goes; `signal`
-	 * aborts as the view moves off. `missed_since` is the current
+	 * aborts as the view closes or starts over. `missed_since` is the current
 	 * subscription's token when what's held was read before it, so pushes may
 	 * have been missed, and `null` when the read was only asked for.
 	 */
@@ -116,7 +116,7 @@ export class CordCatchUp {
 	/** The read: its failure stays until one succeeds. */
 	readonly slot: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
 
-	/** Bumped by `reset`, so a read for what the view has moved off stops. */
+	/** Bumped by `reset`, so a read begun before it stops. */
 	#epoch = 0;
 	/** The token of the cord's subscription on the current connection, else `null`. */
 	#since: number | null = null;
@@ -247,7 +247,7 @@ export class CordCatchUp {
 		});
 	}
 
-	/** Forget what the view has moved off: abort a read, and let go of a stop and a retry. */
+	/** Start over, as the view closes or loads afresh: abort a read, let go of a stop and a retry. */
 	reset(): void {
 		this.#epoch++;
 		this.slot.reset();

@@ -124,17 +124,17 @@ const create_held_api = () => {
 	return { api, lists, reactions };
 };
 
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** The space every state here is for. */
+const IDS = { cord_id: PORCH, space_id: HEARTH };
 
 const create_chat = (api: Api) =>
-	new CordChatState({ api, timers: new FakeTimers(), get_self_actor_id: () => ME });
+	new CordChatState({ api, ...IDS, timers: new FakeTimers(), get_self_actor_id: () => ME });
 
 /** Open `HEARTH` with its newest page `page`. */
 const open = async (page: Array<CordChatMessageJson>, has_more = false) => {
 	const held = create_held_api();
 	const chat = create_chat(held.api);
-	const fetched = chat.fetch(PORCH, HEARTH);
+	const fetched = chat.fetch();
 	held.lists[0]!.answer({ messages: page, has_more });
 	await fetched;
 	return { ...held, chat };
@@ -250,7 +250,7 @@ describe('CordChatState reaction holds', () => {
 	test('a reaction push during the first page’s load waits for it, then merges', async () => {
 		const held = create_held_api();
 		const chat = create_chat(held.api);
-		const fetched = chat.fetch(PORCH, HEARTH);
+		const fetched = chat.fetch();
 		push_reactions(chat, snapshot(5, 3, TWO));
 		// the page was read before the reaction committed
 		held.lists[0]!.answer({ messages: [reacted(message(5), 2, ONE)], has_more: false });
@@ -261,7 +261,7 @@ describe('CordChatState reaction holds', () => {
 	test('a reaction push for an old message during the first page’s load is dropped below the window', async () => {
 		const held = create_held_api();
 		const chat = create_chat(held.api);
-		const fetched = chat.fetch(PORCH, HEARTH);
+		const fetched = chat.fetch();
 		push_reactions(chat, snapshot(3, 3, TWO));
 		held.lists[0]!.answer({ messages: [message(6), message(5)], has_more: true });
 		await fetched;
@@ -328,25 +328,12 @@ describe('CordChatState reaction holds', () => {
 	test('past the bound, the oldest held reaction push is dropped', async () => {
 		const held = create_held_api();
 		const chat = create_chat(held.api);
-		const fetched = chat.fetch(PORCH, HEARTH);
+		const fetched = chat.fetch();
 		push_reactions(chat, snapshot(1, 1, ONE));
 		for (let seq = 2; seq <= CORD_CHAT_HELD_PUSHES_MAX + 1; seq++) push(chat, message(seq));
 		held.lists[0]!.answer({ messages: [message(1)], has_more: false });
 		await fetched;
 		assert.deepEqual(entry_of(chat, 1).message.reactions, [], 'the oldest dropped');
-	});
-
-	test('moving to another space forgets the kept reaction pushes', async () => {
-		const { chat, lists } = await open([message(1)]);
-		push_reactions(chat, snapshot(2, 1, ONE));
-		const fetched = chat.fetch(PORCH, STOOP);
-		lists[1]!.answer({ messages: [], has_more: false });
-		await fetched;
-		const back = chat.fetch(PORCH, HEARTH);
-		lists[2]!.answer({ messages: [message(1)], has_more: false });
-		await back;
-		push(chat, message(2));
-		assert.deepEqual(entry_of(chat, 2).message.reactions, []);
 	});
 });
 
@@ -425,20 +412,21 @@ describe('CordChatState react', () => {
 		const { chat, reactions } = await open([deleted(message(1))]);
 		assert.isFalse(await chat.react(entry_of(chat, 1).key, THUMBS));
 		assert.isFalse(await chat.react('nope', THUMBS));
-		const anon = new CordChatState({ api: create_held_api().api, timers: new FakeTimers() });
+		const anon = new CordChatState({
+			api: create_held_api().api,
+			...IDS,
+			timers: new FakeTimers()
+		});
 		assert.isFalse(await anon.react('nope', THUMBS));
 		assert.strictEqual(reactions.length, 0);
 	});
 
-	test('an answer for a space moved off is dropped', async () => {
-		const { chat, reactions, lists } = await open([message(1)]);
-		const done = chat.react(entry_of(chat, 1).key, THUMBS);
-		const moved = chat.fetch(PORCH, STOOP);
-		lists[1]!.answer({ messages: [{ ...message(1), space_id: STOOP }], has_more: false });
-		await moved;
+	test('an answer after the page closed changes nothing', async () => {
+		const { chat, reactions } = await open([message(1)]);
+		const asked = chat.react(entry_of(chat, 1).key, THUMBS);
+		chat.dispose();
 		reactions[0]!.answer(snapshot(1, 1, ONE));
-		await done;
-		await settle();
+		assert.isFalse(await asked);
 		assert.deepEqual(entry_of(chat, 1).message.reactions, []);
 	});
 });

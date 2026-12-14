@@ -2,19 +2,19 @@
  * Reactive state for one open chat space: its messages as far back as
  * they've loaded, and sending.
  *
- * A chat space's page (`CordChatSpace.svelte`) builds one. `fetch` loads the
- * newest page, `load_earlier` the page before the earliest loaded, `send`
- * writes a message, and `receive` takes one pushed as it's written
- * (`cord_chat_event`, routed by the root's `CordSubscriptionsState`).
- * Messages are ordered by their `seq` always, the order they committed in,
- * never by time; a message seen twice (pages that overlap, a send a later
- * page or a push also holds) is one entry, keeping the key it was first
- * shown under, so a log doesn't redraw it.
+ * A chat space's page (`CordChatSpace.svelte`) builds one for its space and
+ * calls `dispose` as it closes. `fetch` loads the newest page, `load_earlier`
+ * the page before the earliest loaded, `send` writes a message, and `receive`
+ * takes one pushed as it's written (`cord_chat_event`, routed by the root's
+ * `CordSubscriptionsState`). Messages are ordered by their `seq` always, the
+ * order they committed in, never by time; a message seen twice (pages that
+ * overlap, a send a later page or a push also holds) is one entry, keeping the
+ * key it was first shown under, so a log doesn't redraw it.
  *
  * `send` answers at once whether it took the text (`CordTextSent`, as
  * `CordCallState.send_text` does): it refuses a blank one or one over
- * `CORD_CHAT_MESSAGE_MAX` (`cord_text.ts`), and one before the space has
- * opened. A taken one shows at once in `unsent` as `pending`, after every
+ * `CORD_CHAT_MESSAGE_MAX` (`cord_text.ts`). A taken one shows at once in
+ * `unsent` as `pending`, after every
  * message with a `seq`, and settles as `sent`, joining the messages by the
  * `seq` the server gave it, or as `failed` or `unknown` (the connection
  * dropped on its way) with words, staying in `unsent`. Sends go one at a
@@ -171,10 +171,10 @@
  * sends only what moves its marker, so asking again is cheap, and a mark
  * that failed is asked again on the next of those.
  *
- * `fetch` reads no reactive state trackably, so a component may call it
- * from an `$effect`. Moving to another space forgets this one's messages,
- * and a response for a space the state has moved off is dropped, a send's
- * included.
+ * `fetch` reads no reactive state trackably, so a component may call it from
+ * an `$effect`. Once the page has closed (`dispose`), no answer changes
+ * anything, a send's included, and a send still waiting its turn never goes
+ * out.
  *
  * @module
  */
@@ -309,8 +309,6 @@ export const to_cord_chat_reaction_key = (message_id: Uuid, emoji: CordReactionE
 
 /** A send waiting its turn, or on the wire. */
 interface CordChatQueuedSend {
-	cord_id: Uuid;
-	space_id: Uuid;
 	key: string;
 	body: string;
 	nonce: string;
@@ -388,6 +386,10 @@ export interface CordChatSendFiles {
 /** What `CordChatState` needs. */
 export interface CordChatStateOptions {
 	api: ThrowingApi<FrontendActionsApi>;
+	/** The cord of the space. */
+	cord_id: Uuid;
+	/** The chat space whose messages these are. */
+	space_id: Uuid;
 	timers?: CordChatTimers;
 	/**
 	 * The signed-in actor: a message of theirs is this tab's own, and only one
@@ -396,16 +398,16 @@ export interface CordChatStateOptions {
 	 */
 	get_self_actor_id?: () => Uuid | null;
 	/**
-	 * Marks the space read through a `seq` its reader has seen (the root's
+	 * Marks the space read through a `seq` its reader has seen (over the root's
 	 * `CordChatReadState.mark_read`); omitted, nothing is marked.
 	 */
-	mark_read?: (cord_id: Uuid, space_id: Uuid, seq: number) => void;
+	mark_read?: (seq: number) => void;
 	/**
 	 * Called once when a read finds the space isn't there for the reader
 	 * anymore (the module doc's catching up), so the page can load the cord's
 	 * spaces again; omitted, nothing is told.
 	 */
-	on_space_gone?: (cord_id: Uuid, space_id: Uuid) => void;
+	on_space_gone?: () => void;
 	/**
 	 * Called with the nonce of each message of the signed-in actor's as it's
 	 * first held, however it came (an answer, a push, a page), so a form
@@ -421,8 +423,8 @@ export class CordChatState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #timers: CordChatTimers;
 	readonly #get_self_actor_id: () => Uuid | null;
-	readonly #mark_read: ((cord_id: Uuid, space_id: Uuid, seq: number) => void) | null;
-	readonly #on_space_gone: ((cord_id: Uuid, space_id: Uuid) => void) | null;
+	readonly #mark_read: ((seq: number) => void) | null;
+	readonly #on_space_gone: (() => void) | null;
 	readonly #on_own_landed: ((nonce: string) => void) | null;
 	readonly #log: Logger | null;
 	readonly #catch_up: CordCatchUp;
@@ -438,12 +440,10 @@ export class CordChatState {
 	/** Reactions added or taken back, by `to_cord_chat_reaction_key`. */
 	readonly reaction: KeyedAsyncSlot<string, CordChatReactionOutput> = new KeyedAsyncSlot();
 
-	/** The cord of the space the state is for, or `null` before the first fetch. */
-	cord_id: Uuid | null = $state.raw(null);
-	/** The space the state is for, or `null` before the first fetch. */
-	space_id: Uuid | null = $state.raw(null);
-	/** The space whose newest page has loaded, `null` until then. */
-	loaded_space_id: Uuid | null = $state.raw(null);
+	readonly cord_id: Uuid;
+	readonly space_id: Uuid;
+	/** Whether the newest page has loaded. */
+	loaded = $state.raw(false);
 	/** The messages with a `seq`, in `seq` order. */
 	messages: ReadonlyArray<CordChatMessageEntry> = $state.raw([]);
 	/** This tab's sends without a `seq` yet (pending, failed, or unknown), in the order sent. */
@@ -486,10 +486,7 @@ export class CordChatState {
 			this.messages,
 			this.unsent,
 			this.gaps_held ? this.#gaps_shown_to : Infinity,
-			this.opened_read_seq === null ||
-				this.opened_at === 'bottom' ||
-				!this.space_id ||
-				!this.is_loaded(this.space_id)
+			this.opened_read_seq === null || this.opened_at === 'bottom' || !this.loaded
 				? null
 				: { after: this.opened_read_seq, through: this.opened_seq }
 		)
@@ -505,8 +502,8 @@ export class CordChatState {
 	});
 
 	#local_keys = 0;
-	/** Bumped each time the state forgets a space, so a timer set for it does nothing. */
-	#epoch = 0;
+	/** The page closed: nothing that comes after changes anything. */
+	#disposed = false;
 	/**
 	 * How far the window has been read again for a subscription, so a retry
 	 * goes on from there; `null` with none on its way.
@@ -533,6 +530,8 @@ export class CordChatState {
 
 	constructor(options: CordChatStateOptions) {
 		this.#api = options.api;
+		this.cord_id = options.cord_id;
+		this.space_id = options.space_id;
 		this.#timers = options.timers ?? default_timers;
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#mark_read = options.mark_read ?? null;
@@ -541,39 +540,26 @@ export class CordChatState {
 		this.#log = options.log ?? null;
 		this.#catch_up = new CordCatchUp({
 			read: (signal, missed_since) => this.#read_missed(signal, missed_since),
-			is_ready: () => this.space_id !== null && this.is_loaded(this.space_id),
+			is_ready: () => this.loaded && !this.#disposed,
 			stops: is_cord_space_gone,
 			on_stopped: (error) => this.#check_space_gone(error),
 			timers: this.#timers
 		});
 	}
 
-	/** Whether the newest page of `space_id` has loaded. */
-	is_loaded(space_id: Uuid): boolean {
-		return this.loaded_space_id === space_id;
-	}
-
-	/**
-	 * Load the newest page of `space_id`'s messages, forgetting another
-	 * space's.
-	 */
-	async fetch(cord_id: Uuid, space_id: Uuid): Promise<void> {
-		// untracked: an effect calling this must not depend on what it writes
+	/** Load the newest page of the space's messages. */
+	async fetch(): Promise<void> {
+		const { cord_id, space_id } = this;
 		// the subscription this page is read under: a page read after it covers it
-		const since = untrack(() => {
-			if (this.space_id !== space_id || this.cord_id !== cord_id) this.#forget();
-			this.cord_id = cord_id;
-			this.space_id = space_id;
-			return this.#catch_up.since;
-		});
+		const { since } = this.#catch_up;
 		await this.list.run(async (signal) => {
 			const page = await this.#api.cord_chat_message_list({ cord_id, space_id }, { signal });
-			if (signal.aborted || !this.#is_on(cord_id, space_id)) return;
-			const first = this.loaded_space_id !== space_id;
+			if (signal.aborted) return;
+			const first = !this.loaded;
 			if (first) {
 				this.has_earlier = page.has_more;
 				this.opened_seq = page.messages.reduce((max, m) => Math.max(max, m.seq), 0);
-				this.loaded_space_id = space_id;
+				this.loaded = true;
 			}
 			// before its first page the log showed nothing, so every gap is held
 			this.#merge(page.messages, undefined, first ? 0 : undefined);
@@ -585,9 +571,7 @@ export class CordChatState {
 		});
 		// the newest page refused for a space that isn't there is told as a
 		// catch-up's is; its error stays on `list`
-		if (this.#is_on(cord_id, space_id) && !this.#catch_up.stopped) {
-			this.#check_space_gone(this.list.error_data);
-		}
+		if (!this.#catch_up.stopped) this.#check_space_gone(this.list.error_data);
 		this.#replay_held_pushes();
 	}
 
@@ -599,7 +583,7 @@ export class CordChatState {
 	 */
 	receive(params: CordChatEventParams): void {
 		untrack(() => {
-			if (!this.#is_on(params.cord_id, params.space_id)) return;
+			if (!this.#is_for_here(params)) return;
 			if (params.message.space_id !== params.space_id) return;
 			const { message } = params;
 			if (this.#waits_for_page(message.seq)) {
@@ -619,7 +603,7 @@ export class CordChatState {
 	 */
 	receive_reactions(params: CordChatReactionEventParams): void {
 		untrack(() => {
-			if (!this.#is_on(params.cord_id, params.space_id)) return;
+			if (!this.#is_for_here(params)) return;
 			const { message_id, seq, reaction_revision, reactions } = params;
 			const snapshot: CordChatReactionSnapshot = { message_id, seq, reaction_revision, reactions };
 			if (this.#waits_for_page(seq)) {
@@ -629,6 +613,11 @@ export class CordChatState {
 			if (this.#below_window(seq)) return;
 			this.#merge_reactions([snapshot]);
 		});
+	}
+
+	/** Whether a push is this space's, and the page is still open. */
+	#is_for_here(params: { cord_id: Uuid; space_id: Uuid }): boolean {
+		return !this.#disposed && params.cord_id === this.cord_id && params.space_id === this.space_id;
 	}
 
 	#hold_push(push: CordChatHeldPush): void {
@@ -642,7 +631,7 @@ export class CordChatState {
 	 * held.
 	 */
 	#waits_for_page(seq: number): boolean {
-		if (!this.space_id || !this.is_loaded(this.space_id)) return true;
+		if (!this.loaded) return true;
 		const earliest = this.messages[0]?.message.seq;
 		return this.earlier.loading && earliest !== undefined && seq < earliest;
 	}
@@ -680,8 +669,7 @@ export class CordChatState {
 	 * is on its way, as after a page that failed.
 	 */
 	#replay_held_pushes(): void {
-		if (!this.#held_pushes.length || !this.space_id || !this.is_loaded(this.space_id)) return;
-		if (this.earlier.loading) return;
+		if (!this.#held_pushes.length || !this.loaded || this.earlier.loading) return;
 		this.#merge_held_pushes();
 	}
 
@@ -705,7 +693,7 @@ export class CordChatState {
 	 */
 	set_read_seq(read_seq: number | null): void {
 		untrack(() => {
-			if (read_seq === null || this.opened_read_seq !== null || !this.space_id) return;
+			if (read_seq === null || this.opened_read_seq !== null) return;
 			this.opened_read_seq = read_seq;
 			this.#maybe_open();
 			// one known only after the log opened at the bottom marks what's seen
@@ -737,26 +725,20 @@ export class CordChatState {
 	 */
 	#maybe_mark(): void {
 		if (!this.#mark_read || !this.#bottom_in_view || !this.#visible) return;
-		const { cord_id, space_id } = this;
-		if (!cord_id || !space_id || !this.is_loaded(space_id)) return;
-		if (this.opened_at === null || this.opened_read_seq === null) return;
+		if (!this.loaded || this.opened_at === null || this.opened_read_seq === null) return;
 		const edge = this.#edge();
-		if (edge > 0) this.#mark_read(cord_id, space_id, edge);
+		if (edge > 0) this.#mark_read(edge);
 	}
 
 	/** Settle where the log opens, once it can be (the module doc). */
 	#maybe_open(): void {
-		if (this.opened_at !== null || this.#opening) return;
-		const { cord_id, space_id } = this;
-		if (!cord_id || !space_id || !this.is_loaded(space_id)) return;
+		if (!this.loaded || this.opened_at !== null || this.#opening) return;
 		const read_seq = this.opened_read_seq;
 		if (read_seq === null) {
 			if (!this.#mark_read || this.#open_wait_expired) {
 				this.#settle_open();
 			} else if (this.#open_wait_timer === null) {
-				const epoch = this.#epoch;
 				this.#open_wait_timer = this.#timers.set_timeout(() => {
-					if (epoch !== this.#epoch) return;
 					this.#open_wait_timer = null;
 					this.#open_wait_expired = true;
 					this.#maybe_open();
@@ -776,7 +758,7 @@ export class CordChatState {
 			// the newest page doesn't reach the marker: read back to it, the one
 			// read just before the first unread included, in one bounded page
 			this.#opening = true;
-			const epoch = this.#epoch;
+			const { cord_id, space_id } = this;
 			void this.earlier
 				.run((signal) =>
 					this.#read_earlier(
@@ -790,7 +772,7 @@ export class CordChatState {
 					)
 				)
 				.then(() => {
-					if (epoch !== this.#epoch) return;
+					if (this.#disposed) return;
 					this.#replay_held_pushes();
 					this.#opening = false;
 					this.#settle_open();
@@ -810,17 +792,18 @@ export class CordChatState {
 	 * ones and nothing is loading. Reads nothing trackably.
 	 */
 	async load_earlier(): Promise<void> {
-		const target = untrack(() => {
-			const { cord_id, space_id } = this;
-			if (!cord_id || !space_id || !this.is_loaded(space_id)) return null;
-			if (!this.has_earlier || this.list.loading || this.earlier.loading) return null;
-			const before_seq = this.messages[0]?.message.seq;
-			return before_seq === undefined ? null : { cord_id, space_id, before_seq };
+		const before_seq = untrack(() => {
+			if (!this.loaded || !this.has_earlier || this.list.loading || this.earlier.loading) {
+				return undefined;
+			}
+			return this.messages[0]?.message.seq;
 		});
-		if (!target) return;
-		const { cord_id, space_id } = target;
-		await this.earlier.run((signal) => this.#read_earlier(target, signal));
-		if (this.#is_on(cord_id, space_id)) this.#replay_held_pushes();
+		if (before_seq === undefined) return;
+		const { cord_id, space_id } = this;
+		await this.earlier.run((signal) =>
+			this.#read_earlier({ cord_id, space_id, before_seq }, signal)
+		);
+		this.#replay_held_pushes();
 	}
 
 	/** Read the page `input` names, before the earliest message loaded, and merge it. */
@@ -828,7 +811,7 @@ export class CordChatState {
 		for (;;) {
 			const since = this.#catch_up.since;
 			const page = await this.#api.cord_chat_message_list(input, { signal });
-			if (signal.aborted || !this.#is_on(input.cord_id, input.space_id)) return;
+			if (signal.aborted) return;
 			// subscribed since it was asked for, it may predate a change no push
 			// brought, and the window is read again without it
 			const { since: now } = this.#catch_up;
@@ -841,11 +824,10 @@ export class CordChatState {
 	}
 
 	/**
-	 * Write `text` to the space. Trimmed first (`cord_text.ts`); a blank one,
-	 * one over `CORD_CHAT_MESSAGE_MAX`, and one before the space has opened
-	 * are refused with words and nothing sent. A taken one shows in `unsent`
-	 * at once as `pending`, then settles as `sent`, joining `messages`, or
-	 * `failed` or `unknown` with words.
+	 * Write `text` to the space. Trimmed first (`cord_text.ts`); a blank one and
+	 * one over `CORD_CHAT_MESSAGE_MAX` are refused with words and nothing sent. A
+	 * taken one shows in `unsent` at once as `pending`, then settles as `sent`,
+	 * joining `messages`, or `failed` or `unknown` with words.
 	 *
 	 * @returns at once, whether it took the text, so a form clears its draft
 	 * then, and how it will settle, so a form can give the draft back
@@ -859,13 +841,11 @@ export class CordChatState {
 			if (cord_text_length(body) > CORD_CHAT_MESSAGE_MAX) {
 				return { ok: false, message: CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE };
 			}
-			const { cord_id, space_id } = this;
-			if (!cord_id || !space_id) return { ok: false, message: CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE };
 			if (files) {
 				const key = `local:${++this.#local_keys}`;
 				const settled = files.ready().then((ready): Promise<CordTextSettled> | CordTextSettled => {
 					if (!ready.ok) return { ok: false, status: 'failed', message: ready.message };
-					if (!this.#is_on(cord_id, space_id)) {
+					if (this.#disposed) {
 						return { ok: false, status: 'failed', message: CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE };
 					}
 					const { attachments } = ready;
@@ -873,14 +853,7 @@ export class CordChatState {
 					if (!attachments.length && body === '') {
 						return { ok: false, status: 'failed', message: CORD_CHAT_MESSAGE_EMPTY_MESSAGE };
 					}
-					return this.#post(
-						cord_id,
-						space_id,
-						key,
-						body,
-						files.nonce,
-						attachments.length ? attachments : null
-					);
+					return this.#post(key, body, files.nonce, attachments.length ? attachments : null);
 				});
 				return { ok: true, keep: true, settled };
 			}
@@ -900,7 +873,7 @@ export class CordChatState {
 					nonce
 				}
 			];
-			return { ok: true, settled: this.#post(cord_id, space_id, key, body, nonce, null) };
+			return { ok: true, settled: this.#post(key, body, nonce, null) };
 		});
 	}
 
@@ -914,13 +887,12 @@ export class CordChatState {
 	 */
 	retry(key: string): Promise<CordTextSettled> | null {
 		return untrack(() => {
-			const { cord_id, space_id } = this;
 			const entry = this.unsent.find((e) => e.key === key);
-			if (!cord_id || !space_id || !entry || entry.status === 'pending') return null;
+			if (!entry || entry.status === 'pending') return null;
 			this.unsent = this.unsent.map((e) =>
 				e.key === key ? { ...e, status: 'pending', error: null } : e
 			);
-			return this.#post(cord_id, space_id, key, entry.body, entry.nonce, null);
+			return this.#post(key, entry.body, entry.nonce, null);
 		});
 	}
 
@@ -934,8 +906,6 @@ export class CordChatState {
 	 * `CORD_CHAT_SEND_DEADLINE` from when it was written.
 	 */
 	#post(
-		cord_id: Uuid,
-		space_id: Uuid,
 		key: string,
 		body: string,
 		nonce: string,
@@ -943,8 +913,6 @@ export class CordChatState {
 	): Promise<CordTextSettled> {
 		return new Promise((settle) => {
 			const send: CordChatQueuedSend = {
-				cord_id,
-				space_id,
 				key,
 				body,
 				nonce,
@@ -979,7 +947,8 @@ export class CordChatState {
 		}
 		if (!send) return;
 		this.#in_flight = send;
-		const { cord_id, space_id, body, nonce, attachments } = send;
+		const { cord_id, space_id } = this;
+		const { body, nonce, attachments } = send;
 		this.#api
 			.cord_chat_message_create(
 				attachments
@@ -988,7 +957,7 @@ export class CordChatState {
 			)
 			.then(
 				({ message }) => {
-					if (this.#is_on(cord_id, space_id)) {
+					if (!this.#disposed) {
 						this.unsent = this.unsent.filter((e) => e.key !== send.key);
 						// a push may have settled it first: then this merges nothing new
 						this.#merge([message], send.key);
@@ -998,7 +967,7 @@ export class CordChatState {
 				(error: unknown) => {
 					// a push or a catch-up found it written while this was failing (a
 					// send carrying files has no entry, so it's found by its nonce)
-					if (this.#is_on(cord_id, space_id) && this.#is_written(send)) {
+					if (this.#is_written(send)) {
 						this.#finish(send, { ok: true });
 						return;
 					}
@@ -1067,9 +1036,9 @@ export class CordChatState {
 		);
 	}
 
-	/** Show the unsent entry of `send` as `status` with `error`, if its space is still open. */
+	/** Show the unsent entry of `send` as `status` with `error`, while the page is open. */
 	#mark_unsent(send: CordChatQueuedSend, status: CordChatMessageStatus, error: string): void {
-		if (!this.#is_on(send.cord_id, send.space_id)) return;
+		if (this.#disposed) return;
 		this.unsent = this.unsent.map((e) => (e.key === send.key ? { ...e, status, error } : e));
 	}
 
@@ -1113,7 +1082,7 @@ export class CordChatState {
 			const key = this.editing;
 			const entry = key === null ? undefined : this.messages.find((e) => e.key === key);
 			const { cord_id, space_id } = this;
-			if (!key || !entry || entry.message.deleted_at !== null || !cord_id || !space_id) {
+			if (!key || !entry || entry.message.deleted_at !== null) {
 				return { ok: false, message: CORD_CHAT_EDIT_GONE_MESSAGE };
 			}
 			const trimmed = cord_text_trim(text);
@@ -1150,7 +1119,7 @@ export class CordChatState {
 							? { ok: false, status: 'failed', message: CORD_CHAT_EDIT_GONE_MESSAGE }
 							: { ok: false, ...to_cord_chat_edit_failure(thrown) };
 					}
-					if (this.#is_on(cord_id, space_id)) {
+					if (!this.#disposed) {
 						this.#merge([output.message]);
 						if (this.editing === key) this.editing = null;
 					}
@@ -1170,16 +1139,15 @@ export class CordChatState {
 	async delete_message(key: string): Promise<boolean> {
 		const target = untrack(() => {
 			const entry = this.messages.find((e) => e.key === key);
-			const { cord_id, space_id } = this;
-			if (!entry || entry.message.deleted_at !== null || !cord_id || !space_id) return null;
-			return { cord_id, space_id, message_id: entry.message.id };
+			if (!entry || entry.message.deleted_at !== null) return null;
+			return { cord_id: this.cord_id, space_id: this.space_id, message_id: entry.message.id };
 		});
 		if (!target) return false;
 		const output = await this.message_delete.run(target.message_id, (signal) =>
 			this.#api.cord_chat_message_delete(target, { signal })
 		);
 		if (!output) return false;
-		if (this.#is_on(target.cord_id, target.space_id)) this.#merge([output.message]);
+		if (!this.#disposed) this.#merge([output.message]);
 		return true;
 	}
 
@@ -1197,9 +1165,7 @@ export class CordChatState {
 			const entry = this.messages.find((e) => e.key === key);
 			const { cord_id, space_id } = this;
 			const self = this.#get_self_actor_id();
-			if (!entry || entry.message.deleted_at !== null || !cord_id || !space_id || !self) {
-				return null;
-			}
+			if (!entry || entry.message.deleted_at !== null || !self) return null;
 			const { id: message_id } = entry.message;
 			const slot_key = to_cord_chat_reaction_key(message_id, emoji);
 			if (this.reaction.loading(slot_key)) return null;
@@ -1216,51 +1182,26 @@ export class CordChatState {
 				: this.#api.cord_chat_reaction_remove(input, { signal })
 		);
 		if (!output) return false;
-		if (this.#is_on(input.cord_id, input.space_id)) this.#merge_reactions([output]);
+		if (!this.#disposed) this.#merge_reactions([output]);
 		return true;
 	}
 
-	/** Forget the space, as when the page closes or the account changes. Untracked. */
-	reset(): void {
-		untrack(() => {
-			this.#forget();
-			this.cord_id = null;
-			this.space_id = null;
-		});
-	}
-
-	#is_on(cord_id: Uuid, space_id: Uuid): boolean {
-		return this.cord_id === cord_id && this.space_id === space_id;
-	}
-
-	#forget(): void {
-		this.#epoch++;
+	/**
+	 * Take nothing more, as the page closes: abort what's being read or
+	 * changed, stop the timers, and drop the sends waiting their turn.
+	 */
+	dispose(): void {
+		this.#disposed = true;
 		this.list.reset();
 		this.earlier.reset();
-		this.loaded_space_id = null;
-		this.messages = [];
-		this.unsent = [];
-		this.has_earlier = false;
-		this.opened_seq = 0;
-		this.opened_read_seq = null;
-		this.opened_at = null;
-		this.editing = null;
-		this.#held_pushes = [];
-		this.#early_reactions = new Map();
 		this.message_update.reset();
 		this.message_delete.reset();
 		this.reaction.reset();
-		this.#opening = false;
+		this.#catch_up.reset();
 		if (this.#open_wait_timer !== null) this.#timers.clear_timeout(this.#open_wait_timer);
 		this.#open_wait_timer = null;
-		this.#open_wait_expired = false;
-		this.#bottom_in_view = false;
-		this.gaps_held = false;
 		if (this.#gap_timer !== null) this.#timers.clear_timeout(this.#gap_timer);
 		this.#gap_timer = null;
-		this.#filling = false;
-		this.#catch_up.reset();
-		this.#reread = null;
 		// the sends not yet on the wire stop; one on it settles by its answer
 		for (const queued of this.#queue.splice(0)) {
 			if (queued.deadline !== null) this.#timers.clear_timeout(queued.deadline);
@@ -1455,7 +1396,7 @@ export class CordChatState {
 	 * showed before, so a marker already showing stays.
 	 */
 	#check_gaps(shown_to: number): void {
-		if (!this.space_id || !this.is_loaded(this.space_id)) return;
+		if (!this.loaded) return;
 		if (!this.#has_gap()) {
 			if (this.#gap_timer !== null) this.#timers.clear_timeout(this.#gap_timer);
 			this.#gap_timer = null;
@@ -1465,9 +1406,7 @@ export class CordChatState {
 		if (this.#gap_timer !== null || this.#filling || this.#catch_up.stopped) return;
 		this.#gaps_shown_to = shown_to;
 		this.gaps_held = true;
-		const epoch = this.#epoch;
 		this.#gap_timer = this.#timers.set_timeout(() => {
-			if (epoch !== this.#epoch) return;
 			this.#gap_timer = null;
 			// a failed read waiting out its backoff fills the gap too, and a push
 			// must not cut the wait short
@@ -1478,7 +1417,7 @@ export class CordChatState {
 			this.#filling = true;
 			const newest = this.messages.at(-1)?.message.seq ?? 0;
 			void this.#catch_up.run().then(() => {
-				if (epoch !== this.#epoch) return;
+				if (this.#disposed) return;
 				this.#filling = false;
 				this.gaps_held = false;
 				// a gap past what the fill set out to reach (pushed meanwhile) is
@@ -1506,10 +1445,8 @@ export class CordChatState {
 		if (!is_cord_space_gone(error)) return;
 		this.#catch_up.stop();
 		this.#reread = null;
-		const { cord_id, space_id } = this;
-		if (!cord_id || !space_id) return;
 		try {
-			this.#on_space_gone?.(cord_id, space_id);
+			this.#on_space_gone?.();
 		} catch (error) {
 			this.#log?.error('[cord_chat] on_space_gone failed:', error);
 		}
@@ -1523,7 +1460,6 @@ export class CordChatState {
 	 */
 	async #read_missed(signal: AbortSignal, missed_since: number | null): Promise<void> {
 		const { cord_id, space_id } = this;
-		if (!cord_id || !space_id) return;
 		if (missed_since === null) this.#reread = null;
 		else if (this.#reread?.since !== missed_since) {
 			this.#reread = { since: missed_since, after_seq: this.#window_start() };

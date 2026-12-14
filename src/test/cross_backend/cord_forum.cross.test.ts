@@ -578,11 +578,13 @@ describe("the forum's client states over a socket", () => {
 					...api,
 					cord_forum_thread_list: (input) =>
 						api.cord_forum_thread_list({ ...(input as object), limit: 2 })
-				})
+				}),
+				cord_id: cord.id,
+				space_id: board
 			});
 			const titles = (): Array<string> => threads.threads.map((t) => t.title);
 
-			await threads.fetch(cord.id, board, 'activity');
+			await threads.fetch('activity');
 			assert.isTrue(threads.loaded);
 			assert.deepEqual(titles(), ['a', 'c']);
 			assert.isTrue(threads.has_more);
@@ -598,7 +600,7 @@ describe("the forum's client states over a socket", () => {
 			assert.strictEqual(settled.thread.author_id, ada.actor.id);
 			assert.deepEqual(titles(), ['the picnic', 'a', 'c', 'b']);
 
-			await threads.fetch(cord.id, board, 'new');
+			await threads.fetch('new');
 			assert.deepEqual(titles(), ['the picnic', 'c']);
 			await threads.load_more();
 			assert.deepEqual(titles(), ['the picnic', 'c', 'b', 'a']);
@@ -632,9 +634,12 @@ describe("the forum's client states over a socket", () => {
 						return api.cord_forum_post_list(input);
 					}
 				}),
+				cord_id: cord.id,
+				space_id: board,
+				thread_id: thread.id,
 				page_size: 2
 			});
-			await state.fetch(cord.id, board, thread.id);
+			await state.fetch();
 			assert.isTrue(state.loaded);
 			assert.isNull(state.list.error);
 			assert.strictEqual(pages.length, 3, 'two, two, then one');
@@ -668,8 +673,13 @@ describe("the forum's client states over a socket", () => {
 			assert.deepEqual(pages, [through]);
 
 			// a thread the space doesn't hold
-			const missing = new CordForumThreadState({ api: as_api(api) });
-			await missing.fetch(cord.id, board, crypto.randomUUID() as Uuid);
+			const missing = new CordForumThreadState({
+				api: as_api(api),
+				cord_id: cord.id,
+				space_id: board,
+				thread_id: crypto.randomUUID() as Uuid
+			});
+			await missing.fetch();
 			assert.isTrue(missing.not_found);
 			assert.isFalse(missing.loaded);
 		} finally {
@@ -696,8 +706,8 @@ describe("the forum's client states over a socket", () => {
 					return drop ? lost_after(sent) : sent;
 				}
 			});
-			const threads = new CordForumThreadsState({ api: flaky });
-			await threads.fetch(cord.id, board, 'new');
+			const threads = new CordForumThreadsState({ api: flaky, cord_id: cord.id, space_id: board });
+			await threads.fetch('new');
 
 			const lost = await settled_soon(taken(threads.start_thread('t', 'b')), 'the lost start');
 			assert.ok(!lost.ok);
@@ -719,8 +729,13 @@ describe("the forum's client states over a socket", () => {
 				'one thread'
 			);
 
-			const state = new CordForumThreadState({ api: flaky });
-			await state.fetch(cord.id, board, again.thread.id);
+			const state = new CordForumThreadState({
+				api: flaky,
+				cord_id: cord.id,
+				space_id: board,
+				thread_id: again.thread.id
+			});
+			await state.fetch();
 			const opening = state.opening;
 			assert.ok(opening);
 			drop = true;
@@ -759,13 +774,16 @@ describe("the forum's client states over a socket", () => {
 		try {
 			const api = as_api(socket_forum_api(socket));
 			const gone: Array<string> = [];
-			const on_space_gone = (_cord_id: Uuid, space_id: Uuid): void => {
-				gone.push(space_id);
+			const options = {
+				api,
+				cord_id: cord.id,
+				space_id: board,
+				on_space_gone: () => void gone.push(board)
 			};
-			const threads = new CordForumThreadsState({ api, on_space_gone });
-			const state = new CordForumThreadState({ api, on_space_gone });
-			await threads.fetch(cord.id, board, 'activity');
-			await state.fetch(cord.id, board, thread.id);
+			const threads = new CordForumThreadsState(options);
+			const state = new CordForumThreadState({ ...options, thread_id: thread.id });
+			await threads.fetch('activity');
+			await state.fetch();
 			assert.isTrue(threads.loaded);
 			assert.isTrue(state.loaded);
 
@@ -806,12 +824,12 @@ describe("the forum's client states over a socket", () => {
 			assert.strictEqual(refused_start.status, 'failed');
 			assert.deepEqual(gone, [board], 'the list told once, by the start');
 
-			await threads.fetch(cord.id, board, 'activity');
+			await threads.fetch('activity');
 			assert.strictEqual(rpc_error_reason(threads.list.error_data), ERROR_CORD_SPACE_NOT_FOUND);
 			assert.deepEqual(gone, [board], 'each state tells once');
 
-			const fresh = new CordForumThreadState({ api, on_space_gone });
-			await fresh.fetch(cord.id, board, thread.id);
+			const fresh = new CordForumThreadState({ ...options, thread_id: thread.id });
+			await fresh.fetch();
 			assert.isFalse(fresh.loaded);
 			assert.deepEqual(gone, [board, board]);
 		} finally {
@@ -848,8 +866,9 @@ describe("the forum's client states over a socket", () => {
 			cord_forum_post_create: (input: unknown) => tab.request('cord_forum_post_create', input)
 		} as unknown as ThrowingApi<FrontendActionsApi>;
 		const get_self_actor_id = (): Uuid => ada.actor.id;
-		const threads = new CordForumThreadsState({ api, get_self_actor_id });
-		const state = new CordForumThreadState({ api, get_self_actor_id });
+		const options = { api, cord_id: cord.id, space_id: board, get_self_actor_id };
+		const threads = new CordForumThreadsState(options);
+		const state = new CordForumThreadState({ ...options, thread_id: rota.thread.id });
 		subscriptions.listen('cord_forum_event', board, (params) => threads.receive(params));
 		subscriptions.listen('cord_forum_event', board, (params) => state.receive(params));
 		// what the root's and the pages' effects do in a browser
@@ -865,8 +884,8 @@ describe("the forum's client states over a socket", () => {
 			tab.connect(sockets[0]!);
 			subscriptions.sync();
 			await subscribed();
-			await threads.fetch(cord.id, board, 'activity');
-			await state.fetch(cord.id, board, rota.thread.id);
+			await threads.fetch('activity');
+			await state.fetch();
 			const titles = (): Array<string> => threads.threads.map((t) => t.title);
 			const replies = (): ReadonlyArray<Uuid> => state.tree.replies.get(rota.post.id) ?? [];
 			assert.deepEqual(titles(), ['the swap', 'the rota']);
@@ -916,8 +935,8 @@ describe("the forum's client states over a socket", () => {
 			assert.isNull(state.catching_up.error);
 			assert.isNull(threads.catching_up.error);
 		} finally {
-			threads.reset();
-			state.reset();
+			threads.dispose();
+			state.dispose();
 			await Promise.all(sockets.map((socket) => socket.close()));
 		}
 	});

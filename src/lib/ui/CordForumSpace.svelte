@@ -85,25 +85,31 @@
 	const visibility = cord_page_visibility_context.get_maybe();
 	const subscriptions = cord_subscriptions_state_context.get_maybe();
 
+	// the page keys this component by the space, so its first ids are its only
+	// ones, which a rename or a reload of the space list, replacing `space`,
+	// leaves as they are
+	// svelte-ignore state_referenced_locally
+	const { cord_id, id: space_id } = space;
+
 	/** Aborted as the component closes. */
 	const closed = new AbortController();
 	const threads = new CordForumThreadsState({
 		api,
+		cord_id,
+		space_id,
 		get_self_actor_id: () => cord_page.self_actor_id,
 		// the space is gone or closed to the reader: the cord's spaces load
 		// again, and the page shows it as not found; one still shown catches
 		// up again
-		on_space_gone: async (cord_id, space_id) => {
+		on_space_gone: async () => {
 			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) threads.resume();
 		}
 	});
 	$effect(() => () => {
 		closed.abort();
-		threads.reset();
+		threads.dispose();
 	});
 
-	const cord_id = $derived(space.cord_id);
-	const space_id = $derived(space.id);
 	const order: CordForumThreadOrder = $derived(
 		page.url.searchParams.get('order') === 'new' ? 'new' : 'activity'
 	);
@@ -116,7 +122,7 @@
 		threads.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
 	});
 	$effect(() => {
-		void threads.fetch(cord_id, space_id, order);
+		void threads.fetch(order);
 	});
 	// the marks on the threads a press added or moved, and what each says
 	const marks = new CordMarks();
@@ -141,7 +147,7 @@
 		return () => clearInterval(interval);
 	});
 
-	const space_href = $derived(resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id }));
+	const space_href = resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id });
 
 	let starting = $state.raw(false);
 	/** Whether the form was opened by its button, and so takes focus. */
@@ -243,7 +249,7 @@
 		<Alert status="error">
 			<p>Couldn't load the threads: {format_error(threads.list.error)}</p>
 		</Alert>
-		<button type="button" onclick={() => threads.fetch(cord_id, space_id, order)}>try again</button>
+		<button type="button" onclick={() => threads.fetch(order)}>try again</button>
 	{:else}
 		<p class="text_50">loading threads…</p>
 	{/if}

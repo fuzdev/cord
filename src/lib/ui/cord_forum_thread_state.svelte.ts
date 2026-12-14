@@ -2,16 +2,17 @@
  * Reactive state for one open forum thread: its posts as a tree, what's
  * waiting to join it, and replying.
  *
- * A thread's page (`s/[space_id]/t/[thread_id]`) builds one. `fetch` reads
- * every page of the thread's posts before showing any (`loaded`), so the
- * tree is never shown partial: the pages come oldest first by `seq`, a
- * parent before its replies, each read after the last one's newest `seq`
- * (`cord_forum_tree.ts`'s `loaded_through_seq`) until the server says there
- * are no more. A thread the space doesn't hold (missing, or another
+ * A thread's page (`s/[space_id]/t/[thread_id]`) builds one for its thread and
+ * calls `dispose` as it closes, after which no answer changes anything.
+ * `fetch` reads every page of the thread's posts before showing any
+ * (`loaded`), so the tree is never shown partial: the pages come oldest first
+ * by `seq`, a parent before its replies, each read after the last one's newest
+ * `seq` (`cord_forum_tree.ts`'s `loaded_through_seq`) until the server says
+ * there are no more. A thread the space doesn't hold (missing, or another
  * space's) is `not_found`; a space that isn't there for the reader
- * (`is_cord_space_gone`) is told once (`on_space_gone`), so the page can
- * load the cord's spaces again and show the space as gone, or, when it's
- * still shown, `resume`.
+ * (`is_cord_space_gone`) is told once (`on_space_gone`), so the page can load
+ * the cord's spaces again and show the space as gone, or, when it's still
+ * shown, `resume`.
  *
  * **What others write waits.** Once the thread is shown, a post it doesn't
  * show yet goes to the tree's `waiting`, however it came: a push (`receive`,
@@ -52,10 +53,8 @@
  * outcome is unknown, sent again unchanged, repeats it, and the server
  * answers the reply it first wrote; once one lands, the next starts fresh.
  *
- * Moving to another thread forgets this one, and an answer for a thread the
- * state has moved off is dropped. `fetch`, `reset`, `receive`, and the
- * `set_*` methods read nothing trackably, so a component may call them from
- * an `$effect`.
+ * `fetch`, `receive`, and the `set_*` methods read nothing trackably, so a
+ * component may call them from an `$effect`.
  *
  * @module
  */
@@ -74,12 +73,7 @@ import {
 	type CordForumPostJson,
 	type CordForumThreadJson
 } from '../cord_action_specs.ts';
-import {
-	CORD_FORUM_NOT_OPEN_MESSAGE,
-	is_cord_space_gone,
-	rpc_error_reason,
-	to_cord_forum_send_failure
-} from './cord_errors.ts';
+import { is_cord_space_gone, rpc_error_reason, to_cord_forum_send_failure } from './cord_errors.ts';
 import {
 	CordCatchUp,
 	default_cord_catch_up_timers,
@@ -120,6 +114,12 @@ export const CORD_FORUM_THREAD_SHORT_GRACE = 300;
 /** What `CordForumThreadState` needs. */
 export interface CordForumThreadStateOptions {
 	api: ThrowingApi<FrontendActionsApi>;
+	/** The cord of the thread. */
+	cord_id: Uuid;
+	/** The thread's space. */
+	space_id: Uuid;
+	/** The thread whose posts these are. */
+	thread_id: Uuid;
 	/** Mints a nonce; `crypto.randomUUID` by default. */
 	create_nonce?: () => string;
 	/**
@@ -132,7 +132,7 @@ export interface CordForumThreadStateOptions {
 	 * anymore, so the page can load the cord's spaces again; omitted, nothing
 	 * is told.
 	 */
-	on_space_gone?: (cord_id: Uuid, space_id: Uuid) => void;
+	on_space_gone?: () => void;
 	/**
 	 * Called when a reply that had settled as failed or unknown turns out to
 	 * have landed, with the text it carried, so a form still holding it lets it
@@ -149,7 +149,7 @@ export interface CordForumThreadStateOptions {
 export class CordForumThreadState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
-	readonly #on_space_gone: ((cord_id: Uuid, space_id: Uuid) => void) | null;
+	readonly #on_space_gone: (() => void) | null;
 	readonly #on_own_landed: ((post: CordForumPostJson, text: string) => void) | null;
 	readonly #nonces: CordForumNonces;
 	readonly #page_size: number;
@@ -161,12 +161,9 @@ export class CordForumThreadState {
 	/** A read of what was written since the thread loaded; a failure stays until one succeeds. */
 	readonly catching_up: AsyncSlot;
 
-	/** The cord of the thread, or `null` before the first fetch. */
-	cord_id: Uuid | null = $state.raw(null);
-	/** The thread's space, or `null` before the first fetch. */
-	space_id: Uuid | null = $state.raw(null);
-	/** The thread, or `null` before the first fetch. */
-	thread_id: Uuid | null = $state.raw(null);
+	readonly cord_id: Uuid;
+	readonly space_id: Uuid;
+	readonly thread_id: Uuid;
 	/** The thread in its newest copy, once loaded. */
 	thread: CordForumThreadJson | null = $state.raw(null);
 	/** The posts held: the tree shown, and the ones waiting. */
@@ -196,9 +193,14 @@ export class CordForumThreadState {
 	#reading = false;
 	/** A read found the space isn't there for the reader, and said so. */
 	#space_gone = false;
+	/** The page closed: nothing that comes after changes anything. */
+	#disposed = false;
 
 	constructor(options: CordForumThreadStateOptions) {
 		this.#api = options.api;
+		this.cord_id = options.cord_id;
+		this.space_id = options.space_id;
+		this.thread_id = options.thread_id;
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#on_space_gone = options.on_space_gone ?? null;
 		this.#on_own_landed = options.on_own_landed ?? null;
@@ -207,7 +209,7 @@ export class CordForumThreadState {
 		this.#timers = options.timers ?? default_cord_catch_up_timers;
 		this.#catch_up = new CordCatchUp({
 			read: (signal) => this.#read_new(signal),
-			is_ready: () => this.loaded && !this.list.loading,
+			is_ready: () => this.loaded && !this.list.loading && !this.#disposed,
 			stops: (error) => is_cord_space_gone(error) || is_thread_not_found(error),
 			on_stopped: (error) => this.#check_refusal(error),
 			timers: this.#timers
@@ -221,19 +223,11 @@ export class CordForumThreadState {
 		return id === null ? null : (this.tree.posts.get(id) ?? null);
 	}
 
-	/** Load every page of `thread_id`'s posts, forgetting another thread's. */
-	async fetch(cord_id: Uuid, space_id: Uuid, thread_id: Uuid): Promise<void> {
+	/** Load every page of the thread's posts. */
+	async fetch(): Promise<void> {
+		const { cord_id, space_id, thread_id } = this;
 		// the subscription its pages are read under: ones read after it cover it
-		const since = untrack(() => {
-			if (!this.#is_on(cord_id, space_id, thread_id)) {
-				this.#forget();
-				this.#forget_sends();
-			}
-			this.cord_id = cord_id;
-			this.space_id = space_id;
-			this.thread_id = thread_id;
-			return this.#catch_up.since;
-		});
+		const { since } = this.#catch_up;
 		await this.list.run(async (signal) => {
 			let tree = CORD_FORUM_TREE_EMPTY;
 			let thread: CordForumThreadJson;
@@ -249,7 +243,7 @@ export class CordForumThreadState {
 					},
 					{ signal }
 				);
-				if (signal.aborted || !this.#is_on(cord_id, space_id, thread_id)) return;
+				if (signal.aborted) return;
 				tree = cord_forum_tree_add_page(tree, page.posts);
 				thread = page.thread;
 				// a page that held nothing can't move the cursor, so it ends the read
@@ -268,7 +262,6 @@ export class CordForumThreadState {
 			this.not_found = false;
 			this.loaded = true;
 		});
-		if (!this.#is_on(cord_id, space_id, thread_id)) return;
 		if (this.list.succeeded) {
 			this.#catch_up.covered(since);
 			this.#check_short();
@@ -284,8 +277,9 @@ export class CordForumThreadState {
 	receive(params: CordForumEventParams): void {
 		untrack(() => {
 			const { thread, post } = params;
-			if (!this.#is_on(params.cord_id, params.space_id, post.thread_id)) return;
-			if (thread.id !== post.thread_id) return;
+			if (this.#disposed) return;
+			if (this.cord_id !== params.cord_id || this.space_id !== params.space_id) return;
+			if (this.thread_id !== post.thread_id || thread.id !== post.thread_id) return;
 			if (this.loaded) this.thread = to_newer_cord_forum_thread(this.thread, thread);
 			else this.#early_thread = to_newer_cord_forum_thread(this.#early_thread, thread);
 			this.#take([post], false);
@@ -345,10 +339,7 @@ export class CordForumThreadState {
 	 * module doc). Settled as sent, it carries the reply as written.
 	 */
 	reply(parent_id: Uuid, text: string): CordForumReplySent {
-		const { cord_id, space_id, thread_id } = this;
-		if (!cord_id || !space_id || !thread_id || !this.loaded) {
-			return { ok: false, message: CORD_FORUM_NOT_OPEN_MESSAGE };
-		}
+		const { cord_id, space_id } = this;
 		const checked = to_cord_forum_post_body(text);
 		if (!checked.ok) return checked;
 		const nonce = this.#nonces.take(parent_id, text);
@@ -362,7 +353,7 @@ export class CordForumThreadState {
 				.cord_forum_post_create({ cord_id, space_id, parent_id, body: checked.body, nonce })
 				.then(
 					({ post }) => {
-						if (this.#is_on(cord_id, space_id, thread_id)) {
+						if (!this.#disposed) {
 							this.tree = cord_forum_tree_add_post(this.tree, post);
 							this.#sends.delete(nonce);
 							this.#nonces.landed(nonce);
@@ -371,7 +362,7 @@ export class CordForumThreadState {
 						resolve({ ok: true, post });
 					},
 					(error: unknown) => {
-						if (this.#is_on(cord_id, space_id, thread_id)) this.#check_refusal(error, false);
+						this.#check_refusal(error, false);
 						// found written after this, it's told rather than settled
 						if (this.#sends.has(nonce)) {
 							this.#sends.set(nonce, (post) => {
@@ -386,38 +377,12 @@ export class CordForumThreadState {
 		return { ok: true, settled, keep: true };
 	}
 
-	/** Forget the thread, abort what's loading, and let every nonce go. Untracked. */
-	reset(): void {
-		untrack(() => {
-			this.#forget();
-			this.#forget_sends();
-			this.cord_id = null;
-			this.space_id = null;
-			this.thread_id = null;
-		});
-	}
-
-	#forget(): void {
+	/** Abort what's loading, stop the timers, and take nothing more: the page closed. */
+	dispose(): void {
+		this.#disposed = true;
 		this.list.reset();
 		this.#catch_up.reset();
 		this.#clear_grace();
-		this.#reading = false;
-		this.thread = null;
-		this.tree = CORD_FORUM_TREE_EMPTY;
-		this.loaded = false;
-		this.not_found = false;
-		this.#early_thread = null;
-		this.#read_at_activity = 0;
-		this.#space_gone = false;
-	}
-
-	#forget_sends(): void {
-		this.#nonces.clear_all();
-		this.#sends.clear();
-	}
-
-	#is_on(cord_id: Uuid, space_id: Uuid, thread_id: Uuid): boolean {
-		return this.cord_id === cord_id && this.space_id === space_id && this.thread_id === thread_id;
 	}
 
 	/** Take posts in: this tab's own shown at once, any other new one waiting (the module doc). */
@@ -438,7 +403,6 @@ export class CordForumThreadState {
 	/** Read every page after the newest `seq` a page held. */
 	async #read_new(signal: AbortSignal): Promise<void> {
 		const { cord_id, space_id, thread_id } = this;
-		if (!cord_id || !space_id || !thread_id) return;
 		let has_more: boolean;
 		let activity_seq: number;
 		// mid-read the thread counts posts its next pages hold
@@ -455,7 +419,7 @@ export class CordForumThreadState {
 					},
 					{ signal }
 				);
-				if (signal.aborted || !this.#is_on(cord_id, space_id, thread_id)) return;
+				if (signal.aborted) return;
 				this.thread = to_newer_cord_forum_thread(this.thread, page.thread);
 				this.#take(page.posts, true);
 				activity_seq = page.thread.activity_seq;
@@ -506,15 +470,14 @@ export class CordForumThreadState {
 	 * space isn't there for the reader, told once.
 	 */
 	#check_refusal(error: unknown, from_read = true): void {
+		if (this.#disposed) return;
 		if (from_read && is_thread_not_found(error)) this.not_found = true;
 		if (!is_cord_space_gone(error)) return;
 		this.#catch_up.stop();
 		this.#clear_grace();
 		if (this.#space_gone) return;
-		const { cord_id, space_id } = this;
-		if (!cord_id || !space_id) return;
 		this.#space_gone = true;
-		this.#on_space_gone?.(cord_id, space_id);
+		this.#on_space_gone?.();
 	}
 }
 

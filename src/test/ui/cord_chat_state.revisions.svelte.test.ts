@@ -35,7 +35,6 @@ import { cord_error_text } from './cord_error_text.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const HEARTH = '22222222-2222-4222-8222-222222222222' as Uuid;
-const STOOP = '33333333-3333-4333-8333-333333333333' as Uuid;
 const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
 /** The signed-in actor, whose messages are this tab's own. */
 const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
@@ -113,6 +112,9 @@ const create_held_api = () => {
 	return { api, lists, updates, deletes };
 };
 
+/** The space every state here is for. */
+const IDS = { cord_id: PORCH, space_id: HEARTH };
+
 /** Lets an answer's continuation settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -127,9 +129,9 @@ const open = async (
 ) => {
 	const held = create_held_api();
 	const timers = new FakeTimers();
-	const chat = new CordChatState({ api: held.api, timers, get_self_actor_id: () => ME });
+	const chat = new CordChatState({ api: held.api, ...IDS, timers, get_self_actor_id: () => ME });
 	chat.set_subscribed(since);
-	const fetched = chat.fetch(PORCH, HEARTH);
+	const fetched = chat.fetch();
 	held.lists[0]!.answer({ messages: page, has_more });
 	await fetched;
 	return { ...held, chat, timers };
@@ -179,7 +181,7 @@ describe('CordChatState revisions', () => {
 	test('a null author held stays over a copy at the same revision that names one', async () => {
 		const { chat, lists } = await open([{ ...message(2), author_id: null }, message(1)]);
 		// a page read before the purge, answered after it
-		const refetched = chat.fetch(PORCH, HEARTH);
+		const refetched = chat.fetch();
 		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
 		await refetched;
 		assert.isNull(entry_of(chat, 2).message.author_id);
@@ -211,11 +213,12 @@ describe('CordChatState revisions', () => {
 		const held = create_held_api();
 		const chat = new CordChatState({
 			api: held.api,
+			...IDS,
 			timers: new FakeTimers(),
 			get_self_actor_id: () => ME
 		});
 		chat.set_subscribed(1);
-		const fetched = chat.fetch(PORCH, HEARTH);
+		const fetched = chat.fetch();
 		push(chat, deleted(message(3)));
 		push(chat, message(61));
 		const page = Array.from({ length: 10 }, (_, i) => message(60 - i));
@@ -262,11 +265,12 @@ describe('CordChatState revisions', () => {
 		const held = create_held_api();
 		const chat = new CordChatState({
 			api: held.api,
+			...IDS,
 			timers: new FakeTimers(),
 			get_self_actor_id: () => ME,
 			mark_read: () => {}
 		});
-		const fetched = chat.fetch(PORCH, HEARTH);
+		const fetched = chat.fetch();
 		held.lists[0]!.answer({ messages: [message(6), message(5)], has_more: true });
 		await fetched;
 		chat.set_read_seq(2);
@@ -280,34 +284,15 @@ describe('CordChatState revisions', () => {
 		assert.isNotNull(entry_of(chat, 4).message.deleted_at);
 	});
 
-	test("moving to another space mid-load leaves the last space's held pushes behind", async () => {
-		const held = create_held_api();
-		const chat = new CordChatState({
-			api: held.api,
-			timers: new FakeTimers(),
-			get_self_actor_id: () => ME
-		});
-		const first = chat.fetch(PORCH, HEARTH);
-		push(chat, message(61));
-		const second = chat.fetch(PORCH, STOOP);
-		held.lists[0]!.answer({ messages: [message(60)], has_more: false });
-		held.lists[1]!.answer({ messages: [{ ...message(1), space_id: STOOP }], has_more: false });
-		await Promise.all([first, second]);
-		await settle();
-		assert.deepEqual(
-			chat.messages.map((e) => e.message.seq),
-			[1]
-		);
-	});
-
 	test('past the bound, the oldest held push is dropped', async () => {
 		const held = create_held_api();
 		const chat = new CordChatState({
 			api: held.api,
+			...IDS,
 			timers: new FakeTimers(),
 			get_self_actor_id: () => ME
 		});
-		const fetched = chat.fetch(PORCH, HEARTH);
+		const fetched = chat.fetch();
 		for (let seq = 2; seq <= CORD_CHAT_HELD_PUSHES_MAX + 2; seq++) push(chat, message(seq));
 		held.lists[0]!.answer({ messages: [message(1)], has_more: false });
 		await fetched;
@@ -502,16 +487,36 @@ describe('CordChatState deleting', () => {
 		assert.strictEqual(deletes.length, 0);
 	});
 
-	test('moving to another space forgets the edits and deletes', async () => {
-		const { chat, deletes } = await open([message(1, ME)]);
-		chat.start_edit(entry_of(chat, 1).key);
-		void chat.delete_message(entry_of(chat, 1).key);
-		chat.reset();
-		assert.isNull(chat.editing);
-		assert.isFalse(chat.message_delete.has(message(1).id));
-		deletes[0]!.answer(deleted(message(1, ME)));
-		await settle();
-		assert.strictEqual(chat.messages.length, 0);
+	test('an edit and a delete answered after the page closed change nothing', async () => {
+		const { chat, updates, deletes } = await open([message(2, ME), message(1, ME)]);
+		const first = entry_of(chat, 1);
+		chat.start_edit(first.key);
+		const saved = chat.save_edit('better');
+		const removed = chat.delete_message(entry_of(chat, 2).key);
+		const { messages } = chat;
+		chat.dispose();
+		updates[0]!.answer(edited(message(1, ME), 'better'));
+		deletes[0]!.answer(deleted(message(2, ME)));
+		assert.isFalse(saved.ok && (await saved.settled).ok);
+		assert.isFalse(await removed);
+		assert.strictEqual(chat.messages, messages);
+	});
+
+	test('an edit and a delete whose answers land as the page closes change nothing', async () => {
+		// the page can close between an answer and what it would change
+		for (let turns = 0; turns < 6; turns++) {
+			const { chat, updates, deletes } = await open([message(2, ME), message(1, ME)]);
+			chat.start_edit(entry_of(chat, 1).key);
+			chat.save_edit('better');
+			void chat.delete_message(entry_of(chat, 2).key);
+			updates[0]!.answer(edited(message(1, ME), 'better'));
+			deletes[0]!.answer(deleted(message(2, ME)));
+			for (let i = 0; i < turns; i++) await Promise.resolve();
+			chat.dispose();
+			const { messages } = chat;
+			await settle();
+			assert.strictEqual(chat.messages, messages, `closed ${turns} turns after the answers`);
+		}
 	});
 });
 
@@ -666,13 +671,13 @@ describe('CordChatState after a reconnect', () => {
 		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
 		await loading;
 		chat.set_subscribed(null);
-		const again = chat.fetch(PORCH, HEARTH);
+		const again = chat.fetch();
 		lists[2]!.fail(down());
 		await again;
 		chat.set_subscribed(2);
 		lists[3]!.fail(down());
 		await settle();
-		const refetch = chat.fetch(PORCH, HEARTH);
+		const refetch = chat.fetch();
 		lists[4]!.answer({ messages: [message(4), message(3)], has_more: true });
 		await refetch;
 		assert.strictEqual(lists[5]?.input.after_seq, 0);

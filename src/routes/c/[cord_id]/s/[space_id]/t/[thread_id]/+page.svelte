@@ -1,14 +1,15 @@
 <script lang="ts">
 	/**
-	 * A forum thread's page (`CordForumThread`, keyed by the space and the
-	 * thread so each opens fresh). Its space must be a forum space the cord's
-	 * loaded list holds: a space id that list lacks, a malformed one, or a
-	 * space of another kind shows the space page's not-found view, as the
-	 * space page does, and turns into it live when the space is deleted or
-	 * closed to the reader (`cord_spaces_changed`, or a read the server
-	 * refuses). The thread's own not-found view is the component's. The
-	 * space's tab stays current here (`Tab` selects on any page under its
-	 * link), and the tab strip reads the route's `space_id`.
+	 * A forum thread's page (`CordForumThread`, keyed by the space and the thread
+	 * so each opens fresh). Its space must be a forum space the cord's loaded
+	 * list holds: a space id that list lacks, a malformed one, or a space of
+	 * another kind shows the space page's not-found view, as the space page does,
+	 * and turns into it live when the space is deleted or closed to the reader
+	 * (`cord_spaces_changed`, or a read the server refuses). A thread the space
+	 * doesn't hold shows the component's own not-found view, and a malformed
+	 * thread id the same one here. The space's tab stays current here (`Tab`
+	 * selects on any page under its link), and the tab strip reads the route's
+	 * `space_id`.
 	 *
 	 * @module
 	 */
@@ -20,8 +21,13 @@
 	import { cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import type { CordForumThreadJson } from '#lib/cord_action_specs.ts';
+	import CordForumBackLink from '#lib/ui/CordForumBackLink.svelte';
 	import CordForumThread from '#lib/ui/CordForumThread.svelte';
-	import { CORD_SPACE_NOT_FOUND_MESSAGE, use_format_cord_error } from '#lib/ui/cord_errors.ts';
+	import {
+		CORD_FORUM_THREAD_NOT_FOUND_MESSAGE,
+		CORD_SPACE_NOT_FOUND_MESSAGE,
+		use_format_cord_error
+	} from '#lib/ui/cord_errors.ts';
 
 	const format_error = use_format_cord_error();
 
@@ -49,7 +55,7 @@
 	<title>
 		{not_found
 			? 'space not found - Cord'
-			: thread === null
+			: thread === null || (space && !thread_id)
 				? 'thread not found - Cord'
 				: thread && space && cord
 					? `${thread.title} - ${space.name} - ${cord.name} - Cord`
@@ -68,6 +74,10 @@
 	{:else}
 		<p class="text_50">loading thread…</p>
 	{/if}
+{:else if !thread_id}
+	<CordForumBackLink {space} />
+	<h2>thread not found</h2>
+	<p>{CORD_FORUM_THREAD_NOT_FOUND_MESSAGE}</p>
 {:else}
 	{#key `${space.id}:${thread_id}`}
 		<CordForumThread {space} {thread_id} onfound={(found) => (thread = found)} />

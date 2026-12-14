@@ -183,15 +183,21 @@
 	const spaces_state = cord_spaces_state_context.get();
 	const audience_state = cord_space_audience_state_context.get();
 
+	// the page keys this component by the space, so its first ids are its only
+	// ones, which a rename or a reload of the space list, replacing `space`,
+	// leaves as they are
+	// svelte-ignore state_referenced_locally
+	const { cord_id, id: space_id } = space;
+
 	/** Aborted as the component closes. */
 	const closed = new AbortController();
 	// the signed-in actor's messages are yours, and only theirs settle a send
 	const chat = new CordChatState({
 		api,
+		cord_id,
+		space_id,
 		get_self_actor_id: () => cord_page.self_actor_id,
-		mark_read: read_state
-			? (cord_id, space_id, seq) => read_state.mark_read(cord_id, space_id, seq)
-			: undefined,
+		mark_read: read_state ? (seq) => read_state.mark_read(cord_id, space_id, seq) : undefined,
 		// a send with files that ended unknown, found written since: the form
 		// lets it go, keeping any text typed after it
 		on_own_landed: (nonce) => {
@@ -202,19 +208,15 @@
 		// the space is gone or closed to the reader: the cord's spaces load
 		// again, and the page shows it as not found; one still shown catches
 		// up again
-		on_space_gone: async (cord_id, space_id) => {
+		on_space_gone: async () => {
 			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) chat.resume();
 		}
 	});
 	// closing the page stops its timers, catch-up, and queued sends
 	$effect(() => () => {
 		closed.abort();
-		chat.reset();
+		chat.dispose();
 	});
-	// keyed on the ids, so a rename or a reload of the space list, which
-	// replaces `space`, doesn't fetch again
-	const cord_id = $derived(space.cord_id);
-	const space_id = $derived(space.id);
 	// the space's pushes, and its cord's subscription, ahead of the first
 	// fetch, so a page read after the subscription needs no catch-up
 	$effect(() =>
@@ -229,7 +231,7 @@
 		chat.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
 	});
 	$effect(() => {
-		void chat.fetch(cord_id, space_id);
+		void chat.fetch();
 	});
 	// the reader's marker as the space opens, for the divider; a space made
 	// since the cord's counts loaded loads them again
@@ -370,20 +372,17 @@
 					};
 	const entries = $derived(chat.entries.map(to_entry));
 	// the log shows once it knows where to open
-	const loaded = $derived(chat.is_loaded(space_id) && chat.opened_at !== null);
+	const loaded = $derived(chat.loaded && chat.opened_at !== null);
 	const earliest_key = $derived(chat.messages[0]?.key);
 
 	const draft = new CordTextDraft();
 
-	// the page is keyed by the space, so its files are this space's alone
-	// and its first ids are its only ones; closing the page aborts what's on
+	// the form's files, this space's alone; closing the page aborts what's on
 	// its way and revokes the previews
-	// svelte-ignore state_referenced_locally
-	const { cord_id: first_cord_id, id: first_space_id } = space;
 	const uploads = new CordAttachmentUploads({
 		transport: create_cord_attachment_xhr_transport(),
-		cord_id: first_cord_id,
-		space_id: first_space_id
+		cord_id,
+		space_id
 	});
 	$effect(() => () => uploads.dispose());
 
@@ -595,7 +594,7 @@
 {#if !loaded}
 	{#if chat.list.error}
 		<Alert status="error"><p>Couldn't load the messages: {format_error(chat.list.error)}</p></Alert>
-		<button type="button" onclick={() => chat.fetch(cord_id, space_id)}>try again</button>
+		<button type="button" onclick={() => chat.fetch()}>try again</button>
 	{:else}
 		<p class="text_50">loading messages…</p>
 	{/if}
