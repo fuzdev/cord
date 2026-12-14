@@ -23,22 +23,33 @@
 	import { MediaDevicesState } from '@fuzdev/fuz_ui/media_devices.svelte.ts';
 	import { to_media_access_error } from '@fuzdev/fuz_ui/media_errors.ts';
 
+	import ChoiceButtons from './ChoiceButtons.svelte';
 	import MediaMic from './MediaMic.svelte';
 	import MediaRecording from './MediaRecording.svelte';
 	import MediaLoopback from './MediaLoopback.svelte';
 	import MediaSpeakerTest from './MediaSpeakerTest.svelte';
+	import { to_media_device_options } from './media_device_options.ts';
 
+	// `null` leaves each to the camera
 	const RESOLUTIONS = [
-		{ label: '640×480', width: 640, height: 480 },
-		{ label: '1280×720', width: 1280, height: 720 },
-		{ label: '1920×1080', width: 1920, height: 1080 },
-		{ label: '3840×2160', width: 3840, height: 2160 }
+		{ label: 'auto', value: null },
+		{ label: '640×480', value: { width: 640, height: 480 } },
+		{ label: '1280×720', value: { width: 1280, height: 720 } },
+		{ label: '1920×1080', value: { width: 1920, height: 1080 } },
+		{ label: '3840×2160', value: { width: 3840, height: 2160 } }
 	];
 	const ASPECT_RATIOS = [
+		{ label: 'auto', value: null },
 		{ label: '4:3', value: 4 / 3 },
 		{ label: '16:9', value: 16 / 9 }
 	];
-	const FRAME_RATES = [15, 24, 30, 60];
+	const FRAME_RATES = [
+		{ label: 'auto', value: null },
+		{ label: '15 fps', value: 15 },
+		{ label: '24 fps', value: 24 },
+		{ label: '30 fps', value: 30 },
+		{ label: '60 fps', value: 60 }
+	];
 
 	// read on mount, since the page prerenders
 	let supported = $state.raw(true);
@@ -61,10 +72,9 @@
 	let echo_cancellation = $state(true);
 	let noise_suppression = $state(true);
 	let auto_gain_control = $state(true);
-	// indexes into the lists above, or -1 for the camera's own choice
-	let resolution_index = $state(-1);
-	let aspect_index = $state(-1);
-	let frame_rate = $state(0);
+	let resolution: { width: number; height: number } | null = $state.raw(null);
+	let aspect_ratio: number | null = $state.raw(null);
+	let frame_rate: number | null = $state.raw(null);
 	let video_error: string | null = $state.raw(null);
 
 	// each off until started, and released by stop; the processing and the
@@ -151,20 +161,13 @@
 		screen.track ? to_track_info(screen.track, screen.track_muted) : null
 	);
 
-	// Linux lists a "Monitor of" input for every output: it records what plays
-	const is_output_monitor = (d: MediaDeviceInfo): boolean => d.label.startsWith('Monitor of ');
-
-	const to_video_constraints = (): MediaTrackConstraints => {
-		const resolution = RESOLUTIONS[resolution_index];
-		const aspect = ASPECT_RATIOS[aspect_index];
-		return {
-			deviceId: devices.to_device_constraint('videoinput'),
-			width: resolution ? { ideal: resolution.width } : undefined,
-			height: resolution ? { ideal: resolution.height } : undefined,
-			aspectRatio: aspect ? { ideal: aspect.value } : undefined,
-			frameRate: frame_rate ? { ideal: frame_rate } : undefined
-		};
-	};
+	const to_video_constraints = (): MediaTrackConstraints => ({
+		deviceId: devices.to_device_constraint('videoinput'),
+		width: resolution ? { ideal: resolution.width } : undefined,
+		height: resolution ? { ideal: resolution.height } : undefined,
+		aspectRatio: aspect_ratio === null ? undefined : { ideal: aspect_ratio },
+		frameRate: frame_rate === null ? undefined : { ideal: frame_rate }
+	});
 
 	// the camera's size and rate change live, without a restart
 	const apply_video_constraints = async (): Promise<void> => {
@@ -428,113 +431,15 @@
 						</label>
 					</div>
 					<fieldset>
-						<legend>devices</legend>
-						<div class="fields">
-							<label>
-								<div class="title">mic</div>
-								<select
-									value={devices.selection.audioinput}
-									onchange={(e) => devices.select('audioinput', e.currentTarget.value)}
-									disabled={!!stream || !want_audio}
-								>
-									<option value="">default</option>
-									{#each audio_inputs as d, i (d.deviceId)}
-										<option value={d.deviceId}>
-											{d.label || `mic ${i + 1}`}{is_output_monitor(d)
-												? ' (computer audio, not a mic)'
-												: ''}
-										</option>
-									{/each}
-								</select>
-							</label>
-							<label>
-								<div class="title">camera</div>
-								<select
-									value={devices.selection.videoinput}
-									onchange={(e) => devices.select('videoinput', e.currentTarget.value)}
-									disabled={!!stream || !want_video}
-								>
-									<option value="">default</option>
-									{#each video_inputs as d, i (d.deviceId)}
-										<option value={d.deviceId}>{d.label || `camera ${i + 1}`}</option>
-									{/each}
-								</select>
-							</label>
-							<label>
-								<div class="title">speakers</div>
-								<select
-									value={sink_id}
-									onchange={(e) => devices.select('audiooutput', e.currentTarget.value)}
-									disabled={!can_output}
-								>
-									<option value="">default</option>
-									{#each audio_outputs as d, i (d.deviceId)}
-										{#if d.deviceId !== 'default'}
-											<option value={d.deviceId}>{d.label || `output ${i + 1}`}</option>
-										{/if}
-									{/each}
-								</select>
-							</label>
-						</div>
-						{#if !can_output}
-							<p class="text_50 font_size_sm">
-								This browser plays through the system’s default output only.
-							</p>
-						{:else if devices.can_pick_audio_output}
-							<p class="font_size_sm">
-								Not listed?
-								<button type="button" class="inline" onclick={pick_output}>choose an output</button>
-							</p>
-						{/if}
-						{#if output_error}<p class="color_c_50">{output_error}</p>{/if}
-						<MediaSpeakerTest {sink_id} />
-					</fieldset>
-					<fieldset>
-						<legend>camera</legend>
-						<div class="fields">
-							<label>
-								<div class="title">size</div>
-								<select
-									bind:value={resolution_index}
-									onchange={apply_video_constraints}
-									disabled={!want_video}
-								>
-									<option value={-1}>camera’s choice</option>
-									{#each RESOLUTIONS as r, i (r.label)}
-										<option value={i}>{r.label}</option>
-									{/each}
-								</select>
-							</label>
-							<label>
-								<div class="title">shape</div>
-								<select
-									bind:value={aspect_index}
-									onchange={apply_video_constraints}
-									disabled={!want_video}
-								>
-									<option value={-1}>camera’s choice</option>
-									{#each ASPECT_RATIOS as a, i (a.label)}
-										<option value={i}>{a.label}</option>
-									{/each}
-								</select>
-							</label>
-							<label>
-								<div class="title">frame rate</div>
-								<select
-									bind:value={frame_rate}
-									onchange={apply_video_constraints}
-									disabled={!want_video}
-								>
-									<option value={0}>camera’s choice</option>
-									{#each FRAME_RATES as rate (rate)}
-										<option value={rate}>{rate} fps</option>
-									{/each}
-								</select>
-							</label>
-						</div>
-					</fieldset>
-					<fieldset>
-						<legend>mic processing</legend>
+						<legend>mic</legend>
+						<ChoiceButtons
+							label="device"
+							options={to_media_device_options(audio_inputs, 'mic')}
+							value={devices.selection.audioinput}
+							onselect={(id) => devices.select('audioinput', id)}
+							disabled={!!stream || !want_audio}
+							stacked
+						/>
 						<div class="row_wrap gap_lg">
 							<label class="row">
 								<input type="checkbox" bind:checked={echo_cancellation} disabled={!!stream} /> echo
@@ -549,7 +454,76 @@
 								gain
 							</label>
 						</div>
-						<p class="text_50 font_size_sm">These take effect on the next start.</p>
+						{#if stream}
+							<p class="text_50 font_size_sm">Stop to change these.</p>
+						{/if}
+					</fieldset>
+					<fieldset>
+						<legend>camera</legend>
+						<ChoiceButtons
+							label="device"
+							options={to_media_device_options(video_inputs, 'camera')}
+							value={devices.selection.videoinput}
+							onselect={(id) => devices.select('videoinput', id)}
+							disabled={!!stream || !want_video}
+							stacked
+						/>
+						{#if stream}
+							<p class="text_50 font_size_sm">Stop to change cameras. The rest changes live.</p>
+						{/if}
+						<ChoiceButtons
+							label="size"
+							options={RESOLUTIONS}
+							value={resolution}
+							onselect={(v) => {
+								resolution = v;
+								void apply_video_constraints();
+							}}
+							disabled={!want_video}
+						/>
+						<ChoiceButtons
+							label="shape"
+							options={ASPECT_RATIOS}
+							value={aspect_ratio}
+							onselect={(v) => {
+								aspect_ratio = v;
+								void apply_video_constraints();
+							}}
+							disabled={!want_video}
+						/>
+						<ChoiceButtons
+							label="frame rate"
+							options={FRAME_RATES}
+							value={frame_rate}
+							onselect={(v) => {
+								frame_rate = v;
+								void apply_video_constraints();
+							}}
+							disabled={!want_video}
+						/>
+					</fieldset>
+					<fieldset>
+						<legend>speakers</legend>
+						<ChoiceButtons
+							label="device"
+							options={to_media_device_options(audio_outputs, 'output')}
+							value={sink_id}
+							onselect={(id) => devices.select('audiooutput', id)}
+							disabled={!can_output}
+							stacked
+						/>
+						{#if !can_output}
+							<p class="text_50 font_size_sm">
+								This browser plays through the system’s default output only.
+							</p>
+						{:else if devices.can_pick_audio_output}
+							<p class="font_size_sm">
+								Not listed?
+								<button type="button" class="inline" onclick={pick_output}>choose an output</button>
+							</p>
+						{/if}
+						{#if output_error}<p class="color_c_50">{output_error}</p>{/if}
+						<MediaSpeakerTest {sink_id} />
 					</fieldset>
 					{#if start_error}<p class="color_c_50">{start_error}</p>{/if}
 				</section>
@@ -731,12 +705,6 @@
 	}
 	.setup :global(p) {
 		margin: 0;
-	}
-	/* the selects share a row while there's room, each wide enough to read */
-	.fields {
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-		gap: var(--space_md);
 	}
 	.av-column h3 {
 		font-size: var(--font_size_md);

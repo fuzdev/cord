@@ -159,8 +159,8 @@ Skill(fuz-stack).
   bar and the line's page share, `CordLineMember`, a row of the line's
   page, `CordLineTile`, a camera on it, `CordLineStage`, the peers'
   shared screens on it, and `CordLineText`, the call's text and its
-  form, in the line's words; `MediaCheck` and its `Media*` parts, the
-  a/v check, over fuz_ui's browser media: `LocalMedia` for the mic,
+  form, in the line's words; `ChoiceButtons`, one of a few picked from
+  buttons in view; `MediaCheck` and its `Media*` parts, the a/v check, over fuz_ui's browser media: `LocalMedia` for the mic,
   camera, and screen, `MediaDevicesState`, and `create_audio_output` for
   the chosen output)
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
