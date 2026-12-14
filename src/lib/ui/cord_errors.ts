@@ -391,6 +391,30 @@ export const CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to remove."
 };
 
+/** What a read that's tried again by itself says when the connection dropped. */
+export const CORD_CATCH_UP_LOST_MESSAGE = 'The connection dropped. Trying again.';
+
+/** What a read that's tried again by itself says when the server couldn't be reached or didn't answer. */
+export const CORD_CATCH_UP_UNREACHABLE_MESSAGE = "The server's out of reach for now. Trying again.";
+
+/** What a read that's tried again by itself says when the rate limit refused it. */
+export const CORD_CATCH_UP_RATE_LIMITED_MESSAGE =
+	"That's a lot at once for the server. Trying again in a little while.";
+
+/**
+ * cord's words for a page's catch-up (`CordCatchUp`), which is a read tried
+ * again by itself: where the shared ones tell whoever sent something to
+ * check, or to try again, these say it's being done.
+ */
+export const CORD_CATCH_UP_REQUEST_ERROR_REASONS: RequestErrorReasons = {
+	...CORD_REQUEST_ERROR_REASONS,
+	[CORD_SOCKET_LOST_REASON]: () => CORD_CATCH_UP_LOST_MESSAGE,
+	[CORD_SOCKET_WAIT_TIMEOUT_REASON]: () => CORD_CATCH_UP_UNREACHABLE_MESSAGE,
+	timeout: () => CORD_CATCH_UP_UNREACHABLE_MESSAGE,
+	service_unavailable: () => CORD_CATCH_UP_UNREACHABLE_MESSAGE,
+	queue_overflow: () => CORD_CATCH_UP_UNREACHABLE_MESSAGE
+};
+
 /**
  * cord's words for an attachment upload's refusals: the shared ones, and
  * the upload route's own, a file over the cap and a server out of room.
@@ -430,6 +454,22 @@ export const use_format_cord_error = (
 ): ((error: RequestError | null) => string) => {
 	const get_texts = fuz_app_texts_context.get();
 	return (error) => (error === null ? '' : format_cord_error(error, get_texts(), reasons));
+};
+
+/**
+ * A failed catch-up in words for a read that's tried again by itself
+ * (`CORD_CATCH_UP_REQUEST_ERROR_REASONS`, and the rate limit's, which has no
+ * code to word it by).
+ */
+export const format_cord_catch_up_error = (error: RequestError, texts: FuzAppTexts): string =>
+	error.kind === 'rate_limited'
+		? CORD_CATCH_UP_RATE_LIMITED_MESSAGE
+		: format_cord_error(error, texts, CORD_CATCH_UP_REQUEST_ERROR_REASONS);
+
+/** `format_cord_catch_up_error` for templates, as `use_format_cord_error` is for the rest. */
+export const use_format_cord_catch_up_error = (): ((error: RequestError | null) => string) => {
+	const get_texts = fuz_app_texts_context.get();
+	return (error) => (error === null ? '' : format_cord_catch_up_error(error, get_texts()));
 };
 
 /**

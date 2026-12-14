@@ -12,7 +12,10 @@ import {
 	type CordForumPostListOutput,
 	type CordForumThreadJson
 } from '#lib/cord_action_specs.ts';
-import { CordForumThreadState } from '#lib/ui/cord_forum_thread_state.svelte.ts';
+import {
+	CORD_FORUM_THREAD_SHORT_GRACE,
+	CordForumThreadState
+} from '#lib/ui/cord_forum_thread_state.svelte.ts';
 import { to_cord_forum_nodes, type CordForumNode } from '#lib/ui/cord_forum_tree.ts';
 import {
 	CORD_FORUM_NOT_OPEN_MESSAGE,
@@ -22,20 +25,32 @@ import {
 } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
+import {
+	CORD_CATCH_UP_RETRY_DELAY,
+	CORD_CATCH_UP_RETRY_DELAY_MAX
+} from '#lib/ui/cord_catch_up.svelte.ts';
+
 import { cord_error_text } from './cord_error_text.ts';
+import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const GARDEN = '22222222-2222-4222-8222-222222222222' as Uuid;
 const THREAD = '33333333-3333-4333-8333-333333333333' as Uuid;
 const OTHER_THREAD = '55555555-5555-4555-8555-555555555555' as Uuid;
 const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
+const BEA = '66666666-6666-4666-8666-666666666666' as Uuid;
 
 /** A post's id, from its `seq`, so a test can name it. */
 const id = (seq: number): Uuid =>
 	`00000000-0000-4000-8000-${String(seq).padStart(12, '0')}` as Uuid;
 
 /** The post numbered `seq`, answering the post numbered `parent` (`null`: the opening post). */
-const post = (seq: number, parent: number | null, depth: number): CordForumPostJson => ({
+const post = (
+	seq: number,
+	parent: number | null,
+	depth: number,
+	overrides: Partial<CordForumPostJson> = {}
+): CordForumPostJson => ({
 	id: id(seq),
 	space_id: GARDEN,
 	thread_id: THREAD,
@@ -49,7 +64,8 @@ const post = (seq: number, parent: number | null, depth: number): CordForumPostJ
 	deleted_at: null,
 	nonce: `n${seq}`,
 	revision: 0,
-	deleted_by_author: null
+	deleted_by_author: null,
+	...overrides
 });
 
 const THREAD_JSON: CordForumThreadJson = {
@@ -74,7 +90,11 @@ type CreateInput = Parameters<Api['cord_forum_post_create']>[0];
 const create_held_api = () => {
 	const lists: Array<{
 		input: ListInput;
-		answer: (posts: Array<CordForumPostJson>, has_more: boolean) => void;
+		answer: (
+			posts: Array<CordForumPostJson>,
+			has_more: boolean,
+			thread?: CordForumThreadJson
+		) => void;
 		fail: (error: unknown) => void;
 	}> = [];
 	const creates: Array<{
@@ -87,7 +107,7 @@ const create_held_api = () => {
 			new Promise<CordForumPostListOutput>((resolve, reject) => {
 				lists.push({
 					input,
-					answer: (posts, has_more) => resolve({ thread: THREAD_JSON, posts, has_more }),
+					answer: (posts, has_more, thread = THREAD_JSON) => resolve({ thread, posts, has_more }),
 					fail: reject
 				});
 			}),
@@ -101,6 +121,10 @@ const create_held_api = () => {
 
 /** Lets an answer's continuation settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** The `seq`s of posts, by their ids. */
+const seqs = (ids: ReadonlyArray<Uuid> = []): Array<number> =>
+	ids.map((post_id) => Number(post_id.slice(-12)));
 
 /** The laid-out nodes as `[seq, names_parent, children]`. */
 type Shape = [seq: number, names_parent: boolean, replies: Array<Shape>];
@@ -267,13 +291,17 @@ describe('CordForumThreadState catching up', () => {
 		assert.strictEqual(lists[1]!.input.after_seq, 2);
 		lists[1]!.answer([post(3, 1, 1)], true);
 		await settle();
-		// merged as it arrives
-		assert.isTrue(state.tree.posts.has(id(3)));
+		// taken in as it arrives, waiting
+		assert.isFalse(state.tree.posts.has(id(3)));
+		assert.strictEqual(state.waiting_count, 1);
 		assert.strictEqual(lists[2]!.input.after_seq, 3);
 		lists[2]!.answer([post(4, 3, 2)], false);
 		await caught;
 		assert.strictEqual(state.tree.loaded_through_seq, 4);
 		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(state.waiting_count, 2);
+		assert.deepEqual(state.show_waiting(), [id(3), id(4)]);
+		assert.strictEqual(state.waiting_count, 0);
 	});
 
 	test('an own reply doesn’t move the tail, so what others wrote before it loads', async () => {
@@ -286,10 +314,9 @@ describe('CordForumThreadState catching up', () => {
 		assert.strictEqual(lists[1]!.input.after_seq, 2);
 		lists[1]!.answer([post(3, 2, 2), post(4, 1, 1), post(5, 1, 1)], false);
 		await caught;
-		assert.deepEqual(
-			(state.tree.replies.get(id(1)) ?? []).map((r) => state.tree.posts.get(r)!.seq),
-			[2, 4, 5]
-		);
+		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2, 5]);
+		state.show_waiting();
+		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2, 4, 5]);
 		assert.strictEqual(state.tree.posts.size, 5);
 	});
 
@@ -395,5 +422,483 @@ describe('CordForumThreadState replying', () => {
 		const settled = sent.ok ? await sent.settled : null;
 		assert.isTrue(settled?.ok);
 		assert.isFalse(state.tree.posts.has(id(8)));
+	});
+});
+
+/** The thread after `reply_count` replies, the last numbered `activity_seq`. */
+const thread_at = (
+	reply_count: number,
+	activity_seq: number,
+	overrides: Partial<CordForumThreadJson> = {}
+): CordForumThreadJson => ({ ...THREAD_JSON, reply_count, activity_seq, ...overrides });
+
+/** A state signed in as ada on fake timers, `posts` loaded as one page. */
+const open_live = async (
+	posts: Array<CordForumPostJson>,
+	thread: CordForumThreadJson = thread_at(posts.length - 1, posts.at(-1)?.seq ?? 0)
+) => {
+	const held = create_held_api();
+	const timers = new FakeTimers();
+	let nonces = 0;
+	const gone: Array<Uuid> = [];
+	const landed: Array<[seq: number, text: string]> = [];
+	const state = new CordForumThreadState({
+		api: held.api,
+		timers,
+		create_nonce: () => `nonce${++nonces}`,
+		get_self_actor_id: () => ADA,
+		on_space_gone: (_cord_id, space_id) => gone.push(space_id),
+		on_own_landed: (p, text) => landed.push([p.seq, text])
+	});
+	const fetched = state.fetch(PORCH, GARDEN, THREAD);
+	held.lists[0]!.answer(posts, false, thread);
+	await fetched;
+	const push = (p: CordForumPostJson, t: CordForumThreadJson): void =>
+		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: t, post: p });
+	return { ...held, state, timers, gone, landed, push };
+};
+
+const by_bea = { author_id: BEA };
+const lost = () => rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable);
+
+describe('CordForumThreadState holding what others write', () => {
+	test('a pushed reply waits, and showing it puts it in its place', async () => {
+		const { state, push } = await open_live([post(1, null, 0), post(2, 1, 1), post(3, 1, 1)]);
+		push(post(4, 2, 2, by_bea), thread_at(3, 4));
+		push(post(5, 1, 1, by_bea), thread_at(4, 5));
+		assert.strictEqual(state.waiting_count, 2);
+		assert.strictEqual(state.tree.posts.size, 3);
+		assert.deepEqual(shape(to_cord_forum_nodes(state.tree, 5)), [
+			[2, false, []],
+			[3, false, []]
+		]);
+		assert.strictEqual(state.thread?.reply_count, 4);
+		assert.deepEqual(seqs(state.show_waiting()), [4, 5]);
+		assert.strictEqual(state.waiting_count, 0);
+		assert.deepEqual(shape(to_cord_forum_nodes(state.tree, 5)), [
+			[2, false, [[4, false, []]]],
+			[3, false, []],
+			[5, false, []]
+		]);
+		assert.deepEqual(state.show_waiting(), []);
+	});
+
+	test('what’s put in place is answered in reading order, not by when it was written', async () => {
+		const { state, push } = await open_live([post(1, null, 0), post(2, 1, 1), post(3, 1, 1)]);
+		push(post(4, 3, 2, by_bea), thread_at(3, 4));
+		push(post(5, 2, 2, by_bea), thread_at(4, 5));
+		push(post(6, 5, 3, by_bea), thread_at(5, 6));
+		assert.deepEqual(seqs(state.show_waiting()), [5, 6, 4]);
+	});
+
+	test('a reply pushed before its parent isn’t counted until the parent comes', async () => {
+		const { state, push, timers, lists } = await open_live([post(1, null, 0)]);
+		push(post(3, 2, 2, by_bea), thread_at(2, 3));
+		assert.strictEqual(state.waiting_count, 0);
+		assert.deepEqual(state.show_waiting(), []);
+		assert.isTrue(state.tree.waiting.has(id(3)), 'held all the same');
+		push(post(2, 1, 1, by_bea), thread_at(1, 2));
+		assert.strictEqual(state.waiting_count, 2);
+		assert.strictEqual(state.thread?.reply_count, 2, 'the newer thread stays');
+		assert.deepEqual(seqs(state.show_waiting()), [2, 3]);
+		// whole again within the grace, so nothing is read
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 4);
+		assert.strictEqual(lists.length, 1);
+	});
+
+	test('a push for another thread, space, or cord changes nothing', async () => {
+		const { state } = await open_live([post(1, null, 0)]);
+		const p = post(2, 1, 1, by_bea);
+		const t = thread_at(1, 2);
+		state.receive({ cord_id: GARDEN, space_id: GARDEN, thread: t, post: p });
+		state.receive({ cord_id: PORCH, space_id: PORCH, thread: t, post: p });
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: { ...t, id: OTHER_THREAD },
+			post: { ...p, thread_id: OTHER_THREAD }
+		});
+		assert.strictEqual(state.tree.waiting.size, 0);
+		assert.strictEqual(state.thread?.reply_count, 0);
+	});
+
+	test('a push while the thread loads joins it as it’s first shown', async () => {
+		const { api, lists } = create_held_api();
+		const state = new CordForumThreadState({ api, timers: new FakeTimers() });
+		const fetched = state.fetch(PORCH, GARDEN, THREAD);
+		const push = (p: CordForumPostJson, t: CordForumThreadJson): void =>
+			state.receive({ cord_id: PORCH, space_id: GARDEN, thread: t, post: p });
+		push(post(3, 2, 2, by_bea), thread_at(2, 3));
+		push(post(4, 3, 3, by_bea), thread_at(3, 4));
+		assert.isFalse(state.loaded);
+		assert.strictEqual(state.waiting_count, 0);
+		// the page was read before either
+		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], false, thread_at(1, 2));
+		await fetched;
+		assert.strictEqual(state.waiting_count, 0);
+		assert.deepEqual(shape(to_cord_forum_nodes(state.tree, 5)), [
+			[2, false, [[3, false, [[4, false, []]]]]]
+		]);
+		assert.strictEqual(state.thread?.reply_count, 3);
+		assert.strictEqual(state.tree.loaded_through_seq, 2, 'a push never moves the cursor');
+	});
+
+	test('a post shown takes its newer copy in place, and a null author stays', async () => {
+		const { state, push } = await open_live([post(1, null, 0), post(2, 1, 1, by_bea)]);
+		push(post(2, 1, 1, { author_id: null }), thread_at(1, 2, { author_id: null }));
+		assert.isNull(state.tree.posts.get(id(2))!.author_id);
+		assert.isNull(state.thread!.author_id);
+		// written before the purge, arriving after it, newer in all else
+		push(post(2, 1, 1, { ...by_bea, revision: 1, body: 'edited' }), thread_at(2, 3));
+		assert.strictEqual(state.tree.posts.get(id(2))!.body, 'edited');
+		assert.isNull(state.tree.posts.get(id(2))!.author_id);
+		assert.isNull(state.thread!.author_id);
+		assert.strictEqual(state.thread!.reply_count, 2);
+		assert.strictEqual(state.tree.waiting.size, 0);
+	});
+});
+
+describe('CordForumThreadState showing this tab’s own', () => {
+	test('the push first: shown at once, the reply settled, the answer adding nothing', async () => {
+		const { state, push, creates } = await open_live([post(1, null, 0)]);
+		const sent = state.reply(id(1), 'hello');
+		assert.ok(sent.ok);
+		push(post(2, 1, 1, { nonce: 'nonce1' }), thread_at(1, 2));
+		assert.strictEqual(state.waiting_count, 0);
+		assert.isTrue(state.tree.posts.has(id(2)));
+		const settled = await sent.settled;
+		assert.ok(settled.ok);
+		assert.strictEqual(settled.post.id, id(2));
+		// landed, the same words are a new reply, the answer still on its way
+		state.reply(id(1), 'hello');
+		assert.strictEqual(creates[1]!.input.nonce, 'nonce2');
+		creates[0]!.answer(post(2, 1, 1, { nonce: 'nonce1' }));
+		await settle();
+		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2]);
+	});
+
+	test('the answer first: the push adds nothing', async () => {
+		const { state, push, creates, landed } = await open_live([post(1, null, 0)]);
+		const sent = state.reply(id(1), 'hello');
+		creates[0]!.answer(post(2, 1, 1, { nonce: 'nonce1' }));
+		if (sent.ok) await sent.settled;
+		push(post(2, 1, 1, { nonce: 'nonce1' }), thread_at(1, 2));
+		assert.strictEqual(state.waiting_count, 0);
+		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2]);
+		assert.deepEqual(landed, []);
+	});
+
+	test('another’s post under the same nonce waits, as does ada’s from another tab', async () => {
+		const { state, push } = await open_live([post(1, null, 0)]);
+		const sent = state.reply(id(1), 'hello');
+		push(post(2, 1, 1, { ...by_bea, nonce: 'nonce1' }), thread_at(1, 2));
+		push(post(3, 1, 1, { nonce: 'elsewhere' }), thread_at(2, 3));
+		assert.strictEqual(state.waiting_count, 2);
+		assert.strictEqual(state.tree.posts.size, 1);
+		const raced = await Promise.race([sent.ok && sent.settled, settle().then(() => 'pending')]);
+		assert.strictEqual(raced, 'pending');
+	});
+
+	test('a push lost to a failed answer still settles as sent', async () => {
+		const { state, push, creates } = await open_live([post(1, null, 0)]);
+		const sent = state.reply(id(1), 'hello');
+		push(post(2, 1, 1, { nonce: 'nonce1' }), thread_at(1, 2));
+		creates[0]!.fail(lost());
+		assert.isTrue(sent.ok && (await sent.settled).ok);
+	});
+
+	test('one whose outcome was unknown, found by a catch-up, shows and is told with its text', async () => {
+		const { state, lists, creates, landed } = await open_live([post(1, null, 0)]);
+		const sent = state.reply(id(1), 'hello');
+		creates[0]!.fail(lost());
+		const settled = sent.ok ? await sent.settled : null;
+		assert.isFalse(settled?.ok);
+		const caught = state.catch_up();
+		lists[1]!.answer(
+			[post(2, 1, 1, by_bea), post(3, 1, 1, { nonce: 'nonce1' })],
+			false,
+			thread_at(2, 3)
+		);
+		await caught;
+		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [3]);
+		assert.strictEqual(state.waiting_count, 1);
+		assert.deepEqual(landed, [[3, 'hello']]);
+	});
+
+	test('one found after its form sent something else shows, telling no one', async () => {
+		const { state, push, creates, landed } = await open_live([post(1, null, 0)]);
+		const first = state.reply(id(1), 'hello');
+		creates[0]!.fail(lost());
+		if (first.ok) await first.settled;
+		state.reply(id(1), 'hello again');
+		push(post(2, 1, 1, { nonce: 'nonce1' }), thread_at(1, 2));
+		assert.isTrue(state.tree.posts.has(id(2)));
+		assert.deepEqual(landed, []);
+		// the second keeps its own nonce
+		creates[1]!.fail(lost());
+		await settle();
+		state.reply(id(1), 'hello again');
+		assert.strictEqual(creates[2]!.input.nonce, 'nonce2');
+	});
+
+	test('with no actor known a push settles nothing, and the answer shows the reply', async () => {
+		const { api, lists, creates } = create_held_api();
+		const state = new CordForumThreadState({
+			api,
+			timers: new FakeTimers(),
+			create_nonce: () => 'nonce1'
+		});
+		const fetched = state.fetch(PORCH, GARDEN, THREAD);
+		lists[0]!.answer([post(1, null, 0)], false);
+		await fetched;
+		const sent = state.reply(id(1), 'hello');
+		const mine = post(2, 1, 1, { nonce: 'nonce1' });
+		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: thread_at(1, 2), post: mine });
+		assert.strictEqual(state.waiting_count, 1);
+		creates[0]!.answer(mine);
+		if (sent.ok) await sent.settled;
+		assert.strictEqual(state.waiting_count, 0);
+		assert.isTrue(state.tree.posts.has(id(2)));
+	});
+});
+
+describe('CordForumThreadState following the subscription', () => {
+	test('a new subscription catches up, one the load was read under doesn’t', async () => {
+		const { api, lists } = create_held_api();
+		const state = new CordForumThreadState({ api, timers: new FakeTimers() });
+		state.set_subscribed(1);
+		const fetched = state.fetch(PORCH, GARDEN, THREAD);
+		lists[0]!.answer([post(1, null, 0)], false);
+		await fetched;
+		state.set_subscribed(1);
+		assert.strictEqual(lists.length, 1);
+		state.set_subscribed(null);
+		assert.strictEqual(lists.length, 1);
+		state.set_subscribed(2);
+		assert.strictEqual(lists.length, 2);
+		state.set_subscribed(2);
+		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(1, 2));
+		await settle();
+		assert.strictEqual(lists.length, 2, 'asked for once');
+		assert.strictEqual(state.waiting_count, 1);
+	});
+
+	test('a subscription answered while the thread loads is read for after it', async () => {
+		const { api, lists } = create_held_api();
+		const state = new CordForumThreadState({ api, timers: new FakeTimers() });
+		const fetched = state.fetch(PORCH, GARDEN, THREAD);
+		state.set_subscribed(1);
+		assert.strictEqual(lists.length, 1);
+		lists[0]!.answer([post(1, null, 0)], false);
+		await fetched;
+		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(lists[1]!.input.after_seq, 1);
+	});
+
+	test('a newer subscription during a catch-up reads again after it', async () => {
+		const { state, lists } = await open_live([post(1, null, 0)]);
+		state.set_subscribed(1);
+		state.set_subscribed(2);
+		assert.strictEqual(lists.length, 2);
+		lists[1]!.answer([], false);
+		await settle();
+		assert.strictEqual(lists.length, 3);
+		lists[2]!.answer([], false);
+		await settle();
+		assert.strictEqual(lists.length, 3);
+	});
+
+	test('a failed catch-up is tried again on a backoff, its words staying until one succeeds', async () => {
+		const { state, lists, timers } = await open_live([post(1, null, 0)]);
+		state.set_subscribed(1);
+		let delay = CORD_CATCH_UP_RETRY_DELAY;
+		for (let tries = 2; tries < 10; tries++) {
+			assert.strictEqual(lists.length, tries);
+			lists[tries - 1]!.fail(lost());
+			await settle();
+			assert.ok(state.catching_up.error);
+			timers.advance(delay - 1);
+			assert.strictEqual(lists.length, tries, 'not before its delay');
+			timers.advance(1);
+			assert.ok(state.catching_up.error, 'still said while it’s tried again');
+			delay = Math.min(delay * 2, CORD_CATCH_UP_RETRY_DELAY_MAX);
+		}
+		lists.at(-1)!.answer([], false);
+		await settle();
+		assert.isNull(state.catching_up.error);
+		const { length } = lists;
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX * 2);
+		assert.strictEqual(lists.length, length);
+	});
+
+	test('a space gone ends the reads and is told once; resume reads again', async () => {
+		const { state, lists, timers, gone, push } = await open_live([post(1, null, 0)]);
+		state.set_subscribed(1);
+		lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		await settle();
+		assert.deepEqual(gone, [GARDEN]);
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX * 2);
+		state.set_subscribed(2);
+		state.set_visible(false);
+		state.set_visible(true);
+		push(post(3, 1, 1, by_bea), thread_at(2, 3));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		assert.strictEqual(lists.length, 2);
+		state.resume();
+		assert.strictEqual(lists.length, 3);
+	});
+
+	test('a reply refused because the space is gone ends the reads as well', async () => {
+		const { state, lists, creates, timers, gone, push } = await open_live([post(1, null, 0)]);
+		push(post(3, 1, 1, by_bea), thread_at(2, 3));
+		const sent = state.reply(id(1), 'hello');
+		creates[0]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		if (sent.ok) await sent.settled;
+		assert.deepEqual(gone, [GARDEN]);
+		assert.strictEqual(timers.pending_count, 0);
+		state.set_subscribed(1);
+		assert.strictEqual(lists.length, 1);
+	});
+
+	test('a thread gone ends the reads too', async () => {
+		const { state, lists, timers } = await open_live([post(1, null, 0)]);
+		state.set_subscribed(1);
+		lists[1]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
+		await settle();
+		assert.isTrue(state.not_found);
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
+		state.set_subscribed(2);
+		assert.strictEqual(lists.length, 2);
+	});
+
+	test('a reset mid-read drops its answer and leaves nothing waiting on a timer', async () => {
+		const { state, lists, timers, push } = await open_live([post(1, null, 0)]);
+		push(post(3, 1, 1, by_bea), thread_at(2, 3));
+		assert.strictEqual(timers.pending_count, 1);
+		state.set_subscribed(1);
+		state.reset();
+		assert.strictEqual(timers.pending_count, 0);
+		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(2, 3));
+		await settle();
+		assert.isFalse(state.loaded);
+		assert.isNull(state.thread);
+		assert.strictEqual(state.tree.waiting.size, 0);
+		assert.strictEqual(timers.pending_count, 0);
+	});
+});
+
+describe('CordForumThreadState holding fewer posts than it counts', () => {
+	test('a push that missed an earlier one reads for it after the grace, past the hole', async () => {
+		const { state, push, lists, timers } = await open_live([post(1, null, 0), post(2, 1, 1)]);
+		push(post(5, 1, 1, by_bea), thread_at(3, 5));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE - 1);
+		assert.strictEqual(lists.length, 1);
+		timers.advance(1);
+		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(lists[1]!.input.after_seq, 2);
+		lists[1]!.answer([post(4, 1, 1, by_bea), post(5, 1, 1, by_bea)], false, thread_at(3, 5));
+		await settle();
+		assert.strictEqual(state.waiting_count, 2);
+		assert.deepEqual(seqs(state.show_waiting()), [4, 5]);
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 4);
+		assert.strictEqual(lists.length, 2);
+	});
+
+	test('a late push within the grace needs no read', async () => {
+		const { state, push, lists, timers } = await open_live([post(1, null, 0)]);
+		push(post(3, 1, 1, by_bea), thread_at(2, 3));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE / 2);
+		push(post(2, 1, 1, by_bea), thread_at(1, 2));
+		assert.strictEqual(timers.pending_count, 0);
+		assert.strictEqual(state.waiting_count, 2);
+		assert.strictEqual(lists.length, 1);
+	});
+
+	test('a count that can’t be met is read for once for each copy of the thread', async () => {
+		const { push, lists, timers } = await open_live([post(1, null, 0)]);
+		push(post(2, 1, 1, by_bea), thread_at(9, 2));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		assert.strictEqual(lists.length, 2);
+		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(9, 2));
+		await settle();
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
+		push(post(2, 1, 1, by_bea), thread_at(9, 2));
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
+		assert.strictEqual(lists.length, 2);
+		push(post(3, 1, 1, by_bea), thread_at(10, 3));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		assert.strictEqual(lists.length, 3);
+	});
+
+	test('a reply held without its parent is read for, though an own reply not yet counted makes up the number', async () => {
+		const { state, push, lists, creates, timers } = await open_live([post(1, null, 0)]);
+		const sent = state.reply(id(1), 'hello');
+		creates[0]!.answer(post(4, 1, 1, { nonce: 'nonce1' }));
+		if (sent.ok) await sent.settled;
+		// 2 was lost, and 3 answers it
+		push(post(3, 2, 2, by_bea), thread_at(2, 3));
+		assert.strictEqual(state.tree.posts.size + state.tree.waiting.size, 3);
+		assert.strictEqual(state.waiting_count, 0);
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		assert.strictEqual(lists.length, 2);
+		lists[1]!.answer([post(2, 1, 1, by_bea), post(3, 2, 2, by_bea)], false, thread_at(2, 3));
+		await settle();
+		assert.strictEqual(state.waiting_count, 2);
+	});
+
+	test('a failed read for a short thread waits out its backoff, whatever is pushed', async () => {
+		const { state, push, lists, timers } = await open_live([post(1, null, 0)]);
+		// 2 was lost
+		push(post(3, 1, 1, by_bea), thread_at(2, 3));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		lists[1]!.fail(lost());
+		await settle();
+		push(post(4, 1, 1, by_bea), thread_at(3, 4));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		push(post(5, 1, 1, by_bea), thread_at(4, 5));
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		assert.strictEqual(lists.length, 2);
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY - CORD_FORUM_THREAD_SHORT_GRACE * 2);
+		assert.strictEqual(lists.length, 3);
+		lists[2]!.answer(
+			[2, 3, 4, 5].map((seq) => post(seq, 1, 1, by_bea)),
+			false,
+			thread_at(4, 5)
+		);
+		await settle();
+		assert.strictEqual(state.waiting_count, 4);
+		assert.strictEqual(state.thread?.reply_count, 4);
+	});
+
+	test('a grace that ends while a read runs asks for no other, whose end checks again', async () => {
+		const { state, push, lists, timers } = await open_live([post(1, null, 0)]);
+		// 2 was lost
+		push(post(3, 1, 1, by_bea), thread_at(2, 3));
+		const caught = state.catch_up();
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
+		lists[1]!.fail(lost());
+		await caught;
+		assert.strictEqual(lists.length, 2, 'the failure waits out its backoff');
+		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
+		assert.strictEqual(lists.length, 3);
+	});
+
+	test('its authors are named, the waiting ones among them', async () => {
+		const { state, push } = await open_live([post(1, null, 0)]);
+		push(post(2, 1, 1, by_bea), thread_at(1, 2));
+		push(post(3, 1, 1, { author_id: null }), thread_at(2, 3));
+		assert.deepEqual([...state.author_ids], [ADA, BEA, null]);
+	});
+
+	test('a catch-up of several pages isn’t taken for short between them', async () => {
+		const { state, lists, timers } = await open_live([post(1, null, 0)]);
+		const caught = state.catch_up();
+		lists[1]!.answer([post(2, 1, 1, by_bea)], true, thread_at(2, 3));
+		await settle();
+		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 2);
+		lists[2]!.answer([post(3, 1, 1, by_bea)], false, thread_at(2, 3));
+		await caught;
+		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(state.waiting_count, 2);
 	});
 });

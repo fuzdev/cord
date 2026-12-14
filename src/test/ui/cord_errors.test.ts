@@ -12,6 +12,9 @@ import { to_request_error } from '@fuzdev/fuz_app/ui/request_error.ts';
 
 import type { CordCallEnded, CordLine } from '#lib/ui/cord_call_state.svelte.ts';
 import {
+	CORD_CATCH_UP_LOST_MESSAGE,
+	CORD_CATCH_UP_RATE_LIMITED_MESSAGE,
+	CORD_CATCH_UP_UNREACHABLE_MESSAGE,
 	CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS,
 	CORD_SEAT_MOVED_MESSAGE,
 	CORD_SIGNED_OUT_MESSAGE,
@@ -19,6 +22,7 @@ import {
 	CORD_SOCKET_ACCOUNT_CHANGED_REASON,
 	CORD_SOCKET_LOST_REASON,
 	CORD_SOCKET_WAIT_TIMEOUT_REASON,
+	format_cord_catch_up_error,
 	format_cord_error,
 	is_cord_connection_failure,
 	CORD_SPACE_NOT_FOUND_MESSAGE,
@@ -105,6 +109,31 @@ describe('format_cord_error', () => {
 			"That link's already gone."
 		);
 		assert.strictEqual(words(missing), "This link doesn't work anymore.");
+	});
+});
+
+describe('format_cord_catch_up_error', () => {
+	const catch_up_words = (e: unknown): string =>
+		format_cord_catch_up_error(to_request_error(e), FUZ_APP_TEXTS_EN);
+	const { service_unavailable, timeout, rate_limited, unauthenticated } = JSONRPC_ERROR_CODES;
+
+	test('a failure the read is tried again after says so, and asks for nothing', () => {
+		for (const [error, expected] of [
+			[rpc_error(CORD_SOCKET_LOST_REASON, service_unavailable), CORD_CATCH_UP_LOST_MESSAGE],
+			[rpc_error(CORD_SOCKET_WAIT_TIMEOUT_REASON, timeout), CORD_CATCH_UP_UNREACHABLE_MESSAGE],
+			[rpc_error('', timeout), CORD_CATCH_UP_UNREACHABLE_MESSAGE],
+			[rpc_error('', service_unavailable), CORD_CATCH_UP_UNREACHABLE_MESSAGE],
+			[rpc_error('', rate_limited), CORD_CATCH_UP_RATE_LIMITED_MESSAGE]
+		] as const) {
+			assert.strictEqual(catch_up_words(error), expected);
+			assert.match(expected, /\. Trying again/);
+		}
+	});
+
+	test('any other reads as everywhere else', () => {
+		const signed_out = rpc_error('', unauthenticated);
+		assert.strictEqual(catch_up_words(signed_out), words(signed_out));
+		assert.strictEqual(catch_up_words(signed_out), CORD_SIGNED_OUT_MESSAGE);
 	});
 });
 

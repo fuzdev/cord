@@ -10,6 +10,8 @@ import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_tr
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
+import { create_presence_rpc } from '@fuzdev/fuz_app/actions/presence_rpc.ts';
+import { SocketTab } from '@fuzdev/fuz_app/testing/cross_backend/socket_tab.ts';
 
 import {
 	assert_invalid_params,
@@ -44,6 +46,10 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CordForumThreadsState } from '#lib/ui/cord_forum_threads_state.svelte.ts';
 import { CordForumThreadState } from '#lib/ui/cord_forum_thread_state.svelte.ts';
 import { CORD_SOCKET_LOST_REASON, rpc_error_reason } from '#lib/ui/cord_errors.ts';
+import {
+	CordSubscriptionsState,
+	create_cord_subscription_handlers
+} from '#lib/ui/cord_subscriptions_state.svelte.ts';
 
 /**
  * A cord's forum spaces end to end against a spawned `testing_cordd`: a
@@ -61,8 +67,11 @@ import { CORD_SOCKET_LOST_REASON, rpc_error_reason } from '#lib/ui/cord_errors.t
  * both orders and page, start a thread, load every page of a thread longer
  * than one, reply at depth, and catch up past the tail on another member's
  * reply; a send whose outcome was unknown, sent again, answers what it first
- * wrote; a space closed to the reader reads as gone to each state; and every
- * send settles promptly, never left pending. Each test starts from a fresh
+ * wrote; a space closed to the reader reads as gone to each state; every
+ * send settles promptly, never left pending; and hearing the cord through
+ * `CordSubscriptionsState`, both hold what another member writes until it's
+ * asked for, show their own at once, and catch up on what was written while
+ * the connection was down. Each test starts from a fresh
  * keeper and no cords (`_testing_reset`).
  */
 
@@ -650,7 +659,8 @@ describe("the forum's client states over a socket", () => {
 			pages.length = 0;
 			await state.catch_up();
 			assert.isNull(state.catching_up.error);
-			assert.isTrue(state.tree.posts.has(theirs.id));
+			assert.isFalse(state.tree.posts.has(theirs.id), 'theirs waits');
+			assert.deepEqual(state.show_waiting(), [theirs.id]);
 			assert.strictEqual(state.tree.posts.size, 7);
 			assert.deepEqual(depths(), [0, 1, 2, 3, 4, 1, 5]);
 			assert.strictEqual(state.thread?.reply_count, 6);
@@ -777,10 +787,15 @@ describe("the forum's client states over a socket", () => {
 			assert.strictEqual(refused.status, 'failed');
 			assert.deepEqual(gone, [board], 'told once, by the reply');
 			await state.catch_up();
+			assert.strictEqual(state.catching_up.status, 'initial', 'nothing more is read');
+			// a page that found the space still listed would resume, refused in turn
+			state.resume();
+			await state.catch_up();
 			assert.strictEqual(
 				rpc_error_reason(state.catching_up.error_data),
 				ERROR_CORD_SPACE_NOT_FOUND
 			);
+			assert.deepEqual(gone.splice(0), [board, board], 'and told again');
 			assert.isFalse(state.not_found, 'the space is gone, not the thread');
 
 			const refused_start = await settled_soon(
@@ -789,18 +804,121 @@ describe("the forum's client states over a socket", () => {
 			);
 			assert.ok(!refused_start.ok);
 			assert.strictEqual(refused_start.status, 'failed');
-			assert.deepEqual(gone, [board, board], 'the list told once, by the start');
+			assert.deepEqual(gone, [board], 'the list told once, by the start');
 
 			await threads.fetch(cord.id, board, 'activity');
 			assert.strictEqual(rpc_error_reason(threads.list.error_data), ERROR_CORD_SPACE_NOT_FOUND);
-			assert.deepEqual(gone, [board, board], 'each state tells once');
+			assert.deepEqual(gone, [board], 'each state tells once');
 
 			const fresh = new CordForumThreadState({ api, on_space_gone });
 			await fresh.fetch(cord.id, board, thread.id);
 			assert.isFalse(fresh.loaded);
-			assert.deepEqual(gone, [board, board, board]);
+			assert.deepEqual(gone, [board, board]);
 		} finally {
 			await socket.close();
+		}
+	});
+
+	test('hearing the cord, both hold what others write, show their own, and catch up after a drop', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join(fixture, cord.id, ada);
+		const rota = await start(fixture, fixture, cord.id, board, 'the rota');
+		const swap = await start(fixture, fixture, cord.id, board, 'the swap');
+
+		let handlers: Record<string, { receive?: (event: unknown) => unknown } | undefined> = {};
+		const tab = new SocketTab(
+			{
+				receive: (method, params) => void handlers[method]?.receive?.({ data: { input: params } }),
+				sync_connection: () => follow_connection()
+			},
+			{ wait_ms: SETTLE_MS }
+		);
+		const subscriptions = new CordSubscriptionsState({
+			rpc: create_presence_rpc(tab),
+			get_cord_ids: () => [cord.id]
+		});
+		handlers = create_cord_subscription_handlers(subscriptions) as typeof handlers;
+		const api = {
+			cord_forum_thread_list: (input: unknown) => tab.request('cord_forum_thread_list', input),
+			cord_forum_thread_create: (input: unknown) => tab.request('cord_forum_thread_create', input),
+			cord_forum_post_list: (input: unknown) => tab.request('cord_forum_post_list', input),
+			cord_forum_post_create: (input: unknown) => tab.request('cord_forum_post_create', input)
+		} as unknown as ThrowingApi<FrontendActionsApi>;
+		const get_self_actor_id = (): Uuid => ada.actor.id;
+		const threads = new CordForumThreadsState({ api, get_self_actor_id });
+		const state = new CordForumThreadState({ api, get_self_actor_id });
+		subscriptions.listen_forum(board, (params) => threads.receive(params));
+		subscriptions.listen_forum(board, (params) => state.receive(params));
+		// what the root's and the pages' effects do in a browser
+		const follow_connection = (): void => subscriptions.client.sync_connection();
+		const subscribed = async (): Promise<void> => {
+			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscription');
+			threads.set_subscribed(subscriptions.subscribed_since(cord.id));
+			state.set_subscribed(subscriptions.subscribed_since(cord.id));
+		};
+
+		const sockets = [await open_session_ws(target_ws, ada, { admitted: true })];
+		try {
+			tab.connect(sockets[0]!);
+			subscriptions.sync();
+			await subscribed();
+			await threads.fetch(cord.id, board, 'activity');
+			await state.fetch(cord.id, board, rota.thread.id);
+			const titles = (): Array<string> => threads.threads.map((t) => t.title);
+			const replies = (): ReadonlyArray<Uuid> => state.tree.replies.get(rota.post.id) ?? [];
+			assert.deepEqual(titles(), ['the swap', 'the rota']);
+
+			// another's reply waits on both
+			const first = await reply(fixture, fixture, cord.id, board, rota.post.id);
+			await tab.until(() => state.waiting_count === 1, 'the push');
+			assert.deepEqual(replies(), []);
+			assert.deepEqual(titles(), ['the swap', 'the rota']);
+			assert.strictEqual(threads.threads[1]!.reply_count, 1, 'the row counts it');
+			assert.deepEqual(threads.changed, [rota.thread.id]);
+			assert.deepEqual(state.show_waiting(), [first.id]);
+			assert.deepEqual(threads.apply_order(), [rota.thread.id]);
+			assert.deepEqual(titles(), ['the rota', 'the swap']);
+
+			// ada's own shows at once, once, and never waits
+			const own = await settled_soon(taken(state.reply(first.id, 'mine')), 'the reply');
+			assert.ok(own.ok);
+			await tab.until(() => threads.threads[0]!.reply_count === 2, 'its push');
+			assert.isTrue(state.tree.posts.has(own.post.id));
+			assert.strictEqual(state.waiting_count, 0);
+			const picnic = await settled_soon(
+				taken(threads.start_thread('the picnic', 'who?')),
+				'the start'
+			);
+			assert.ok(picnic.ok);
+			await tab.until(() => state.catching_up.status !== 'pending', 'anything on its way');
+			assert.deepEqual(titles(), ['the picnic', 'the rota', 'the swap']);
+			assert.deepEqual(threads.changed, []);
+
+			// written while the connection is down, heard by no push
+			await tab.drop();
+			const missed = await reply(fixture, fixture, cord.id, board, own.post.id);
+			await reply(fixture, fixture, cord.id, board, swap.post.id);
+			sockets.push(await open_session_ws(target_ws, ada, { admitted: true }));
+			tab.connect(sockets[1]!);
+			await subscribed();
+			await tab.until(
+				() => state.waiting_count === 1 && threads.changed.length === 2,
+				'the catch-ups'
+			);
+			assert.isFalse(state.tree.posts.has(missed.id));
+			assert.deepEqual(titles(), ['the picnic', 'the rota', 'the swap']);
+			assert.deepEqual(state.show_waiting(), [missed.id]);
+			threads.apply_order();
+			assert.deepEqual(titles(), ['the swap', 'the rota', 'the picnic']);
+			assert.isNull(state.catching_up.error);
+			assert.isNull(threads.catching_up.error);
+		} finally {
+			threads.reset();
+			state.reset();
+			await Promise.all(sockets.map((socket) => socket.close()));
 		}
 	});
 });

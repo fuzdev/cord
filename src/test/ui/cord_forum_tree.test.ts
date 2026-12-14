@@ -6,6 +6,9 @@ import {
 	CORD_FORUM_TREE_EMPTY,
 	cord_forum_tree_add_page,
 	cord_forum_tree_add_post,
+	cord_forum_tree_insertable,
+	cord_forum_tree_release,
+	cord_forum_tree_take,
 	to_cord_forum_nodes,
 	type CordForumNode,
 	type CordForumTree
@@ -143,6 +146,83 @@ describe('cord_forum_tree_add_post', () => {
 		assert.strictEqual(before.posts.size, 1);
 		assert.isFalse(before.replies.has(id(1)));
 		assert.strictEqual(after.posts.size, 2);
+	});
+});
+
+describe('cord_forum_tree_take', () => {
+	const tree = cord_forum_tree_add_page(CORD_FORUM_TREE_EMPTY, [
+		post(1, null, 0),
+		post(2, 1, 1),
+		post(3, 1, 1)
+	]);
+	const insertable = (t: CordForumTree): Array<number> =>
+		cord_forum_tree_insertable(t).map((p) => p.seq);
+
+	test('a new post waits, moving the cursor only from a page', () => {
+		const pushed = cord_forum_tree_take(tree, [post(9, 1, 1)]);
+		assert.deepEqual(replies_of(pushed, 1), [2, 3]);
+		assert.deepEqual(insertable(pushed), [9]);
+		assert.strictEqual(pushed.loaded_through_seq, 3);
+		const paged = cord_forum_tree_take(tree, [post(9, 1, 1)], { from_page: true });
+		assert.deepEqual(insertable(paged), [9]);
+		assert.strictEqual(paged.loaded_through_seq, 9);
+	});
+
+	test('a post said to show does, unless its place isn’t there', () => {
+		const shows = () => true;
+		const held = cord_forum_tree_take(tree, [post(5, 4, 2), post(6, 2, 2)], { shows });
+		assert.deepEqual(replies_of(held, 2), [6]);
+		assert.isTrue(held.waiting.has(id(5)));
+		assert.deepEqual(insertable(held), []);
+	});
+
+	test('a null author wins whichever copy is newer, shown or waiting', () => {
+		const null_author = { author_id: null };
+		let t = cord_forum_tree_take(tree, [post(2, 1, 1, null_author), post(4, 1, 1, null_author)]);
+		t = cord_forum_tree_take(t, [
+			post(2, 1, 1, { revision: 2, body: 'newer' }),
+			post(4, 1, 1, { revision: 2, body: 'newer' })
+		]);
+		for (const p of [t.posts.get(id(2))!, t.waiting.get(id(4))!]) {
+			assert.strictEqual(p.body, 'newer');
+			assert.isNull(p.author_id);
+		}
+		// and an older copy without one takes the author from the newer held
+		t = cord_forum_tree_take(tree, [post(3, 1, 1, { revision: 2, body: 'newer' })]);
+		t = cord_forum_tree_take(t, [post(3, 1, 1, null_author)]);
+		assert.strictEqual(t.posts.get(id(3))!.body, 'newer');
+		assert.isNull(t.posts.get(id(3))!.author_id);
+	});
+
+	test('a chain waiting out of order goes in together, in reading order', () => {
+		const held = cord_forum_tree_take(tree, [post(8, 7, 3), post(7, 3, 2), post(6, 2, 2)]);
+		assert.deepEqual(insertable(held), [6, 7, 8]);
+		const { tree: placed, ids } = cord_forum_tree_release(held);
+		assert.deepEqual(ids, [id(6), id(7), id(8)]);
+		assert.strictEqual(placed.waiting.size, 0);
+		assert.deepEqual(replies_of(placed, 7), [8]);
+	});
+
+	test('the reading order is the same at any indent cap', () => {
+		const posts = [post(4, 2, 2), post(5, 3, 2), post(6, 4, 3), post(7, 2, 2), post(8, 6, 4)];
+		const { tree: placed, ids } = cord_forum_tree_release(cord_forum_tree_take(tree, posts));
+		const added = new Set(ids);
+		for (const cap of [1, 2, 3, 5]) {
+			assert.deepEqual(
+				named(to_cord_forum_nodes(placed, cap))
+					.map(([seq]) => id(seq))
+					.filter((post_id) => added.has(post_id)),
+				ids,
+				`cap ${cap}`
+			);
+		}
+	});
+
+	test('releasing with a parent missing leaves its replies waiting', () => {
+		const held = cord_forum_tree_take(tree, [post(6, 5, 2), post(7, 6, 3), post(8, 1, 1)]);
+		const { tree: placed, ids } = cord_forum_tree_release(held);
+		assert.deepEqual(ids, [id(8)]);
+		assert.deepEqual([...placed.waiting.keys()], [id(6), id(7)]);
 	});
 });
 

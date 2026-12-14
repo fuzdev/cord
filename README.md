@@ -126,9 +126,10 @@ database.
   title and an opening post, and reply to any post, the replies nesting
   under what they answer; the threads list by recent activity or newest
   first, and each opens on a page of its own; they're kept on the
-  instance, where its operator can read them too. Nothing in a forum
-  arrives live yet: a thread's page shows what's been written since when
-  you come back to it
+  instance, where its operator can read them too. New replies and threads
+  arrive as they're written without moving what you're reading: reply
+  counts change in place, and a button at the bottom says what's new, then
+  puts it where it belongs, marked until you've seen it
 - who's online: each member chooses whether the members of their cords
   can see when they have Cord open, off until they turn it on, and can
   choose differently for any cord; the rail lists who's online in the cord

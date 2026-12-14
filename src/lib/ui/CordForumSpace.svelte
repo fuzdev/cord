@@ -20,9 +20,21 @@
 	 * space is gone or closed to the reader asks for the cord's spaces again
 	 * (`on_space_gone`), so the page turns into its not-found view.
 	 *
+	 * The page hears the space's pushes (`CordSubscriptionsState.listen_forum`),
+	 * and the state catches up on what one could have missed. A row shown
+	 * changes its count and time where it stands, on a line that never wraps,
+	 * and never moves: new threads, and the order new activity gives, wait
+	 * behind a `CordWaitingToast` below the list, which counts the threads a
+	 * press adds or moves, as new threads when all of them are, and isn't there
+	 * when it would change nothing. Pressing it puts the list in order, marks
+	 * those threads (`CordMark`, "new" or "new replies", fading once seen),
+	 * brings the list's start into view, and takes focus to the first of them.
+	 *
 	 * @module
 	 */
 
+	import { tick } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -42,11 +54,19 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { CordForumThreadsState } from './cord_forum_threads_state.svelte.ts';
-	import { use_format_cord_error } from './cord_errors.ts';
+	import { use_format_cord_catch_up_error, use_format_cord_error } from './cord_errors.ts';
 	import { to_cord_isolated } from './cord_names.ts';
+	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
+	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
+	import { CordMarks } from './cord_marks.svelte.ts';
+	import { to_cord_new_threads_words, to_cord_thread_mark_word } from './cord_waiting_toast.ts';
+	import CordCatchUpNotice from './CordCatchUpNotice.svelte';
+	import CordMark from './CordMark.svelte';
+	import CordWaitingToast from './CordWaitingToast.svelte';
 	import CordForumThreadForm from './CordForumThreadForm.svelte';
 
 	const format_error = use_format_cord_error();
+	const format_catch_up_error = use_format_cord_catch_up_error();
 
 	const {
 		space
@@ -62,12 +82,23 @@
 	const cord_page = cord_page_state_context.get();
 	const spaces_state = cord_spaces_state_context.get();
 	const audience_state = cord_space_audience_state_context.get();
+	const visibility = cord_page_visibility_context.get_maybe();
+	const subscriptions = cord_subscriptions_state_context.get_maybe();
 
 	const threads = new CordForumThreadsState({
 		api,
+		get_self_actor_id: () => cord_page.self_actor_id,
 		// the space is gone or closed to the reader: the cord's spaces load
-		// again, and the page shows it as not found
-		on_space_gone: (cord_id) => void spaces_state.reload(cord_id)
+		// again, and the page shows it as not found; one still there catches
+		// up again
+		on_space_gone: (cord_id, space_id) => {
+			void spaces_state.reload(cord_id).then(() => {
+				// only a reload that loaded can say the space is still shown
+				if (!spaces_state.list_error_for(cord_id) && spaces_state.get_space(cord_id, space_id)) {
+					threads.resume();
+				}
+			});
+		}
 	});
 	$effect(() => () => threads.reset());
 
@@ -76,13 +107,30 @@
 	const order: CordForumThreadOrder = $derived(
 		page.url.searchParams.get('order') === 'new' ? 'new' : 'activity'
 	);
+	// the space's pushes, and its cord's subscription, ahead of the fetch, so a
+	// page read after the subscription needs no catch-up
+	$effect(() => subscriptions?.listen_forum(space_id, (params) => threads.receive(params)));
+	$effect(() => {
+		threads.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
+	});
 	$effect(() => {
 		void threads.fetch(cord_id, space_id, order);
 	});
-	// the member list names who started each thread
+	// the marks on the threads a press added or moved, and what each says
+	const marks = new CordMarks();
+	const mark_words: SvelteMap<Uuid, string> = new SvelteMap();
+	$effect(() => () => marks.reset());
+	$effect(() => {
+		const visible = visibility?.visible ?? false;
+		threads.set_visible(visible);
+		marks.set_visible(visible);
+	});
+	// the member list names who started each thread, loaded again for one who
+	// joined since
 	$effect(() => {
 		void cord_page.fetch_members(cord_id);
 	});
+	$effect(() => cord_page.ensure_actors(cord_id, threads.author_ids));
 	const audience = $derived(audience_state.parts(space, cord_page.self_actor_id));
 
 	let now = $state.raw(Date.now());
@@ -94,6 +142,8 @@
 	const space_href = $derived(resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id }));
 
 	let starting = $state.raw(false);
+	/** Whether the form was opened by its button, and so takes focus. */
+	let focus_form = $state.raw(false);
 	const form_open = $derived(starting || (threads.loaded && !threads.threads.length));
 
 	let start_button: HTMLButtonElement | undefined = $state.raw();
@@ -101,6 +151,28 @@
 		starting = false;
 		// focus goes back to the button that opened the form, once it's back
 		queueMicrotask(() => start_button?.focus());
+	};
+
+	let list_el: HTMLElement | undefined = $state.raw();
+	/** Put the list in order, marking what that added or moved, and go to the first of those. */
+	const apply_order = (): void => {
+		// the form open while the space had no threads stays, whatever's in it
+		if (form_open && !starting) {
+			focus_form = false;
+			starting = true;
+		}
+		const { changed_new } = threads;
+		const changed = threads.apply_order();
+		for (const id of changed) mark_words.set(id, to_cord_thread_mark_word(changed_new.has(id)));
+		marks.mark(changed);
+		const [first] = changed;
+		if (!first) return;
+		void tick().then(() => {
+			// the list's start comes into view unless it's there
+			const top = list_el?.getBoundingClientRect().top ?? 0;
+			if (top < 0 || top > window.innerHeight) list_el?.scrollIntoView({ block: 'start' });
+			document.getElementById(`thread-${first}`)?.focus();
+		});
 	};
 
 	/** A thread's page, carrying the list's order for its back link. */
@@ -146,12 +218,19 @@
 			start={(title, body) => threads.start_thread(title, body)}
 			onstarted={open_started}
 			oncancel={threads.threads.length ? close_form : undefined}
-			autofocus={starting}
+			autofocus={focus_form}
 		/>
 	</section>
 {:else if threads.loaded}
 	<p>
-		<button type="button" bind:this={start_button} onclick={() => (starting = true)}>
+		<button
+			type="button"
+			bind:this={start_button}
+			onclick={() => {
+				focus_form = true;
+				starting = true;
+			}}
+		>
 			start a thread
 		</button>
 	</p>
@@ -169,17 +248,29 @@
 {:else if !threads.threads.length}
 	<p class="text_50">No threads yet. Start the first one.</p>
 {:else}
-	<ul class="unstyled column gap_md" aria-label="threads in {to_cord_isolated(space.name)}">
+	<ul
+		class="threads unstyled column gap_md"
+		aria-label="threads in {to_cord_isolated(space.name)}"
+		bind:this={list_el}
+	>
 		{#each threads.threads as thread (thread.id)}
 			{@const author = cord_page.actor_name(thread.author_id)}
-			<li>
-				<a href={to_thread_href(thread.id)}>
+			<li class="thread">
+				<a id="thread-{thread.id}" href={to_thread_href(thread.id)}>
 					<strong><bdi>{thread.title}</bdi></strong>
 				</a>
-				<div class="text_50 font_size_sm">
-					{#if author.name}<bdi>{author.text}</bdi>{:else}{author.text}{/if}
-					· {to_replies(thread.reply_count)} · active
-					<time datetime={thread.activity_at}>{format_relative_time(thread.activity_at, now)}</time>
+				<CordMark {marks} key={thread.id} word={mark_words.get(thread.id)} />
+				<!-- one line whatever its count and time come to, so a row's height holds -->
+				<div class="row gap_xs text_50 font_size_sm">
+					<span class="ellipsis">
+						{#if author.name}<bdi>{author.text}</bdi>{:else}{author.text}{/if}
+					</span>
+					<span class="activity">
+						· {to_replies(thread.reply_count)} · active
+						<time datetime={thread.activity_at}>
+							{format_relative_time(thread.activity_at, now)}
+						</time>
+					</span>
 				</div>
 			</li>
 		{/each}
@@ -204,3 +295,35 @@
 		{/if}
 	{/if}
 {/if}
+
+{#if threads.loaded}
+	<CordWaitingToast
+		words={to_cord_new_threads_words(threads.changed.length, threads.changed_new.size)}
+		onpress={apply_order}
+	/>
+	<CordCatchUpNotice
+		words={threads.catching_up.error
+			? `Couldn't load the latest activity: ${format_catch_up_error(threads.catching_up.error)}`
+			: ''}
+	/>
+{/if}
+
+<style>
+	/* leaves room above the first row's focus ring as a press brings it to the
+	   top of the view */
+	.threads,
+	.thread a {
+		scroll-margin-top: var(--space_md);
+	}
+	/* positioned and isolated for `CordMark`'s tint */
+	.thread {
+		position: relative;
+		isolation: isolate;
+		/* a title can be one long word */
+		overflow-wrap: anywhere;
+	}
+	.activity {
+		flex-shrink: 0;
+		white-space: nowrap;
+	}
+</style>

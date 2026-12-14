@@ -18,9 +18,9 @@ anything else a download; a deleted message's bytes are erased by a
 scheduled sweep once no message carries them); an opt-in online roster, per cord, in the
 rail and on the members tab; and in a forum, threads by recent activity or
 newest, each on a page of its own with its replies nested under what they
-answer, read whole as it opens and again as the page comes back into view
-(the server pushes new threads and replies, but no page shows them live
-yet). The README's "What's here
+answer, counts and times changing as they're written, and new replies, new
+threads, and the order waiting behind a button that counts them, so nothing
+moves under a reader. The README's "What's here
 today" is the user-facing list. Don't describe planned features as working.
 
 ## Vocabulary and voice
@@ -95,12 +95,19 @@ Skill(fuz-stack).
   cord's members the cord layout lends the rail to name them),
   `cord_message_log.ts` (how a message log keeps the reader's place),
   `cord_forum_tree.ts` (a thread's posts as a tree: merged by id, each
-  post's replies in `seq` order, where the next page reads from, and the
-  replies laid out to the indent cap), `cord_forum_threads_state.svelte.ts`
-  (an open forum's thread list and starting a thread, and
-  `CordForumNonces`, the nonces a forum's forms send under) and
+  post's replies in `seq` order, the posts waiting outside it, where the
+  next page reads from, and the replies laid out to the indent cap),
+  `cord_forum_thread_list.ts` (a forum's thread list: the newer of two
+  copies, the orders, and what putting it in order changes),
+  `cord_forum_threads_state.svelte.ts`
+  (an open forum's thread list, what's waiting to change it, and starting a
+  thread, and `CordForumNonces`, the nonces a forum's forms send under) and
   `cord_forum_thread_state.svelte.ts` (an open thread: every page of its
-  posts, the catch-up past its tail, and replying),
+  posts, the ones waiting, and replying), `cord_catch_up.svelte.ts` (when
+  either reads what it could have missed), `cord_waiting_toast.ts` (what the
+  toast over them says, and how it keeps clear of a focused control),
+  `cord_marks.svelte.ts` (which of a page's items are marked, until they've
+  been seen),
   `cord_attachments.ts` (a chat message's files on the client: the checks
   a file passes as it's added, its declared content type, whether it shows
   inline, and its size in words) and `cord_attachment_uploads.svelte.ts`
@@ -132,6 +139,10 @@ Skill(fuz-stack).
   `CordNewcomerForm`; `CordLineSpace`, `CordChatSpace`, and
   `CordForumSpace`, each kind's part of a space's page; `CordForumThread`,
   a thread's page, and `CordForumThreadForm`, starting a thread;
+  `CordWaitingToast`, the button that counts what's waiting and puts it in
+  place, `CordMark`, the fading mark on what it put there, and
+  `CordCatchUpNotice`, the line saying a catch-up failed, which keeps its
+  room once it has shown;
   `CordMessageLog` and `CordMessageForm`, the log and the form a line's
   text and a chat space share (the form a forum's replies too, with Enter
   a new line), and
@@ -1424,7 +1435,7 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   set's watch and hold one request at a time; the state wants a watch and a
   hold of every cord in the rail, lets go of a cord the rail loses, and
   routes `cord_chat_event`, `cord_chat_reaction_event`, `cord_forum_event`
-  (to the views listening on its space, `listen_forum`; none does yet),
+  (to the views listening on its space, `listen_forum`),
   `cord_spaces_changed`, and `cord_presence_changed`, the presence
   notifications going to the client. A watch the server ended
   (`presence_watch_ended`) lets the cord's hold go and drops the cord from
@@ -1486,8 +1497,8 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   (`s/[space_id]/t/[thread_id]`, `CordForumThread`, keyed by the space and
   the thread) builds `ui/cord_forum_thread_state.svelte.ts`: every page of
   the thread's posts read before any shows, the tree by `parent_id`
-  (`ui/cord_forum_tree.ts`, whose cursor only a page moves, never an own
-  reply), nested lists through one recursive snippet down to
+  (`ui/cord_forum_tree.ts`, whose cursor only a page moves, never a push or
+  an own reply), nested lists through one recursive snippet down to
   `CORD_FORUM_INDENT_MAX` levels (`CORD_FORUM_INDENT_MAX_NARROW` in the app
   shell's narrow mode), past which replies sit flat, each "in reply to"
   what it answers, as is any post at the cap that follows them in its
@@ -1499,9 +1510,42 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   send answers `CordTextSent`'s `keep`; the thread form's draft is built
   with `keep`), each send under a nonce kept while the form holds the
   same words (`CordForumNonces`), so posting again after an unknown
-  outcome repeats it. No forum page takes the server's pushes
-  (`cord_forum_event`) yet: the thread reads past its tail as the page
-  comes back into view (`set_visible`).
+  outcome repeats it.
+- **A forum, live** — updates stream in, but nothing moves under the
+  reader. Both states take the space's pushes (`receive`) and keep the
+  newer copy of what's shown where it stands (a row's count and time, a
+  post); what others write waits: on the list, new threads and the order
+  new activity gives (`changed`, put in order by `apply_order`, with
+  `changed_new` the threads started since the first page was read), on a
+  thread, new replies (`waiting_count`, put in place by `show_waiting`;
+  one whose parent isn't held isn't counted, and is read for). What this
+  tab writes shows at once, by its answer or its push, matched by a nonce
+  it sent and the signed-in actor; a reply whose outcome was unknown,
+  found written later, is let go from its form (`on_own_landed`). An
+  inline form that closes as its reply lands takes focus to the reply only
+  when focus was in it, and never scrolls to it when the form was out of
+  view. A post's header and a row's line never wrap on their times, so a
+  tick moves nothing. `CordWaitingToast` counts what waits, in the words
+  of `ui/cord_waiting_toast.ts`: it sits at the bottom of the view with a
+  place of its own in the page, so it moves nothing, announces its words
+  from a live region that's always mounted, and moves clear of a focused
+  control's form, though never while it's pressed. A press puts everything
+  in place, takes focus to the first of it (a thread's in reading order,
+  which no indent cap changes), and marks each (`CordMarks`, `CordMark`: a
+  word, "new", or on the list "new replies" for a thread that isn't, and a
+  tint, fading once the item has been in view for `CORD_MARK_DURATION` on
+  a visible page). `CordCatchUp` (`ui/cord_catch_up.svelte.ts`) reads what
+  a push could have missed, on a new subscription and as the page comes
+  back into view, retried on a backoff that no push cuts short, its
+  failure worded for a read that retries itself
+  (`use_format_cord_catch_up_error`), ended by a space or thread gone: the
+  list reads the activity order from the top, whichever order it shows, to
+  the first page with an unpinned thread it had already read through; a
+  thread reads past its cursor, and also when it holds fewer posts than
+  its newest copy counts for `CORD_FORUM_THREAD_SHORT_GRACE`, once per
+  copy, since a forum's `seq` is the space's and shows no gap in one
+  thread. The list's pages follow the cursor the last page answered, never
+  a row a push has changed.
 - **A cord's pages** — the `c/[cord_id]` layout owns `CordPageState`
   (`ui/cord_page_state.svelte.ts`), holds the session gates, the not-found
   view, and loading and error states, and mounts a tab page only once the
@@ -1523,12 +1567,15 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   Per-cord views (`CordPageState`, `CordSpacesState`'s `loaded_spaces` and
   `get_space`) answer only for the cord the route names.
 - A page that names the actors who wrote what it shows hands their ids to
-  `CordPageState.ensure_actors` (a chat space's authors, mentions, and
-  reactors, and a line's members): one the member list lacks, who may have
-  joined since it loaded, has it loaded again, once per actor and one load
-  at a time, and is "someone" until then, a former member only after.
+  `CordPageState.ensure_actors`, waiting ones included (a chat space's
+  authors, mentions, and reactors, a line's members, and a forum's
+  authors): one the member list lacks, who may have joined since it loaded,
+  has it loaded again, once per actor and one load at a time, and is
+  "someone" until then, a former member only after.
 - Ordering is by `seq`, never by time; of two copies of a message the higher
-  revision wins, of its reactions the higher `reaction_revision`.
+  revision wins, of its reactions the higher `reaction_revision`. Of two
+  copies of a forum thread the higher `activity_seq` wins, and of a post the
+  higher `revision`, a null author winning either way.
 - No colour alone: pressed chips carry a ring, a mention is bold, a message
   mentioning you has a rule down its side. Controls are named for their
   message ("edit your message from …"). History and reactions sit outside
@@ -1544,8 +1591,10 @@ link's preview and redemption), over HTTP on `/api/rpc` (`ui/rpc.ts`).
   chat form's files (the picker, its drop and paste, the chips, a message's
   images and downloads), the roster (the rail's list, the members
   tab's marks, and the two settings forms), and a forum (the thread list,
-  a thread's nested replies and their flat run past the cap, and its
-  forms, their Ctrl+Enter included). Don't describe these as verified.
+  a thread's nested replies and their flat run past the cap, its
+  forms, their Ctrl+Enter included, the toast over what's waiting, its
+  announcements and where focus goes once pressed, and the marks). Don't
+  describe these as verified.
 - The invites and settings tabs, and a space's settings page, show only to
   owners and stewards, and their pages guard themselves too, fetching
   nothing for anyone else.
@@ -1582,12 +1631,14 @@ Routes, prerendered anonymous and filled in client-side:
   camera on, the call's text, and who's speaking; a chat space's page: its
   messages, earlier ones as you scroll up, and the form to write one; a
   forum's page: its threads by recent activity or newest, "more threads",
-  and "start a thread"; an id the loaded list lacks shows the not-found
-  view), under a forum space each `/c/[cord_id]/s/[space_id]/t/[thread_id]`,
+  "start a thread", and the toast that puts new activity in order; an id
+  the loaded list lacks shows the not-found view), under a forum space each
+  `/c/[cord_id]/s/[space_id]/t/[thread_id]`,
   a thread's page ("back to {space}", its title, the opening post, the
-  replies nested, and the reply forms; a space that isn't a forum of the
-  cord shows the space's not-found view, and a thread the space doesn't
-  hold, or a malformed id, the thread's), and under each
+  replies nested, the toast that shows new ones, and the reply forms; a
+  space that isn't a forum of the cord shows the space's not-found view,
+  and a thread the space doesn't hold, or a malformed id, the thread's),
+  and under each
   `/c/[cord_id]/s/[space_id]/settings`, the space's settings for owners and
   stewards (who sees it, at `#who-sees-it`, the name, and delete; anyone
   else gets a quiet line, and a space they can't see the not-found view),
@@ -1911,7 +1962,8 @@ socket, and one refused after a removal). `cord_subscriptions` also drives the c
 `CordSubscriptionsState`, `CordChatState`, and `CordChatReadState` over a real
 socket, and `cord_forum` its `CordForumThreadsState` and
 `CordForumThreadState`, each send held to settling within a bound (over
-the socket directly, not `CordSocket`). The config is
+the socket directly, not `CordSocket`), and both over the cord's pushes
+through `CordSubscriptionsState` across a dropped connection. The config is
 `cord_backend_config.ts`, the declared surface `cord_surface_spec.ts`,
 the shared steps `cord_cross_helpers.ts`.
 

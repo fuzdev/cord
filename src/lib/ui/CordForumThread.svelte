@@ -10,9 +10,10 @@
 	 * The replies are nested lists (`ul` in `li`) by what each answers, in the
 	 * order they were written, rendered through one recursive snippet; each
 	 * post is an `article` with the id `post-<id>`, named by its author (from
-	 * the cord's member list, which opening the thread refreshes; "you" for
-	 * your own; the log's stand-ins for anyone it can't name) and when it was
-	 * written. Indentation grows to `CORD_FORUM_INDENT_MAX` levels, or
+	 * the cord's member list, which opening the thread refreshes, as does a
+	 * post by someone it lacks; "you" for your own; the log's stand-ins for
+	 * anyone it can't name) and when it was written, on one line that cuts a
+	 * long name rather than wrap. Indentation grows to `CORD_FORUM_INDENT_MAX` levels, or
 	 * `CORD_FORUM_INDENT_MAX_NARROW` in the phone column (the app shell's
 	 * narrow mode); past that, replies sit flat after the post they're under,
 	 * each saying who it's "in reply to", a link to that post, as does a post
@@ -27,14 +28,25 @@
 	 * `keep`): a failure keeps it with words, and posting it again unchanged
 	 * can't post it twice (`CordForumThreadState.reply`); once it lands the
 	 * text clears, unless it was changed meanwhile. A reply posted inline
-	 * closes its form, and takes focus to the new post, when the form is
-	 * still that post's and its text went with the send. Escape or "cancel"
+	 * closes its form when the form is still that post's and its text went with
+	 * the send, and takes focus to the new post only when focus was in the
+	 * form; a reader who has moved on keeps their place. Escape or "cancel"
 	 * closes the form, focus going back to its "reply" button, except while
 	 * a send is on its way, when neither does anything and no other post's
 	 * form opens, so its outcome and its words aren't lost. The back link
-	 * keeps the thread list's order (`?order=new`). The page doesn't hear the
-	 * server's pushes (`cord_forum_event`) yet: when it comes back into view,
-	 * the thread reads what was written since.
+	 * keeps the thread list's order (`?order=new`).
+	 *
+	 * The page hears the space's pushes (`CordSubscriptionsState.listen_forum`),
+	 * and the state catches up on what one could have missed, but nothing
+	 * anyone else writes moves what's being read: new replies wait, and a
+	 * `CordWaitingToast` between the replies and the foot's form counts them.
+	 * Pressing it puts them in their places, marks each (`CordMark`, fading
+	 * once it's been seen), and takes focus, and so the view, to the first of
+	 * them in reading order, its start when it's taller than the view. A post
+	 * already shown changes where it is. A reply posted here shows at once,
+	 * however it's found to have landed; one whose outcome was unknown, found
+	 * written later, is let go from the form that still holds it, as it would
+	 * have been had the answer come.
 	 *
 	 * @module
 	 */
@@ -57,6 +69,7 @@
 	import { cord_page_state_context } from './cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
+	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { CordForumThreadState } from './cord_forum_thread_state.svelte.ts';
 	import {
 		CORD_FORUM_INDENT_MAX,
@@ -66,10 +79,20 @@
 	} from './cord_forum_tree.ts';
 	import { to_cord_actor_label, type CordActorName } from './cord_reactions.ts';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
-	import { CORD_FORUM_THREAD_NOT_FOUND_MESSAGE, use_format_cord_error } from './cord_errors.ts';
+	import {
+		CORD_FORUM_THREAD_NOT_FOUND_MESSAGE,
+		use_format_cord_catch_up_error,
+		use_format_cord_error
+	} from './cord_errors.ts';
+	import { CordMarks } from './cord_marks.svelte.ts';
+	import { to_cord_new_replies_words } from './cord_waiting_toast.ts';
+	import CordCatchUpNotice from './CordCatchUpNotice.svelte';
+	import CordMark from './CordMark.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
+	import CordWaitingToast from './CordWaitingToast.svelte';
 
 	const format_error = use_format_cord_error();
+	const format_catch_up_error = use_format_cord_catch_up_error();
 
 	const {
 		space,
@@ -94,18 +117,35 @@
 	const cord_page = cord_page_state_context.get();
 	const spaces_state = cord_spaces_state_context.get();
 	const visibility = cord_page_visibility_context.get_maybe();
+	const subscriptions = cord_subscriptions_state_context.get_maybe();
 	const get_sidebar = sidebar_state_context.get_maybe();
 
 	const thread_state = new CordForumThreadState({
 		api,
+		get_self_actor_id: () => cord_page.self_actor_id,
 		// the space is gone or closed to the reader: the cord's spaces load
-		// again, and the page shows it as not found
-		on_space_gone: (cord_id) => void spaces_state.reload(cord_id)
+		// again, and the page shows it as not found; one still there catches
+		// up again
+		on_space_gone: (cord_id, space_id) => {
+			void spaces_state.reload(cord_id).then(() => {
+				// only a reload that loaded can say the space is still shown
+				if (!spaces_state.list_error_for(cord_id) && spaces_state.get_space(cord_id, space_id)) {
+					thread_state.resume();
+				}
+			});
+		},
+		on_own_landed: (post, text) => landed_late(post, text)
 	});
 	$effect(() => () => thread_state.reset());
 
 	const cord_id = $derived(space.cord_id);
 	const space_id = $derived(space.id);
+	// the space's pushes, and its cord's subscription, ahead of the fetch, so
+	// pages read after the subscription need no catch-up
+	$effect(() => subscriptions?.listen_forum(space_id, (params) => thread_state.receive(params)));
+	$effect(() => {
+		thread_state.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
+	});
 	$effect(() => {
 		if (thread_id) void thread_state.fetch(cord_id, space_id, thread_id);
 	});
@@ -113,13 +153,19 @@
 	$effect(() => {
 		onfound?.(not_found ? null : (thread_state.thread ?? undefined));
 	});
+	// the marks on the replies a press put in place
+	const marks = new CordMarks();
+	$effect(() => () => marks.reset());
 	$effect(() => {
-		thread_state.set_visible(visibility?.visible ?? false);
+		const visible = visibility?.visible ?? false;
+		thread_state.set_visible(visible);
+		marks.set_visible(visible);
 	});
-	// the member list names the authors
+	// the member list names the authors, loaded again for one who joined since
 	$effect(() => {
 		void cord_page.fetch_members(cord_id);
 	});
+	$effect(() => cord_page.ensure_actors(cord_id, thread_state.author_ids));
 
 	let now = $state.raw(Date.now());
 	$effect(() => {
@@ -184,6 +230,7 @@
 	// the one reply form open inline, by the post it answers, and its draft
 	let replying: Uuid | null = $state.raw(null);
 	let reply_draft = $state.raw(new CordTextDraft());
+	let inline_el: HTMLElement | undefined = $state.raw();
 
 	const open_reply = (post_id: Uuid): void => {
 		// a send on its way keeps its form, so its outcome isn't lost
@@ -193,16 +240,46 @@
 	};
 
 	/**
+	 * Close the inline form, its reply written as `post`. Focus in the form
+	 * goes to the post rather than falling to the page, without scrolling
+	 * when the form is out of view; focus elsewhere stays.
+	 */
+	const close_landed = (post: CordForumPostJson): void => {
+		const el = inline_el;
+		const focused = !!el?.contains(document.activeElement);
+		const { top = 0, bottom = 0 } = el?.getBoundingClientRect() ?? {};
+		const in_view = bottom > 0 && top < window.innerHeight;
+		replying = null;
+		if (focused) focus_post(post.id, in_view);
+	};
+
+	/**
 	 * Close the inline form once its reply landed, when it's still that
-	 * post's form and its text went with the send (the draft then clears
-	 * it), and take focus to the new post.
+	 * post's form and its text went with the send (the draft then clears it).
 	 */
 	const landed_inline = (parent_id: Uuid, draft: CordTextDraft) => {
 		return (post: CordForumPostJson, text: string): void => {
 			if (replying !== parent_id || reply_draft !== draft || draft.text !== text) return;
-			replying = null;
-			focus_post(post.id);
+			close_landed(post);
 		};
+	};
+
+	/**
+	 * A reply whose outcome was unknown turned out to have landed: the form
+	 * that still holds what it sent lets it go, the inline one closing
+	 * (`close_landed`).
+	 */
+	const landed_late = (post: CordForumPostJson, text: string): void => {
+		if (post.parent_id === opening?.id) {
+			foot_draft.landed(text);
+			return;
+		}
+		if (replying !== post.parent_id) return;
+		if (reply_draft.text !== text) {
+			reply_draft.landed(text);
+			return;
+		}
+		close_landed(post);
 	};
 
 	const focus_reply_button = (post_id: Uuid): void => {
@@ -216,8 +293,28 @@
 		if (post_id) void tick().then(() => focus_reply_button(post_id));
 	};
 
-	const focus_post = (post_id: Uuid): void => {
-		void tick().then(() => document.getElementById(`post-${post_id}`)?.focus());
+	/**
+	 * Focus a post once it's shown, bringing it into view unless `scroll` is
+	 * off: whole when it fits, and from its start when it's taller than the
+	 * view, where the browser's own scroll to it would land in its middle.
+	 */
+	const focus_post = (post_id: Uuid, scroll = true): void => {
+		void tick().then(() => {
+			const el = document.getElementById(`post-${post_id}`);
+			if (!el) return;
+			el.focus({ preventScroll: true });
+			if (!scroll) return;
+			const { top, bottom, height } = el.getBoundingClientRect();
+			if (top >= 0 && bottom <= window.innerHeight) return;
+			el.scrollIntoView({ block: height > window.innerHeight ? 'start' : 'center' });
+		});
+	};
+
+	/** Put the waiting replies in place, marked, and go to the first. */
+	const show_waiting = (): void => {
+		const ids = thread_state.show_waiting();
+		marks.mark(ids);
+		if (ids[0]) focus_post(ids[0]);
 	};
 
 	// the form at the foot answers the opening post
@@ -258,11 +355,10 @@
 			{/each}
 		</ul>
 	{/if}
-	{#if thread_state.catching_up.error}
-		<p class="color_c_50 font_size_sm" role="alert">
-			Couldn't load the newest replies: {format_error(thread_state.catching_up.error)}
-		</p>
-	{/if}
+	<CordWaitingToast
+		words={to_cord_new_replies_words(thread_state.waiting_count)}
+		onpress={show_waiting}
+	/>
 	<CordMessageForm
 		draft={foot_draft}
 		send={(text) => send_reply(opening.id, text)}
@@ -274,6 +370,11 @@
 		enter_sends={false}
 		rows={4}
 		pending_label="posting…"
+	/>
+	<CordCatchUpNotice
+		words={thread_state.catching_up.error
+			? `Couldn't load the newest replies: ${format_catch_up_error(thread_state.catching_up.error)}`
+			: ''}
 	/>
 {/if}
 
@@ -291,26 +392,32 @@
 	</li>
 {/snippet}
 
-<!-- one post: who wrote it and when, what it answers where its place doesn't say, its
-     words, and for a reply, its reply control and the form it opens -->
+<!-- one post: who wrote it and when, on one line whatever the time comes to, so a tick of
+     the clock moves nothing; what it answers where its place doesn't say; its words; and
+     for a reply, its reply control and the form it opens -->
 {#snippet post_view(post: CordForumPostJson, is_reply: boolean, named_parent_id: Uuid | null)}
 	{@const author = author_of(post)}
 	{@const parent = named_parent_id ? thread_state.tree.posts.get(named_parent_id) : undefined}
 	<article id="post-{post.id}" class="post" tabindex="-1">
-		<div class="text_50 font_size_sm">
-			<strong class="text_70">
+		<div class="row gap_xs text_50 font_size_sm">
+			<strong class="ellipsis text_70">
 				{#if author.name}<bdi>{author.text}</bdi>{:else}{author.text}{/if}
 			</strong>
-			· <time datetime={post.created_at}>{format_relative_time(post.created_at, now)}</time>
-			{#if post.edited_at && !post.deleted_at}· edited{/if}
-			{#if parent}
-				{@const parent_author = author_of(parent)}
-				· in reply to
+			<span class="when">
+				· <time datetime={post.created_at}>{format_relative_time(post.created_at, now)}</time>
+				{#if post.edited_at && !post.deleted_at}· edited{/if}
+			</span>
+			<CordMark {marks} key={post.id} />
+		</div>
+		{#if parent}
+			{@const parent_author = author_of(parent)}
+			<div class="text_50 font_size_sm">
+				in reply to
 				<a href="#post-{parent.id}">
 					{#if parent_author.name}<bdi>{parent_author.text}</bdi>{:else}{parent_author.text}{/if}
 				</a>
-			{/if}
-		</div>
+			</div>
+		{/if}
 		{#if post.deleted_at}
 			<p class="text_50">{tombstone(post.deleted_by_author)}</p>
 		{:else}
@@ -331,7 +438,7 @@
 		{/if}
 	</article>
 	{#if is_reply && replying === post.id}
-		<div class="inline-reply">
+		<div class="inline-reply" bind:this={inline_el}>
 			<CordMessageForm
 				draft={reply_draft}
 				send={(text) => send_reply(post.id, text, landed_inline(post.id, reply_draft))}
@@ -361,11 +468,20 @@
 		margin: 0;
 		padding-top: var(--space_sm);
 	}
+	/* positioned and isolated for `CordMark`'s tint */
 	.post {
+		position: relative;
+		isolation: isolate;
 		outline-offset: var(--space_xs);
+		/* room above its focus ring when it's brought to the top of the view */
+		scroll-margin-top: var(--space_md);
 	}
 	.post > p {
 		margin-bottom: var(--space_xs);
+	}
+	.when {
+		flex-shrink: 0;
+		white-space: nowrap;
 	}
 	.body {
 		white-space: pre-wrap;
