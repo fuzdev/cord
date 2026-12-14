@@ -105,3 +105,23 @@ codegen-units = 1
 # answers 500; under abort that panic would kill the server
 panic = "unwind"
 strip = true
+
+# the in-process test database, which the database suites spend most of their
+# time in. Cargo takes profiles from this workspace alone, so pglet can't set it
+[profile.dev.package.pglet]
+opt-level = 2
+
+[profile.dev.package.pglet_core]
+opt-level = 2
+
+[profile.dev.package.pglet_server]
+opt-level = 2
+
+[profile.dev.package.pglet_sql]
+opt-level = 2
+
+[profile.dev.package.pglet_storage]
+opt-level = 2
+
+[profile.dev.package.pglet_wire]
+opt-level = 2
