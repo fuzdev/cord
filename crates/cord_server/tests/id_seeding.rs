@@ -8,7 +8,8 @@
 //! creates it, brings the owner in through a link and makes them `cord_owner`,
 //! then adds a member, a banned former member, a line, a chat space with a
 //! message of the owner's, a forum space with a thread of the owner's, an
-//! unredeemed link, and a file the owner holds. The
+//! unredeemed link, a file the owner holds, and a message of the member's
+//! waiting for approval, whose author calls the author's hold verbs. The
 //! admin stays in the cord, which is no reach of the owner's: an instance admin
 //! has no implicit cord access, and the runner calls as the owner.
 
@@ -61,9 +62,19 @@ async fn join(
 }
 
 /// A cord owned by a fresh non-admin, with a member, a banned former member,
-/// a line, a chat space with a message of the owner's, a forum space with a
-/// thread of the owner's, an unredeemed link, and a file the owner holds.
+/// a line, a chat space with a message of the owner's and one of the
+/// member's waiting for approval, a forum space with a thread of the
+/// owner's, an unredeemed link, and a file the owner holds; the owner calls.
 fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
+    seeded_world(ctx, false)
+}
+
+/// [`cord_world`], the member calling: the author of the post that waits.
+fn hold_author_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
+    seeded_world(ctx, true)
+}
+
+fn seeded_world<'c>(ctx: &'c IdSeedingContext<'c>, member_calls: bool) -> World<'c> {
     Box::pin(async move {
         let admin = ctx.account("seeded_admin", &[fuz_auth::ROLE_ADMIN]).await;
         let cord = ctx
@@ -114,6 +125,19 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
                 }),
             )
             .await;
+        // a new cord's posts wait, so the member's does
+        let held = ctx
+            .call(
+                &member,
+                "cord_chat_message_create",
+                json!({
+                    "cord_id": cord_id,
+                    "space_id": text(&chat, "/space/id"),
+                    "body": "a seeded held message",
+                    "nonce": "a-seeded-held-message",
+                }),
+            )
+            .await;
         let forum = ctx
             .call(
                 &admin,
@@ -154,10 +178,11 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
                 ("forum_post_id", text(&thread, "/post/id")),
                 ("invite_id", text(&invite, "/invite/id")),
                 ("chat_attachment_hash", file),
+                ("hold_id", text(&held, "/hold/id")),
             ]
             .into_iter()
             .collect(),
-            owner,
+            owner: if member_calls { member } else { owner },
         }
     })
 }
@@ -165,6 +190,9 @@ fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
 macro_rules! seed {
     ($params:expr) => {
         IdSeeder::new(cord_world, $params)
+    };
+    (author: $params:expr) => {
+        IdSeeder::new(hold_author_world, $params)
     };
 }
 
@@ -439,6 +467,56 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
     (
         "cord_forum_unread_list",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
+    ),
+    (
+        "cord_approval_set",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "approval_required": false})]),
+    ),
+    (
+        "cord_space_approval_set",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "approval": "always",
+        })]),
+    ),
+    (
+        "cord_hold_list",
+        seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id")})]),
+    ),
+    (
+        "cord_hold_approve",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "hold_id": w.row("hold_id"),
+            "revision": 0,
+        })]),
+    ),
+    (
+        "cord_hold_refuse",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "hold_id": w.row("hold_id"),
+        })]),
+    ),
+    (
+        "cord_hold_withdraw",
+        seed!(author: |w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "hold_id": w.row("hold_id"),
+        })]),
+    ),
+    (
+        "cord_hold_update",
+        seed!(author: |w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "space_id": w.row("chat_space_id"),
+            "hold_id": w.row("hold_id"),
+            "body": "an edited held message",
+        })]),
     ),
     (
         "cord_presence_set",

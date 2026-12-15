@@ -90,6 +90,29 @@ impl CordRole {
         }
     }
 
+    /// Whether the role posts without waiting for approval
+    /// ([`crate::cord_approval`]): the owner and stewards, who decide what
+    /// waits. A permission the roles hold rather than a test of the role, so
+    /// a member's explicit grant of it can join later.
+    #[must_use]
+    pub const fn can_post_without_approval(self) -> bool {
+        match self {
+            Self::Owner | Self::Steward => true,
+            Self::Member => false,
+        }
+    }
+
+    /// Whether the role decides what waits for approval, approving or
+    /// refusing another's held post: the owner and stewards. Nobody decides
+    /// their own.
+    #[must_use]
+    pub const fn can_decide_posts(self) -> bool {
+        match self {
+            Self::Owner | Self::Steward => true,
+            Self::Member => false,
+        }
+    }
+
     /// Whether this role may remove a member holding `target`: an owner
     /// removes anyone, a steward removes plain members only, and a member
     /// removes no one. The last-owner rule ([`leaves_no_owner`]) applies on
@@ -239,6 +262,16 @@ mod tests {
         assert_eq!(role, CordRole::Steward);
         assert!(serde_json::from_value::<CordRole>(serde_json::json!("admin")).is_err());
         assert!(serde_json::from_value::<CordRole>(serde_json::json!("Owner")).is_err());
+    }
+
+    #[test]
+    fn owners_and_stewards_post_freely_and_decide() {
+        for role in [CordRole::Owner, CordRole::Steward] {
+            assert!(role.can_post_without_approval(), "{role:?}");
+            assert!(role.can_decide_posts(), "{role:?}");
+        }
+        assert!(!CordRole::Member.can_post_without_approval());
+        assert!(!CordRole::Member.can_decide_posts());
     }
 
     #[test]

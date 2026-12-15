@@ -172,7 +172,8 @@ export class CordSubscriptionsState {
 	readonly #listeners: { readonly [M in CordSpaceEventMethod]: CordSpaceEventListeners<M> } = {
 		cord_chat_event: { all: new Set(), by_space: new Map() },
 		cord_chat_reaction_event: { all: new Set(), by_space: new Map() },
-		cord_forum_event: { all: new Set(), by_space: new Map() }
+		cord_forum_event: { all: new Set(), by_space: new Map() },
+		cord_hold_event: { all: new Set(), by_space: new Map() }
 	};
 
 	constructor(options: CordSubscriptionsStateOptions) {
@@ -376,6 +377,10 @@ const to_space_event_handlers = (
 	},
 	cord_forum_event: {
 		receive: ({ data }) => subscriptions.receive_space_event('cord_forum_event', data.input)
+	},
+	// routed by its space, though no view listens yet: what waits shows nowhere
+	cord_hold_event: {
+		receive: ({ data }) => subscriptions.receive_space_event('cord_hold_event', data.input)
 	}
 });
 
@@ -384,7 +389,7 @@ const to_space_event_handlers = (
  * presence notification, to the presence client (`presence_joined`,
  * `presence_left`, `presence_watch_ended`, `presence_hold_lost`), and
  * `cord_chat_event`, `cord_chat_reaction_event`, `cord_forum_event`,
- * `cord_spaces_changed`, and `cord_presence_changed`. The root layout merges
+ * `cord_hold_event`, `cord_spaces_changed`, and `cord_presence_changed`. The root layout merges
  * them with the call state's room handlers
  * (`merge_frontend_action_handlers`).
  */

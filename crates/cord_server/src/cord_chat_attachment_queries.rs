@@ -6,7 +6,7 @@
 //! the uploading actor's name (a `fact_holder` row, the possession record),
 //! outside any message, and answers their hash. A message create then names
 //! each file by its hash, with the name and content type its author's client
-//! declares ([`CordChatAttachmentDraft`]); at most
+//! declares ([`CordAttachmentDraft`]); at most
 //! [`crate::cord_attachments::CORD_ATTACHMENT_MAX`] of them, each fixed
 //! once written: an edit never changes a message's files, and a delete drops
 //! its rows (the bytes stay in the store, unreachable through cord, until
@@ -45,6 +45,7 @@ use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;
 use uuid::Uuid;
 
+use crate::cord_attachments::{CordAttachment, CordAttachmentDraft, CordAttachmentFile};
 use crate::cord_chat_queries::{CordChatError, CordChatMessageRow};
 use crate::cord_space_gate::query_cord_space_for_member;
 use crate::cord_space_queries::CordSpaceKind;
@@ -59,41 +60,6 @@ pub const CORD_CHAT_ATTACHMENT_COLUMNS: [&str; 6] = [
     "size",
 ];
 
-/// A file a message carries, as its readers see it. Its URL is the serve
-/// route's, by message and ordinal; the hash isn't on the wire.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CordChatAttachment {
-    /// Its place in the message, from `0`.
-    pub ordinal: i32,
-    pub name: String,
-    pub content_type: String,
-    /// The stored bytes' length.
-    pub size: i64,
-}
-
-/// A file a message create names.
-///
-/// Its fact's hash, the stored `blake3:<hex>` form, and what its author's
-/// client declares of it, each validated
-/// ([`crate::cord_attachments::validate_cord_attachment_name`],
-/// [`crate::cord_attachments::is_cord_attachment_content_type`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CordChatAttachmentDraft {
-    pub hash: String,
-    pub name: String,
-    pub content_type: String,
-}
-
-/// A file the serve route answers: what it is and where its bytes are.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CordChatAttachmentFile {
-    /// The stored `blake3:<hex>` form.
-    pub hash: String,
-    pub name: String,
-    pub content_type: String,
-    pub size: i64,
-}
-
 /// Write the rows of `attachments` on the new message `message_id`, in
 /// order, each `size` read from its fact, and answer them.
 ///
@@ -106,8 +72,8 @@ pub struct CordChatAttachmentFile {
 pub(crate) async fn query_cord_chat_attachments_insert<C: GenericClient + ?Sized>(
     client: &C,
     message_id: Uuid,
-    attachments: &[CordChatAttachmentDraft],
-) -> Result<Vec<CordChatAttachment>, CellError> {
+    attachments: &[CordAttachmentDraft],
+) -> Result<Vec<CordAttachment>, CellError> {
     let mut written = Vec::with_capacity(attachments.len());
     for (ordinal, attachment) in (0_i32..).zip(attachments) {
         let row = client
@@ -125,7 +91,7 @@ pub(crate) async fn query_cord_chat_attachments_insert<C: GenericClient + ?Sized
                 ],
             )
             .await?;
-        written.push(CordChatAttachment {
+        written.push(CordAttachment {
             ordinal,
             name: attachment.name.clone(),
             content_type: attachment.content_type.clone(),
@@ -165,7 +131,7 @@ pub(crate) async fn query_cord_chat_attachments_fill<C: GenericClient + ?Sized>(
     for row in &rows {
         let message_id: Uuid = row.get(0);
         if let Some(message) = messages.iter_mut().find(|m| m.id == message_id) {
-            message.attachments.push(CordChatAttachment {
+            message.attachments.push(CordAttachment {
                 ordinal: row.get(1),
                 name: row.get(2),
                 content_type: row.get(3),
@@ -174,6 +140,26 @@ pub(crate) async fn query_cord_chat_attachments_fill<C: GenericClient + ?Sized>(
         }
     }
     Ok(())
+}
+
+/// Whether the message `message_id` carries a file: whether an edit of it may
+/// leave it blank. A plain read; a message's files are fixed once written,
+/// and only its delete drops them.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub(crate) async fn query_cord_chat_message_attached<C: GenericClient + ?Sized>(
+    client: &C,
+    message_id: Uuid,
+) -> Result<bool, CellError> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM cord_chat_attachment WHERE message_id = $1)",
+            &[&message_id],
+        )
+        .await?
+        .get(0))
 }
 
 /// Drop the message `message_id`'s attachment rows, in the transaction that
@@ -214,7 +200,7 @@ pub async fn query_cord_chat_attachment_for_member<C: GenericClient + ?Sized>(
     message_id: Uuid,
     ordinal: i32,
     actor_id: Uuid,
-) -> Result<Option<CordChatAttachmentFile>, CordChatError> {
+) -> Result<Option<CordAttachmentFile>, CordChatError> {
     query_cord_space_for_member(client, cord_id, space_id, actor_id, CordSpaceKind::Chat).await?;
     let row = client
         .query_opt(
@@ -226,7 +212,7 @@ pub async fn query_cord_chat_attachment_for_member<C: GenericClient + ?Sized>(
             &[&message_id, &ordinal, &space_id],
         )
         .await?;
-    Ok(row.map(|row| CordChatAttachmentFile {
+    Ok(row.map(|row| CordAttachmentFile {
         hash: row.get(0),
         name: row.get(1),
         content_type: row.get(2),

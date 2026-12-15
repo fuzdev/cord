@@ -45,6 +45,7 @@ use cord_server::cord_forum_actions::{
     ERROR_CORD_FORUM_THREAD_NOT_FOUND, ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 };
 use cord_server::cord_forum_queries::{CordForumThreadDraft, query_cord_forum_thread_create};
+use cord_server::cord_hold_actions::ERROR_CORD_HOLD_NOT_FOUND;
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_NAME_INVALID, ERROR_CORD_SPACE_NOT_FOUND};
 use cord_server::cord_space_counter_queries::{CordCountedKind, query_cord_space_counter_create};
 use cord_server::cord_space_queries::{CordSpaceAudience, CordSpaceKind, query_cord_space_create};
@@ -271,6 +272,8 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         }
     ))
     .expect("a message")
+    .written()
+    .expect("an admin's message is written")
     .message
     .id
     .to_string();
@@ -628,6 +631,62 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": "not-a-uuid" }),
             None,
         ),
+        // approval's switches (`cord_approval_actions.rs`)
+        (
+            "cord_approval_set",
+            Admits::Actors,
+            json!({ "cord_id": id, "approval_required": "no" }),
+            None,
+        ),
+        (
+            "cord_space_approval_set",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "approval": "never" }),
+            None,
+        ),
+        (
+            "cord_setting_get",
+            Admits::Actors,
+            json!({ "extra": 1 }),
+            None,
+        ),
+        (
+            "cord_setting_update",
+            Admits::Actors,
+            json!({ "approval_required": null }),
+            None,
+        ),
+        // what waits for approval (`cord_hold_actions.rs`)
+        (
+            "cord_hold_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": "not-a-uuid" }),
+            None,
+        ),
+        (
+            "cord_hold_approve",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "hold_id": other, "revision": -1 }),
+            None,
+        ),
+        (
+            "cord_hold_refuse",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat }),
+            None,
+        ),
+        (
+            "cord_hold_withdraw",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "hold_id": other, "body": "x" }),
+            None,
+        ),
+        (
+            "cord_hold_update",
+            Admits::Actors,
+            json!({ "cord_id": id, "space_id": chat, "hold_id": other, "body": 7 }),
+            None,
+        ),
         // the roster setting (`cord_presence_actions.rs`)
         (
             "cord_presence_get",
@@ -959,7 +1018,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_chat_message_create",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": chat, "body": "hello", "nonce": "hello" }),
-            Expect::Ok(&["message"]),
+            Expect::Ok(&["message", "outcome"]),
         ),
         (
             "cord_chat_message_list",
@@ -991,7 +1050,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_chat_message_update",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": chat, "message_id": message, "body": "changed" }),
-            Expect::Ok(&["message"]),
+            Expect::Ok(&["message", "outcome"]),
         ),
         (
             "cord_chat_message_update",
@@ -1347,6 +1406,144 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
                 StatusCode::NOT_FOUND,
                 NOT_FOUND,
                 Some(json!({ "reason": ERROR_CORD_FORUM_POST_NOT_FOUND })),
+            ),
+        ),
+        // approval's switches: an owner's, or an instance admin's, over a
+        // session only; masked outside the cord
+        (
+            "cord_approval_set",
+            Caller::Admin,
+            json!({ "cord_id": id, "approval_required": false }),
+            Expect::Ok(&["cord"]),
+        ),
+        (
+            "cord_space_approval_set",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "approval": "cord" }),
+            Expect::Ok(&["space"]),
+        ),
+        (
+            "cord_setting_get",
+            Caller::Admin,
+            json!({}),
+            Expect::Ok(&["approval_required"]),
+        ),
+        (
+            "cord_setting_update",
+            Caller::Admin,
+            json!({ "approval_required": false }),
+            Expect::Ok(&["approval_required"]),
+        ),
+        (
+            "cord_approval_set",
+            Caller::Outsider,
+            json!({ "cord_id": id, "approval_required": false }),
+            cord_not_found(),
+        ),
+        (
+            "cord_space_approval_set",
+            Caller::Outsider,
+            json!({ "cord_id": id, "space_id": chat, "approval": "always" }),
+            cord_not_found(),
+        ),
+        (
+            "cord_setting_get",
+            Caller::Outsider,
+            json!({}),
+            not_an_instance_admin(),
+        ),
+        (
+            "cord_setting_update",
+            Caller::Outsider,
+            json!({ "approval_required": true }),
+            not_an_instance_admin(),
+        ),
+        (
+            "cord_approval_set",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_space_approval_set",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_setting_get",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_setting_update",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_hold_list",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_hold_approve",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_hold_refuse",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_hold_withdraw",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        (
+            "cord_hold_update",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
+        // what waits: listed for a member, masked outside; a hold the space
+        // doesn't hold is no hold
+        (
+            "cord_hold_list",
+            Caller::Admin,
+            json!({ "cord_id": id }),
+            Expect::Ok(&["holds"]),
+        ),
+        (
+            "cord_hold_list",
+            Caller::Outsider,
+            json!({ "cord_id": id }),
+            cord_not_found(),
+        ),
+        (
+            "cord_hold_refuse",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": chat, "hold_id": other }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_HOLD_NOT_FOUND })),
+            ),
+        ),
+        (
+            "cord_hold_approve",
+            Caller::Admin,
+            json!({ "cord_id": id, "space_id": forum, "hold_id": other, "revision": 0 }),
+            Expect::Refused(
+                StatusCode::NOT_FOUND,
+                NOT_FOUND,
+                Some(json!({ "reason": ERROR_CORD_HOLD_NOT_FOUND })),
             ),
         ),
         // the roster setting: the get any credential, the set a session

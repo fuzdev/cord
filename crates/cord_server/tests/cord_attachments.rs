@@ -17,7 +17,9 @@
 //! erased past the grace, bytes and disk file both, and kept within it; an
 //! attached file kept, with chat mounted or not; a database with no chat
 //! table swept by the cells alone; and, on PostgreSQL, a file a create in
-//! flight holds skipped.
+//! flight holds skipped. A held post's files wait with it: kept from the
+//! sweep, read over the held-file path to its author and the cord's owner
+//! alone, written on approval, and erased once refused.
 
 #![expect(
     clippy::expect_used,
@@ -33,15 +35,16 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use common::{DB, add_member, create_cord};
+use cord_server::cord_attachments::CordAttachmentDraft;
 use cord_server::cord_attachments::{CORD_ATTACHMENT_MAX, CORD_ATTACHMENT_SIZE_MAX};
 use cord_server::cord_authz::CordRole;
-use cord_server::cord_chat_attachment_queries::CordChatAttachmentDraft;
 use cord_server::cord_chat_attachment_routes::CORD_ATTACHMENT_UPLOAD_RATE_LIMIT;
 use cord_server::cord_chat_attachment_sweep::{
     CORD_CHAT_ATTACHMENT_FACT_REFERENCE, CORD_CHAT_ATTACHMENT_SWEEP_GRACE, CordChatAttachmentSwept,
     cord_chat_attachment_sweep_pass,
 };
 use cord_server::cord_chat_queries::{CordChatMessageDraft, query_cord_chat_message_create};
+use cord_server::cord_hold_queries::CORD_HOLD_REFUSED_KEEP_SECONDS;
 use cord_server::cord_space_counter_queries::{CordCountedKind, query_cord_space_counter_create};
 use cord_server::cord_space_queries::{
     CordKindMounts, CordSpaceAudience, CordSpaceKind, query_cord_space_create,
@@ -726,6 +729,42 @@ async fn an_edit_blanks_a_body_only_beside_a_file_and_never_changes_the_files() 
     params["attachments"] = json!([]);
     let (status, _) = w.rpc(member, "cord_chat_message_update", params).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // held for approval, an edit's words may go blank beside the message's
+    // file, and only there
+    let (status, body) = w
+        .rpc(
+            As::Cookie(&w.owner_cookie),
+            "cord_approval_set",
+            json!({ "cord_id": w.cord, "approval_required": true }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (message, blank_ok) in [(&with, true), (&without, false)] {
+        let (_, held) = w
+            .rpc(
+                member,
+                "cord_chat_message_update",
+                edit(message, "held words"),
+            )
+            .await;
+        let hold = &held["result"]["hold"];
+        assert_eq!(hold["act"], "edit", "{held}");
+        let (status, updated) = w
+            .rpc(
+                member,
+                "cord_hold_update",
+                json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": hold["id"], "body": " " }),
+            )
+            .await;
+        if blank_ok {
+            assert_eq!(status, StatusCode::OK, "{updated}");
+            assert_eq!(updated["result"]["hold"]["body"], "");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{updated}");
+            assert_eq!(reason(&updated), "cord_chat_message_body_invalid");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1005,7 +1044,7 @@ async fn the_orphan_sweep_skips_a_file_a_create_in_flight_holds() {
         let pool = pool.clone();
         let hash = hash.clone();
         async move {
-            let attachments = [CordChatAttachmentDraft {
+            let attachments = [CordAttachmentDraft {
                 hash,
                 name: "a.png".to_owned(),
                 content_type: "image/png".to_owned(),
@@ -1038,7 +1077,15 @@ async fn the_orphan_sweep_skips_a_file_a_create_in_flight_holds() {
     sweep.commit().await.expect("commit");
     counter.rollback().await.expect("release the counter");
     let created = create.await.expect("the task").expect("the create commits");
-    assert_eq!(created.message.attachments.len(), 1);
+    assert_eq!(
+        created
+            .written()
+            .expect("written")
+            .message
+            .attachments
+            .len(),
+        1
+    );
     assert_eq!(w.attachment_rows().await, 1);
 }
 
@@ -1210,6 +1257,27 @@ async fn sweep(pool: &fuz_db::Pool, facts_dir: &std::path::Path) -> CordChatAtta
 
 fn swept_hashes(swept: &CordChatAttachmentSwept) -> Vec<&str> {
     swept.facts.iter().map(|f| f.hash.as_str()).collect()
+}
+
+/// Set the refused `hold`'s refusal `seconds` back.
+async fn age_refusal(pool: &fuz_db::Pool, hold: &Value, seconds: u32) {
+    let id: Uuid = hold["id"]
+        .as_str()
+        .expect("a hold id")
+        .parse()
+        .expect("a uuid");
+    let aged = pool
+        .get()
+        .await
+        .expect("pool.get")
+        .execute(
+            "UPDATE cord_hold SET updated_at = NOW() - make_interval(secs => $2)
+             WHERE id = $1 AND closed_as = 'refused'",
+            &[&id, &f64::from(seconds)],
+        )
+        .await
+        .expect("age the refusal");
+    assert_eq!(aged, 1);
 }
 
 /// Set a fact's put, and every holder's, `hours` back.
@@ -1599,7 +1667,7 @@ async fn the_sweep_skips_a_file_a_create_in_flight_holds() {
         let pool = pool.clone();
         let hash = hash.clone();
         async move {
-            let attachments = [CordChatAttachmentDraft {
+            let attachments = [CordAttachmentDraft {
                 hash,
                 name: "a.bin".to_owned(),
                 content_type: "application/octet-stream".to_owned(),
@@ -1628,7 +1696,15 @@ async fn the_sweep_skips_a_file_a_create_in_flight_holds() {
     assert!(swept.facts.is_empty(), "{:?}", swept.facts);
     counter.rollback().await.expect("release the counter");
     let created = create.await.expect("the task").expect("the create commits");
-    assert_eq!(created.message.attachments.len(), 1);
+    assert_eq!(
+        created
+            .written()
+            .expect("written")
+            .message
+            .attachments
+            .len(),
+        1
+    );
     assert!(disk_path(w.facts_dir.path(), &hash).is_file());
     assert!(sweep(pool, w.facts_dir.path()).await.facts.is_empty());
 }
@@ -1677,4 +1753,233 @@ async fn the_sweep_never_unlinks_a_file_another_fact_owns() {
     assert_eq!(swept.files_unlinked, 0);
     assert!(disk_path(w.facts_dir.path(), &attached).is_file());
     assert!(fact_exists(&w.db, &attached).await);
+}
+
+/// A held post's files ([`cord_server::cord_hold_queries`]): its fact
+/// outlives the sweep while it waits, its bytes read to its author and the
+/// cord's owner over the held-file path and to no one else, and approving it
+/// writes the message with them; a refused one's files go with its words, so
+/// the sweep then erases them.
+#[tokio::test]
+async fn a_held_posts_files_wait_with_it() {
+    let w = World::new().await;
+    let owner = As::Cookie(&w.owner_cookie);
+    let member = As::Cookie(&w.member_cookie);
+    let (status, body) = w
+        .rpc(
+            owner,
+            "cord_approval_set",
+            json!({ "cord_id": w.cord, "approval_required": true }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let bytes = disk_file(7);
+    let hash = w
+        .upload(member, "a.bin", "application/octet-stream", &bytes)
+        .await;
+    let sent = w
+        .create(
+            member,
+            "",
+            "held",
+            json!([file(&hash, "a.bin", "application/octet-stream")]),
+        )
+        .await;
+    assert_eq!(sent["result"]["outcome"], "waiting", "{sent}");
+    let hold = sent["result"]["hold"].clone();
+    assert_eq!(
+        hold["attachments"],
+        json!([{ "ordinal": 0, "name": "a.bin", "content_type": "application/octet-stream", "size": bytes.len() }])
+    );
+    assert_eq!(w.attachment_rows().await, 0, "nothing is written yet");
+    age_fact(&w.db, &hash, 24 * 30).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
+    assert!(swept_hashes(&swept).is_empty(), "{swept:?}");
+    assert!(disk_path(w.facts_dir.path(), &hash).is_file());
+
+    let held_path = |hold: &Value| {
+        format!(
+            "/api/attachments/{}/{}/holds/{}/0",
+            w.cord,
+            w.table,
+            hold["id"].as_str().expect("a hold id")
+        )
+    };
+    for who in [member, owner] {
+        let (status, _, body) = w.read(who, &held_path(&hold), None).await;
+        assert_eq!((status, body.len()), (StatusCode::OK, bytes.len()));
+    }
+    for refused in [
+        w.read(As::Cookie(&w.outsider_cookie), &held_path(&hold), None)
+            .await,
+        w.read(As::Cookie(&w.other_cookie), &held_path(&hold), None)
+            .await,
+        w.read(member, &held_path(&hold).replace("/0", "/1"), None)
+            .await,
+        w.read(As::Anonymous, &held_path(&hold), None).await,
+        // what waits is read by session only
+        w.read(As::Token(&w.member_token), &held_path(&hold), None)
+            .await,
+    ] {
+        assert!(
+            matches!(
+                refused.0,
+                StatusCode::NOT_FOUND | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ),
+            "{:?}",
+            refused.0
+        );
+    }
+    let (status, _, body) = w
+        .read(As::Token(&w.member_token), &held_path(&hold), None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).expect("a json body")["error"],
+        "credential_type_required"
+    );
+
+    let (status, approved) = w
+        .rpc(
+            owner,
+            "cord_hold_approve",
+            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": hold["id"], "revision": 0 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["result"]["hold"]["state"], "approved");
+    assert_eq!(w.attachment_rows().await, 1);
+    let (status, ..) = w.read(member, &held_path(&hold), None).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "a decided hold holds no file"
+    );
+    // the repeat of its nonce answers the written message, files and all
+    let repeat = w
+        .create(
+            member,
+            "",
+            "held",
+            json!([file(&hash, "a.bin", "application/octet-stream")]),
+        )
+        .await;
+    assert_eq!(repeat["result"]["outcome"], "written", "{repeat}");
+    let message = repeat["result"]["message"].clone();
+    let (status, _, body) = w.read(owner, &w.path(&message, 0), None).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, bytes.len()));
+
+    // refused, its files stay with its words, for its author and deciders,
+    // until the refusal is kept past its time
+    let other = disk_file(8);
+    let other_hash = w
+        .upload(member, "b.bin", "application/octet-stream", &other)
+        .await;
+    let sent = w
+        .create(
+            member,
+            "",
+            "refused",
+            json!([file(&other_hash, "b.bin", "application/octet-stream")]),
+        )
+        .await;
+    let refused_hold = sent["result"]["hold"].clone();
+    let (status, body) = w
+        .rpc(
+            owner,
+            "cord_hold_refuse",
+            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": refused_hold["id"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["result"]["hold"]["attachments"],
+        refused_hold["attachments"]
+    );
+    age_fact(&w.db, &other_hash, 24 * 30).await;
+    assert!(swept_hashes(&sweep(&w.db, w.facts_dir.path()).await).is_empty());
+    for who in [member, owner] {
+        let (status, _, body) = w.read(who, &held_path(&refused_hold), None).await;
+        assert_eq!((status, body.len()), (StatusCode::OK, other.len()));
+    }
+    let (status, ..) = w
+        .read(As::Cookie(&w.other_cookie), &held_path(&refused_hold), None)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // a day short of its time, kept; past it, erased, and its file swept
+    age_refusal(
+        &w.db,
+        &refused_hold,
+        CORD_HOLD_REFUSED_KEEP_SECONDS - 24 * 60 * 60,
+    )
+    .await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
+    assert_eq!((swept.refused_expired, swept_hashes(&swept).len()), (0, 0));
+    age_refusal(&w.db, &refused_hold, CORD_HOLD_REFUSED_KEEP_SECONDS + 60).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
+    assert_eq!(swept.refused_expired, 1);
+    assert_eq!(swept_hashes(&swept), [other_hash.as_str()]);
+    assert!(!disk_path(w.facts_dir.path(), &other_hash).is_file());
+    let (status, ..) = w.read(member, &held_path(&refused_hold), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, listed) = w
+        .rpc(member, "cord_hold_list", json!({ "cord_id": w.cord }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["result"]["holds"], json!([]));
+    let (status, body) = w
+        .rpc(
+            owner,
+            "cord_hold_approve",
+            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": refused_hold["id"], "revision": 0 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let retried = w
+        .create(
+            member,
+            "",
+            "refused",
+            json!([file(&hash, "a.bin", "application/octet-stream")]),
+        )
+        .await;
+    assert_eq!(reason(&retried), "cord_post_not_approved", "{retried}");
+
+    // a refused edit expires too, and leaves no row
+    let (status, held) = w
+        .rpc(
+            member,
+            "cord_chat_message_update",
+            json!({ "cord_id": w.cord, "space_id": w.table, "message_id": message["id"], "body": "held words" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{held}");
+    let edit_hold = held["result"]["hold"].clone();
+    assert_eq!(edit_hold["act"], "edit", "{held}");
+    let (status, body) = w
+        .rpc(
+            owner,
+            "cord_hold_refuse",
+            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": edit_hold["id"] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    age_refusal(&w.db, &edit_hold, CORD_HOLD_REFUSED_KEEP_SECONDS + 60).await;
+    let swept = sweep(&w.db, w.facts_dir.path()).await;
+    assert_eq!(swept.refused_expired, 1);
+    let edit_id: Uuid = edit_hold["id"]
+        .as_str()
+        .expect("a hold id")
+        .parse()
+        .expect("a uuid");
+    let rows: i64 =
+        w.db.get()
+            .await
+            .expect("pool.get")
+            .query_one("SELECT count(*) FROM cord_hold WHERE id = $1", &[&edit_id])
+            .await
+            .expect("count")
+            .get(0);
+    assert_eq!(rows, 0, "an expired edit leaves no row");
 }

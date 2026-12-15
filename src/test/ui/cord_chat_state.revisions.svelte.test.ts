@@ -11,7 +11,8 @@ import {
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatMessageJson,
-	type CordChatMessageListOutput
+	type CordChatMessageListOutput,
+	type CordChatSentOutput
 } from '#lib/cord_action_specs.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import {
@@ -70,8 +71,12 @@ const create_held_api = () => {
 				lists.push({ input, answer: resolve, fail: reject });
 			}),
 		cord_chat_message_update: (input: UpdateInput) =>
-			new Promise<{ message: CordChatMessageJson }>((resolve, reject) => {
-				updates.push({ input, answer: (m) => resolve({ message: m }), fail: reject });
+			new Promise<CordChatSentOutput>((resolve, reject) => {
+				updates.push({
+					input,
+					answer: (m) => resolve({ outcome: 'written', message: m }),
+					fail: reject
+				});
 			}),
 		cord_chat_message_delete: (input: DeleteInput) =>
 			new Promise<{ message: CordChatMessageJson }>((resolve, reject) => {

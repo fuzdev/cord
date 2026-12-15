@@ -79,13 +79,14 @@ async fn each_kind_fragment_matches_what_its_namespace_adds() {
 /// serves (the runner's `binary-older-than-db`), shown here past the newest
 /// migration. Every migration fences so; `cord_space_member_schema` leans on
 /// it, since a binary older than per-space visibility would show a
-/// restricted space to everyone in its cord.
+/// restricted space to everyone in its cord, and `cord_hold_schema` too,
+/// since one older than approval would publish every post at once.
 #[tokio::test]
 async fn a_binary_older_than_the_cord_chain_refuses_to_boot() {
     let db = DB.open().await;
     let migrations = cord_server::migrations::CORD_MIGRATIONS.migrations;
     let (newest, older) = migrations.split_last().expect("the chain has migrations");
-    assert_eq!(newest.name, "cord_presence_schema");
+    assert_eq!(newest.name, "cord_hold_schema");
     let older =
         fuz_db::MigrationNamespace::new(cord_server::migrations::CORD_MIGRATIONS_NAMESPACE, older);
     let refused = fuz_db::run_migrations(db.pool(), &[older]).await;

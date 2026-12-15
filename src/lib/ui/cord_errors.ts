@@ -57,10 +57,12 @@ import {
 	CORD_CHAT_MESSAGE_MAX,
 	CORD_FORUM_POST_MAX,
 	CORD_FORUM_THREAD_TITLE_LENGTH_MAX,
+	CORD_HOLD_PER_AUTHOR_MAX,
 	CORD_LINE_MEMBER_MAX,
 	CORD_NAME_LENGTH_MAX,
 	CORD_SPACE_COUNT_MAX,
 	CORD_SPACE_NAME_LENGTH_MAX,
+	ERROR_CORD_APPROVAL_FORBIDDEN,
 	ERROR_CORD_BANNED,
 	ERROR_CORD_CHAT_ATTACHMENT_INVALID,
 	ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND,
@@ -78,6 +80,11 @@ import {
 	ERROR_CORD_FORUM_THREAD_LOCKED,
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+	ERROR_CORD_HOLD_AUTHOR_CANNOT_POST,
+	ERROR_CORD_HOLD_CHANGED,
+	ERROR_CORD_HOLD_LIMIT_REACHED,
+	ERROR_CORD_HOLD_NOT_FOUND,
+	ERROR_CORD_HOLD_OWN,
 	ERROR_CORD_INVITE_EXHAUSTED,
 	ERROR_CORD_INVITE_EXPIRED,
 	ERROR_CORD_INVITE_FORBIDDEN,
@@ -96,6 +103,7 @@ import {
 	ERROR_CORD_MEMBER_REMOVE_SELF,
 	ERROR_CORD_NAME_INVALID,
 	ERROR_CORD_NOT_FOUND,
+	ERROR_CORD_POST_NOT_APPROVED,
 	ERROR_CORD_SPACE_LIMIT_REACHED,
 	ERROR_CORD_SPACE_FORBIDDEN,
 	ERROR_CORD_SPACE_NAME_INVALID,
@@ -358,6 +366,16 @@ export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 		"Only the cord's owners and stewards can pin or lock a thread.",
 	[ERROR_CORD_FORUM_THREAD_LOCKED]: () =>
 		"This thread is locked. Only the cord's owners and stewards can write in it.",
+	[ERROR_CORD_APPROVAL_FORBIDDEN]: () =>
+		"Only the cord's owners can change whether posts wait for approval.",
+	[ERROR_CORD_HOLD_NOT_FOUND]: () => "That post isn't waiting anymore.",
+	[ERROR_CORD_HOLD_OWN]: () => 'Someone else decides on your own posts.',
+	[ERROR_CORD_HOLD_CHANGED]: () => 'That post changed since you read it. Read it again first.',
+	[ERROR_CORD_HOLD_AUTHOR_CANNOT_POST]: () =>
+		"Whoever wrote that post can't post there anymore, so it can't go up.",
+	[ERROR_CORD_HOLD_LIMIT_REACHED]: () =>
+		`You have ${CORD_HOLD_PER_AUTHOR_MAX} or more posts waiting for approval in this cord. Wait for some to be looked at first.`,
+	[ERROR_CORD_POST_NOT_APPROVED]: () => "That post wasn't approved.",
 	[ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD]: () =>
 		"One of those files didn't finish uploading here. Try adding it again.",
 	[ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND]: () =>

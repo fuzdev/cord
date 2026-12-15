@@ -9,6 +9,7 @@ import {
 	create_cord,
 	join_cord,
 	setup_test,
+	to_written,
 	type Fixture
 } from './cord_cross_helpers.ts';
 import {
@@ -107,16 +108,18 @@ describe('cord chat attachments', () => {
 			}),
 			ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD
 		);
-		const message = expect_output(
-			await call(fixture, ada, 'cord_chat_message_create', {
-				cord_id: cord.id,
-				space_id: table,
-				body: ' ',
-				nonce: crypto.randomUUID(),
-				attachments: files
-			}),
-			CordChatMessageCreateOutput
-		).message;
+		const message = to_written(
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_create', {
+					cord_id: cord.id,
+					space_id: table,
+					body: ' ',
+					nonce: crypto.randomUUID(),
+					attachments: files
+				}),
+				CordChatMessageCreateOutput
+			)
+		);
 		assert.strictEqual(message.body, '');
 		assert.deepEqual(message.attachments, [
 			{ ordinal: 0, name: 'photo.png', content_type: 'image/png', size: PNG.length },

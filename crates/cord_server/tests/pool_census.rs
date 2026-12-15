@@ -56,6 +56,32 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
         ("cord_ban_delete", json!({"cord_id": id, "actor_id": id})),
         ("cord_space_list", json!({"cord_id": id})),
         (
+            "cord_approval_set",
+            json!({"cord_id": id, "approval_required": false}),
+        ),
+        (
+            "cord_space_approval_set",
+            json!({"cord_id": id, "space_id": id, "approval": "cord"}),
+        ),
+        ("cord_setting_update", json!({"approval_required": false})),
+        ("cord_hold_list", json!({"cord_id": id})),
+        (
+            "cord_hold_approve",
+            json!({"cord_id": id, "space_id": id, "hold_id": id, "revision": 0}),
+        ),
+        (
+            "cord_hold_refuse",
+            json!({"cord_id": id, "space_id": id, "hold_id": id}),
+        ),
+        (
+            "cord_hold_withdraw",
+            json!({"cord_id": id, "space_id": id, "hold_id": id}),
+        ),
+        (
+            "cord_hold_update",
+            json!({"cord_id": id, "space_id": id, "hold_id": id, "body": "pool census"}),
+        ),
+        (
             "cord_space_create",
             json!({"cord_id": id, "kind": "line", "name": "pool census"}),
         ),

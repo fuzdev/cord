@@ -78,6 +78,8 @@ describe('cord spaces', () => {
 				kind: 'line',
 				name: 'the hearth',
 				restricted: false,
+				approval: 'cord',
+				posts_wait: false,
 				created_at: ''
 			}
 		);

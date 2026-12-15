@@ -71,6 +71,16 @@ pub const CORD_STAMPED_GRANTS: [(&str, CellGrantLevel); 3] = [
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CordData {
     pub name: String,
+    /// The cord's approval switch ([`crate::cord_approval`]): whether its
+    /// members' posts wait. Absent reads as on, so a cord made before
+    /// approval existed closes; a create writes it on.
+    #[serde(default = "approval_required_absent")]
+    pub approval_required: bool,
+}
+
+/// What an absent `approval_required` reads as: on.
+const fn approval_required_absent() -> bool {
+    true
 }
 
 /// Why a name was refused: a cord's ([`validate_cord_name`]) or a space's
@@ -228,6 +238,8 @@ pub fn validate_cord_name(name: &str) -> Result<String, CordNameError> {
 pub struct CordRow {
     pub id: Uuid,
     pub name: String,
+    /// Whether its members' posts wait for approval ([`CordData`]).
+    pub approval_required: bool,
     /// UTC ISO-8601, second precision.
     pub created_at: String,
 }
@@ -244,6 +256,7 @@ impl CordRow {
         Some(Self {
             id: cell.id,
             name: data.name,
+            approval_required: data.approval_required,
             created_at: cell.created_at.clone(),
         })
     }
@@ -285,7 +298,8 @@ pub async fn query_cord_create<C: GenericClient + ?Sized>(
     owner_actor_id: Uuid,
 ) -> Result<CordCreated, CellError> {
     let data = serde_json::json!(CordData {
-        name: name.to_owned()
+        name: name.to_owned(),
+        approval_required: true,
     });
     let cell = query_cell_create(
         client,
@@ -629,6 +643,14 @@ mod tests {
         let data = serde_json::json!({"name": "the porch"});
         let cord = CordRow::from_cell(&cell(Some(CORD_CELL_KIND), data.clone())).unwrap();
         assert_eq!(cord.name, "the porch");
+        // a cord from before approval reads as requiring it
+        assert!(cord.approval_required);
+        let open = serde_json::json!({"name": "the porch", "approval_required": false});
+        assert!(
+            !CordRow::from_cell(&cell(Some(CORD_CELL_KIND), open))
+                .unwrap()
+                .approval_required
+        );
         assert!(CordRow::from_cell(&cell(Some("space"), data.clone())).is_none());
         assert!(CordRow::from_cell(&cell(None, data)).is_none());
         assert!(CordRow::from_cell(&cell(Some(CORD_CELL_KIND), serde_json::json!({}))).is_none());

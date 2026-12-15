@@ -87,6 +87,10 @@ export const ActionSpecs: ActionSpecs = {
 	cord_space_member_add: cord_specs.cord_space_member_add_action_spec,
 	cord_space_member_remove: cord_specs.cord_space_member_remove_action_spec,
 	cord_space_member_list: cord_specs.cord_space_member_list_action_spec,
+	cord_approval_set: cord_specs.cord_approval_set_action_spec,
+	cord_space_approval_set: cord_specs.cord_space_approval_set_action_spec,
+	cord_setting_get: cord_specs.cord_setting_get_action_spec,
+	cord_setting_update: cord_specs.cord_setting_update_action_spec,
 	cord_presence_get: cord_specs.cord_presence_get_action_spec,
 	cord_presence_set: cord_specs.cord_presence_set_action_spec,
 	cord_chat_message_create: cord_specs.cord_chat_message_create_action_spec,
@@ -110,9 +114,15 @@ export const ActionSpecs: ActionSpecs = {
 	cord_forum_read_through: cord_specs.cord_forum_read_through_action_spec,
 	cord_forum_thread_read_through: cord_specs.cord_forum_thread_read_through_action_spec,
 	cord_forum_unread_list: cord_specs.cord_forum_unread_list_action_spec,
+	cord_hold_list: cord_specs.cord_hold_list_action_spec,
+	cord_hold_approve: cord_specs.cord_hold_approve_action_spec,
+	cord_hold_refuse: cord_specs.cord_hold_refuse_action_spec,
+	cord_hold_withdraw: cord_specs.cord_hold_withdraw_action_spec,
+	cord_hold_update: cord_specs.cord_hold_update_action_spec,
 	cord_chat_event: cord_specs.cord_chat_event_action_spec,
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
 	cord_forum_event: cord_specs.cord_forum_event_action_spec,
+	cord_hold_event: cord_specs.cord_hold_event_action_spec,
 	cord_spaces_changed: cord_specs.cord_spaces_changed_action_spec,
 	cord_presence_changed: cord_specs.cord_presence_changed_action_spec,
 	presence_watch: presence_specs.presence_watch_action_spec,
@@ -202,6 +212,10 @@ export type ActionSpecs = {
 	readonly cord_space_member_add: typeof cord_specs.cord_space_member_add_action_spec;
 	readonly cord_space_member_remove: typeof cord_specs.cord_space_member_remove_action_spec;
 	readonly cord_space_member_list: typeof cord_specs.cord_space_member_list_action_spec;
+	readonly cord_approval_set: typeof cord_specs.cord_approval_set_action_spec;
+	readonly cord_space_approval_set: typeof cord_specs.cord_space_approval_set_action_spec;
+	readonly cord_setting_get: typeof cord_specs.cord_setting_get_action_spec;
+	readonly cord_setting_update: typeof cord_specs.cord_setting_update_action_spec;
 	readonly cord_presence_get: typeof cord_specs.cord_presence_get_action_spec;
 	readonly cord_presence_set: typeof cord_specs.cord_presence_set_action_spec;
 	readonly cord_chat_message_create: typeof cord_specs.cord_chat_message_create_action_spec;
@@ -225,9 +239,15 @@ export type ActionSpecs = {
 	readonly cord_forum_read_through: typeof cord_specs.cord_forum_read_through_action_spec;
 	readonly cord_forum_thread_read_through: typeof cord_specs.cord_forum_thread_read_through_action_spec;
 	readonly cord_forum_unread_list: typeof cord_specs.cord_forum_unread_list_action_spec;
+	readonly cord_hold_list: typeof cord_specs.cord_hold_list_action_spec;
+	readonly cord_hold_approve: typeof cord_specs.cord_hold_approve_action_spec;
+	readonly cord_hold_refuse: typeof cord_specs.cord_hold_refuse_action_spec;
+	readonly cord_hold_withdraw: typeof cord_specs.cord_hold_withdraw_action_spec;
+	readonly cord_hold_update: typeof cord_specs.cord_hold_update_action_spec;
 	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
 	readonly cord_forum_event: typeof cord_specs.cord_forum_event_action_spec;
+	readonly cord_hold_event: typeof cord_specs.cord_hold_event_action_spec;
 	readonly cord_spaces_changed: typeof cord_specs.cord_spaces_changed_action_spec;
 	readonly cord_presence_changed: typeof cord_specs.cord_presence_changed_action_spec;
 	readonly presence_watch: typeof presence_specs.presence_watch_action_spec;
@@ -350,6 +370,10 @@ export interface ActionInputs {
 	cord_space_member_add: Infer<typeof cord_specs.cord_space_member_add_action_spec.input>;
 	cord_space_member_remove: Infer<typeof cord_specs.cord_space_member_remove_action_spec.input>;
 	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.input>;
+	cord_approval_set: Infer<typeof cord_specs.cord_approval_set_action_spec.input>;
+	cord_space_approval_set: Infer<typeof cord_specs.cord_space_approval_set_action_spec.input>;
+	cord_setting_get: Infer<typeof cord_specs.cord_setting_get_action_spec.input>;
+	cord_setting_update: Infer<typeof cord_specs.cord_setting_update_action_spec.input>;
 	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.input>;
 	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.input>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.input>;
@@ -379,9 +403,15 @@ export interface ActionInputs {
 		typeof cord_specs.cord_forum_thread_read_through_action_spec.input
 	>;
 	cord_forum_unread_list: Infer<typeof cord_specs.cord_forum_unread_list_action_spec.input>;
+	cord_hold_list: Infer<typeof cord_specs.cord_hold_list_action_spec.input>;
+	cord_hold_approve: Infer<typeof cord_specs.cord_hold_approve_action_spec.input>;
+	cord_hold_refuse: Infer<typeof cord_specs.cord_hold_refuse_action_spec.input>;
+	cord_hold_withdraw: Infer<typeof cord_specs.cord_hold_withdraw_action_spec.input>;
+	cord_hold_update: Infer<typeof cord_specs.cord_hold_update_action_spec.input>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
 	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.input>;
+	cord_hold_event: Infer<typeof cord_specs.cord_hold_event_action_spec.input>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.input>;
 	presence_watch: Infer<typeof presence_specs.presence_watch_action_spec.input>;
@@ -508,6 +538,10 @@ export interface ActionCallInputs {
 		typeof cord_specs.cord_space_member_remove_action_spec.input
 	>;
 	cord_space_member_list: InferInput<typeof cord_specs.cord_space_member_list_action_spec.input>;
+	cord_approval_set: InferInput<typeof cord_specs.cord_approval_set_action_spec.input>;
+	cord_space_approval_set: InferInput<typeof cord_specs.cord_space_approval_set_action_spec.input>;
+	cord_setting_get: InferInput<typeof cord_specs.cord_setting_get_action_spec.input>;
+	cord_setting_update: InferInput<typeof cord_specs.cord_setting_update_action_spec.input>;
 	cord_presence_get: InferInput<typeof cord_specs.cord_presence_get_action_spec.input>;
 	cord_presence_set: InferInput<typeof cord_specs.cord_presence_set_action_spec.input>;
 	cord_chat_message_create: InferInput<
@@ -549,11 +583,17 @@ export interface ActionCallInputs {
 		typeof cord_specs.cord_forum_thread_read_through_action_spec.input
 	>;
 	cord_forum_unread_list: InferInput<typeof cord_specs.cord_forum_unread_list_action_spec.input>;
+	cord_hold_list: InferInput<typeof cord_specs.cord_hold_list_action_spec.input>;
+	cord_hold_approve: InferInput<typeof cord_specs.cord_hold_approve_action_spec.input>;
+	cord_hold_refuse: InferInput<typeof cord_specs.cord_hold_refuse_action_spec.input>;
+	cord_hold_withdraw: InferInput<typeof cord_specs.cord_hold_withdraw_action_spec.input>;
+	cord_hold_update: InferInput<typeof cord_specs.cord_hold_update_action_spec.input>;
 	cord_chat_event: InferInput<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: InferInput<
 		typeof cord_specs.cord_chat_reaction_event_action_spec.input
 	>;
 	cord_forum_event: InferInput<typeof cord_specs.cord_forum_event_action_spec.input>;
+	cord_hold_event: InferInput<typeof cord_specs.cord_hold_event_action_spec.input>;
 	cord_spaces_changed: InferInput<typeof cord_specs.cord_spaces_changed_action_spec.input>;
 	cord_presence_changed: InferInput<typeof cord_specs.cord_presence_changed_action_spec.input>;
 	presence_watch: InferInput<typeof presence_specs.presence_watch_action_spec.input>;
@@ -674,6 +714,10 @@ export interface ActionOutputs {
 	cord_space_member_add: Infer<typeof cord_specs.cord_space_member_add_action_spec.output>;
 	cord_space_member_remove: Infer<typeof cord_specs.cord_space_member_remove_action_spec.output>;
 	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.output>;
+	cord_approval_set: Infer<typeof cord_specs.cord_approval_set_action_spec.output>;
+	cord_space_approval_set: Infer<typeof cord_specs.cord_space_approval_set_action_spec.output>;
+	cord_setting_get: Infer<typeof cord_specs.cord_setting_get_action_spec.output>;
+	cord_setting_update: Infer<typeof cord_specs.cord_setting_update_action_spec.output>;
 	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.output>;
 	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.output>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.output>;
@@ -703,9 +747,15 @@ export interface ActionOutputs {
 		typeof cord_specs.cord_forum_thread_read_through_action_spec.output
 	>;
 	cord_forum_unread_list: Infer<typeof cord_specs.cord_forum_unread_list_action_spec.output>;
+	cord_hold_list: Infer<typeof cord_specs.cord_hold_list_action_spec.output>;
+	cord_hold_approve: Infer<typeof cord_specs.cord_hold_approve_action_spec.output>;
+	cord_hold_refuse: Infer<typeof cord_specs.cord_hold_refuse_action_spec.output>;
+	cord_hold_withdraw: Infer<typeof cord_specs.cord_hold_withdraw_action_spec.output>;
+	cord_hold_update: Infer<typeof cord_specs.cord_hold_update_action_spec.output>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
 	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.output>;
+	cord_hold_event: Infer<typeof cord_specs.cord_hold_event_action_spec.output>;
 	cord_spaces_changed: Infer<typeof cord_specs.cord_spaces_changed_action_spec.output>;
 	cord_presence_changed: Infer<typeof cord_specs.cord_presence_changed_action_spec.output>;
 	presence_watch: Infer<typeof presence_specs.presence_watch_action_spec.output>;
@@ -1051,6 +1101,26 @@ export interface ActionEventDatas {
 		ActionInputs['cord_space_member_list'],
 		ActionOutputs['cord_space_member_list']
 	>;
+	cord_approval_set: ActionEventRequestResponseData<
+		'cord_approval_set',
+		ActionInputs['cord_approval_set'],
+		ActionOutputs['cord_approval_set']
+	>;
+	cord_space_approval_set: ActionEventRequestResponseData<
+		'cord_space_approval_set',
+		ActionInputs['cord_space_approval_set'],
+		ActionOutputs['cord_space_approval_set']
+	>;
+	cord_setting_get: ActionEventRequestResponseData<
+		'cord_setting_get',
+		ActionInputs['cord_setting_get'],
+		ActionOutputs['cord_setting_get']
+	>;
+	cord_setting_update: ActionEventRequestResponseData<
+		'cord_setting_update',
+		ActionInputs['cord_setting_update'],
+		ActionOutputs['cord_setting_update']
+	>;
 	cord_presence_get: ActionEventRequestResponseData<
 		'cord_presence_get',
 		ActionInputs['cord_presence_get'],
@@ -1166,6 +1236,31 @@ export interface ActionEventDatas {
 		ActionInputs['cord_forum_unread_list'],
 		ActionOutputs['cord_forum_unread_list']
 	>;
+	cord_hold_list: ActionEventRequestResponseData<
+		'cord_hold_list',
+		ActionInputs['cord_hold_list'],
+		ActionOutputs['cord_hold_list']
+	>;
+	cord_hold_approve: ActionEventRequestResponseData<
+		'cord_hold_approve',
+		ActionInputs['cord_hold_approve'],
+		ActionOutputs['cord_hold_approve']
+	>;
+	cord_hold_refuse: ActionEventRequestResponseData<
+		'cord_hold_refuse',
+		ActionInputs['cord_hold_refuse'],
+		ActionOutputs['cord_hold_refuse']
+	>;
+	cord_hold_withdraw: ActionEventRequestResponseData<
+		'cord_hold_withdraw',
+		ActionInputs['cord_hold_withdraw'],
+		ActionOutputs['cord_hold_withdraw']
+	>;
+	cord_hold_update: ActionEventRequestResponseData<
+		'cord_hold_update',
+		ActionInputs['cord_hold_update'],
+		ActionOutputs['cord_hold_update']
+	>;
 	cord_chat_event: ActionEventRemoteNotificationData<
 		'cord_chat_event',
 		ActionInputs['cord_chat_event']
@@ -1177,6 +1272,10 @@ export interface ActionEventDatas {
 	cord_forum_event: ActionEventRemoteNotificationData<
 		'cord_forum_event',
 		ActionInputs['cord_forum_event']
+	>;
+	cord_hold_event: ActionEventRemoteNotificationData<
+		'cord_hold_event',
+		ActionInputs['cord_hold_event']
 	>;
 	cord_spaces_changed: ActionEventRemoteNotificationData<
 		'cord_spaces_changed',

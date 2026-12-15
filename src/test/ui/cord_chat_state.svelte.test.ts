@@ -13,7 +13,9 @@ import {
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatMessageJson,
-	type CordChatMessageListOutput
+	type CordChatMessageListOutput,
+	type CordChatSentOutput,
+	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
 import {
 	CORD_CHAT_GAP_GRACE,
@@ -42,7 +44,7 @@ import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import type { CordTextSent, CordTextSettled } from '#lib/ui/cord_text_draft.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
-import { create_chat_message } from './cord_fixtures.ts';
+import { create_chat_hold, create_chat_message } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -84,6 +86,7 @@ const create_held_api = () => {
 	const creates: Array<{
 		input: CreateInput;
 		answer: (message: CordChatMessageJson) => void;
+		wait: (hold: CordHoldJson) => void;
 		fail: (error: unknown) => void;
 	}> = [];
 	const api = create_stub_api<Api>({
@@ -92,8 +95,13 @@ const create_held_api = () => {
 				lists.push({ input, signal: options?.signal, answer: resolve, fail: reject });
 			}),
 		cord_chat_message_create: (input: CreateInput) =>
-			new Promise<{ message: CordChatMessageJson }>((resolve, reject) => {
-				creates.push({ input, answer: (message) => resolve({ message }), fail: reject });
+			new Promise<CordChatSentOutput>((resolve, reject) => {
+				creates.push({
+					input,
+					answer: (message) => resolve({ outcome: 'written', message }),
+					wait: (hold) => resolve({ outcome: 'waiting', hold }),
+					fail: reject
+				});
 			})
 	});
 	return { api, lists, creates };
@@ -324,6 +332,16 @@ describe('CordChatState', () => {
 			assert.strictEqual(joined.status, 'sent');
 			assert.isTrue(joined.own);
 			assert.strictEqual(chat.joined_from, 2);
+		});
+
+		test('a send that waits for approval settles, and shows nowhere until it’s pushed', async () => {
+			const { chat, creates } = await open([message(2), message(1)], false);
+			const sent = chat.send('hold on');
+			const { nonce } = creates[0]!.input;
+			creates[0]!.wait(create_chat_hold(9, { space_id: HEARTH, body: 'hold on', nonce }));
+			assert.deepEqual(await settled_of(sent), { ok: true });
+			assert.deepEqual(log_shape(chat), [1, 2]);
+			assert.deepEqual(chat.unsent, []);
 		});
 
 		test('a send past messages not loaded holds the gap, then reads it in', async () => {

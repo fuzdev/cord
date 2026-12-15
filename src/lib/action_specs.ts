@@ -38,6 +38,8 @@ import {
 	cord_chat_notification_action_specs,
 	cord_forum_action_specs,
 	cord_forum_notification_action_specs,
+	cord_hold_action_specs,
+	cord_hold_notification_action_specs,
 	cord_notification_action_specs,
 	CordSpaceKind,
 	type CordKindMounts
@@ -59,7 +61,9 @@ import {
  * `cord_chat_reaction_event` one subscribed to the cord a message was written
  * in or reacted to, and `cord_forum_event` one subscribed to the cord a
  * thread was started or replied to in (each only to its viewers, for a
- * restricted space), and `cord_spaces_changed` one subscribed to the cord
+ * restricted space), `cord_hold_event` its author's and the cord's owners'
+ * and stewards' sockets subscribed to the cord a post waits for approval in,
+ * and `cord_spaces_changed` one subscribed to the cord
  * whose spaces changed. The room notifications reach a socket seated on or
  * watching a line, and `ui/rpc.ts` routes them to the call state's room
  * client. A pushed notification the client lists but has no handler for is
@@ -75,6 +79,7 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...all_cord_domain_action_specs,
 	...cord_chat_notification_action_specs,
 	...cord_forum_notification_action_specs,
+	...cord_hold_notification_action_specs,
 	...cord_notification_action_specs,
 	...all_presence_action_specs,
 	...presence_notification_action_specs,
@@ -97,9 +102,20 @@ export const cord_kind_action_specs: Readonly<
 };
 
 /**
+ * The verbs over what waits for approval and their notification, which a
+ * server mounts with a kind that holds posts, chat or the forum, and with
+ * neither leaves out.
+ */
+export const cord_hold_kind_action_specs: ReadonlyArray<ActionSpecUnion> = [
+	...cord_hold_action_specs,
+	...cord_hold_notification_action_specs
+];
+
+/**
  * The specs a build over `mounts` registers: `all_cord_action_specs`, in
- * its order, less the specs of each kind it leaves out, which its server
- * answers as unknown methods. The RPC client is built over these, so a verb
+ * its order, less the specs of each kind it leaves out, and the hold verbs
+ * when it leaves out both chat and the forum, which its server answers as
+ * unknown methods. The RPC client is built over these, so a verb
  * of an unmounted kind throws on its `api`, unsent, and a push of one is
  * warned about as unknown.
  *
@@ -112,5 +128,8 @@ export const to_cord_action_specs = (mounts: CordKindMounts): Array<ActionSpecUn
 			.filter((kind) => !mounts[kind])
 			.flatMap((kind) => cord_kind_action_specs[kind])
 	);
+	if (!mounts.chat && !mounts.forum) {
+		for (const spec of cord_hold_kind_action_specs) unmounted.add(spec);
+	}
 	return all_cord_action_specs.filter((spec) => !unmounted.has(spec));
 };

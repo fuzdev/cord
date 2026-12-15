@@ -36,6 +36,10 @@
  * catch-up finds it.
  * `retry` sends a `failed` or `unknown` one again with the same nonce, which
  * the server answers with the message it already wrote, if it did.
+ * Where approval is asked (`posts_wait`), the server answers a send as
+ * `waiting`: it settles as sent and leaves `unsent`, showing nowhere in the
+ * log until it's approved and pushed, and an edit answered so closes with
+ * the message as it stands. Nothing yet shows what waits.
  *
  * **Files.** A `send` may carry files (`CordChatSendFiles`, from the form's
  * `CordAttachmentUploads`): then a blank text is taken too, as the empty
@@ -961,11 +965,12 @@ export class CordChatState {
 					: { cord_id, space_id, body, nonce }
 			)
 			.then(
-				({ message }) => {
+				(sent) => {
 					if (!this.#disposed) {
 						this.unsent = this.unsent.filter((e) => e.key !== send.key);
-						// a push may have settled it first: then this merges nothing new
-						this.#merge([message], send.key);
+						// a push may have settled it first: then this merges nothing new;
+						// one waiting for approval isn't in the log until it's approved
+						if (sent.outcome === 'written') this.#merge([sent.message], send.key);
 					}
 					this.#finish(send, { ok: true });
 				},
@@ -1125,7 +1130,8 @@ export class CordChatState {
 							: { ok: false, ...to_cord_edit_failure(thrown) };
 					}
 					if (!this.#disposed) {
-						this.#merge([output.message]);
+						// an edit waiting for approval leaves the message as it stands
+						if (output.outcome === 'written') this.#merge([output.message]);
 						if (this.editing === key) this.editing = null;
 					}
 					return { ok: true };

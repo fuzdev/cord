@@ -23,6 +23,7 @@ const cord = (id: Uuid, name: string, role: CordRole): CordJson => ({
 	id,
 	name,
 	role,
+	approval_required: false,
 	created_at: '2026-01-01T00:00:00Z'
 });
 

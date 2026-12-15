@@ -24,6 +24,7 @@
 
 use std::sync::Arc;
 
+use cord_server::cord_approval::query_cord_approval_set;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_kinds::CordKinds;
 use cord_server::cord_queries::{CordRow, query_cord_create};
@@ -393,6 +394,21 @@ pub async fn purge_second(
 
 /// Create a cord owned by `owner`.
 pub async fn create_cord(pool: &Pool, name: &str, owner: Uuid) -> CordRow {
+    let cord = create_cord_approving(pool, name, owner).await;
+    let mut client = pool.get().await.expect("pool.get");
+    let tx = client.transaction().await.expect("begin");
+    let (cord, _) = query_cord_approval_set(&tx, cord.id, owner, false)
+        .await
+        .expect("approval off");
+    tx.commit().await.expect("commit");
+    cord
+}
+
+/// Create a cord as [`create_cord`] does, leaving its approval switch on, as
+/// a new cord's starts ([`cord_server::cord_approval`]): its members' posts
+/// wait. `create_cord` turns it off, so the suites that aren't about
+/// approval write as they did before it.
+pub async fn create_cord_approving(pool: &Pool, name: &str, owner: Uuid) -> CordRow {
     let client = pool.get().await.expect("pool.get");
     query_cord_create(&client, name, owner)
         .await

@@ -106,6 +106,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::cord_approval::{
+    CordApprovalError, CordSpaceApproval, CordSwitchChange, require_cord_owner,
+};
 use crate::cord_member_queries::{live_cord_grant_sql, query_cord_lock, query_cord_member_role};
 use crate::cord_queries::{
     CORD_CELL_KIND, CORD_STAMPED_GRANTS, CordNameError, validate_name_under_cord_rules,
@@ -223,6 +226,21 @@ pub struct CordSpaceData {
     /// (module doc); absent reads as open.
     #[serde(default)]
     pub restricted: bool,
+    /// Its approval switch ([`crate::cord_approval`]): follow the cord's, or
+    /// always wait. Absent reads as following the cord, and a value this
+    /// build doesn't know as always waiting
+    /// ([`CordSpaceApproval::from_stored`]).
+    #[serde(default, deserialize_with = "deserialize_space_approval")]
+    pub approval: CordSpaceApproval,
+}
+
+/// Read a stored space switch as [`CordSpaceApproval::from_stored`] does, so
+/// a value this build doesn't know closes the space rather than hiding it.
+fn deserialize_space_approval<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<CordSpaceApproval, D::Error> {
+    let stored: Option<String> = Option::deserialize(deserializer)?;
+    Ok(CordSpaceApproval::from_stored(stored.as_deref()))
 }
 
 /// Who a new space is open to.
@@ -255,6 +273,8 @@ pub struct CordSpaceRow {
     pub name: String,
     /// Whether only its listed members and the cord's managers see it.
     pub restricted: bool,
+    /// Its approval switch ([`CordSpaceData::approval`]).
+    pub approval: CordSpaceApproval,
     /// UTC ISO-8601, second precision.
     pub created_at: String,
 }
@@ -323,6 +343,7 @@ fn decode_space_row(row: &Row) -> Result<Option<CordSpaceRow>, CellError> {
         kind: data.kind,
         name: data.name,
         restricted: data.restricted,
+        approval: data.approval,
         created_at: row.get(col!(CORD_SPACE_CELL_COLUMNS, "created_at")),
     }))
 }
@@ -574,6 +595,7 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
         kind,
         name: name.to_owned(),
         restricted,
+        approval: CordSpaceApproval::Cord,
     });
     let cell = query_cell_create(
         client,
@@ -613,6 +635,7 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
         kind,
         name: name.to_owned(),
         restricted,
+        approval: CordSpaceApproval::Cord,
         created_at: cell.created_at,
     })
 }
@@ -648,6 +671,53 @@ pub async fn query_cord_space_rename<C: GenericClient + ?Sized>(
             .await?
             .space,
     )
+}
+
+/// Set the approval switch of the space `space_id` in the cord `cord_id`.
+///
+/// Only one of the cord's owners may ([`crate::cord_approval`] §Flips): the
+/// role read afresh, then the space's row locked `FOR NO KEY UPDATE`, then
+/// its `data` written as `approval`, keeping the rest. Answers the space as
+/// it leaves it and the switch's change.
+///
+/// The cell's `updated_by` stays `NULL`; the caller audits who flipped it. A
+/// space of a kind not in `mounts` is no space.
+///
+/// # Errors
+///
+/// [`CordApprovalError`] naming the refusal, or a driver failure.
+pub async fn query_cord_space_approval_set<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_id: Uuid,
+    actor_id: Uuid,
+    approval: CordSpaceApproval,
+    mounts: CordKindMounts,
+) -> Result<(CordSpaceRow, CordSwitchChange<CordSpaceApproval>), CordApprovalError> {
+    require_cord_owner(client, cord_id, actor_id).await?;
+    let Some((space, mut data)) = query_cord_space_lock(client, cord_id, space_id, mounts).await?
+    else {
+        return Err(CordApprovalError::SpaceNotFound);
+    };
+    let change = CordSwitchChange {
+        old: space.approval,
+        new: approval,
+    };
+    if !change.changed() {
+        return Ok((space, change));
+    }
+    let Value::Object(fields) = &mut data else {
+        return Err(CellError::Decode("space data is not an object".to_owned()).into());
+    };
+    fields.insert(
+        "approval".to_owned(),
+        Value::String(approval.as_str().to_owned()),
+    );
+    // the row is locked and live; a space names no actor
+    query_cell_update(client, space.id, Some(&data), None, None, Some(None), true)
+        .await?
+        .ok_or(CordApprovalError::SpaceNotFound)?;
+    Ok((CordSpaceRow { approval, ..space }, change))
 }
 
 /// Delete the space `space_id` in the cord `cord_id` as the caller: a soft
@@ -1274,16 +1344,30 @@ mod tests {
             kind: CordSpaceKind::Line,
             name: "the den".to_owned(),
             restricted: true,
+            approval: CordSpaceApproval::Always,
         });
         assert_eq!(
             data,
-            serde_json::json!({ "kind": "line", "name": "the den", "restricted": true })
+            serde_json::json!({
+                "kind": "line",
+                "name": "the den",
+                "restricted": true,
+                "approval": "always",
+            })
         );
-        // a space written before visibility reads as open
+        // a space written before visibility reads as open, and before
+        // approval as following its cord
         let chat: CordSpaceData =
             serde_json::from_value(serde_json::json!({ "kind": "chat", "name": "x" })).unwrap();
         assert_eq!(chat.kind, CordSpaceKind::Chat);
         assert!(!chat.restricted);
+        assert_eq!(chat.approval, CordSpaceApproval::Cord);
+        // a switch this build doesn't know closes
+        let unknown: CordSpaceData = serde_json::from_value(
+            serde_json::json!({ "kind": "chat", "name": "x", "approval": "sometimes" }),
+        )
+        .unwrap();
+        assert_eq!(unknown.approval, CordSpaceApproval::Always);
         for unknown in [
             serde_json::json!({ "kind": "board", "name": "x" }),
             serde_json::json!({ "kind": "Line", "name": "x" }),

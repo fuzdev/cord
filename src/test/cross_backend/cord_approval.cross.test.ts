@@ -1,0 +1,440 @@
+import { assert, describe, test } from 'vitest';
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
+import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
+import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import {
+	is_notification,
+	is_notification_with
+} from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
+import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
+import { PresenceWatchOutput } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+
+import {
+	assert_refused,
+	audit_events,
+	call,
+	close_all,
+	create_cord_approving,
+	create_space,
+	join_cord,
+	open_socket,
+	setup_test,
+	WAIT_MS,
+	type Caller,
+	type Fixture
+} from './cord_cross_helpers.ts';
+import {
+	CordApprovalSetOutput,
+	CordChatEventParams,
+	CordChatMessageCreateOutput,
+	CordChatMessageDeleteOutput,
+	CordChatMessageListOutput,
+	CordChatMessageUpdateOutput,
+	CordHoldEventParams,
+	CordHoldListOutput,
+	CordHoldOutput,
+	CordSpaceListOutput,
+	ERROR_CORD_HOLD_NOT_FOUND,
+	ERROR_CORD_POST_NOT_APPROVED,
+	type CordChatSentOutput,
+	type CordHoldJson
+} from '#lib/cord_action_specs.ts';
+import { CORD_STEWARD } from '#lib/cord_roles.ts';
+
+/**
+ * Approval end to end against a spawned `testing_cordd`: a new cord's switch
+ * is on, so a member's chat message waits (`waiting`, its hold), while the
+ * owner's is written; the author and the deciders list it, another member
+ * doesn't; a steward approves it at the revision read, writing it as its
+ * author under its nonce, pushed as any message is, and a repeat of the nonce
+ * then answers the written message; a refused one keeps its words for its
+ * author, marked, until dismissed, and it and a withdrawn one leave the nonce
+ * answering `cord_post_not_approved`; an edit written over a held one, or a
+ * delete of the message, drops it, pushed as withdrawn to the author and
+ * deciders; and in a restricted space a held post's `cord_hold_event` reaches
+ * its author and the cord's owners and stewards alone, never another viewer
+ * of the space, while the approved message's `cord_chat_event` reaches every
+ * viewer. Each test starts from a fresh keeper and no cords
+ * (`_testing_reset`).
+ */
+
+/** Send `body` to `space_id` as `caller` under `nonce`, answering the outcome. */
+const send = async (
+	fixture: Fixture,
+	caller: Caller,
+	cord_id: string,
+	space_id: string,
+	body: string,
+	nonce: string = crypto.randomUUID()
+): Promise<CordChatSentOutput> =>
+	expect_output(
+		await call(fixture, caller, 'cord_chat_message_create', { cord_id, space_id, body, nonce }),
+		CordChatMessageCreateOutput
+	);
+
+/** Send as `caller`, expecting it to wait, and answer the hold. */
+const hold = async (
+	fixture: Fixture,
+	caller: Caller,
+	cord_id: string,
+	space_id: string,
+	body: string,
+	nonce?: string
+): Promise<CordHoldJson> => {
+	const sent = await send(fixture, caller, cord_id, space_id, body, nonce);
+	if (sent.outcome !== 'waiting') assert.fail(`expected waiting, got ${JSON.stringify(sent)}`);
+	return sent.hold;
+};
+
+/** The ids of the holds `caller` lists in `cord_id`. */
+const listed = async (fixture: Fixture, caller: Caller, cord_id: string): Promise<Array<string>> =>
+	expect_output(
+		await call(fixture, caller, 'cord_hold_list', { cord_id }),
+		CordHoldListOutput
+	).holds.map((h) => h.id);
+
+const hold_params = (h: CordHoldJson) => ({
+	cord_id: h.cord_id,
+	space_id: h.space_id,
+	hold_id: h.id
+});
+
+/**
+ * A round trip on `socket`, so every frame queued for it before is in its
+ * `messages` when this returns.
+ */
+const settle = async (socket: WsTransportClient): Promise<void> => {
+	await socket.request(
+		'presence_unwatch',
+		{ set_ids: [crypto.randomUUID()] },
+		{ timeout_ms: WAIT_MS }
+	);
+};
+
+const subscribe = async (socket: WsTransportClient, cord_id: string): Promise<void> => {
+	parse_or_throw(
+		PresenceWatchOutput,
+		await socket.request('presence_watch', { set_ids: [cord_id] }, { timeout_ms: WAIT_MS })
+	);
+};
+
+/** The `cord_hold_event` params `socket` has heard so far. */
+const hold_events = (socket: WsTransportClient): Array<CordHoldEventParams> =>
+	socket.messages
+		.filter(is_notification('cord_hold_event'))
+		.map((frame) => parse_or_throw(CordHoldEventParams, (frame as { params: unknown }).params));
+
+describe('approval', () => {
+	test('a member’s message waits, is read by its author and deciders, and is written once approved', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		assert.isTrue(cord.approval_required);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		const cyd = await fixture.create_account({ username: 'cyd' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, cyd, CORD_STEWARD);
+
+		// the space says whose posts wait
+		const spaces = async (caller: Caller) =>
+			expect_output(
+				await call(fixture, caller, 'cord_space_list', { cord_id: cord.id }),
+				CordSpaceListOutput
+			).spaces[0]!;
+		assert.include(await spaces(ada), { approval: 'cord', posts_wait: true });
+		assert.include(await spaces(cyd), { approval: 'cord', posts_wait: false });
+		// the owner's is written
+		assert.strictEqual(
+			(await send(fixture, fixture, cord.id, table, 'welcome')).outcome,
+			'written'
+		);
+
+		const nonce = crypto.randomUUID();
+		const held = await hold(fixture, ada, cord.id, table, 'hello all', nonce);
+		assert.include(held, {
+			act: 'create',
+			state: 'waiting',
+			revision: 0,
+			nonce,
+			body: 'hello all'
+		});
+		// the repeat answers the same hold
+		assert.deepEqual(await hold(fixture, ada, cord.id, table, 'hello all', nonce), held);
+		assert.deepEqual(await listed(fixture, ada, cord.id), [held.id]);
+		assert.deepEqual(await listed(fixture, cyd, cord.id), [held.id]);
+		assert.deepEqual(await listed(fixture, fixture, cord.id), [held.id]);
+		assert.deepEqual(await listed(fixture, bea, cord.id), []);
+		assert_refused(
+			await call(fixture, bea, 'cord_hold_approve', { ...hold_params(held), revision: 0 }),
+			ERROR_CORD_HOLD_NOT_FOUND,
+			JSONRPC_ERROR_CODES.not_found
+		);
+		const bodies = async () =>
+			expect_output(
+				await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
+				CordChatMessageListOutput
+			).messages
+				.toSorted((a, b) => a.seq - b.seq)
+				.map((m) => m.body);
+		assert.deepEqual(await bodies(), ['welcome']);
+
+		const approved = expect_output(
+			await call(fixture, cyd, 'cord_hold_approve', { ...hold_params(held), revision: 0 }),
+			CordHoldOutput
+		);
+		assert.strictEqual(approved.hold.state, 'approved');
+		assert.deepEqual(await bodies(), ['welcome', 'hello all']);
+		const repeat = await send(fixture, ada, cord.id, table, 'hello all', nonce);
+		if (repeat.outcome !== 'written') assert.fail('the repeat answers the written message');
+		assert.include(repeat.message, { author_id: ada.actor.id, nonce, body: 'hello all' });
+		assert.deepEqual(await listed(fixture, cyd, cord.id), []);
+		const audited = await audit_events(fixture, 'cord_hold_approve');
+		assert.strictEqual(audited.length, 1);
+	});
+
+	test('a refused message keeps its words for its author, and stays unapproved under its nonce', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+
+		const refused_nonce = crypto.randomUUID();
+		const refused = await hold(fixture, ada, cord.id, table, 'not this', refused_nonce);
+		const closed = expect_output(
+			await call(fixture, fixture, 'cord_hold_refuse', hold_params(refused)),
+			CordHoldOutput
+		);
+		assert.include(closed.hold, { state: 'refused', body: 'not this' });
+		const kept = expect_output(
+			await call(fixture, ada, 'cord_hold_list', { cord_id: cord.id }),
+			CordHoldListOutput
+		).holds;
+		assert.deepEqual(kept, [closed.hold], 'its author reads it, marked refused');
+		assert_refused(
+			await call(fixture, ada, 'cord_chat_message_create', {
+				cord_id: cord.id,
+				space_id: table,
+				body: 'not this',
+				nonce: refused_nonce
+			}),
+			ERROR_CORD_POST_NOT_APPROVED,
+			JSONRPC_ERROR_CODES.conflict
+		);
+		const audited = await audit_events(fixture, 'cord_hold_refuse');
+		assert.strictEqual(audited.length, 1);
+		assert.notInclude(JSON.stringify(audited), 'not this');
+
+		const withdrawn_nonce = crypto.randomUUID();
+		const withdrawn = await hold(fixture, ada, cord.id, table, 'never mind', withdrawn_nonce);
+		assert_refused(
+			await call(fixture, fixture, 'cord_hold_withdraw', hold_params(withdrawn)),
+			ERROR_CORD_HOLD_NOT_FOUND,
+			JSONRPC_ERROR_CODES.not_found
+		);
+		const gone = expect_output(
+			await call(fixture, ada, 'cord_hold_withdraw', hold_params(withdrawn)),
+			CordHoldOutput
+		);
+		assert.strictEqual(gone.hold.state, 'withdrawn');
+		assert_refused(
+			await call(fixture, ada, 'cord_chat_message_create', {
+				cord_id: cord.id,
+				space_id: table,
+				body: 'never mind',
+				nonce: withdrawn_nonce
+			}),
+			ERROR_CORD_POST_NOT_APPROVED,
+			JSONRPC_ERROR_CODES.conflict
+		);
+		assert.deepEqual(await listed(fixture, ada, cord.id), [refused.id]);
+		// dismissed, its words are gone
+		const dismissed = expect_output(
+			await call(fixture, ada, 'cord_hold_withdraw', hold_params(refused)),
+			CordHoldOutput
+		);
+		assert.include(dismissed.hold, { state: 'withdrawn', body: '' });
+		assert.deepEqual(await listed(fixture, ada, cord.id), []);
+
+		// the owner turns it off: a member's message is written at once
+		expect_output(
+			await call(fixture, fixture, 'cord_approval_set', {
+				cord_id: cord.id,
+				approval_required: false
+			}),
+			CordApprovalSetOutput
+		);
+		assert.strictEqual((await send(fixture, ada, cord.id, table, 'now')).outcome, 'written');
+	});
+
+	test('in a restricted space, what waits reaches its author and the deciders alone', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		const cyd = await fixture.create_account({ username: 'cyd' });
+		const dov = await fixture.create_account({ username: 'dov' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, cyd, CORD_STEWARD);
+		await join_cord(fixture, cord.id, dov);
+		// ada and bea see it, dov doesn't; the owner and cyd see every space
+		const nook = await create_space(fixture, cord.id, 'chat', 'the nook', {
+			restricted: true,
+			actor_ids: [ada.actor.id, bea.actor.id]
+		});
+		const sockets = [
+			await open_socket(fixture),
+			await open_socket(ada),
+			await open_socket(bea),
+			await open_socket(cyd),
+			await open_socket(dov)
+		];
+		const [owner_socket, ada_socket, bea_socket, cyd_socket, dov_socket] = sockets as [
+			WsTransportClient,
+			WsTransportClient,
+			WsTransportClient,
+			WsTransportClient,
+			WsTransportClient
+		];
+		try {
+			for (const socket of sockets) await subscribe(socket, cord.id);
+			const held = await hold(fixture, ada, cord.id, nook, 'just us');
+			for (const socket of [owner_socket, ada_socket, cyd_socket]) {
+				await socket.wait_for(
+					is_notification_with<CordHoldEventParams>(
+						'cord_hold_event',
+						(p) => p.hold.id === held.id && p.hold.state === 'waiting'
+					),
+					WAIT_MS
+				);
+			}
+			for (const socket of [bea_socket, dov_socket]) {
+				await settle(socket);
+				assert.deepEqual(hold_events(socket), [], 'nobody else hears what waits');
+			}
+
+			expect_output(
+				await call(fixture, cyd, 'cord_hold_approve', { ...hold_params(held), revision: 0 }),
+				CordHoldOutput
+			);
+			// the written message reaches the space's viewers, as any does
+			for (const socket of [owner_socket, ada_socket, bea_socket, cyd_socket]) {
+				await socket.wait_for(
+					is_notification_with<CordChatEventParams>(
+						'cord_chat_event',
+						(p) => p.message.nonce === held.nonce
+					),
+					WAIT_MS
+				);
+			}
+			await ada_socket.wait_for(
+				is_notification_with<CordHoldEventParams>(
+					'cord_hold_event',
+					(p) => p.hold.id === held.id && p.hold.state === 'approved'
+				),
+				WAIT_MS
+			);
+			for (const socket of [bea_socket, dov_socket]) {
+				await settle(socket);
+				assert.deepEqual(hold_events(socket), []);
+			}
+			await settle(dov_socket);
+			assert.isFalse(
+				dov_socket.messages.some(is_notification('cord_chat_event')),
+				'the nook is closed to dov'
+			);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test('an edit written over a held one, or a delete, drops it, pushed as withdrawn', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const approval = async (approval_required: boolean) =>
+			expect_output(
+				await call(fixture, fixture, 'cord_approval_set', {
+					cord_id: cord.id,
+					approval_required
+				}),
+				CordApprovalSetOutput
+			);
+		await approval(false);
+		const sent = await send(fixture, ada, cord.id, table, 'v0');
+		if (sent.outcome !== 'written') assert.fail('written while approval is off');
+		const edit = (body: string) =>
+			call(fixture, ada, 'cord_chat_message_update', {
+				cord_id: cord.id,
+				space_id: table,
+				message_id: sent.message.id,
+				body
+			});
+		await approval(true);
+		const held = expect_output(await edit('v1'), CordChatMessageUpdateOutput);
+		if (held.outcome !== 'waiting') assert.fail('the edit waits');
+		const sockets = [await open_socket(fixture), await open_socket(ada)];
+		try {
+			for (const socket of sockets) await subscribe(socket, cord.id);
+			await approval(false);
+			const written = expect_output(await edit('v2'), CordChatMessageUpdateOutput);
+			assert.strictEqual(written.outcome, 'written');
+			for (const socket of sockets) {
+				await socket.wait_for(
+					is_notification_with<CordHoldEventParams>(
+						'cord_hold_event',
+						(p) => p.hold.id === held.hold.id && p.hold.state === 'withdrawn' && p.hold.body === ''
+					),
+					WAIT_MS
+				);
+			}
+			assert_refused(
+				await call(fixture, fixture, 'cord_hold_approve', {
+					...hold_params(held.hold),
+					revision: held.hold.revision
+				}),
+				ERROR_CORD_HOLD_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+			const messages = expect_output(
+				await call(fixture, ada, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
+				CordChatMessageListOutput
+			).messages;
+			assert.deepEqual(
+				messages.map((m) => m.body),
+				['v2']
+			);
+
+			// a delete drops the edit held on the message, pushed the same way
+			await approval(true);
+			const held_again = expect_output(await edit('v3'), CordChatMessageUpdateOutput);
+			if (held_again.outcome !== 'waiting') assert.fail('the edit waits');
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_delete', {
+					cord_id: cord.id,
+					space_id: table,
+					message_id: sent.message.id
+				}),
+				CordChatMessageDeleteOutput
+			);
+			for (const socket of sockets) {
+				await socket.wait_for(
+					is_notification_with<CordHoldEventParams>(
+						'cord_hold_event',
+						(p) =>
+							p.hold.id === held_again.hold.id && p.hold.state === 'withdrawn' && p.hold.body === ''
+					),
+					WAIT_MS
+				);
+			}
+			assert.deepEqual(await listed(fixture, fixture, cord.id), []);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+});

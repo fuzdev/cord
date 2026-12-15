@@ -75,6 +75,10 @@ export const ActionMethod = literals([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_approval_set',
+	'cord_space_approval_set',
+	'cord_setting_get',
+	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -98,9 +102,15 @@ export const ActionMethod = literals([
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
 	'cord_forum_unread_list',
+	'cord_hold_list',
+	'cord_hold_approve',
+	'cord_hold_refuse',
+	'cord_hold_withdraw',
+	'cord_hold_update',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
+	'cord_hold_event',
 	'cord_spaces_changed',
 	'cord_presence_changed',
 	'presence_watch',
@@ -188,6 +198,10 @@ export const RequestResponseActionMethod = literals([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_approval_set',
+	'cord_space_approval_set',
+	'cord_setting_get',
+	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -211,6 +225,11 @@ export const RequestResponseActionMethod = literals([
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
 	'cord_forum_unread_list',
+	'cord_hold_list',
+	'cord_hold_approve',
+	'cord_hold_refuse',
+	'cord_hold_withdraw',
+	'cord_hold_update',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -238,6 +257,7 @@ export const RemoteNotificationActionMethod = literals([
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
+	'cord_hold_event',
 	'cord_spaces_changed',
 	'cord_presence_changed',
 	'presence_joined',
@@ -322,6 +342,10 @@ export const FrontendActionMethod = literals([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_approval_set',
+	'cord_space_approval_set',
+	'cord_setting_get',
+	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -345,9 +369,15 @@ export const FrontendActionMethod = literals([
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
 	'cord_forum_unread_list',
+	'cord_hold_list',
+	'cord_hold_approve',
+	'cord_hold_refuse',
+	'cord_hold_withdraw',
+	'cord_hold_update',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
+	'cord_hold_event',
 	'cord_spaces_changed',
 	'cord_presence_changed',
 	'presence_watch',
@@ -442,6 +472,10 @@ export const BackendActionMethod = literals([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_approval_set',
+	'cord_space_approval_set',
+	'cord_setting_get',
+	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -465,9 +499,15 @@ export const BackendActionMethod = literals([
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
 	'cord_forum_unread_list',
+	'cord_hold_list',
+	'cord_hold_approve',
+	'cord_hold_refuse',
+	'cord_hold_withdraw',
+	'cord_hold_update',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
+	'cord_hold_event',
 	'cord_spaces_changed',
 	'cord_presence_changed',
 	'presence_watch',
@@ -553,6 +593,10 @@ export const BackendRequestResponseMethod = literals([
 	'cord_space_member_add',
 	'cord_space_member_remove',
 	'cord_space_member_list',
+	'cord_approval_set',
+	'cord_space_approval_set',
+	'cord_setting_get',
+	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -576,6 +620,11 @@ export const BackendRequestResponseMethod = literals([
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
 	'cord_forum_unread_list',
+	'cord_hold_list',
+	'cord_hold_approve',
+	'cord_hold_refuse',
+	'cord_hold_withdraw',
+	'cord_hold_update',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -602,6 +651,7 @@ export const BroadcastActionMethod = literals([
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
+	'cord_hold_event',
 	'cord_spaces_changed',
 	'cord_presence_changed',
 	'presence_joined',
@@ -932,6 +982,28 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_space_member_list'] }, { error: JsonrpcErrorObject }>
 	>;
+	cord_approval_set: (
+		input: ActionCallInputs['cord_approval_set'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_approval_set'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_space_approval_set: (
+		input: ActionCallInputs['cord_space_approval_set'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_space_approval_set'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_setting_get: (
+		input?: ActionCallInputs['cord_setting_get'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_setting_get'] }, { error: JsonrpcErrorObject }>>;
+	cord_setting_update: (
+		input: ActionCallInputs['cord_setting_update'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_setting_update'] }, { error: JsonrpcErrorObject }>
+	>;
 	cord_presence_get: (
 		input?: ActionCallInputs['cord_presence_get'],
 		options?: RpcClientCallOptions
@@ -1073,6 +1145,30 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_forum_unread_list'] }, { error: JsonrpcErrorObject }>
 	>;
+	cord_hold_list: (
+		input: ActionCallInputs['cord_hold_list'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_hold_list'] }, { error: JsonrpcErrorObject }>>;
+	cord_hold_approve: (
+		input: ActionCallInputs['cord_hold_approve'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_hold_approve'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_hold_refuse: (
+		input: ActionCallInputs['cord_hold_refuse'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_hold_refuse'] }, { error: JsonrpcErrorObject }>>;
+	cord_hold_withdraw: (
+		input: ActionCallInputs['cord_hold_withdraw'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_hold_withdraw'] }, { error: JsonrpcErrorObject }>
+	>;
+	cord_hold_update: (
+		input: ActionCallInputs['cord_hold_update'],
+		options?: RpcClientCallOptions
+	) => Promise<Result<{ value: ActionOutputs['cord_hold_update'] }, { error: JsonrpcErrorObject }>>;
 	presence_watch: (
 		input: ActionCallInputs['presence_watch'],
 		options?: RpcClientCallOptions

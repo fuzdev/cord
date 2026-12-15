@@ -58,6 +58,14 @@ before adding a lock, and add the lock's place to it.
   `cord_attachments.rs` — mentions, nonces, the reaction palette, and the
   rules a file follows
 
+**Approval:**
+
+- `cord_approval.rs`, `cord_approval_actions.rs` — the instance's, a cord's,
+  and a space's switches, the one policy over them, and their verbs
+- `cord_hold_queries.rs`, `cord_hold_actions.rs` — what waits (`cord_hold`),
+  its cap and drops, what a refusal keeps and when the attachment sweep
+  erases it, and reading and deciding it
+
 **What's live:**
 
 - `cord_sets.rs` — a cord's presence set: its subscriptions, its pushes and
@@ -92,7 +100,7 @@ doc and its spec there.
   and of a space's list, reads membership afresh.
 - **A change that takes someone out of a cord calls
   `CordSets::queue_members_left`**, last in its transaction, never the kinds'
-  hook directly.
+  hook directly, and drops their holds (`query_cord_holds_drop_authors`).
 - **A write answers who its push may reach only beside what it wrote**, so a
   repeat or a change that changes nothing has nothing to publish.
 
@@ -109,6 +117,9 @@ In the transaction:
   for it: a chat or forum space's counter
 - `member_joined_rows` — an accept brought someone in: chat and the forum
   read them through their spaces
+- `write_hold`, `hold_body_validate` — approving a hold writes it through
+  its kind's ordinary write as its author; an author's new words for one
+  follow its kind's rules
 - `lock_space_audience` — before a change to who sees a space writes: chat's
   and the forum's counter
 - `space_viewers_gained_rows` — who a space opened to: chat and the forum
@@ -127,7 +138,7 @@ Unit tests are in each module's `#[cfg(test)]`. The suites in `tests/` are
 one per module family (`cords`, `cord_members`, `cord_invites`,
 `cord_newcomers`, `cord_spaces`, `cord_kinds`, `cord_lines`, `cord_sets`,
 `cord_roster`, `cord_chat`, `cord_attachments`, `cord_forum`,
-`cord_forum_read`), beside:
+`cord_forum_read`, `cord_approval`), beside:
 
 - `cord_rpc` — every verb through the assembled router
 - `schema_ready`, `kind_schemas`, `columns` — the `/ready` fixtures, the

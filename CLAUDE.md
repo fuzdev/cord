@@ -111,15 +111,16 @@ The rules someone editing elsewhere would break.
 - **Session only.** A verb takes a cookie session only, so a leaked API token
   can't reach it, when it confers or strips access, mints a credential, bans
   or lists whom a ban reaches, destroys, renames, pins, or locks something for
-  everyone, speaks or shows someone in their own name, or hears the cord live.
-  A verb that only reads for a member, leaves, revokes a link, changes what the
-  caller alone sees, or acts on a seat, watch, or hold its own connection
-  already has (`room_send` included) takes any credential. `cord_create` and
+  everyone, speaks or shows someone in their own name, hears the cord live,
+  or reads, decides, or switches what waits for approval. A verb that only
+  reads for a member, leaves, revokes a link, changes what the caller alone
+  sees, or acts on a seat, watch, or hold its own connection already has
+  (`room_send` included) takes any credential. `cord_create` and
   `cord_admin_list` do too, gated on the global `admin` grant. An invite
-  link's preview and redeem take callers with no account. The attachment
-  upload, a route and not a verb, takes a session. Each
-  `*_actions.rs` module doc says which and why, and the tests on both sides
-  pin the lists.
+  link's preview and redeem take callers with no account. Of the attachment
+  routes, which aren't verbs, the upload and a held post's file take a
+  session. Each `*_actions.rs` module doc says which and why, and the tests
+  on both sides pin the lists.
 - **Invite tokens are stored only as digests**, returned once at mint, and
   never listed or audited. A link lives only while its minter could still
   mint it (`invite/queries.rs`, `invite/actions.rs`).
@@ -145,6 +146,13 @@ The rules someone editing elsewhere would break.
   `cord_space_write.rs`**: the account, the gate, the counter, the audience
   again. Its types hold the gate before the counter; what a write locks
   between them is the caller's to order.
+- **Whether a post waits for approval is `cord_post_waits`, asked once,
+  under the counter** (`cord_approval.rs`): any switch on, unless the writer
+  is exempt (owners and stewards). A held post reaches a write only through
+  approval's token, which deletes its hold as the write's last step
+  (`cord_space_write.rs` § Approval, `cord_hold_queries.rs`). A hold's row is
+  locked after the counter and a message's row, never before. Chat asks it;
+  the forum's writes don't yet.
 - **`seq` orders, never time.** A `created_at` is its transaction's start, so
   it can sort a later commit earlier (`cord_space_counter_queries.rs`,
   `migrations.rs`).
@@ -359,7 +367,7 @@ code. `gro check` typechecks `zap.ts`;
 - The deploy copies `cordd` into `dist_artifacts/` after `gro build`, which
   deletes `dist_*`, and gates on `/ready`.
 - A rollback doesn't undo migrations, so an older binary refuses to boot past
-  one. Two must never be forced past (`migrations.rs` § Rollback).
+  one. Some must never be forced past (`migrations.rs` § Rollback).
 - A change to the routes or the socket can need one in `zap.ts`: the SPA
   fallback's order, the CSP's `blob:` images, the one location that takes
   bodies past 1 MiB, and the read timeout the heartbeats stay inside.

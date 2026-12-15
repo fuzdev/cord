@@ -73,6 +73,22 @@
 //! In a restricted space the re-check reads the
 //! viewers afresh, so one that commits before it refuses the write.
 //!
+//! **Approval.** A write that may wait ([`crate::cord_approval`]) locks its
+//! counter through [`query_cord_space_write_route_to_number`] or
+//! [`query_cord_space_write_route_to_change`], which read the switches under
+//! the counter beside the audience, weigh the writer's exemption (the gate's
+//! read of their role), and answer a [`CordSpaceRoute`]: `Write`, the
+//! numbering or audience the write goes on with, or `Hold`, the same held
+//! inside a [`CordSpaceHolding`], which gives it up only to
+//! [`CordSpaceHolding::take`]. Taking spends a [`CordHoldTaking`], which only
+//! approval makes, and deletes the hold it names under the counter (the hold's
+//! row is lib.rs §Lock order, after step 10). So no write that waits reaches its
+//! number or its row but through approving its hold, and approval, writing as
+//! the author through the same route, asks the question once: its answer
+//! decides nothing but whether a hold is taken as well
+//! ([`CordSpaceRoute::approved`]). The forum's writes don't ask yet, and lock
+//! their counter through [`query_cord_space_write_lock_to_number`].
+//!
 //! Call these inside one transaction; the locks are held until it ends.
 
 use deadpool_postgres::GenericClient;
@@ -80,7 +96,9 @@ use fuz_auth::RequestActorContext;
 use fuz_cell::CellError;
 use uuid::Uuid;
 
+use crate::cord_approval::{cord_post_exempt, cord_post_waits, query_cord_approval_switches};
 use crate::cord_authz::CordRole;
+use crate::cord_hold_queries::{CordHoldError, CordHoldTaking, query_cord_hold_take};
 use crate::cord_sets::CordPushAudience;
 use crate::cord_space_counter_queries::CordCountedKind;
 use crate::cord_space_gate::{CordSpaceGateError, query_cord_space_for_member};
@@ -228,9 +246,12 @@ pub async fn query_cord_space_write_author_lock<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// Lock the space's counter `FOR NO KEY UPDATE`, to take a number, then
-/// check the writer again against the space's audience (module doc §The
-/// re-check).
+/// Lock the space's counter `FOR NO KEY UPDATE`, to take a number, asking
+/// nothing of approval.
+///
+/// It checks the writer again against the space's audience (module doc §The
+/// re-check). The forum's writes take it, which don't wait yet (module doc
+/// §Approval).
 ///
 /// # Errors
 ///
@@ -240,11 +261,156 @@ pub async fn query_cord_space_write_lock_to_number<C: GenericClient + ?Sized>(
     client: &C,
     gated: CordSpaceWriteGated,
 ) -> Result<CordSpaceNumbering, CordSpaceGateError> {
+    // TODO the forum's writes route through approval, and this goes
+    let (space_id, counted) = (gated.writer.space_id, gated.counted);
+    let (audience, _) = lock_counter(client, gated, "FOR NO KEY UPDATE").await?;
     Ok(CordSpaceNumbering {
-        space_id: gated.writer.space_id,
-        counted: gated.counted,
-        audience: lock_counter(client, gated, "FOR NO KEY UPDATE").await?,
+        audience,
+        space_id,
+        counted,
     })
+}
+
+/// Where a write goes once its counter is held and approval asked (module
+/// doc §Approval): on, or to wait.
+#[derive(Debug)]
+#[must_use = "a write goes on, or waits"]
+pub enum CordSpaceRoute<T> {
+    /// The write goes on with what it holds.
+    Write(T),
+    /// The write waits: what it holds is given up only to taking a hold.
+    Hold(CordSpaceHolding<T>),
+}
+
+impl<T> CordSpaceRoute<T> {
+    /// The approval path's: whichever way the question came out, take the
+    /// hold `taking` names for `writer`, its author, then go on (module doc
+    /// §Approval). Answering `Write` (the author exempt now, or the switches
+    /// turned off) changes nothing but that the hold was asked for twice.
+    ///
+    /// # Errors
+    ///
+    /// As [`CordSpaceHolding::take`].
+    pub async fn approved<C: GenericClient + ?Sized>(
+        self,
+        client: &C,
+        writer: &CordSpaceWriter,
+        taking: &CordHoldTaking,
+    ) -> Result<T, CordHoldError> {
+        match self {
+            Self::Write(held) => {
+                query_cord_hold_take(client, writer, taking).await?;
+                Ok(held)
+            }
+            Self::Hold(holding) => holding.take(client, taking).await,
+        }
+    }
+}
+
+/// A write that waits, what it held kept from it (module doc §Approval).
+#[derive(Debug)]
+pub struct CordSpaceHolding<T> {
+    held: T,
+    writer: CordSpaceWriter,
+}
+
+impl<T> CordSpaceHolding<T> {
+    /// Who writes, and where: what the hold is kept under.
+    #[must_use]
+    pub const fn writer(&self) -> &CordSpaceWriter {
+        &self.writer
+    }
+
+    /// Take the hold `taking` names, the writer's own, at the revision its
+    /// decider read, and answer what the write held: the one way past a
+    /// hold (module doc §Approval).
+    ///
+    /// # Errors
+    ///
+    /// [`CordHoldError::NotFound`] when it isn't the writer's open hold in
+    /// the space, [`CordHoldError::Changed`] when its words changed since,
+    /// or a driver failure.
+    pub async fn take<C: GenericClient + ?Sized>(
+        self,
+        client: &C,
+        taking: &CordHoldTaking,
+    ) -> Result<T, CordHoldError> {
+        query_cord_hold_take(client, &self.writer, taking).await?;
+        Ok(self.held)
+    }
+}
+
+impl CordSpaceHolding<CordSpaceNumbering> {
+    /// Who a push about the space may reach, as read under the counter.
+    #[must_use]
+    pub const fn audience(&self) -> &CordPushAudience {
+        &self.held.audience
+    }
+}
+
+impl CordSpaceHolding<CordPushAudience> {
+    /// Who a push about the space may reach, as read under the counter.
+    #[must_use]
+    pub const fn audience(&self) -> &CordPushAudience {
+        &self.held
+    }
+}
+
+impl CordSpaceRoute<CordSpaceNumbering> {
+    /// Who a push about the space may reach, whichever the route.
+    #[must_use]
+    pub const fn audience(&self) -> &CordPushAudience {
+        match self {
+            Self::Write(numbering) => &numbering.audience,
+            Self::Hold(holding) => holding.audience(),
+        }
+    }
+}
+
+/// Lock the space's counter `FOR NO KEY UPDATE`, to take a number, check the
+/// writer again against the space's audience, then ask whether the write
+/// waits (module doc §Approval).
+///
+/// # Errors
+///
+/// As [`query_cord_space_write_lock_to_number`].
+pub async fn query_cord_space_write_route_to_number<C: GenericClient + ?Sized>(
+    client: &C,
+    gated: CordSpaceWriteGated,
+) -> Result<CordSpaceRoute<CordSpaceNumbering>, CordSpaceGateError> {
+    let (writer, counted) = (gated.writer, gated.counted);
+    let (audience, waits) = lock_counter(client, gated, "FOR NO KEY UPDATE").await?;
+    let numbering = CordSpaceNumbering {
+        audience,
+        space_id: writer.space_id,
+        counted,
+    };
+    Ok(route(numbering, writer, waits))
+}
+
+/// Lock the space's counter `FOR KEY SHARE`, to change a row already
+/// numbered, check the writer again against the space's audience, then ask
+/// whether the change waits (module doc §Approval).
+///
+/// # Errors
+///
+/// As [`query_cord_space_write_lock_to_number`].
+pub async fn query_cord_space_write_route_to_change<C: GenericClient + ?Sized>(
+    client: &C,
+    gated: CordSpaceWriteGated,
+) -> Result<CordSpaceRoute<CordPushAudience>, CordSpaceGateError> {
+    let writer = gated.writer;
+    let (audience, waits) = lock_counter(client, gated, "FOR KEY SHARE").await?;
+    Ok(route(audience, writer, waits))
+}
+
+/// The route a write takes once it's asked whether it `waits`.
+const fn route<T>(held: T, writer: CordSpaceWriter, waits: bool) -> CordSpaceRoute<T> {
+    if waits {
+        CordSpaceRoute::Hold(CordSpaceHolding { held, writer })
+    } else {
+        CordSpaceRoute::Write(held)
+    }
 }
 
 /// Lock the space's counter `FOR KEY SHARE`, to change a row already numbered,
@@ -260,7 +426,7 @@ pub async fn query_cord_space_write_lock_to_change<C: GenericClient + ?Sized>(
     client: &C,
     gated: CordSpaceWriteGated,
 ) -> Result<CordPushAudience, CordSpaceGateError> {
-    lock_counter(client, gated, "FOR KEY SHARE").await
+    Ok(lock_counter(client, gated, "FOR KEY SHARE").await?.0)
 }
 
 /// Take the space's next number from its counter, which `numbering` holds.
@@ -285,12 +451,14 @@ pub async fn query_cord_space_next_seq<C: GenericClient + ?Sized>(
 }
 
 /// Lock the counter in the mode `lock` names, then read the space's audience
-/// and refuse a writer it leaves out: both counter locks' one body.
+/// and refuse a writer it leaves out, then read the approval switches and
+/// answer whether a post by this writer waits: every counter lock's one
+/// body.
 async fn lock_counter<C: GenericClient + ?Sized>(
     client: &C,
     gated: CordSpaceWriteGated,
     lock: &'static str,
-) -> Result<CordPushAudience, CordSpaceGateError> {
+) -> Result<(CordPushAudience, bool), CordSpaceGateError> {
     let CordSpaceWriter {
         cord_id,
         space_id,
@@ -312,7 +480,11 @@ async fn lock_counter<C: GenericClient + ?Sized>(
     if !audience.reaches(actor_id) {
         return Err(CordSpaceGateError::SpaceNotFound);
     }
-    Ok(audience)
+    let switches = query_cord_approval_switches(client, space_id).await?;
+    Ok((
+        audience,
+        cord_post_waits(switches, cord_post_exempt(gated.role)),
+    ))
 }
 
 /// Who a push about the space `space_id` of the cord `cord_id` may reach now:

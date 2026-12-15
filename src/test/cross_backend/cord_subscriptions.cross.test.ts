@@ -39,7 +39,8 @@ import {
 	CordForumThreadUpdateOutput,
 	CordSpaceCreateOutput,
 	CordSpacesChangedParams,
-	CORD_KIND_MOUNTS_ALL
+	CORD_KIND_MOUNTS_ALL,
+	type CordChatMessageJson
 } from '#lib/cord_action_specs.ts';
 import {
 	call,
@@ -50,6 +51,7 @@ import {
 	open_socket,
 	request_rpc,
 	setup_test,
+	to_written,
 	WAIT_MS,
 	type Caller,
 	type Fixture,
@@ -102,11 +104,13 @@ const send = async (
 	space_id: string,
 	body: string,
 	nonce: string = crypto.randomUUID()
-): Promise<CordChatMessageCreateOutput['message']> =>
-	expect_output(
-		await call(fixture, caller, 'cord_chat_message_create', { cord_id, space_id, body, nonce }),
-		CordChatMessageCreateOutput
-	).message;
+): Promise<CordChatMessageJson> =>
+	to_written(
+		expect_output(
+			await call(fixture, caller, 'cord_chat_message_create', { cord_id, space_id, body, nonce }),
+			CordChatMessageCreateOutput
+		)
+	);
 
 /** Subscribe `socket` to `cord_ids` (`presence_watch`), answering the cords subscribed. */
 const subscribe = async (
@@ -302,9 +306,11 @@ describe("a cord's presence set over the WebSocket", () => {
 			}
 			const message = await send(fixture, ada, cord.id, table, 'a first try');
 			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
-			const { message: edited } = expect_output(
-				await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
-				CordChatMessageUpdateOutput
+			const edited = to_written(
+				expect_output(
+					await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
+					CordChatMessageUpdateOutput
+				)
 			);
 			// the body it has: no change, no push
 			expect_output(

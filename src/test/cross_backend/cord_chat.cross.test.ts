@@ -14,6 +14,7 @@ import {
 	join_cord,
 	rpc_path,
 	setup_test,
+	to_written,
 	ws_target,
 	type Caller,
 	type Fixture
@@ -21,6 +22,7 @@ import {
 import {
 	CordChatMessageCreateOutput,
 	CordChatMessageDeleteOutput,
+	type CordChatMessageJson,
 	CordChatMessageListOutput,
 	CordChatMessageUpdateOutput,
 	CordChatReactionOutput,
@@ -60,16 +62,18 @@ const send = async (
 	cord_id: string,
 	space_id: string,
 	body: string
-): Promise<CordChatMessageCreateOutput['message']> =>
-	expect_output(
-		await call(fixture, caller, 'cord_chat_message_create', {
-			cord_id,
-			space_id,
-			body,
-			nonce: crypto.randomUUID()
-		}),
-		CordChatMessageCreateOutput
-	).message;
+): Promise<CordChatMessageJson> =>
+	to_written(
+		expect_output(
+			await call(fixture, caller, 'cord_chat_message_create', {
+				cord_id,
+				space_id,
+				body,
+				nonce: crypto.randomUUID()
+			}),
+			CordChatMessageCreateOutput
+		)
+	);
 
 describe('cord chat', () => {
 	test('a member writes a message and the cord reads it back', async () => {
@@ -139,14 +143,16 @@ describe('cord chat', () => {
 		const table = await create_space(fixture, cord.id, 'chat', 'the table');
 		const socket = await open_session_ws(ws_target, fixture, { admitted: false });
 		try {
-			const { message } = parse_or_throw(
-				CordChatMessageCreateOutput,
-				await socket.request('cord_chat_message_create', {
-					cord_id: cord.id,
-					space_id: table,
-					body: 'over the socket',
-					nonce: crypto.randomUUID()
-				})
+			const message = to_written(
+				parse_or_throw(
+					CordChatMessageCreateOutput,
+					await socket.request('cord_chat_message_create', {
+						cord_id: cord.id,
+						space_id: table,
+						body: 'over the socket',
+						nonce: crypto.randomUUID()
+					})
+				)
 			);
 			assert.strictEqual(message.body, 'over the socket');
 			const listed = parse_or_throw(
@@ -204,9 +210,11 @@ describe('cord chat', () => {
 		const message = await send(fixture, ada, cord.id, table, 'a first try');
 		const target = { cord_id: cord.id, space_id: table, message_id: message.id };
 
-		const { message: edited } = expect_output(
-			await call(fixture, ada, 'cord_chat_message_update', { ...target, body: ' a second try ' }),
-			CordChatMessageUpdateOutput
+		const edited = to_written(
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', { ...target, body: ' a second try ' }),
+				CordChatMessageUpdateOutput
+			)
 		);
 		assert.strictEqual(edited.body, 'a second try');
 		assert.strictEqual(edited.revision, 1);
@@ -214,10 +222,12 @@ describe('cord chat', () => {
 		assert.strictEqual(edited.seq, message.seq);
 		// the body it has is no change
 		assert.deepEqual(
-			expect_output(
-				await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
-				CordChatMessageUpdateOutput
-			).message,
+			to_written(
+				expect_output(
+					await call(fixture, ada, 'cord_chat_message_update', { ...target, body: 'a second try' }),
+					CordChatMessageUpdateOutput
+				)
+			),
 			edited
 		);
 		// nobody else edits it, and a member deletes no one else's
@@ -528,14 +538,16 @@ describe('cord chat', () => {
 		]);
 
 		// an edit reads its mentions afresh
-		const { message: edited } = expect_output(
-			await call(fixture, ada, 'cord_chat_message_update', {
-				cord_id: cord.id,
-				space_id: table,
-				message_id: sent.id,
-				body: 'only @ADA now'
-			}),
-			CordChatMessageUpdateOutput
+		const edited = to_written(
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', {
+					cord_id: cord.id,
+					space_id: table,
+					message_id: sent.id,
+					body: 'only @ADA now'
+				}),
+				CordChatMessageUpdateOutput
+			)
 		);
 		assert.deepEqual(edited.mentions, []);
 		assert.strictEqual(edited.revision, 1);

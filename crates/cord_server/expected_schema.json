@@ -132,6 +132,30 @@
     "created_at",
     "created_by"
   ],
+  "cord_hold": [
+    "act",
+    "author_id",
+    "body",
+    "closed_as",
+    "cord_id",
+    "created_at",
+    "edits_id",
+    "id",
+    "nonce",
+    "parent_id",
+    "revision",
+    "space_id",
+    "title",
+    "updated_at"
+  ],
+  "cord_hold_attachment": [
+    "content_type",
+    "hash",
+    "hold_id",
+    "name",
+    "ordinal",
+    "size"
+  ],
   "cord_invite": [
     "admits_newcomers",
     "cord_id",
@@ -169,6 +193,11 @@
     "actor_id",
     "seq",
     "space_id"
+  ],
+  "cord_setting": [
+    "approval_required",
+    "id",
+    "updated_at"
   ],
   "cord_space_member": [
     "actor_id",

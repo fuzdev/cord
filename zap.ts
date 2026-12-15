@@ -189,8 +189,9 @@ const CSP = spa_csp({ wasm_unsafe_eval: true, img_src_extra: ['blob:'] });
 // and renders the SPA's 404 for unknown paths.
 const SPA_TRY_FILES = '$uri $uri.html $uri/index.html /spa.html';
 
-// A chat message's files: the upload (`POST /api/attachments`) and the read
-// (`GET /api/attachments/<cord>/<space>/<message>/<ordinal>`) ride a block of
+// A chat message's files: the upload (`POST /api/attachments`) and the reads
+// (`GET /api/attachments/<cord>/<space>/<message>/<ordinal>`, and a post
+// waiting for approval's at `.../<space>/holds/<hold>/<ordinal>`) ride a block of
 // their own, the one place nginx takes a body past the site's small cap.
 // `client_max_body_size` matches `cordd`'s per-file cap
 // (`CORD_ATTACHMENT_SIZE_MAX`), and `proxy_request_buffering off` streams

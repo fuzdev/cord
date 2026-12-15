@@ -11,6 +11,7 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type {
 	CordChatMessageJson,
+	CordHoldJson,
 	CordForumPostJson,
 	CordForumThreadJson,
 	CordKnownSpace
@@ -51,6 +52,32 @@ export const create_chat_message = (
 	reaction_revision: 0,
 	reactions: [],
 	attachments: [],
+	...overrides
+});
+
+/**
+ * A chat message numbered `seq` held for approval, as its author sends it:
+ * `m1` under the nonce `n1`, waiting.
+ */
+export const create_chat_hold = (
+	seq: number,
+	overrides: Partial<CordHoldJson> = {}
+): CordHoldJson => ({
+	id: to_row_id(seq, 'ffff'),
+	cord_id: CORD,
+	space_id: SPACE,
+	author_id: AUTHOR,
+	act: 'create',
+	parent_id: null,
+	edits_id: null,
+	title: null,
+	body: `m${seq}`,
+	nonce: `n${seq}`,
+	attachments: [],
+	revision: 0,
+	state: 'waiting',
+	created_at: CREATED_AT,
+	updated_at: CREATED_AT,
 	...overrides
 });
 
@@ -152,6 +179,8 @@ export const create_space = (
 	kind: 'line',
 	name: 'hearth',
 	restricted: false,
+	approval: 'cord',
+	posts_wait: false,
 	created_at: CREATED_AT,
 	...overrides
 });

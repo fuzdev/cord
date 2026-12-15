@@ -61,6 +61,41 @@ pub const CORD_ATTACHMENT_INLINE_CONTENT_TYPES: [&str; 5] = [
     "image/avif",
 ];
 
+/// A file a written post or a held one carries, as its readers see it. Its
+/// URL is the kind's serve route's, by the post and the ordinal; the hash
+/// isn't on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordAttachment {
+    /// Its place in the post, from `0`.
+    pub ordinal: i32,
+    pub name: String,
+    pub content_type: String,
+    /// The stored bytes' length.
+    pub size: i64,
+}
+
+/// A file a write names.
+///
+/// Its fact's hash, the stored `blake3:<hex>` form, and what its author's
+/// client declares of it, each validated ([`validate_cord_attachment_name`],
+/// [`is_cord_attachment_content_type`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordAttachmentDraft {
+    pub hash: String,
+    pub name: String,
+    pub content_type: String,
+}
+
+/// A file a serve route answers: what it is and where its bytes are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordAttachmentFile {
+    /// The stored `blake3:<hex>` form.
+    pub hash: String,
+    pub name: String,
+    pub content_type: String,
+    pub size: i64,
+}
+
 /// Validate and normalize a file name.
 ///
 /// The cord name rules (`crate::cord_queries::validate_name_under_cord_rules`),

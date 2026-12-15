@@ -37,6 +37,7 @@ import {
 	CordCreateInput,
 	CordInviteCreateOutput,
 	CordInviteJson,
+	CordHoldJson,
 	CordJson,
 	CordMemberJson,
 	CordUpdateInput,
@@ -308,6 +309,9 @@ describe('cord action specs', () => {
 			'cord_space_delete',
 			'cord_space_member_add',
 			'cord_space_member_remove',
+			'cord_approval_set',
+			'cord_space_approval_set',
+			'cord_setting_update',
 			'cord_presence_set',
 			'cord_chat_message_create',
 			'cord_chat_message_update',
@@ -322,7 +326,11 @@ describe('cord action specs', () => {
 			'cord_forum_thread_update',
 			'cord_forum_read_set',
 			'cord_forum_read_through',
-			'cord_forum_thread_read_through'
+			'cord_forum_thread_read_through',
+			'cord_hold_approve',
+			'cord_hold_refuse',
+			'cord_hold_withdraw',
+			'cord_hold_update'
 		]);
 	});
 
@@ -352,7 +360,17 @@ describe('cord action specs', () => {
 			'cord_member_ban',
 			'cord_ban_list',
 			'cord_former_member_list',
-			'cord_ban_delete'
+			'cord_ban_delete',
+			// approval: its switches, what waits, and deciding it
+			'cord_approval_set',
+			'cord_space_approval_set',
+			'cord_setting_get',
+			'cord_setting_update',
+			'cord_hold_list',
+			'cord_hold_approve',
+			'cord_hold_refuse',
+			'cord_hold_withdraw',
+			'cord_hold_update'
 		]);
 		for (const spec of all_cord_domain_action_specs) {
 			const session_only = session_methods.has(spec.method);
@@ -391,6 +409,7 @@ describe('cord action specs', () => {
 			'cord_forum_thread_change_list',
 			'cord_forum_post_change_list',
 			'cord_forum_unread_list',
+			'cord_hold_list',
 			'cord_create',
 			'cord_invite_create',
 			'cord_invite_revoke',
@@ -946,7 +965,7 @@ describe('the output shapes', () => {
 	const cases = [
 		{
 			schema: CordJson,
-			value: { id, name: 'the porch', role: 'cord_owner', created_at: AT },
+			value: { id, name: 'the porch', role: 'cord_owner', approval_required: true, created_at: AT },
 			nullable: none
 		},
 		{
@@ -967,8 +986,38 @@ describe('the output shapes', () => {
 		{ schema: CordInviteCreateOutput, value: { invite, token: 't' }, nullable: none },
 		{
 			schema: CordSpaceJson,
-			value: { id, cord_id: id, kind: 'line', name: 'the den', restricted: true, created_at: AT },
+			value: {
+				id,
+				cord_id: id,
+				kind: 'line',
+				name: 'the den',
+				restricted: true,
+				approval: 'always',
+				posts_wait: false,
+				created_at: AT
+			},
 			nullable: none
+		},
+		{
+			schema: CordHoldJson,
+			value: {
+				id,
+				cord_id: id,
+				space_id: id,
+				author_id: id,
+				act: 'edit',
+				parent_id: id,
+				edits_id: id,
+				title: 't',
+				body: 'hi',
+				nonce: 'n-1',
+				attachments: [],
+				revision: 1,
+				state: 'waiting',
+				created_at: AT,
+				updated_at: AT
+			},
+			nullable: ['parent_id', 'edits_id', 'title', 'nonce']
 		},
 		{
 			schema: CordChatMessageJson,
@@ -1103,7 +1152,16 @@ describe('the output shapes', () => {
 		// a space's kind is any string on the way out, so a kind this client
 		// doesn't know parses, and is no known space
 		for (const kind of ['line', 'chat', 'forum', 'board', 'Line', '']) {
-			const space = { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT };
+			const space = {
+				id,
+				cord_id: id,
+				kind,
+				name: 'n',
+				restricted: false,
+				approval: 'cord',
+				posts_wait: false,
+				created_at: AT
+			};
 			assert.ok(is(CordSpaceJson, space), kind);
 			assert.strictEqual(
 				is_cord_known_space(parse_or_throw(CordSpaceJson, space), CORD_KIND_MOUNTS_ALL),
@@ -1112,12 +1170,32 @@ describe('the output shapes', () => {
 			);
 		}
 		const { spaces } = parse_or_throw(CordSpaceListOutput, {
-			spaces: [{ id, cord_id: id, kind: 'gallery', name: 'n', restricted: false, created_at: AT }]
+			spaces: [
+				{
+					id,
+					cord_id: id,
+					kind: 'gallery',
+					name: 'n',
+					restricted: false,
+					approval: 'cord',
+					posts_wait: false,
+					created_at: AT
+				}
+			]
 		});
 		assert.strictEqual(spaces[0]!.kind, 'gallery');
 		for (const kind of [null, 1, undefined]) {
 			assert.ok(
-				!is(CordSpaceJson, { id, cord_id: id, kind, name: 'n', restricted: false, created_at: AT }),
+				!is(CordSpaceJson, {
+					id,
+					cord_id: id,
+					kind,
+					name: 'n',
+					restricted: false,
+					approval: 'cord',
+					posts_wait: false,
+					created_at: AT
+				}),
 				JSON.stringify(kind)
 			);
 		}
@@ -1130,6 +1208,8 @@ describe('the output shapes', () => {
 					kind: 'chat',
 					name: 'n',
 					restricted: false,
+					approval: 'cord',
+					posts_wait: false,
 					created_at: AT
 				}),
 				{ ...CORD_KIND_MOUNTS_ALL, chat: false }
@@ -1272,15 +1352,33 @@ describe('the output shapes', () => {
 		assert.ok(!is(CordAdminJson, { id, name: 'n', member_count: 0.5, created_at: AT }));
 		// a timestamp is the wire's, UTC seconds with a `Z`
 		for (const at of ['t', '2026-01-01T00:00:00+00:00', '2026-01-01 00:00:00Z']) {
-			assert.ok(!is(CordJson, { id, name: 'n', role: 'cord_owner', created_at: at }), at);
+			assert.ok(
+				!is(CordJson, {
+					id,
+					name: 'n',
+					role: 'cord_owner',
+					approval_required: true,
+					created_at: at
+				}),
+				at
+			);
 			assert.ok(!is(CordInviteJson, { ...invite, expires_at: at }), at);
 		}
-		assert.ok(!is(CordJson, { id: 'x', name: 'n', role: 'cord_owner', created_at: AT }));
+		assert.ok(
+			!is(CordJson, {
+				id: 'x',
+				name: 'n',
+				role: 'cord_owner',
+				approval_required: true,
+				created_at: AT
+			})
+		);
 		assert.strictEqual(
 			parse_or_throw(CordJson, {
 				id: id.toUpperCase(),
 				name: 'n',
 				role: 'cord_owner',
+				approval_required: true,
 				created_at: AT
 			}).id,
 			id

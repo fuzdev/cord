@@ -15,6 +15,14 @@
 //!   `cord_chat_message_list` takes, but a scope-narrowed API token. The file
 //!   at `ordinal` of a live message of that chat space, to a live member of
 //!   the cord who may see it, read afresh on every request.
+//! - `GET /api/attachments/{cord_id}/{space_id}/holds/{hold_id}/{ordinal}`
+//!   (and an optional `acting`): over a cookie session only, as the hold
+//!   verbs are, since a held file is read by nobody else yet. For a post
+//!   waiting for approval, or refused and still kept
+//!   ([`crate::cord_hold_queries`]): the file at `ordinal` of such a hold of
+//!   that chat space, to its author, or to an owner or steward of the cord,
+//!   who sees every space, read afresh on every request. The bytes are held
+//!   with the hold, which keeps their fact from the sweep.
 //!
 //! Neither is a JSON-RPC verb: the bodies are raw bytes. Each checks the
 //! request at the server's front door itself (`fuz_auth::AuthGate`: the
@@ -65,18 +73,21 @@
 //! ## The read
 //!
 //! Every refusal past the credential is one `404
-//! cord_chat_attachment_not_found`, byte for byte: no such cord, a cord
-//! the caller isn't in, a space they can't see, no such message, a deleted
-//! one, no file at that place, and a malformed id alike. The file is served
-//! with `X-Content-Type-Options: nosniff` and the sandbox
+//! cord_chat_attachment_not_found`, byte for byte: no such cord, a cord the
+//! caller isn't in, a space they can't see, no such message, a deleted one, no
+//! file at that place, and a malformed id alike; for a held file, a hold
+//! approved, withdrawn, or past its keep, or someone else's to a member who
+//! doesn't decide, alike too. A held file refuses anything but a cookie
+//! session first, `403 credential_type_required`, as the upload does. The file
+//! is served with `X-Content-Type-Options: nosniff` and the sandbox
 //! `Content-Security-Policy` every fact carries
 //! (`fuz_fact_serving::FACT_SECURITY_HEADERS`). A file declared as one of
-//! [`crate::cord_attachments::CORD_ATTACHMENT_INLINE_CONTENT_TYPES`] is served as that type,
-//! inline; any other, SVG included, as `application/octet-stream` with
-//! `Content-Disposition: attachment`, a download. `ETag` is the bytes' hash,
-//! answered `304` on a matching `If-None-Match`, and `Cache-Control:
-//! private, no-cache`, so a browser revalidates every use and a delete
-//! stops the file at once. No ranges.
+//! [`crate::cord_attachments::CORD_ATTACHMENT_INLINE_CONTENT_TYPES`] is served
+//! as that type, inline; any other, SVG included, as
+//! `application/octet-stream` with `Content-Disposition: attachment`, a
+//! download. `ETag` is the bytes' hash, answered `304` on a matching
+//! `If-None-Match`, and `Cache-Control: private, no-cache`, so a browser
+//! revalidates every use and a delete stops the file at once. No ranges.
 
 #![expect(
     clippy::result_large_err,
@@ -113,20 +124,25 @@ use uuid::Uuid;
 
 use crate::cord_actions::ERROR_CORD_NOT_FOUND;
 use crate::cord_attachments::{
-    CORD_ATTACHMENT_SIZE_MAX, cord_attachment_is_inline, is_cord_attachment_content_type,
-    validate_cord_attachment_name,
+    CORD_ATTACHMENT_SIZE_MAX, CordAttachmentFile, cord_attachment_is_inline,
+    is_cord_attachment_content_type, validate_cord_attachment_name,
 };
 use crate::cord_chat_actions::ERROR_CORD_CHAT_ATTACHMENT_INVALID;
-use crate::cord_chat_attachment_queries::{
-    CordChatAttachmentFile, query_cord_chat_attachment_for_member,
-};
+use crate::cord_chat_attachment_queries::query_cord_chat_attachment_for_member;
 use crate::cord_chat_queries::CordChatError;
+use crate::cord_hold_queries::{query_cord_hold_attachment_file, query_cord_hold_get};
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use crate::cord_space_gate::{CordSpaceGateError, query_cord_space_for_member};
 use crate::cord_space_queries::CordSpaceKind;
 
 /// The path both routes are under.
 pub const CORD_CHAT_ATTACHMENTS_PATH: &str = "/api/attachments";
+
+/// The path segment between a space and a held post's id in a held file's read:
+/// `/api/attachments/{cord_id}/{space_id}/holds/{hold_id}/{ordinal}`.
+///
+/// The TS twin is `to_cord_held_attachment_path` in `cord_action_specs.ts`.
+pub const CORD_HELD_ATTACHMENTS_SEGMENT: &str = "holds";
 
 /// Error reason: the read's one refusal, whatever it refused (module doc
 /// §The read).
@@ -365,6 +381,12 @@ pub fn cord_chat_attachments_group(state: CordAttachmentsRouteState) -> RouteGro
             .route(
                 &format!("{CORD_CHAT_ATTACHMENTS_PATH}/{{cord_id}}/{{space_id}}/{{message_id}}/{{ordinal}}"),
                 get(read),
+            )
+            .route(
+                &format!(
+                    "{CORD_CHAT_ATTACHMENTS_PATH}/{{cord_id}}/{{space_id}}/{CORD_HELD_ATTACHMENTS_SEGMENT}/{{hold_id}}/{{ordinal}}"
+                ),
+                get(read_held),
             )
             .with_state(state),
         BodyCap::HandlerOwned {
@@ -697,6 +719,93 @@ async fn read_phases(
     serve_file(state, &file, headers).await
 }
 
+/// `GET /api/attachments/{cord_id}/{space_id}/holds/{hold_id}/{ordinal}`
+/// (module doc §The read).
+async fn read_held(
+    State(state): State<CordAttachmentsRouteState>,
+    path: Result<RouteParams<(String, String, String, String)>, Response>,
+    RawQuery(query): RawQuery,
+    client_ip: Option<Extension<ClientIp>>,
+    headers: HeaderMap,
+) -> Response {
+    read_held_phases(
+        &state,
+        path.ok(),
+        query.as_deref(),
+        client_ip.as_ref(),
+        &headers,
+    )
+    .await
+    .unwrap_or_else(|refused| refused)
+}
+
+async fn read_held_phases(
+    state: &CordAttachmentsRouteState,
+    path: Option<RouteParams<(String, String, String, String)>>,
+    query: Option<&str>,
+    client_ip: Option<&Extension<ClientIp>>,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    let pairs = read_query_pairs(query).map_err(|_| fuz_http::invalid_query_params_response())?;
+    assert_known_query_keys(&pairs, READ_QUERY_KEYS)?;
+    let acting = parse_acting_query(query_first(&pairs, "acting"))?;
+    let auth = resolve(state, headers, client_ip).await?;
+    // what waits is read by session only, as the hold verbs are
+    if !CredentialGate::SESSION_ONLY.admits(Some(auth.credential_type())) {
+        return Err(credential_type_required_response(
+            CredentialGate::SESSION_ONLY,
+        ));
+    }
+    let (cord_id, space_id, hold_id, ordinal) = path
+        .and_then(|RouteParams((cord_id, space_id, hold_id, ordinal))| {
+            Some((
+                parse_id(Some(&cord_id))?,
+                parse_id(Some(&space_id))?,
+                parse_id(Some(&hold_id))?,
+                parse_ordinal(&ordinal)?,
+            ))
+        })
+        .ok_or_else(not_found)?;
+    let file = {
+        let client = state.gate.pool.get().await.map_err(|e| {
+            fuz_http::db_unavailable_response_with_source("held attachment read", &e)
+        })?;
+        let actor =
+            require_acting_actor(&client, &auth.account.id, acting, "held attachment read").await?;
+        let internal = |e: &(dyn std::error::Error + 'static)| {
+            fuz_http::internal_error_response_with_source("held attachment read", e)
+        };
+        let role = match query_cord_space_for_member(
+            &client,
+            cord_id,
+            space_id,
+            actor.id,
+            CordSpaceKind::Chat,
+        )
+        .await
+        {
+            Ok((_, role)) => role,
+            Err(CordSpaceGateError::CordNotFound | CordSpaceGateError::SpaceNotFound) => {
+                return Err(not_found());
+            }
+            Err(CordSpaceGateError::Db(e)) => return Err(internal(&e)),
+        };
+        // its author's and its deciders' alone, as the hold is
+        let hold = query_cord_hold_get(&client, space_id, hold_id)
+            .await
+            .map_err(|e| internal(&e))?
+            .filter(|hold| {
+                hold.keeps_words() && (hold.author_id == actor.id || role.can_decide_posts())
+            })
+            .ok_or_else(not_found)?;
+        query_cord_hold_attachment_file(&client, space_id, hold.id, ordinal)
+            .await
+            .map_err(|e| internal(&e))?
+            .ok_or_else(not_found)?
+    };
+    serve_file(state, &file, headers).await
+}
+
 /// A file's place in its message: a decimal `0` or a number without a
 /// leading zero, below the most files a message carries.
 fn parse_ordinal(raw: &str) -> Option<i32> {
@@ -740,7 +849,7 @@ fn content_disposition(disposition: &str, name: &str) -> String {
 }
 
 /// The headers every answer for `file` carries, a `304` included.
-fn file_headers(file: &CordChatAttachmentFile, etag: &str) -> Result<HeaderMap, Response> {
+fn file_headers(file: &CordAttachmentFile, etag: &str) -> Result<HeaderMap, Response> {
     let inline = cord_attachment_is_inline(&file.content_type);
     let (content_type, disposition) = if inline {
         (file.content_type.as_str(), "inline")
@@ -775,7 +884,7 @@ fn file_headers(file: &CordChatAttachmentFile, etag: &str) -> Result<HeaderMap, 
 /// Answer `file`'s bytes, or a `304` for a request that has them.
 async fn serve_file(
     state: &CordAttachmentsRouteState,
-    file: &CordChatAttachmentFile,
+    file: &CordAttachmentFile,
     request_headers: &HeaderMap,
 ) -> Result<Response, Response> {
     let Ok(hash) = ContentHash::parse_fact_hash(&file.hash) else {
@@ -990,7 +1099,7 @@ mod tests {
 
     #[test]
     fn inline_types_keep_their_type_and_the_rest_download() {
-        let file = |content_type: &str| CordChatAttachmentFile {
+        let file = |content_type: &str| CordAttachmentFile {
             hash: String::new(),
             name: "f".to_owned(),
             content_type: content_type.to_owned(),

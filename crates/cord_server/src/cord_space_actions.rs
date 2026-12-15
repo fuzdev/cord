@@ -3,7 +3,10 @@
 //! - `cord_space_list`: any member. The cord's live spaces the caller may
 //!   see, oldest first: every open space, and each restricted one they're
 //!   listed on, or every one for the cord's owners and stewards
-//!   ([`crate::cord_space_queries`] §Who sees a space).
+//!   ([`crate::cord_space_queries`] §Who sees a space). Each carries its
+//!   approval switch (`approval`) and whether the caller's posts there wait
+//!   now (`posts_wait`, [`crate::cord_approval`]); the other verbs answer a
+//!   space to its owner or steward, whose posts never wait.
 //! - `cord_space_create`: the cord's owner or stewards, over a cookie
 //!   session only, since it decides who sees the space. Creates a space of a
 //!   kind, open to the cord or restricted (`restricted`, with a starting
@@ -19,7 +22,8 @@
 //! - `cord_space_delete`: the cord's owner or stewards, over a cookie session
 //!   only, since it takes the space from everyone in it. Deletes a space with
 //!   the rows its kind keeps for it (a chat space's counter, though not its
-//!   messages), then audits `cord_space_delete`; once that commits, the
+//!   messages) and whatever waits for approval there, then audits
+//!   `cord_space_delete`; once that commits, the
 //!   space's kind is told
 //!   ([`crate::cord_kinds`]), so a line closes for everyone on it
 //!   ([`crate::cord_lines`]).
@@ -71,8 +75,14 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
+use crate::cord_approval::{
+    CordApprovalSwitches, cord_post_exempt, cord_post_waits, query_cord_setting_approval_required,
+};
+use crate::cord_authz::{CordRole, cord_role_in};
+use crate::cord_hold_queries::query_cord_holds_drop_space;
 use crate::cord_kinds::CordKinds;
 use crate::cord_member_actions::{ERROR_CORD_MEMBER_NOT_FOUND, require_member};
+use crate::cord_queries::query_cord_get;
 use crate::cord_sets::{CordPushAudience, CordSets};
 use crate::cord_space_queries::{
     CORD_SPACE_MEMBER_IDS_MAX, CordKindMounts, CordSpaceAudience, CordSpaceAudienceChange,
@@ -220,17 +230,75 @@ struct CordSpaceDeleteInput {
 
 // -- Wire outputs -------------------------------------------------------------
 
+/// What a reader's view of a cord's spaces says of approval: the
+/// instance's and the cord's switches, read once, and whether the reader is
+/// exempt, so each space's `posts_wait` is theirs
+/// ([`crate::cord_approval`]).
+#[derive(Debug, Clone, Copy)]
+struct CordSpaceReader {
+    instance: bool,
+    cord: bool,
+    exempt: bool,
+}
+
+impl CordSpaceReader {
+    /// Whether a post by the reader in `space` would wait now.
+    const fn posts_wait(self, kinds: &CordKinds, space: &CordSpaceRow) -> bool {
+        kinds.asks_approval(space.kind)
+            && cord_post_waits(
+                CordApprovalSwitches {
+                    instance: self.instance,
+                    cord: self.cord,
+                    space: space.approval,
+                },
+                self.exempt,
+            )
+    }
+}
+
+/// Read the switches over the cord `cord_id` for a reader holding `role`. A
+/// plain read; a cord gone reads as on.
+async fn query_cord_space_reader<C: GenericClient + ?Sized>(
+    client: &C,
+    method: &str,
+    cord_id: Uuid,
+    role: CordRole,
+) -> Result<CordSpaceReader, JsonrpcError> {
+    let instance = query_cord_setting_approval_required(client)
+        .await
+        .map_err(|e| internal_error_with_source(method, &e))?;
+    let cord = query_cord_get(client, cord_id)
+        .await
+        .map_err(|e| internal_error_with_source(method, &e))?
+        .is_none_or(|cord| cord.approval_required);
+    Ok(CordSpaceReader {
+        instance,
+        cord,
+        exempt: cord_post_exempt(role),
+    })
+}
+
 /// A space as the cord's members see it: `CordSpaceJson` in
-/// `cord_action_specs.ts`.
-fn to_cord_space_json(space: &CordSpaceRow) -> Value {
+/// `cord_action_specs.ts`. `approval` is its own switch; `posts_wait` whether
+/// a post by this reader there waits now, all three switches and the
+/// reader's exemption weighed.
+fn to_cord_space_json(space: &CordSpaceRow, posts_wait: bool) -> Value {
     json!({
         "id": space.id,
         "cord_id": space.cord_id,
         "kind": space.kind,
         "name": space.name,
         "restricted": space.restricted,
+        "approval": space.approval.as_str(),
+        "posts_wait": posts_wait,
         "created_at": space.created_at,
     })
+}
+
+/// `space`'s JSON for the managing caller of a space verb, who is exempt:
+/// their posts never wait.
+pub(crate) fn to_cord_space_json_for_manager(space: &CordSpaceRow) -> Value {
+    to_cord_space_json(space, false)
 }
 
 /// A space's list as its viewers see it: `CordSpaceMemberListOutput` in
@@ -404,13 +472,18 @@ async fn handle_cord_space_list<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
     input: &CordSpaceListInput,
-    mounts: CordKindMounts,
+    kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
-    require_member(auth, input.cord_id)?;
-    let spaces = query_cord_spaces(client, input.cord_id, auth.actor.id, mounts)
+    const METHOD: &str = "cord_space_list";
+    let role = cord_role_in(&auth.role_grants, input.cord_id).ok_or_else(cord_not_found)?;
+    let spaces = query_cord_spaces(client, input.cord_id, auth.actor.id, kinds.mounts())
         .await
-        .map_err(|e| internal_error_with_source("cord_space_list", &e))?;
-    let spaces: Vec<Value> = spaces.iter().map(to_cord_space_json).collect();
+        .map_err(|e| internal_error_with_source(METHOD, &e))?;
+    let reader = query_cord_space_reader(client, METHOD, input.cord_id, role).await?;
+    let spaces: Vec<Value> = spaces
+        .iter()
+        .map(|space| to_cord_space_json(space, reader.posts_wait(kinds, space)))
+        .collect();
     Ok(json!({ "spaces": spaces }))
 }
 
@@ -458,7 +531,7 @@ async fn handle_cord_space_create<C: GenericClient + ?Sized>(
     )
     .await?;
     queue_cord_spaces_changed(ctx.post_commit_effects, sets, space.cord_id);
-    Ok(json!({ "space": to_cord_space_json(&space) }))
+    Ok(json!({ "space": to_cord_space_json_for_manager(&space) }))
 }
 
 async fn handle_cord_space_update<C: GenericClient + ?Sized>(
@@ -538,7 +611,7 @@ async fn handle_cord_space_update<C: GenericClient + ?Sized>(
     .await?;
     kinds.queue_space_viewers_lost(ctx.post_commit_effects, space, &change.lost);
     queue_cord_spaces_changed(ctx.post_commit_effects, sets, space.cord_id);
-    Ok(json!({ "space": to_cord_space_json(space) }))
+    Ok(json!({ "space": to_cord_space_json_for_manager(space) }))
 }
 
 async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
@@ -561,6 +634,10 @@ async fn handle_cord_space_delete<C: GenericClient + ?Sized>(
     .map_err(|e| space_error("cord_space_delete", e))?;
     kinds
         .delete_space_rows(client, &space)
+        .await
+        .map_err(|e| internal_error_with_source("cord_space_delete", &e))?;
+    // what waits there goes with it, after the counter (lib.rs §Lock order)
+    query_cord_holds_drop_space(client, space.id)
         .await
         .map_err(|e| internal_error_with_source("cord_space_delete", &e))?;
     audit_cord_event(
@@ -688,11 +765,11 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec
             "cord_space_list",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
-            action_handler(move |params, ctx| {
+            space_handler(kinds, sets, |params, ctx, kinds, _| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordSpaceListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_space_list(auth, &input, mounts))
+                    fuz_db::action_db_call!(ctx, handle_cord_space_list(auth, &input, &kinds))
                 })
             }),
         )
@@ -825,6 +902,7 @@ const SPACE_MEMBERS_ACCESS: &[(&str, IdAccess)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cord_approval::CordSpaceApproval;
     use crate::cord_space_queries::CORD_SPACE_NAME_LENGTH_MAX;
     use fuz_http::{INVALID_PARAMS_MESSAGE, JsonrpcErrorCode};
 
@@ -1209,16 +1287,19 @@ mod tests {
             kind: CordSpaceKind::Line,
             name: "the den".to_owned(),
             restricted: true,
+            approval: CordSpaceApproval::Always,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
         };
         assert_eq!(
-            to_cord_space_json(&space),
+            to_cord_space_json(&space, true),
             json!({
                 "id": Uuid::from_u128(1),
                 "cord_id": Uuid::from_u128(2),
                 "kind": "line",
                 "name": "the den",
                 "restricted": true,
+                "approval": "always",
+                "posts_wait": true,
                 "created_at": "2026-01-01T00:00:00Z",
             })
         );

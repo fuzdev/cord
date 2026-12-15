@@ -30,7 +30,13 @@ import {
 } from '#lib/cord_action_specs.ts';
 import { CORD_OWNER, CORD_STEWARD } from '#lib/cord_roles.ts';
 
-import { call, create_cord, mint, type Fixture } from './cord_cross_helpers.ts';
+import {
+	call,
+	create_cord_approving,
+	mint,
+	to_written,
+	type Fixture
+} from './cord_cross_helpers.ts';
 
 /** Bring `account` into `cord_id` through a fresh link the keeper mints. */
 const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
@@ -43,12 +49,14 @@ const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Pr
 
 /**
  * A cord owned by a fresh non-admin, with a member, a banned former member, a
- * line, a chat space with a message of the owner's, a forum space with a
- * thread of the owner's, an unredeemed link, and a file the owner uploaded to
- * the chat space.
+ * line, a chat space with a message of the owner's and one of the member's
+ * waiting for approval, a forum space with a thread of the owner's, an
+ * unredeemed link, and a file the owner uploaded to the chat space; the owner
+ * calls, or with `member_calls`, the member, the waiting post's author.
  */
-const cord_world: IdWorldSeeder = async (fixture) => {
-	const cord = await create_cord(fixture, 'a seeded cord');
+const seeded_world = async (fixture: Fixture, member_calls: boolean) => {
+	// a new cord's approval is on, so the member's message waits
+	const cord = await create_cord_approving(fixture, 'a seeded cord');
 	const owner = await fixture.create_account();
 	await join(fixture, cord.id, owner);
 	expect_output(
@@ -86,15 +94,27 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 		}),
 		CordSpaceCreateOutput
 	);
-	const { message } = expect_output(
-		await call(fixture, owner, 'cord_chat_message_create', {
+	const message = to_written(
+		expect_output(
+			await call(fixture, owner, 'cord_chat_message_create', {
+				cord_id: cord.id,
+				space_id: chat.id,
+				body: 'a seeded message',
+				nonce: 'a-seeded-message'
+			}),
+			CordChatMessageCreateOutput
+		)
+	);
+	const held = expect_output(
+		await call(fixture, member, 'cord_chat_message_create', {
 			cord_id: cord.id,
 			space_id: chat.id,
-			body: 'a seeded message',
-			nonce: 'a-seeded-message'
+			body: 'a seeded held message',
+			nonce: 'a-seeded-held-message'
 		}),
 		CordChatMessageCreateOutput
 	);
+	if (held.outcome !== 'waiting') throw Error('the seeded member’s message waits');
 	const { space: forum } = expect_output(
 		await call(fixture, fixture, 'cord_space_create', {
 			cord_id: cord.id,
@@ -129,7 +149,7 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 	);
 	const file = parse_or_throw(CordChatAttachmentUploadOutput, await uploaded.json());
 	return {
-		owner,
+		owner: member_calls ? member : owner,
 		rows: {
 			cord_id: cord.id,
 			member_actor_id: member.actor.id,
@@ -141,17 +161,55 @@ const cord_world: IdWorldSeeder = async (fixture) => {
 			forum_thread_id: thread.thread.id,
 			forum_post_id: thread.post.id,
 			invite_id: invite.id,
-			chat_attachment_hash: file.hash
+			chat_attachment_hash: file.hash,
+			hold_id: held.hold.id
 		}
 	};
 };
 
+const cord_world: IdWorldSeeder = (fixture) => seeded_world(fixture, false);
+
+/** `cord_world`, the member calling: the author of the post that waits. */
+const hold_author_world: IdWorldSeeder = (fixture) => seeded_world(fixture, true);
+
 const seed = (
-	params: (rows: Readonly<Record<string, string>>) => Record<string, unknown>
-): IdSeeder => ({ world: cord_world, params: (w) => params(w.rows) });
+	params: (rows: Readonly<Record<string, string>>) => Record<string, unknown>,
+	world: IdWorldSeeder = cord_world
+): IdSeeder => ({ world, params: (w) => params(w.rows) });
 
 /** cord's own masked methods, each over a cord world. */
 export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
+	cord_approval_set: seed((r) => ({ cord_id: r.cord_id, approval_required: false })),
+	cord_space_approval_set: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		approval: 'always'
+	})),
+	cord_hold_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
+	cord_hold_approve: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		hold_id: r.hold_id,
+		revision: 0
+	})),
+	cord_hold_refuse: seed((r) => ({
+		cord_id: r.cord_id,
+		space_id: r.chat_space_id,
+		hold_id: r.hold_id
+	})),
+	cord_hold_withdraw: seed(
+		(r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, hold_id: r.hold_id }),
+		hold_author_world
+	),
+	cord_hold_update: seed(
+		(r) => ({
+			cord_id: r.cord_id,
+			space_id: r.chat_space_id,
+			hold_id: r.hold_id,
+			body: 'an edited held message'
+		}),
+		hold_author_world
+	),
 	cord_get: seed((r) => ({ cord_id: r.cord_id })),
 	cord_update: seed((r) => ({ cord_id: r.cord_id, name: 'a renamed cord' })),
 	cord_leave: seed((r) => ({ cord_id: r.cord_id })),

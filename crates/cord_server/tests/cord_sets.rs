@@ -1806,6 +1806,7 @@ async fn scenario_a_change_after_the_write_waits_for_it(world: &World) {
     )
     .await
     .expect("the write");
+    let created = created.written().expect("an owner's message is written");
     assert_reaches(&created.written.expect("a new message"), &[owner, listed]);
     let changing = world.spawn_call(
         owner,
@@ -1900,6 +1901,7 @@ async fn scenario_a_restriction_after_the_write_waits_for_it(world: &World) {
     )
     .await
     .expect("the write");
+    let created = created.written().expect("an owner's message is written");
     assert_eq!(created.written, Some(CordPushAudience::Everyone));
     let changing = world.spawn_call(
         owner,

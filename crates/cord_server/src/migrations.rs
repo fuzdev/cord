@@ -40,31 +40,40 @@
 //!
 //! Every migration fences a rollback past it: a binary that declares fewer
 //! of a namespace's migrations than the database has applied refuses to boot
-//! (the spine's `binary-older-than-db`). Two must never be forced past,
-//! [`CORD_STEWARD_RENAME`] and `CORD_SPACE_MEMBER_SCHEMA`; each one's doc
-//! says why. `CORD_FORUM_CHANGE_SCHEMA` takes a column an older binary reads,
-//! so one forced past it fails every read and write of a forum's threads, and
-//! harms nothing. The spine checks only the namespaces a binary declares, so a
+//! (the spine's `binary-older-than-db`). These must never be forced past:
+//!
+//! - [`CORD_STEWARD_RENAME`] and `CORD_SPACE_MEMBER_SCHEMA`, each for the
+//!   reason its doc gives;
+//! - `CORD_SETTING_SCHEMA` and `CORD_HOLD_SCHEMA`, which hold posts back for
+//!   approval: a binary from before them knows no approval, so it would
+//!   publish every post at once, and leave what waits unread.
+//!
+//! `CORD_FORUM_CHANGE_SCHEMA` takes a column an older binary reads, so one
+//! forced past it fails every read and write of a forum's threads, and harms
+//! nothing. The spine checks only the namespaces a binary declares, so a
 //! binary from before a kind existed boots over a database where the kind's
 //! namespace ran, leaves its tables alone, and reads a space of the kind as
 //! no space, which still counts toward the cord's cap.
 //!
 //! ## The restricting foreign key
 //!
-//! One foreign key neither cascades nor sets null:
-//! `cord_chat_attachment.hash` references the spine's `fact(hash)` `ON
-//! DELETE RESTRICT` (`CORD_CHAT_ATTACHMENT_SCHEMA`). The fact chain's orphan
+//! Two foreign keys neither cascade nor set null:
+//! `cord_chat_attachment.hash` and `cord_hold_attachment.hash` reference the
+//! spine's `fact(hash)` `ON DELETE RESTRICT` (`CORD_CHAT_ATTACHMENT_SCHEMA`,
+//! `CORD_HOLD_SCHEMA`). The fact chain's orphan
 //! sweep deletes `fact` rows nothing references, and it learns of a typed
 //! reference only when its caller passes the column
-//! (`fuz_fact::FactReferenceColumn`). A sweep that isn't told about this
-//! column, an unmounted chat's leftovers included, must fail loudly on the
-//! constraint rather than delete a file a message still shows. Cord's own
-//! ([`crate::cord_chat_attachment_sweep`]) passes it whenever the table
+//! (`fuz_fact::FactReferenceColumn`). A sweep that isn't told about these
+//! columns, an unmounted chat's leftovers included, must fail loudly on the
+//! constraint rather than delete a file a message still shows or a held post
+//! still carries. Cord's own ([`crate::cord_chat_attachment_sweep`]) passes
+//! the held files' always, as the base chain's, and chat's whenever its table
 //! exists, mounted or not. The RESTRICT fires only for a sweep not told:
 //! nothing else in cord deletes a `fact` row.
 
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
+use crate::cord_approval::CORD_SETTING_COLUMNS;
 use crate::cord_ban_queries::CORD_BAN_COLUMNS;
 use crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_COLUMNS;
 use crate::cord_chat_queries::{
@@ -78,6 +87,7 @@ use crate::cord_forum_queries::{
 use crate::cord_forum_read_queries::{
     CORD_FORUM_POST_READ_COLUMNS, CORD_FORUM_THREAD_READ_COLUMNS,
 };
+use crate::cord_hold_queries::{CORD_HOLD_ATTACHMENT_COLUMNS, CORD_HOLD_COLUMNS};
 use crate::cord_presence_queries::{CORD_PRESENCE_COLUMNS, CORD_PRESENCE_CORD_COLUMNS};
 use crate::cord_read_marker_queries::CORD_READ_MARKER_COLUMNS;
 use crate::cord_space_queries::CORD_SPACE_MEMBER_COLUMNS;
@@ -298,6 +308,113 @@ CREATE TABLE IF NOT EXISTS cord_presence_cord (
 CREATE INDEX IF NOT EXISTS cord_presence_cord_cord_idx ON cord_presence_cord (cord_id);
 ";
 
+/// `cord_setting`: the instance's own settings, one row
+/// ([`crate::cord_approval`]).
+///
+/// - `id` is always `1`, held by a CHECK, so the table is one row.
+/// - `approval_required` is the instance's approval switch: whether every
+///   post in every cord waits for an owner's or steward's approval. The
+///   migration inserts it off, since each cord starts with its own switch
+///   on; a missing row reads as on, so losing the row closes, never opens.
+/// - `updated_at` is when a setting last changed; the audit events say who
+///   changed it.
+///
+/// A one-way fence: a binary older than [`CORD_HOLD_SCHEMA`] publishes
+/// what this instance holds back, so neither may be forced past (§Rollback).
+const CORD_SETTING_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_setting (
+    id SMALLINT PRIMARY KEY DEFAULT 1,
+    approval_required BOOLEAN NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT cord_setting_one_row CHECK (id = 1)
+);
+INSERT INTO cord_setting (id, approval_required) VALUES (1, false)
+    ON CONFLICT (id) DO NOTHING;
+";
+
+/// `cord_hold` and `cord_hold_attachment`: what waits for approval, one row
+/// per post or edit held, and the files a held post carries
+/// ([`crate::cord_hold_queries`]).
+///
+/// - In the base namespace, kind-neutral, as `cord_read_marker` is: the
+///   member, space, and purge paths drop holds without naming a kind, and a
+///   kind's namespace references none of this (§Kind namespaces).
+/// - `cord_id` and `space_id` are the space's cord and the space; the rows go
+///   with either cell. A space delete, a soft delete, drops the space's
+///   holds in its transaction, as leaving, removal, and a ban drop the
+///   member's in that cord.
+/// - `author_id` is who wrote it; the rows go with the actor (a purge).
+/// - `act` is `create` (a new post) or `edit` (new words for the written
+///   post `edits_id`, which names a row of the kind's own table with no
+///   foreign key, since the base never references a kind's tables).
+///   `parent_id` is the kind's: the post a reply answers, unchecked here.
+///   `title` is a forum opening post's.
+/// - `nonce` is a create's, the author's client's key, unique per author and
+///   space as a written row's is; an edit has none. A closed create keeps
+///   its nonce, so a stale retry answers "not approved" rather than holding
+///   it again.
+/// - `revision` counts the author's changes to the waiting words, `0` as
+///   held; a decision names the revision it saw. At most one edit, waiting
+///   or refused, per written post.
+/// - `closed_as` is `NULL` while the hold waits, else how it closed:
+///   `refused` keeps its words and files, for its author to copy, change and
+///   send again, or dismiss, and for its deciders to approve after all;
+///   `withdrawn` (its author's, a dismissal included) and `expired` (a
+///   refusal past `CORD_HOLD_REFUSED_KEEP_SECONDS`, erased by the attachment
+///   sweep) erase them, only a create's row staying, for its nonce. An edit
+///   that closes any way but refused is deleted.
+/// - `cord_hold_attachment` is a held post's files, the shape of
+///   `cord_chat_attachment`, each `hash` referencing `fact(hash)` `ON DELETE
+///   RESTRICT` (§The restricting foreign key), so a held file keeps its bytes
+///   while its hold keeps its words.
+///
+/// A one-way fence, as [`CORD_SETTING_SCHEMA`] is (§Rollback).
+const CORD_HOLD_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_hold (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cord_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    space_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
+    author_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    act TEXT NOT NULL,
+    parent_id UUID,
+    edits_id UUID,
+    title TEXT,
+    body TEXT NOT NULL,
+    nonce TEXT,
+    revision INTEGER NOT NULL DEFAULT 0,
+    closed_as TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT cord_hold_act_known CHECK (act IN ('create', 'edit')),
+    CONSTRAINT cord_hold_edits_on_edit CHECK ((act = 'edit') = (edits_id IS NOT NULL)),
+    CONSTRAINT cord_hold_nonce_on_create CHECK ((act = 'create') = (nonce IS NOT NULL)),
+    CONSTRAINT cord_hold_closed_known CHECK (
+        closed_as IS NULL OR closed_as = 'refused'
+        OR (closed_as IN ('withdrawn', 'expired') AND act = 'create')
+    ),
+    CONSTRAINT cord_hold_closed_body_empty
+        CHECK (closed_as IS NULL OR closed_as = 'refused' OR body = ''),
+    CONSTRAINT cord_hold_revision_nonnegative CHECK (revision >= 0)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cord_hold_space_author_nonce_unique
+    ON cord_hold (space_id, author_id, nonce);
+CREATE UNIQUE INDEX IF NOT EXISTS cord_hold_edits_unique ON cord_hold (edits_id);
+CREATE INDEX IF NOT EXISTS cord_hold_cord_idx ON cord_hold (cord_id, author_id);
+CREATE INDEX IF NOT EXISTS cord_hold_author_idx ON cord_hold (author_id);
+CREATE TABLE IF NOT EXISTS cord_hold_attachment (
+    hold_id UUID NOT NULL REFERENCES cord_hold(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    hash TEXT NOT NULL REFERENCES fact(hash) ON DELETE RESTRICT,
+    name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    size BIGINT NOT NULL,
+    PRIMARY KEY (hold_id, ordinal),
+    CONSTRAINT cord_hold_attachment_ordinal_bounded CHECK (ordinal >= 0 AND ordinal < 10),
+    CONSTRAINT cord_hold_attachment_size_nonnegative CHECK (size >= 0)
+);
+CREATE INDEX IF NOT EXISTS cord_hold_attachment_hash_idx ON cord_hold_attachment (hash);
+";
+
 const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_invite_schema",
@@ -326,6 +443,14 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_presence_schema",
         sql: CORD_PRESENCE_SCHEMA,
+    },
+    Migration {
+        name: "cord_setting_schema",
+        sql: CORD_SETTING_SCHEMA,
+    },
+    Migration {
+        name: "cord_hold_schema",
+        sql: CORD_HOLD_SCHEMA,
     },
 ];
 
@@ -364,6 +489,9 @@ pub const CORD_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_space_member", &CORD_SPACE_MEMBER_COLUMNS),
         ("cord_presence", &CORD_PRESENCE_COLUMNS),
         ("cord_presence_cord", &CORD_PRESENCE_CORD_COLUMNS),
+        ("cord_setting", &CORD_SETTING_COLUMNS),
+        ("cord_hold", &CORD_HOLD_COLUMNS),
+        ("cord_hold_attachment", &CORD_HOLD_ATTACHMENT_COLUMNS),
     ],
     exempt: &[],
 };

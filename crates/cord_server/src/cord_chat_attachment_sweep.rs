@@ -1,4 +1,6 @@
-//! The attachment sweep, which erases the bytes of files no message carries.
+//! The attachment sweep, which erases the bytes of files no message carries
+//! and no held post does, and the words and files of posts refused long
+//! enough ago.
 //!
 //! A message's files are facts in the spine's fact store
 //! ([`crate::cord_chat_attachment_queries`]). A delete drops the message's
@@ -13,7 +15,14 @@
 //! one every [`CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL`], until shutdown, unless
 //! the server's [`CordChatAttachmentSweepSchedule`] is `Off`.
 //!
-//! **One pass** ([`cord_chat_attachment_sweep_pass`]) is one transaction:
+//! **One pass** ([`cord_chat_attachment_sweep_pass`]) first erases the
+//! refused holds kept past
+//! [`CORD_HOLD_REFUSED_KEEP_SECONDS`](crate::cord_hold_queries::CORD_HOLD_REFUSED_KEEP_SECONDS)
+//! since their refusal, in a transaction of its own
+//! ([`crate::cord_hold_queries::query_cord_holds_refused_expire`]), so the
+//! files they carried are orphans by the time the rest reads, and a lock
+//! that expiry takes on a hold is never held while the orphan sweep waits on
+//! a fact. The rest is one transaction:
 //!
 //! 1. It reads whether `cord_chat_attachment` exists (`to_regclass`, which
 //!    takes no lock). The table is chat's, and a binary that doesn't mount
@@ -28,15 +37,18 @@
 //!    them (a tombstone answers no files).
 //! 3. It runs the fact store's orphan sweep
 //!    ([`fuz_fact::query_orphan_facts_delete`]) past a cutoff of now, by the
-//!    database's clock, less the grace, with `cord_chat_attachment.hash` as
-//!    a reference when the table exists
+//!    database's clock, less the grace, with `cord_hold_attachment.hash`, a
+//!    held post's files, always as a reference
+//!    ([`CORD_HOLD_ATTACHMENT_FACT_REFERENCE`]), and
+//!    `cord_chat_attachment.hash` when that table exists
 //!    ([`CORD_CHAT_ATTACHMENT_FACT_REFERENCE`]). A fact goes when no live
-//!    cell's refs and no attachment row name it, and neither it nor any
-//!    holder's put is within the grace: an upload never sent goes a grace
-//!    after it was put, and a deleted message's file a grace after its last
-//!    put, so a file put again by anyone stays a grace longer. A create
-//!    naming a file swept meanwhile is refused `cord_chat_attachment_not_held`,
-//!    as for one never put, and the client uploads it again.
+//!    cell's refs, no attachment row, and no held post name it, and neither
+//!    it nor any holder's put is within the grace: an upload never sent goes
+//!    a grace after it was put, and a deleted message's file a grace after
+//!    its last put, so a file put again by anyone stays a grace longer. A
+//!    create naming a file swept meanwhile is refused
+//!    `cord_chat_attachment_not_held`, as for one never put, and the client
+//!    uploads it again.
 //!
 //! Once the transaction commits, each deleted fact's file under the facts
 //! directory is unlinked (an embedded fact had its bytes in its row). A file
@@ -79,11 +91,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use deadpool_postgres::Pool;
+use fuz_cell::CellError;
 use fuz_crypto::ContentHash;
 use fuz_db::{DbError, commit_checked};
 use fuz_fact::{FactError, FactReferenceColumn, OrphanFact, fact_disk_join, parse_fact_file_url};
 use fuz_http::CancellationToken;
 use tokio::task::JoinHandle;
+
+use crate::cord_hold_queries::query_cord_holds_refused_expire;
 
 /// How often the attachment sweep runs after its startup pass (an hour).
 pub const CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL: Duration = Duration::from_hours(1);
@@ -96,6 +111,14 @@ pub const CORD_CHAT_ATTACHMENT_SWEEP_GRACE: Duration = Duration::from_hours(24);
 /// exists: a message's file keeps its fact.
 pub const CORD_CHAT_ATTACHMENT_FACT_REFERENCE: FactReferenceColumn = FactReferenceColumn {
     table: "cord_chat_attachment",
+    column: "hash",
+};
+
+/// The reference the orphan sweep is always told of: a held post's file keeps
+/// its fact until the hold is decided ([`crate::cord_hold_queries`]). The
+/// table is the base chain's, so it always exists.
+pub const CORD_HOLD_ATTACHMENT_FACT_REFERENCE: FactReferenceColumn = FactReferenceColumn {
+    table: "cord_hold_attachment",
     column: "hash",
 };
 
@@ -117,6 +140,9 @@ pub enum CordChatAttachmentSweepSchedule {
 /// What one pass swept.
 #[derive(Debug, Clone, Default)]
 pub struct CordChatAttachmentSwept {
+    /// Refused holds whose words and files were erased, kept past their
+    /// time.
+    pub refused_expired: u64,
     /// Attachment rows dropped from deleted messages.
     pub leftover_rows: u64,
     /// The facts deleted, in hash order.
@@ -134,7 +160,8 @@ impl CordChatAttachmentSwept {
 }
 
 /// Why a pass failed. Nothing it deleted is unlinked, and the transaction
-/// rolls back, unless the commit itself is what failed.
+/// rolls back, unless the commit itself is what failed; an expiry already
+/// committed stands.
 #[derive(Debug, thiserror::Error)]
 pub enum CordChatAttachmentSweepError {
     /// No connection from the pool.
@@ -143,6 +170,9 @@ pub enum CordChatAttachmentSweepError {
     /// A statement of cord's own failed.
     #[error("a sweep statement failed")]
     Query(#[from] fuz_db::tokio_postgres::Error),
+    /// The refused holds' expiry failed past the driver.
+    #[error("the refused holds' expiry failed")]
+    Hold(#[source] CellError),
     /// The fact store's orphan sweep failed.
     #[error("the orphan fact sweep failed")]
     Fact(#[from] FactError),
@@ -179,8 +209,9 @@ pub fn spawn_cord_chat_attachment_sweep(
                 CORD_CHAT_ATTACHMENT_SWEEP_GRACE,
             )
             .await?;
-            if swept.leftover_rows > 0 || !swept.facts.is_empty() {
+            if swept.refused_expired > 0 || swept.leftover_rows > 0 || !swept.facts.is_empty() {
                 tracing::info!(
+                    refused_expired = swept.refused_expired,
                     leftover_rows = swept.leftover_rows,
                     facts = swept.facts.len(),
                     bytes = swept.bytes(),
@@ -193,9 +224,12 @@ pub fn spawn_cord_chat_attachment_sweep(
     })
 }
 
-/// One pass (module doc): drop the attachment rows left on deleted
-/// messages, delete the facts nothing references and no one has put within
-/// `grace`, commit, then unlink their files under `facts_dir`.
+/// One pass (module doc).
+///
+/// Erase the refused holds kept past their time and commit, then drop the
+/// attachment rows left on deleted messages, delete the facts nothing
+/// references and no one has put within `grace`, commit, then unlink their
+/// files under `facts_dir`.
 ///
 /// # Errors
 ///
@@ -207,6 +241,16 @@ pub async fn cord_chat_attachment_sweep_pass(
     grace: Duration,
 ) -> Result<CordChatAttachmentSwept, CordChatAttachmentSweepError> {
     let mut client = pool.get().await?;
+    let tx = client.transaction().await?;
+    let refused_expired = query_cord_holds_refused_expire(&tx)
+        .await
+        .map_err(|e| match e {
+            CellError::Db(e) => CordChatAttachmentSweepError::Query(e),
+            other => CordChatAttachmentSweepError::Hold(other),
+        })?;
+    commit_checked(tx)
+        .await
+        .map_err(CordChatAttachmentSweepError::Commit)?;
     let tx = client.transaction().await?;
     // dropping `tx` uncommitted rolls it back
     let has_attachments: bool = tx
@@ -227,9 +271,15 @@ pub async fn cord_chat_attachment_sweep_pass(
                 &[],
             )
             .await?;
-        (&[CORD_CHAT_ATTACHMENT_FACT_REFERENCE], leftover_rows)
+        (
+            &[
+                CORD_HOLD_ATTACHMENT_FACT_REFERENCE,
+                CORD_CHAT_ATTACHMENT_FACT_REFERENCE,
+            ],
+            leftover_rows,
+        )
     } else {
-        (&[], 0)
+        (&[CORD_HOLD_ATTACHMENT_FACT_REFERENCE], 0)
     };
     let cutoff: String = tx
         .query_one(
@@ -247,6 +297,7 @@ pub async fn cord_chat_attachment_sweep_pass(
     }
     let files_unlinked = unlink_swept_files(&client, facts_dir, &facts).await;
     Ok(CordChatAttachmentSwept {
+        refused_expired,
         leftover_rows,
         facts,
         files_unlinked,
@@ -257,11 +308,11 @@ pub async fn cord_chat_attachment_sweep_pass(
 /// many it removed.
 ///
 /// A hash with a `fact` row again (the same bytes put since the delete) is
-/// skipped: its file is that put's. A malformed `external_url` names no
-/// file this pass can bind, and one naming another fact's file is
-/// corruption; both are skipped with a log that echoes neither the URL (the
-/// column is free text) nor the hash (hashes go no higher than `debug`). The removals run on a blocking task, which a
-/// dropped pass doesn't cancel.
+/// skipped: its file is that put's. A malformed `external_url` names no file
+/// this pass can bind, and one naming another fact's file is corruption; both
+/// are skipped with a log that echoes neither the URL (the column is free
+/// text) nor the hash (hashes go no higher than `debug`). The removals run on
+/// a blocking task, which a dropped pass doesn't cancel.
 async fn unlink_swept_files(
     client: &impl deadpool_postgres::GenericClient,
     facts_dir: &Path,

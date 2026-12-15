@@ -76,6 +76,19 @@
 //!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]), and how many
 //!   of those mention the caller (`mentions`, under the same cap).
 //!
+//! **Approval.** Where approval is asked ([`crate::cord_approval`]), a
+//! member's create and edit wait for an owner's or steward's approval
+//! ([`crate::cord_chat_queries`] §Approval). Both answer a tagged outcome:
+//! `{outcome: 'written', message}`, pushed as above, or `{outcome:
+//! 'waiting', hold}`, the hold as `cord_hold_list` answers it, pushed only
+//! to its author and the cord's owners and stewards as `cord_hold_event`
+//! ([`crate::cord_hold_actions`]). A create repeating the nonce of a hold
+//! answers it again while it waits, and `cord_post_not_approved` once it was
+//! refused or withdrawn; one past its author's cap of open holds is
+//! `cord_hold_limit_reached`. An approval writes as the author through these
+//! same writes and pushes `cord_chat_event` as they do, the written message
+//! carrying the hold's nonce.
+//!
 //! The message verbs and the read set name the cord and the space, the edit,
 //! the delete, and the reaction verbs a message too; the unread list names the
 //! cord. Anyone outside the cord gets `cord_not_found`, as for a cord that
@@ -124,18 +137,25 @@ use crate::cord_actions::{
 use crate::cord_attachments::{
     CORD_ATTACHMENT_MAX, is_cord_attachment_content_type, validate_cord_attachment_name,
 };
-use crate::cord_chat_attachment_queries::{CordChatAttachment, CordChatAttachmentDraft};
+use crate::cord_attachments::{CordAttachment, CordAttachmentDraft};
+use crate::cord_chat_attachment_queries::query_cord_chat_message_attached;
 use crate::cord_chat_queries::{
     CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX, CordChatBodyError,
-    CordChatError, CordChatMessageDraft, CordChatMessagePage, CordChatMessageRow,
-    CordChatMessageTarget, CordChatReaction, CordChatUnread, query_cord_chat_message_create,
+    CordChatError, CordChatMessageCreated, CordChatMessageDraft, CordChatMessageEdited,
+    CordChatMessagePage, CordChatMessageRow, CordChatMessageTarget, CordChatReaction, CordChatSent,
+    CordChatUnread, query_cord_chat_hold_write, query_cord_chat_message_create,
     query_cord_chat_message_delete, query_cord_chat_message_list, query_cord_chat_message_update,
     query_cord_chat_reaction_set, query_cord_chat_read_set, query_cord_chat_unread_list,
     validate_cord_chat_message_body,
 };
+use crate::cord_hold_actions::{
+    author_cannot_post, hold_error, hold_not_found, post_not_approved, queue_cord_hold_event,
+    to_cord_hold_json,
+};
+use crate::cord_hold_queries::{CordHoldRow, CordHoldTaking, query_cord_hold_attachment_drafts};
 use crate::cord_member_actions::require_member;
 use crate::cord_reactions::cord_reaction_emoji;
-use crate::cord_sets::CordSets;
+use crate::cord_sets::{CordPushAudience, CordSets};
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use crate::cord_space_write::CordSpaceWriter;
 
@@ -209,6 +229,51 @@ impl CordChat {
     pub fn action_specs(&self) -> Vec<ActionSpec> {
         cord_chat_action_specs(&self.sets)
     }
+
+    /// Write the open `hold` as its author `writer` names, approving it
+    /// ([`query_cord_chat_hold_write`]), and queue what it wrote as
+    /// [`CORD_CHAT_EVENT_METHOD`]: chat's arm of
+    /// [`crate::cord_kinds::CordKinds::write_hold`].
+    ///
+    /// # Errors
+    ///
+    /// `cord_hold_author_cannot_post` when the author's own gate refuses
+    /// them now, the hold's refusals, or the write's.
+    pub(crate) async fn write_hold<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        ctx: &ActionContext<'_>,
+        writer: &CordSpaceWriter,
+        hold: &CordHoldRow,
+        taking: &CordHoldTaking,
+    ) -> Result<(), JsonrpcError> {
+        const METHOD: &str = "cord_hold_approve";
+        let attachments = query_cord_hold_attachment_drafts(client, hold.id)
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))?;
+        let written = query_cord_chat_hold_write(client, writer, hold, &attachments, taking)
+            .await
+            .map_err(|e| match e {
+                // the author's own gate, or their files, as they stand now
+                CordChatError::CordNotFound
+                | CordChatError::SpaceNotFound
+                | CordChatError::AttachmentNotHeld
+                | CordChatError::MessageForbidden => author_cannot_post(),
+                // the message the edit was for is gone, and its edit with it
+                CordChatError::MessageNotFound => hold_not_found(),
+                e => chat_error(METHOD, e),
+            })?;
+        if let Some(audience) = written.audience {
+            self.sets.queue_publish(
+                ctx.post_commit_effects,
+                writer.cord_id,
+                audience,
+                CORD_CHAT_EVENT_METHOD,
+                to_cord_chat_event_params(writer.cord_id, &written.message),
+            );
+        }
+        Ok(())
+    }
 }
 
 // -- Wire inputs --------------------------------------------------------------
@@ -226,7 +291,7 @@ struct CordChatMessageCreateInput {
     /// Validated ([`crate::cord_nonce::is_cord_nonce`]).
     nonce: String,
     /// Validated; empty when the create names none.
-    attachments: Vec<CordChatAttachmentDraft>,
+    attachments: Vec<CordAttachmentDraft>,
 }
 
 /// The input of `cord_chat_message_update`. Decoded by hand
@@ -363,7 +428,7 @@ fn to_cord_chat_message_json(message: &CordChatMessageRow) -> Value {
 /// each `{ordinal, name, content_type, size}`. A reader's URL for one is the
 /// serve route's, by the message and the ordinal
 /// ([`crate::cord_chat_attachment_routes`]).
-fn to_cord_chat_attachments_json(attachments: &[CordChatAttachment]) -> Value {
+fn to_cord_chat_attachments_json(attachments: &[CordAttachment]) -> Value {
     attachments
         .iter()
         .map(|attachment| {
@@ -449,9 +514,58 @@ fn chat_error(method: &str, e: CordChatError) -> JsonrpcError {
             "a file the message names isn't yours to attach",
             Some(ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD),
         ),
+        CordChatError::NotApproved => post_not_approved(),
+        CordChatError::Hold(e) => hold_error(method, e),
         CordChatError::Db(e) => internal_error_with_source(method, &e),
         CordChatError::Fact(e) => internal_error_with_source(method, &e),
     }
+}
+
+/// A create's or an edit's answer: `{outcome: 'written', message}` or
+/// `{outcome: 'waiting', hold}` (module doc §Approval).
+fn to_cord_chat_sent_json<W: CordChatWrite>(sent: &CordChatSent<W>) -> Value {
+    match sent {
+        CordChatSent::Written(written) => json!({
+            "outcome": "written",
+            "message": to_cord_chat_message_json(written.message()),
+        }),
+        CordChatSent::Waiting(held) => {
+            json!({ "outcome": "waiting", "hold": to_cord_hold_json(&held.hold) })
+        }
+    }
+}
+
+/// Check and trim an author's new words for a chat hold, waiting or
+/// refused: a create's rules, with a blank body allowed only for a message
+/// that carries a file, the held create's own or the edited message's
+/// ([`validate_cord_chat_message_body`]), every refusal carrying
+/// [`ERROR_CORD_CHAT_MESSAGE_BODY_INVALID`].
+///
+/// # Errors
+///
+/// The body's refusal, with its reason, or the spine's internal error on a
+/// driver failure.
+pub(crate) async fn cord_chat_hold_body_validate<C: GenericClient + ?Sized>(
+    client: &C,
+    hold: &CordHoldRow,
+    body: &str,
+) -> Result<String, JsonrpcError> {
+    let invalid =
+        |detail: &str| invalid_input_params(detail, Some(ERROR_CORD_CHAT_MESSAGE_BODY_INVALID));
+    let body = validate_cord_chat_message_body(body, true).map_err(|e| invalid(&e.to_string()))?;
+    if !body.is_empty() {
+        return Ok(body);
+    }
+    let attached = match hold.edits_id {
+        Some(message_id) => query_cord_chat_message_attached(client, message_id)
+            .await
+            .map_err(|e| internal_error_with_source("cord_hold_update", &e))?,
+        None => !hold.attachments.is_empty(),
+    };
+    if !attached {
+        return Err(invalid(&CordChatBodyError::Blank.to_string()));
+    }
+    Ok(body)
 }
 
 // -- Params validation --------------------------------------------------------
@@ -520,7 +634,7 @@ fn parse_body_param(params: &Value) -> Result<String, JsonrpcError> {
 
 /// Read and validate `params.attachments`, absent reading as none, every
 /// refusal carrying [`ERROR_CORD_CHAT_ATTACHMENT_INVALID`].
-fn parse_attachments_param(params: &Value) -> Result<Vec<CordChatAttachmentDraft>, JsonrpcError> {
+fn parse_attachments_param(params: &Value) -> Result<Vec<CordAttachmentDraft>, JsonrpcError> {
     let invalid =
         |detail: &str| invalid_input_params(detail, Some(ERROR_CORD_CHAT_ATTACHMENT_INVALID));
     let Some(attachments) = params.get("attachments") else {
@@ -558,7 +672,7 @@ fn parse_attachments_param(params: &Value) -> Result<Vec<CordChatAttachmentDraft
             let content_type = field("content_type")
                 .filter(|content_type| is_cord_attachment_content_type(content_type))
                 .ok_or_else(|| invalid("a file's content_type must be a lowercase type/subtype"))?;
-            Ok(CordChatAttachmentDraft {
+            Ok(CordAttachmentDraft {
                 hash: hash.to_owned(),
                 name,
                 content_type: content_type.to_owned(),
@@ -645,17 +759,99 @@ async fn handle_cord_chat_message_create<C: GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| chat_error("cord_chat_message_create", e))?;
-    // a repeat was published when it was written
-    if let Some(audience) = created.written {
-        sets.queue_publish(
-            ctx.post_commit_effects,
-            input.cord_id,
-            audience,
-            CORD_CHAT_EVENT_METHOD,
-            to_cord_chat_event_params(input.cord_id, &created.message),
-        );
+    publish_sent(
+        client,
+        ctx,
+        input.cord_id,
+        sets,
+        "cord_chat_message_create",
+        created,
+    )
+    .await
+}
+
+/// Publish what a create or an edit did, then answer it: what it wrote as
+/// [`CORD_CHAT_EVENT_METHOD`] to the space's audience, and any held edit it
+/// dropped as that hold's push, or what it held as the hold's push; each hold
+/// push goes to its author and deciders. A repeat, or a change that changed
+/// nothing, publishes nothing but what it dropped.
+async fn publish_sent<C: GenericClient + ?Sized, W: CordChatWrite>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    cord_id: Uuid,
+    sets: &CordSets,
+    method: &str,
+    sent: CordChatSent<W>,
+) -> Result<Value, JsonrpcError> {
+    let answer = to_cord_chat_sent_json(&sent);
+    match sent {
+        CordChatSent::Written(written) => {
+            let (message, audience, dropped_holds) = written.into_parts();
+            if let Some(audience) = audience {
+                sets.queue_publish(
+                    ctx.post_commit_effects,
+                    cord_id,
+                    audience,
+                    CORD_CHAT_EVENT_METHOD,
+                    to_cord_chat_event_params(cord_id, &message),
+                );
+            }
+            for hold in &dropped_holds {
+                queue_cord_hold_event(client, ctx, sets, method, hold).await?;
+            }
+        }
+        CordChatSent::Waiting(held) => {
+            if held.changed {
+                queue_cord_hold_event(client, ctx, sets, method, &held.hold).await?;
+            }
+        }
     }
-    Ok(json!({ "message": to_cord_chat_message_json(&created.message) }))
+    Ok(answer)
+}
+
+/// A create's or an edit's written outcome: the message, who its push may
+/// reach, and the held edits it dropped.
+trait CordChatWrite {
+    fn message(&self) -> &CordChatMessageRow;
+    fn into_parts(
+        self,
+    ) -> (
+        CordChatMessageRow,
+        Option<CordPushAudience>,
+        Vec<CordHoldRow>,
+    );
+}
+
+impl CordChatWrite for CordChatMessageCreated {
+    fn message(&self) -> &CordChatMessageRow {
+        &self.message
+    }
+
+    fn into_parts(
+        self,
+    ) -> (
+        CordChatMessageRow,
+        Option<CordPushAudience>,
+        Vec<CordHoldRow>,
+    ) {
+        (self.message, self.written, Vec::new())
+    }
+}
+
+impl CordChatWrite for CordChatMessageEdited {
+    fn message(&self) -> &CordChatMessageRow {
+        &self.message
+    }
+
+    fn into_parts(
+        self,
+    ) -> (
+        CordChatMessageRow,
+        Option<CordPushAudience>,
+        Vec<CordHoldRow>,
+    ) {
+        (self.message, self.written, self.dropped_holds)
+    }
 }
 
 async fn handle_cord_chat_message_update<C: GenericClient + ?Sized>(
@@ -676,16 +872,15 @@ async fn handle_cord_chat_message_update<C: GenericClient + ?Sized>(
     )
     .await
     .map_err(|e| chat_error("cord_chat_message_update", e))?;
-    if let Some(audience) = updated.written {
-        sets.queue_publish(
-            ctx.post_commit_effects,
-            input.cord_id,
-            audience,
-            CORD_CHAT_EVENT_METHOD,
-            to_cord_chat_event_params(input.cord_id, &updated.message),
-        );
-    }
-    Ok(json!({ "message": to_cord_chat_message_json(&updated.message) }))
+    publish_sent(
+        client,
+        ctx,
+        input.cord_id,
+        sets,
+        "cord_chat_message_update",
+        updated,
+    )
+    .await
 }
 
 async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
@@ -730,6 +925,9 @@ async fn handle_cord_chat_message_delete<C: GenericClient + ?Sized>(
             CORD_CHAT_EVENT_METHOD,
             to_cord_chat_event_params(input.cord_id, message),
         );
+        for hold in &written.dropped_holds {
+            queue_cord_hold_event(client, ctx, sets, "cord_chat_message_delete", hold).await?;
+        }
     }
     Ok(json!({ "message": to_cord_chat_message_json(message) }))
 }
@@ -1138,7 +1336,7 @@ mod tests {
         assert_eq!(parsed.attachments.len(), CORD_ATTACHMENT_MAX);
         assert_eq!(
             parsed.attachments[0],
-            CordChatAttachmentDraft {
+            CordAttachmentDraft {
                 hash: HASH.to_owned(),
                 name: "photo.jpg".to_owned(),
                 content_type: "image/jpeg".to_owned(),
@@ -1476,7 +1674,7 @@ mod tests {
                 emoji: CORD_REACTION_EMOJIS[1],
                 actor_ids: vec![Uuid::from_u128(6), Uuid::from_u128(4)],
             }],
-            attachments: vec![CordChatAttachment {
+            attachments: vec![CordAttachment {
                 ordinal: 0,
                 name: "photo.jpg".to_owned(),
                 content_type: "image/jpeg".to_owned(),

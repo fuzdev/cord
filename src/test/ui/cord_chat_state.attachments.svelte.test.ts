@@ -71,11 +71,15 @@ const create_held_api = () => {
 		cord_chat_message_list: () => Promise.resolve(page),
 		cord_chat_message_create: (input: CreateInput) =>
 			new Promise((resolve, reject) => {
-				creates.push({ input, answer: (m) => resolve({ message: m }), fail: reject });
+				creates.push({
+					input,
+					answer: (m) => resolve({ outcome: 'written', message: m }),
+					fail: reject
+				});
 			}),
 		cord_chat_message_update: (input: UpdateInput) =>
 			new Promise<CordChatMessageUpdateOutput>((resolve) => {
-				updates.push({ input, answer: (m) => resolve({ message: m }) });
+				updates.push({ input, answer: (m) => resolve({ outcome: 'written', message: m }) });
 			})
 	});
 	return {

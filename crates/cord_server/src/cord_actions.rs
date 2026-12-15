@@ -67,7 +67,7 @@ pub const ERROR_CORD_NAME_INVALID: &str = "cord_name_invalid";
 
 /// The instance-admin role gate the admin-only specs declare. The dispatcher
 /// admits only a global grant of it, and the handlers check that again.
-const INSTANCE_ADMIN_ROLES: &[&str] = &[ROLE_ADMIN];
+pub(crate) const INSTANCE_ADMIN_ROLES: &[&str] = &[ROLE_ADMIN];
 
 // -- Wire inputs --------------------------------------------------------------
 
@@ -133,6 +133,7 @@ pub(crate) fn to_cord_json(cord: &CordRow, role: CordRole) -> Value {
         "id": cord.id,
         "name": cord.name,
         "role": role,
+        "approval_required": cord.approval_required,
         "created_at": cord.created_at,
     })
 }
@@ -149,7 +150,7 @@ fn to_cord_admin_json(row: &CordAdminRow) -> Value {
 
 /// Whether the caller is an instance admin: a **global** `admin` grant. A
 /// scoped `admin` grant doesn't count.
-fn is_instance_admin(auth: &RequestActorContext) -> bool {
+pub(crate) fn is_instance_admin(auth: &RequestActorContext) -> bool {
     auth.has_scoped_role(ROLE_ADMIN, None)
 }
 
@@ -469,11 +470,11 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
 /// Cord's action specs, folded into the registry beside the spine's.
 ///
 /// The cord verbs, then the invite verbs, then the member verbs, then the
-/// space verbs, over the mounted `kinds`: the space verbs follow their
-/// mounts, invite accept tells them whom it brought in, and the member and
-/// space verbs tell them what they changed after they commit
-/// ([`crate::cord_kinds`]), the member verbs through the cord
-/// `sets` ([`crate::cord_sets`]). Then the spine's presence verbs over
+/// space verbs, then the approval switches' verbs, over the mounted `kinds`:
+/// the space verbs follow their mounts, invite accept tells them whom it
+/// brought in, and the member and space verbs tell them what they changed
+/// after they commit ([`crate::cord_kinds`]), the member verbs through the
+/// cord `sets` ([`crate::cord_sets`]). Then the spine's presence verbs over
 /// the cords' sets, which mount whatever the kinds. A kind's own verbs aren't
 /// here ([`crate::cord_kinds::CordKinds::action_specs`]).
 #[must_use]
@@ -484,6 +485,9 @@ pub fn cord_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<ActionSpec> 
         kinds, sets,
     ));
     specs.extend(crate::cord_space_actions::cord_space_action_specs(
+        kinds, sets,
+    ));
+    specs.extend(crate::cord_approval_actions::cord_approval_action_specs(
         kinds, sets,
     ));
     specs.extend(sets.action_specs());
@@ -724,6 +728,7 @@ mod tests {
         let cord = CordRow {
             id: Uuid::nil(),
             name: "the porch".to_owned(),
+            approval_required: true,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
         };
         assert_eq!(
@@ -732,6 +737,7 @@ mod tests {
                 "id": Uuid::nil(),
                 "name": "the porch",
                 "role": "cord_steward",
+                "approval_required": true,
                 "created_at": "2026-01-01T00:00:00Z",
             })
         );

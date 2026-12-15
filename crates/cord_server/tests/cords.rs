@@ -88,7 +88,10 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
     assert_eq!(cell.parent_id, None);
     assert_eq!(cell.root_id, None);
     assert_eq!(cell.created_by, None, "role grants are the only authority");
-    assert_eq!(cell.data, serde_json::json!({ "name": "the porch" }));
+    assert_eq!(
+        cell.data,
+        serde_json::json!({ "name": "the porch", "approval_required": true })
+    );
 
     // the creator's grant: cord_owner, scoped exactly to the cord
     let owner_grants: Vec<(Uuid, String, Option<String>, Option<Uuid>)> = client
@@ -243,7 +246,7 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
         .expect("exists");
     assert_eq!(
         cell.data,
-        serde_json::json!({ "name": "the stoop", "topic": "kept" })
+        serde_json::json!({ "name": "the stoop", "topic": "kept", "approval_required": true })
     );
     assert_eq!(cell.created_by, None);
     assert_eq!(cell.updated_by, None, "a cord cell names no actor");

@@ -24,7 +24,10 @@ import { is_response_for } from '@fuzdev/fuz_app/testing/transports/ws_client.ts
 import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 
 import {
+	CordApprovalSetOutput,
 	CordCreateOutput,
+	type CordChatMessageJson,
+	type CordChatSentOutput,
 	CordInviteAcceptOutput,
 	CordInviteCreateOutput,
 	CordMemberRoleSetOutput,
@@ -97,8 +100,33 @@ export const json_post = (body: unknown, headers: Record<string, string> = {}): 
 });
 
 /** Create a cord as the keeper, who owns it. */
-export const create_cord = async (fixture: Fixture, name = 'the porch'): Promise<CordJson> =>
+export const create_cord = async (fixture: Fixture, name = 'the porch'): Promise<CordJson> => {
+	const cord = await create_cord_approving(fixture, name);
+	return expect_output(
+		await call(fixture, fixture, 'cord_approval_set', {
+			cord_id: cord.id,
+			approval_required: false
+		}),
+		CordApprovalSetOutput
+	).cord;
+};
+
+/**
+ * Create a cord as the keeper, its approval left on as a new cord's is, so
+ * its members' posts wait; `create_cord` turns it off, for the suites that
+ * aren't about approval.
+ */
+export const create_cord_approving = async (
+	fixture: Fixture,
+	name = 'the porch'
+): Promise<CordJson> =>
 	expect_output(await call(fixture, fixture, 'cord_create', { name }), CordCreateOutput).cord;
+
+/** The message a create or an edit wrote, failing the test if it waits instead. */
+export const to_written = (sent: CordChatSentOutput): CordChatMessageJson => {
+	if (sent.outcome !== 'written') assert.fail(`expected written, got ${JSON.stringify(sent)}`);
+	return sent.message;
+};
 
 /** Mint a link on `cord_id` as `caller`. */
 export const mint = async (

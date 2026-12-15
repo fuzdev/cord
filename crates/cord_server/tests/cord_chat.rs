@@ -129,6 +129,9 @@ async fn write_message<C: deadpool_postgres::GenericClient + ?Sized>(
         },
     )
     .await?;
+    let created = created
+        .written()
+        .expect("chat's suites write with approval off");
     assert!(created.written.is_some(), "a fresh nonce writes");
     Ok(created.message)
 }
@@ -2467,7 +2470,7 @@ async fn writes_to_one_space_wait_at_its_counter() {
     .await
     .expect("an edit doesn't wait on the write")
     .expect("the edit commits");
-    assert!(edited.written.is_some());
+    assert!(edited.written().expect("written").written.is_some());
     let second = tokio::spawn({
         let pool = pool.clone();
         async move {
@@ -2512,6 +2515,7 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
     let held = query_cord_chat_message_create(&first, &draft("first"))
         .await
         .expect("the first write");
+    let held = held.written().expect("written");
     assert!(held.written.is_some());
     let repeat = tokio::spawn({
         let pool = pool.clone();
@@ -2525,6 +2529,7 @@ async fn a_repeated_nonce_waits_at_the_counter_and_finds_the_first() {
     let repeated = commit_once_waited_on(pool, first, repeat, "the repeat waits at the counter")
         .await
         .expect("the repeat commits");
+    let repeated = repeated.written().expect("written");
     assert!(repeated.written.is_none());
     assert_eq!(repeated.message, held.message);
     assert_eq!(message_count(pool, space).await, 1);
@@ -2861,7 +2866,7 @@ async fn scenario_a_purge_waits_out_an_edit_of_its_author(world: &World) {
     )
     .await
     .expect("the edit");
-    assert!(edited.written.is_some());
+    assert!(edited.written().expect("written").written.is_some());
     purge_second(pool, edit, account, "the purge waits on the edit").await;
     let kept = message_row(pool, message.id).await;
     assert_eq!((kept.0, kept.1.as_str(), kept.2), (None, "just in time", 1));
@@ -3055,7 +3060,7 @@ async fn scenario_a_delete_waits_out_an_edit_at_the_counter(world: &World) {
     )
     .await
     .expect("the edit");
-    assert!(edited.written.is_some());
+    assert!(edited.written().expect("written").written.is_some());
     let deleting = tokio::spawn({
         let pool = pool.clone();
         async move {

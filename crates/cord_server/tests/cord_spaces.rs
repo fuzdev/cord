@@ -321,7 +321,7 @@ async fn scenario_a_space_is_a_child_cell(pool: &Pool, den: &Den) {
     assert_eq!(cell.created_by, None, "role grants are the only authority");
     assert_eq!(
         cell.data,
-        serde_json::json!({ "kind": "line", "name": "the hearth", "restricted": false })
+        serde_json::json!({ "kind": "line", "name": "the hearth", "restricted": false, "approval": "cord" })
     );
 
     let mut stamped: Vec<(String, CellGrantLevel)> =
@@ -539,7 +539,7 @@ async fn scenario_rename_keeps_the_rest(pool: &Pool, den: &Den) {
         .expect("exists");
     assert_eq!(
         cell.data,
-        serde_json::json!({ "kind": "line", "name": "the stove", "restricted": false, "topic": "kept" })
+        serde_json::json!({ "kind": "line", "name": "the stove", "restricted": false, "approval": "cord", "topic": "kept" })
     );
     assert_eq!(cell.created_by, None);
     assert_eq!(cell.updated_by, None, "a space cell names no actor");

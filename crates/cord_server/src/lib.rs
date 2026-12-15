@@ -19,7 +19,8 @@
 //!   instance admins over a cookie session
 //! - `/api/attachments` — with chat, a chat message's files: the upload that
 //!   stores one, over a cookie session, and the read that serves one back
-//!   behind the chat gate ([`cord_chat_attachment_routes`])
+//!   behind the chat gate, or, for a post waiting for approval, to its author
+//!   and the cord's owners and stewards ([`cord_chat_attachment_routes`])
 //!
 //! [`app::CordApp`] holds the long-lived handles — the spine's
 //! `fuz_actions::server::AppBackend`, the cord sets (every cord's presence
@@ -61,7 +62,11 @@
 //! [`cord_forum_queries`] and [`cord_forum_actions`], over the `cord_forum`
 //! tables; each actor's place in a space, in
 //! [`cord_read_marker_queries`]; and what they've read of a forum past it, in
-//! [`cord_forum_read_queries`].
+//! [`cord_forum_read_queries`]. Whether a member's post waits for an owner's
+//! or steward's approval, the instance's, a cord's, and a space's switches
+//! and the one policy over them, is [`cord_approval`], their verbs
+//! [`cord_approval_actions`]; what waits, over the base `cord_hold` tables,
+//! [`cord_hold_queries`], and its verbs [`cord_hold_actions`].
 //!
 //! ## Lock order
 //!
@@ -76,7 +81,8 @@
 //!    holding only the cord row it just inserted, which no one else can see.
 //! 2. **The cord's row**, `FOR NO KEY UPDATE`: those, a space create, and a
 //!    change to who sees a space ([`cord_space_queries`]). Each then reads
-//!    the caller's role afresh. A cord rename takes it alone.
+//!    the caller's role afresh. A cord rename takes it alone, as a flip of
+//!    the cord's approval switch does ([`cord_approval`]).
 //! 3. **The restricted spaces a role set may close or open**, their rows
 //!    `FOR NO KEY UPDATE` in id order, then, for a demotion, their counters
 //!    `FOR UPDATE` ([`cord_member_actions`]). They come before the member's
@@ -106,7 +112,8 @@
 //!    deleted message's or post's author's, `FOR KEY SHARE`
 //!    ([`cord_mention_queries`], [`cord_space_write`]).
 //! 8. **The space's row**, `FOR NO KEY UPDATE`: a visibility change, and a
-//!    space's rename and delete, which take nothing before it.
+//!    space's rename, delete, and approval flip, which take nothing before
+//!    it.
 //! 9. **The space's counter** ([`cord_space_counter_queries`]): `FOR NO KEY
 //!    UPDATE` to take a number from it, as every write to a forum does, `FOR
 //!    KEY SHARE` to change a chat message, `FOR UPDATE` to change who sees the
@@ -114,6 +121,19 @@
 //! 10. **The message's row**, `FOR NO KEY UPDATE` ([`cord_chat_queries`]). A
 //!     forum's writes lock no row after the counter, which each holds alone:
 //!     they write the post's, then its thread's ([`cord_forum_queries`]).
+//!
+//!     **A held post's row**, after the message's ([`cord_hold_queries`]): a
+//!     write that waits inserts it, or changes a held edit's, under the
+//!     counter and any message's row; an approval takes it (deletes it) as
+//!     its write's last step there; a chat delete, and a chat edit written
+//!     rather than held, drop the message's held edit under the message's
+//!     row. A refusal and the author's own verbs lock it `FOR UPDATE` holding
+//!     only their caller's account, and remove, leave, ban, an accept, and a
+//!     space's delete drop the rows they reach after everything else they
+//!     lock but the publish fence. The attachment sweep's expiry locks the
+//!     refused rows it erases holding nothing else, skipping any locked, and
+//!     commits before it reads a fact. Each closes no cycle, since none of
+//!     these waits on a counter or a message's row while holding a hold's.
 //! 11. **An actor's own rows**: its read markers, a space's before its threads'
 //!     ([`cord_forum_read_queries`]), those in thread order, and each thread's
 //!     before the rows of posts read past it; its places on spaces' lists; and
@@ -137,6 +157,14 @@
 //! or makes it wait, holding nothing a purge takes. A lock of
 //! any stronger mode on an account keeps its place.
 //!
+//! **The approval switches** are read plainly under the counter, by every
+//! write that may wait ([`cord_space_write`] §Approval), and a flip never
+//! takes a counter: the instance's locks its `cord_setting` row `FOR UPDATE`
+//! and nothing else, the cord's takes step 2, a space's step 8. So a write
+//! holding the counter while a flip commits goes by the switches it read,
+//! and a flip waits on no write. What a flip changes is only who waits from
+//! then on; nothing it does waits on, or frees, a post already held.
+//!
 //! The attachment sweep stands apart: it waits on no writer of a fact
 //! ([`cord_chat_attachment_sweep`]). What the spine's own writers take on an
 //! account, and the order a purge works in, is `fuz_auth::account_queries`'
@@ -144,6 +172,8 @@
 
 pub mod app;
 pub mod cord_actions;
+pub mod cord_approval;
+pub mod cord_approval_actions;
 pub mod cord_attachments;
 pub mod cord_authz;
 pub mod cord_ban_queries;
@@ -155,6 +185,8 @@ pub mod cord_chat_queries;
 pub mod cord_forum_actions;
 pub mod cord_forum_queries;
 pub mod cord_forum_read_queries;
+pub mod cord_hold_actions;
+pub mod cord_hold_queries;
 pub mod cord_kinds;
 pub mod cord_lines;
 pub mod cord_member_actions;

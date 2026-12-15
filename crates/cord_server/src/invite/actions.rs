@@ -177,6 +177,7 @@ use crate::cord_actions::{
     require_cord_manager_fresh, to_cord_json,
 };
 use crate::cord_authz::{CordRole, cord_role_in};
+use crate::cord_hold_queries::query_cord_holds_drop_authors;
 use crate::cord_kinds::{CordKinds, cord_kinds_handler};
 use crate::cord_queries::query_cord_get;
 use crate::invite::queries::{
@@ -800,6 +801,11 @@ async fn handle_cord_invite_accept<C: GenericClient + ?Sized>(
         // under the accept's cord lock, so a space created meanwhile waits
         kinds
             .member_joined_rows(client, accepted.cord.id, auth.actor.id)
+            .await
+            .map_err(|e| internal_error_with_source("cord_invite_accept", &e))?;
+        // a former member's holds went with their leaving; one a write in
+        // flight left behind it goes now (`crate::cord_hold_queries`)
+        query_cord_holds_drop_authors(client, accepted.cord.id, &[auth.actor.id])
             .await
             .map_err(|e| internal_error_with_source("cord_invite_accept", &e))?;
         // the spine's grant event, as its offer accept emits: the caller is

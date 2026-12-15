@@ -27,6 +27,7 @@ import {
 	all_cord_domain_action_specs,
 	cord_chat_notification_action_specs,
 	cord_forum_notification_action_specs,
+	cord_hold_notification_action_specs,
 	cord_notification_action_specs
 } from './cord_action_specs.ts';
 
@@ -90,6 +91,7 @@ export const gen: Gen = ({ origin_path }) => {
 					...all_cord_domain_action_specs,
 					...cord_chat_notification_action_specs,
 					...cord_forum_notification_action_specs,
+					...cord_hold_notification_action_specs,
 					...cord_notification_action_specs
 				]
 			},

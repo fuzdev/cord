@@ -114,6 +114,25 @@
 //! who leaves or is removed keeps their reactions, as their messages stay.
 //! Reactions are never unread and never counted.
 //!
+//! **Approval.** Where approval is asked ([`crate::cord_approval`]), a
+//! member's create and edit wait: a create is held with its nonce and files,
+//! an edit as new words for the message, which stand meanwhile; another edit
+//! of it while one is held replaces the held words, sending a refused one
+//! again, and an edit back to the words it has, with none waiting, holds
+//! nothing ([`crate::cord_hold_queries`]). Each is asked after its own rules
+//! pass, so what waits could have been written, and under the counter, so a
+//! create repeating its nonce finds the written message first, then the
+//! hold: waiting, it answers it again; closed any other way, it's
+//! [`CordChatError::NotApproved`]. A delete and a reaction never wait. A
+//! delete drops the message's held edit, and so does an edit written rather
+//! than held (approval turned off meanwhile, or its author now exempt), so
+//! approving the older words later never writes over newer ones; each
+//! answers what it dropped, for its push. Approving a hold writes it through
+//! these same writes as its author ([`query_cord_chat_hold_write`]): the
+//! author's gate is checked afresh, their mentions resolved afresh, and the
+//! hold taken under the counter, after an edit's message row, as the write's
+//! last step before it writes.
+//!
 //! **Locks.** Every write takes the steps of [`crate::cord_space_write`],
 //! which holds what each buys: the writer's account, the gate, then the
 //! space's counter (with [`CordCountedKind::Chat`]) and the writer checked
@@ -221,11 +240,16 @@ use fuz_db::tokio_postgres::Row;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
-use crate::cord_attachments::query_cord_attachments_admit;
+use crate::cord_attachments::{CordAttachment, CordAttachmentDraft, query_cord_attachments_admit};
 use crate::cord_authz::CordRole;
 use crate::cord_chat_attachment_queries::{
-    CordChatAttachment, CordChatAttachmentDraft, query_cord_chat_attachments_delete,
-    query_cord_chat_attachments_fill, query_cord_chat_attachments_insert,
+    query_cord_chat_attachments_delete, query_cord_chat_attachments_fill,
+    query_cord_chat_attachments_insert,
+};
+use crate::cord_hold_queries::{
+    CordHoldAct, CordHoldDraft, CordHoldError, CordHoldRow, CordHoldTaking,
+    query_cord_hold_by_nonce, query_cord_hold_edit_drop, query_cord_hold_edit_set,
+    query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
 use crate::cord_mention_queries::query_cord_mention_resolve;
@@ -238,9 +262,9 @@ use crate::cord_space_gate::{
 };
 use crate::cord_space_queries::CordSpaceKind;
 use crate::cord_space_write::{
-    CordSpaceWriter, query_cord_space_next_seq, query_cord_space_write_author_lock,
+    CordSpaceRoute, CordSpaceWriter, query_cord_space_next_seq, query_cord_space_write_author_lock,
     query_cord_space_write_gate, query_cord_space_write_lock_to_change,
-    query_cord_space_write_lock_to_number,
+    query_cord_space_write_route_to_change, query_cord_space_write_route_to_number,
 };
 use crate::cord_text::{CordTextBodyError, validate_cord_text_body};
 
@@ -338,7 +362,7 @@ pub struct CordChatMessageRow {
     /// The files it carries, by ordinal, from `cord_chat_attachment`
     /// ([`crate::cord_chat_attachment_queries`]); fixed when it's written,
     /// empty once deleted. Not a column, filled as `mentions` is.
-    pub attachments: Vec<CordChatAttachment>,
+    pub attachments: Vec<CordAttachment>,
 }
 
 /// One emoji's reactions to a message.
@@ -359,6 +383,44 @@ pub struct CordChatMessageCreated {
     /// Who the new message's push may reach, read under the counter's lock;
     /// `None` for a repeat, which wrote nothing and pushes nothing.
     pub written: Option<CordPushAudience>,
+}
+
+/// What a create or an edit did where approval is asked
+/// ([`crate::cord_approval`]): it was written, or it waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CordChatSent<W> {
+    /// Written, as `W` says.
+    Written(W),
+    /// Held for approval (module doc §Approval), boxed: a hold is the larger.
+    Waiting(Box<CordChatHeld>),
+}
+
+impl<W> CordChatSent<W> {
+    /// What was written, or `None` for what waits.
+    pub fn written(self) -> Option<W> {
+        match self {
+            Self::Written(written) => Some(written),
+            Self::Waiting(_) => None,
+        }
+    }
+
+    /// What waits, or `None` for what was written.
+    pub fn waiting(self) -> Option<Box<CordChatHeld>> {
+        match self {
+            Self::Written(_) => None,
+            Self::Waiting(held) => Some(held),
+        }
+    }
+}
+
+/// A create or an edit held for approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordChatHeld {
+    /// The hold, open.
+    pub hold: CordHoldRow,
+    /// Whether this call held it or changed its words, so the hold's push
+    /// goes out; `false` for a repeat of its nonce, or the same words.
+    pub changed: bool,
 }
 
 /// Why a message body was refused.
@@ -420,6 +482,14 @@ pub enum CordChatError {
     /// doesn't have ([`crate::cord_chat_attachment_queries`] §Possession).
     #[error("a file the message names isn't the author's")]
     AttachmentNotHeld,
+    /// A create repeats the nonce of a hold refused or withdrawn (module doc
+    /// §Approval).
+    #[error("the message wasn't approved")]
+    NotApproved,
+    /// A hold refused: past the author's cap, or, approving one, it isn't
+    /// there or changed.
+    #[error(transparent)]
+    Hold(#[from] CordHoldError),
     /// A driver or decode failure.
     #[error(transparent)]
     Db(#[from] CellError),
@@ -636,23 +706,37 @@ pub struct CordChatMessageDraft<'a> {
     /// The files it carries, in order, at most
     /// [`crate::cord_attachments::CORD_ATTACHMENT_MAX`]; the
     /// author must hold each.
-    pub attachments: &'a [CordChatAttachmentDraft],
+    pub attachments: &'a [CordAttachmentDraft],
 }
 
-/// Write `draft`'s message to its chat space, returning it, or answer the
-/// message its author already wrote there under its nonce, writing nothing
-/// (module doc).
+/// Write `draft`'s message to its chat space, or hold it where approval is
+/// asked.
+///
+/// It answers the message, or the message its author already wrote there
+/// under its nonce, writing nothing (module doc); or, held, the hold, or the
+/// hold its nonce already has (module doc §Approval).
 ///
 /// The locks are the module doc's (§Locks). A repeat is checked as a
 /// create is, its files' possession included, then answers the first.
 ///
 /// # Errors
 ///
-/// [`CordChatError`] naming the refusal, or a driver failure.
+/// [`CordChatError`] naming the refusal, [`CordChatError::NotApproved`] for
+/// a nonce whose hold was refused or withdrawn, or a driver failure.
 pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     client: &C,
     draft: &CordChatMessageDraft<'_>,
-) -> Result<CordChatMessageCreated, CordChatError> {
+) -> Result<CordChatSent<CordChatMessageCreated>, CordChatError> {
+    create_message(client, draft, None).await
+}
+
+/// A create's one body: asking approval (`approving` of `None`), or writing
+/// the hold `approving` names as its author ([`query_cord_chat_hold_write`]).
+async fn create_message<C: GenericClient + ?Sized>(
+    client: &C,
+    draft: &CordChatMessageDraft<'_>,
+    approving: Option<&CordHoldTaking>,
+) -> Result<CordChatSent<CordChatMessageCreated>, CordChatError> {
     let CordChatMessageDraft {
         writer,
         body,
@@ -676,27 +760,63 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     }
     let mut mentions =
         query_cord_mention_resolve(client, cord_id, space_id, author_account_id, body).await?;
-    let numbering = query_cord_space_write_lock_to_number(client, gated).await?;
-    retain_audience(&mut mentions, &numbering.audience);
-    // under the counter's lock, a create with this nonce before this one has
-    // committed, so its message is seen here
-    let sql = format!(
-        "SELECT {} FROM cord_chat_message m
-         WHERE m.space_id = $1 AND m.author_id = $2 AND m.nonce = $3",
-        message_columns("m"),
-    );
-    if let Some(row) = client
-        .query_opt(&sql, &[&space_id, &author_id, &nonce])
-        .await?
-    {
-        let mut message = [decode_message_row(&row)];
-        query_cord_chat_message_parts_fill(client, &mut message).await?;
-        let [message] = message;
-        return Ok(CordChatMessageCreated {
-            message,
-            written: None,
-        });
-    }
+    let route = query_cord_space_write_route_to_number(client, gated).await?;
+    retain_audience(&mut mentions, route.audience());
+    let numbering = if let Some(taking) = approving {
+        route.approved(client, &writer, taking).await?
+    } else {
+        // under the counter's lock, a create with this nonce before this one
+        // has committed, so its message, or its hold, is seen here
+        let sql = format!(
+            "SELECT {} FROM cord_chat_message m
+             WHERE m.space_id = $1 AND m.author_id = $2 AND m.nonce = $3",
+            message_columns("m"),
+        );
+        if let Some(row) = client
+            .query_opt(&sql, &[&space_id, &author_id, &nonce])
+            .await?
+        {
+            let mut message = [decode_message_row(&row)];
+            query_cord_chat_message_parts_fill(client, &mut message).await?;
+            let [message] = message;
+            return Ok(CordChatSent::Written(CordChatMessageCreated {
+                message,
+                written: None,
+            }));
+        }
+        if let Some(hold) = query_cord_hold_by_nonce(client, space_id, author_id, nonce).await? {
+            if !hold.is_open() {
+                return Err(CordChatError::NotApproved);
+            }
+            return Ok(CordChatSent::Waiting(Box::new(CordChatHeld {
+                hold,
+                changed: false,
+            })));
+        }
+        match route {
+            CordSpaceRoute::Write(numbering) => numbering,
+            CordSpaceRoute::Hold(holding) => {
+                let hold = query_cord_hold_insert(
+                    client,
+                    holding.writer(),
+                    &CordHoldDraft {
+                        act: CordHoldAct::Create,
+                        parent_id: None,
+                        edits_id: None,
+                        title: None,
+                        body,
+                        nonce: Some(nonce),
+                        attachments,
+                    },
+                )
+                .await?;
+                return Ok(CordChatSent::Waiting(Box::new(CordChatHeld {
+                    hold,
+                    changed: true,
+                })));
+            }
+        }
+    };
     let seq = query_cord_space_next_seq(client, &numbering).await?;
     let sql = format!(
         "INSERT INTO cord_chat_message (space_id, seq, author_id, body, nonce)
@@ -712,10 +832,80 @@ pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     message.mentions = mentions;
     message.attachments =
         query_cord_chat_attachments_insert(client, message.id, attachments).await?;
-    Ok(CordChatMessageCreated {
+    Ok(CordChatSent::Written(CordChatMessageCreated {
         message,
         written: Some(numbering.audience),
-    })
+    }))
+}
+
+/// What approving a chat hold wrote: the message, and who its push may
+/// reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordChatHoldWritten {
+    pub message: CordChatMessageRow,
+    /// Who the written message's push may reach; `None` for an edit that
+    /// left the message as it was.
+    pub audience: Option<CordPushAudience>,
+}
+
+/// Write the open chat hold `hold` as its author `writer` names, through the
+/// ordinary create or edit, taking the hold `taking` names as the write's last
+/// step (module doc §Approval): what approving it does.
+///
+/// The author's account and gate are the write's, so an author who has left
+/// the cord, or can no longer see its space, is refused as their own write
+/// would be.
+///
+/// # Errors
+///
+/// The write's refusals as the author, [`CordChatError::Hold`] when the hold
+/// is gone or changed, or a driver failure.
+pub async fn query_cord_chat_hold_write<C: GenericClient + ?Sized>(
+    client: &C,
+    writer: &CordSpaceWriter,
+    hold: &CordHoldRow,
+    attachments: &[CordAttachmentDraft],
+    taking: &CordHoldTaking,
+) -> Result<CordChatHoldWritten, CordChatError> {
+    match (hold.act, hold.edits_id, hold.nonce.as_deref()) {
+        (CordHoldAct::Create, _, Some(nonce)) => {
+            let sent = create_message(
+                client,
+                &CordChatMessageDraft {
+                    writer: *writer,
+                    body: &hold.body,
+                    nonce,
+                    attachments,
+                },
+                Some(taking),
+            )
+            .await?;
+            let created = sent.written().ok_or(CordHoldError::NotFound)?;
+            Ok(CordChatHoldWritten {
+                message: created.message,
+                audience: created.written,
+            })
+        }
+        (CordHoldAct::Edit, Some(message_id), _) => {
+            let changed = update_message(
+                client,
+                &CordChatMessageTarget {
+                    writer: *writer,
+                    message_id,
+                },
+                &hold.body,
+                Some(taking),
+            )
+            .await?
+            .written()
+            .ok_or(CordHoldError::NotFound)?;
+            Ok(CordChatHoldWritten {
+                message: changed.message,
+                audience: changed.written,
+            })
+        }
+        _ => Err(CellError::Decode("a hold breaks its table's checks".to_owned()).into()),
+    }
 }
 
 /// Who asks to change a message, the space and cord it's named under, and the
@@ -726,14 +916,28 @@ pub struct CordChatMessageTarget {
     pub message_id: Uuid,
 }
 
-/// A message edit's or a reaction's outcome: the message as it now stands.
+/// A reaction's outcome: the message as it now stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordChatMessageChanged {
     pub message: CordChatMessageRow,
     /// Who the change's push may reach; `None` when this call changed nothing
-    /// (an edit to the body it has, a reaction already there or already
-    /// gone), and pushes nothing.
+    /// (a reaction already there or already gone), and pushes nothing.
     pub written: Option<CordPushAudience>,
+}
+
+/// A written edit's outcome: the message as it now stands, and the held edit
+/// it dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordChatMessageEdited {
+    pub message: CordChatMessageRow,
+    /// Who the change's push may reach; `None` when this call changed nothing
+    /// (an edit to the body it has), and pushes nothing.
+    pub written: Option<CordPushAudience>,
+    /// The message's held edit, waiting or refused, which an edit written
+    /// rather than held drops, so approving it later can't write over these
+    /// words (module doc §Approval); read as withdrawn, for its push. Empty
+    /// for an approval's write, which took its own.
+    pub dropped_holds: Vec<CordHoldRow>,
 }
 
 /// A message delete's outcome: the tombstone.
@@ -753,13 +957,17 @@ pub struct CordChatMessageDeleteWritten {
     pub moderated: bool,
     /// Who the tombstone's push may reach.
     pub audience: CordPushAudience,
+    /// The message's held edit, dropped with it, read as withdrawn, for its
+    /// push.
+    pub dropped_holds: Vec<CordHoldRow>,
 }
 
 /// What a change to a message locks besides its row: the parts of
 /// `lock_cord_chat_message` that differ by verb.
 #[derive(Debug, Clone, Copy)]
 enum CordChatMessageChange<'a> {
-    /// An edit to `body`: the accounts it mentions, resolved and answered.
+    /// An edit to `body`: the accounts it mentions, resolved and answered,
+    /// and approval asked.
     Edit { body: &'a str },
     /// A delete: the author's account, ahead of the counter, since a purge
     /// of it writes the message's row (module doc §Locks).
@@ -775,8 +983,9 @@ struct LockedChatMessage {
     role: CordRole,
     /// An edit's mentions, resolved from its new body; empty otherwise.
     mentions: Vec<Uuid>,
-    /// Who a push of the change may reach, read under the counter's lock.
-    audience: CordPushAudience,
+    /// Who a push of the change may reach, read under the counter's lock,
+    /// and, for an edit, whether it waits; a delete and a reaction never do.
+    route: CordSpaceRoute<CordPushAudience>,
 }
 
 /// Lock and read the message `target` names, after the steps every write
@@ -807,8 +1016,19 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         }
         CordChatMessageChange::React => Vec::new(),
     };
-    let audience = query_cord_space_write_lock_to_change(client, gated).await?;
-    retain_audience(&mut mentions, &audience);
+    let route = match change {
+        CordChatMessageChange::Edit { .. } => {
+            query_cord_space_write_route_to_change(client, gated).await?
+        }
+        CordChatMessageChange::Delete | CordChatMessageChange::React => {
+            CordSpaceRoute::Write(query_cord_space_write_lock_to_change(client, gated).await?)
+        }
+    };
+    let audience = match &route {
+        CordSpaceRoute::Write(audience) => audience,
+        CordSpaceRoute::Hold(holding) => holding.audience(),
+    };
+    retain_audience(&mut mentions, audience);
     let sql = format!(
         "SELECT {} FROM cord_chat_message m
          WHERE m.id = $1 AND m.space_id = $2
@@ -826,18 +1046,36 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         message,
         role,
         mentions,
-        audience,
+        route,
     })
 }
 
+impl LockedChatMessage {
+    /// Who a push of a change that never waits may reach: a delete's or a
+    /// reaction's, whose route is always `Write`.
+    fn audience(self) -> (CordChatMessageRow, CordRole, CordPushAudience) {
+        let audience = match self.route {
+            CordSpaceRoute::Write(audience) => audience,
+            // never reached: only an edit asks
+            CordSpaceRoute::Hold(_) => CordPushAudience::Actors(Vec::new()),
+        };
+        (self.message, self.role, audience)
+    }
+}
+
 /// Replace the body of the message `target` names with `body`, as its
-/// author, and answer it (module doc §Edits and deletes).
+/// author, or hold the new words where approval is asked.
+///
+/// Written, it answers the message (module doc §Edits and deletes); held, the
+/// hold, the message standing as it is (module doc §Approval).
 ///
 /// The prior body is kept as a revision, the message's `revision` bumped and
-/// `edited_at` stamped. A body the same as the one it has changes nothing.
-/// `body` is validated as for a message with files
-/// ([`validate_cord_chat_message_body`]): blank, it's `''`, which only a
-/// message carrying a file may be left with. The files stay as written.
+/// `edited_at` stamped, and its held edit dropped. A body the same as the
+/// one it has changes nothing, unless an edit of it waits, whose words it
+/// then replaces; written, such a body still drops the held edit. `body` is
+/// validated as for a message with files ([`validate_cord_chat_message_body`]):
+/// blank, it's `''`, which only a message carrying a file may be left with.
+/// The files stay as written.
 ///
 /// # Errors
 ///
@@ -849,13 +1087,32 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
     body: &str,
-) -> Result<CordChatMessageChanged, CordChatError> {
+) -> Result<CordChatSent<CordChatMessageEdited>, CordChatError> {
+    update_message(client, target, body, None).await
+}
+
+/// An edit's one body: asking approval (`approving` of `None`), or writing
+/// the held edit `approving` names as its author.
+async fn update_message<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordChatMessageTarget,
+    body: &str,
+    approving: Option<&CordHoldTaking>,
+) -> Result<CordChatSent<CordChatMessageEdited>, CordChatError> {
     let LockedChatMessage {
         message,
         mentions,
-        audience,
+        route,
         ..
     } = lock_cord_chat_message(client, target, CordChatMessageChange::Edit { body }).await?;
+    // approving, the hold is taken under the message's row before the rules,
+    // so one a delete dropped meanwhile reads as gone
+    let route = match approving {
+        Some(taking) => {
+            CordSpaceRoute::Write(route.approved(client, &target.writer, taking).await?)
+        }
+        None => route,
+    };
     if message.deleted_at.is_some() {
         return Err(CordChatError::MessageNotFound);
     }
@@ -866,11 +1123,45 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     if body.is_empty() && message.attachments.is_empty() {
         return Err(CordChatError::BodyBlank);
     }
-    if message.body == body && message.mentions == mentions {
-        return Ok(CordChatMessageChanged {
+    let unchanged = message.body == body && message.mentions == mentions;
+    let audience = match route {
+        CordSpaceRoute::Write(audience) => audience,
+        CordSpaceRoute::Hold(holding) => {
+            return match query_cord_hold_edit_set(
+                client,
+                holding.writer(),
+                message.id,
+                body,
+                unchanged,
+            )
+            .await?
+            {
+                Some((hold, changed)) => Ok(CordChatSent::Waiting(Box::new(CordChatHeld {
+                    hold,
+                    changed,
+                }))),
+                // back to what's written, with no edit waiting: nothing to ask
+                None => Ok(CordChatSent::Written(CordChatMessageEdited {
+                    message,
+                    written: None,
+                    dropped_holds: Vec::new(),
+                })),
+            };
+        }
+    };
+    // written, not held: a held edit of it can no longer be approved over
+    // these words; an approval took its own already
+    let dropped_holds = if approving.is_none() {
+        query_cord_hold_edit_drop(client, message.id).await?
+    } else {
+        Vec::new()
+    };
+    if unchanged {
+        return Ok(CordChatSent::Written(CordChatMessageEdited {
             message,
             written: None,
-        });
+            dropped_holds,
+        }));
     }
     client
         .execute(
@@ -895,10 +1186,11 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     message.mentions = mentions;
     message.reactions = reactions;
     message.attachments = attachments;
-    Ok(CordChatMessageChanged {
+    Ok(CordChatSent::Written(CordChatMessageEdited {
         message,
         written: Some(audience),
-    })
+        dropped_holds,
+    }))
 }
 
 /// Delete the message `target` names, and answer its tombstone (module doc
@@ -925,12 +1217,10 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
 ) -> Result<CordChatMessageDeleted, CordChatError> {
-    let LockedChatMessage {
-        message,
-        role,
-        audience,
-        ..
-    } = lock_cord_chat_message(client, target, CordChatMessageChange::Delete).await?;
+    let (message, role, audience) =
+        lock_cord_chat_message(client, target, CordChatMessageChange::Delete)
+            .await?
+            .audience();
     let by_author = message.author_id == Some(target.writer.actor_id);
     if !by_author
         && !query_cord_may_moderate(client, target.writer.cord_id, message.author_id, role).await?
@@ -966,6 +1256,8 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
         > 0;
     // the files go with the text; the attachment sweep erases their bytes
     query_cord_chat_attachments_delete(client, message.id).await?;
+    // and an edit of it held goes with them (module doc §Approval)
+    let dropped_holds = query_cord_hold_edit_drop(client, message.id).await?;
     let sql = format!(
         "UPDATE cord_chat_message
          SET body = '', revision = revision + 1, deleted_at = NOW(), deleted_by = $2,
@@ -991,6 +1283,7 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
         written: Some(CordChatMessageDeleteWritten {
             moderated: !by_author,
             audience,
+            dropped_holds,
         }),
     })
 }
@@ -1050,9 +1343,10 @@ pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
     emoji: &'static str,
     add: bool,
 ) -> Result<CordChatMessageChanged, CordChatError> {
-    let LockedChatMessage {
-        message, audience, ..
-    } = lock_cord_chat_message(client, target, CordChatMessageChange::React).await?;
+    let (message, _, audience) =
+        lock_cord_chat_message(client, target, CordChatMessageChange::React)
+            .await?
+            .audience();
     if message.deleted_at.is_some() {
         return Err(CordChatError::MessageNotFound);
     }

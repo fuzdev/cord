@@ -52,8 +52,10 @@ use fuz_realtime::ConnectionRegistry;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::cord_chat_actions::CordChat;
+use crate::cord_chat_actions::{CordChat, cord_chat_hold_body_validate};
 use crate::cord_forum_actions::CordForum;
+use crate::cord_hold_actions::{cord_hold_action_specs, hold_not_found};
+use crate::cord_hold_queries::{CordHoldRow, CordHoldTaking};
 use crate::cord_lines::{
     CordLines, queue_cord_line_access_ended, queue_cord_line_close, queue_cord_line_evictions,
 };
@@ -63,6 +65,8 @@ use crate::cord_space_counter_queries::{
     query_cord_space_counter_delete, query_cord_space_read_all, query_cord_space_read_through,
 };
 use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
+use crate::cord_space_write::CordSpaceWriter;
+use fuz_http::JsonrpcError;
 
 /// Each mounted kind's state, held by [`crate::app::CordApp`]; a kind left
 /// unmounted is `None`.
@@ -76,6 +80,8 @@ pub struct CordKinds {
     pub chat: Option<CordChat>,
     /// The forum ([`crate::cord_forum_actions`]), when the forum is mounted.
     pub forum: Option<CordForum>,
+    /// The cord sets the hold verbs publish to ([`crate::cord_hold_actions`]).
+    sets: CordSets,
 }
 
 impl CordKinds {
@@ -94,6 +100,92 @@ impl CordKinds {
             line: mounts.line.then(|| CordLines::new(connections, ice)),
             chat: mounts.chat.then(|| CordChat::new(sets.clone())),
             forum: mounts.forum.then(|| CordForum::new(sets.clone())),
+            sets: sets.clone(),
+        }
+    }
+
+    /// Whether a space of `kind` holds posts for approval
+    /// ([`crate::cord_approval`]) and is mounted: chat and the forum. A line
+    /// never waits: its text is relayed, never stored. The hold verbs mount
+    /// with a kind that holds, and read and decide only in its spaces.
+    #[must_use]
+    pub const fn holds(&self, kind: CordSpaceKind) -> bool {
+        match kind {
+            CordSpaceKind::Line => false,
+            CordSpaceKind::Chat => self.chat.is_some(),
+            CordSpaceKind::Forum => self.forum.is_some(),
+        }
+    }
+
+    /// The mounted kinds that hold, by their `data` names
+    /// ([`Self::holds`]).
+    #[must_use]
+    pub fn holding_kinds(&self) -> Vec<&'static str> {
+        let mut kinds = Vec::new();
+        if self.chat.is_some() {
+            kinds.push("chat");
+        }
+        if self.forum.is_some() {
+            kinds.push("forum");
+        }
+        kinds
+    }
+
+    /// Whether a space of `kind` asks approval of its writes now: chat's,
+    /// when mounted. The forum holds no post yet, so a forum's posts never
+    /// wait.
+    // TODO the forum's writes route through approval
+    #[must_use]
+    pub const fn asks_approval(&self, kind: CordSpaceKind) -> bool {
+        matches!(kind, CordSpaceKind::Chat) && self.chat.is_some()
+    }
+
+    /// In the approval's transaction, write the open `hold` of `space` as its
+    /// author `writer` through the space's kind's ordinary write, taking the
+    /// hold as the write's last step, and queue the kind's own push of what
+    /// it wrote ([`crate::cord_hold_actions`]): chat writes or edits a message
+    /// ([`crate::cord_chat_actions::CordChat::write_hold`]). The forum holds
+    /// nothing yet, so a hold there is none.
+    ///
+    /// # Errors
+    ///
+    /// The kind's refusals as the wire words them.
+    pub(crate) async fn write_hold<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        ctx: &ActionContext<'_>,
+        space: &CordSpaceRow,
+        writer: &CordSpaceWriter,
+        hold: &CordHoldRow,
+        taking: &CordHoldTaking,
+    ) -> Result<(), JsonrpcError> {
+        match (space.kind, &self.chat) {
+            (CordSpaceKind::Chat, Some(chat)) => {
+                chat.write_hold(client, ctx, writer, hold, taking).await
+            }
+            _ => Err(hold_not_found()),
+        }
+    }
+
+    /// Check and normalize `body`, an author's new words for `hold`, waiting
+    /// or refused, of `space`, by the space's kind's rules, with its own
+    /// reason.
+    ///
+    /// # Errors
+    ///
+    /// The kind's refusal of the words.
+    pub(crate) async fn hold_body_validate<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        space: &CordSpaceRow,
+        hold: &CordHoldRow,
+        body: &str,
+    ) -> Result<String, JsonrpcError> {
+        match (space.kind, &self.chat) {
+            (CordSpaceKind::Chat, Some(_)) => {
+                cord_chat_hold_body_validate(client, hold, body).await
+            }
+            _ => Err(hold_not_found()),
         }
     }
 
@@ -108,7 +200,8 @@ impl CordKinds {
     }
 
     /// The mounted kinds' own verbs: the room verbs, when lines are mounted,
-    /// then the chat verbs, when chat is, then the forum's, when it is.
+    /// then the chat verbs, when chat is, then the forum's, when it is, then
+    /// the hold verbs, when a kind that holds is ([`Self::holds`]).
     ///
     /// # Errors
     ///
@@ -124,6 +217,9 @@ impl CordKinds {
         }
         if let Some(forum) = &self.forum {
             specs.extend(forum.action_specs());
+        }
+        if self.chat.is_some() || self.forum.is_some() {
+            specs.extend(cord_hold_action_specs(self, &self.sets));
         }
         Ok(specs)
     }
@@ -386,6 +482,11 @@ mod tests {
                 "cord_chat_reaction_remove",
                 "cord_chat_read_set",
                 "cord_chat_unread_list",
+                "cord_hold_list",
+                "cord_hold_approve",
+                "cord_hold_refuse",
+                "cord_hold_withdraw",
+                "cord_hold_update",
             ]
         );
         assert_eq!(
@@ -408,6 +509,11 @@ mod tests {
                 "cord_forum_read_through",
                 "cord_forum_thread_read_through",
                 "cord_forum_unread_list",
+                "cord_hold_list",
+                "cord_hold_approve",
+                "cord_hold_refuse",
+                "cord_hold_withdraw",
+                "cord_hold_update",
             ]
         );
         assert!(
