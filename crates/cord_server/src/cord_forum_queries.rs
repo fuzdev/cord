@@ -101,7 +101,36 @@
 //! (locked, or every post deleted). A nonce used for the other shape is a client
 //! fault, refused [`CordForumError::NonceTaken`]. A purge nulls the author,
 //! after which no one can repeat their nonce; rows with a null author never
-//! collide.
+//! collide. Held posts share the space (§Approval): under the counter a create
+//! looks for its nonce among the written posts first, then the holds, a
+//! held thread and a held reply each the shape it would be written as.
+//!
+//! **Approval.** Where approval is asked ([`crate::cord_approval`]), a
+//! member's thread, reply, and edit wait ([`crate::cord_hold_queries`]): a
+//! thread is held with its title, body, and nonce; a reply with its parent,
+//! its thread, its body, and its nonce; an edit as new words for the post,
+//! which stand meanwhile, with its thread, and its title when an opening
+//! post's is given. Another edit of a post while one is held replaces the held
+//! words, sending a refused one again, and an edit back to the words it has,
+//! with none waiting, holds nothing. Each is asked after the forum's own rules
+//! pass (the parent in the space, its thread with a post left and not locked
+//! to the writer, the post the writer's own and standing, a title only on an
+//! opening post), so what waits could have been written, and once, under the
+//! counter. A held post takes no number, so it's in no list, no change list,
+//! and nobody's unread. A create repeating its nonce finds the written post
+//! first, then the hold: waiting, it answers it again; closed any other way,
+//! it's [`CordForumError::NotApproved`]. A delete, a pin or a lock, and a
+//! read mark never wait. A delete drops the post's held edit, and so does an
+//! edit written rather than held (approval turned off meanwhile, or its author
+//! now exempt), so approving the older words later never writes over newer
+//! ones; each answers what it dropped, for its push. Approving a hold writes it
+//! through these same writes as its author ([`query_cord_forum_hold_write`]):
+//! the author's gate is checked afresh, the forum's rules are asked as they
+//! stand then, and the hold is taken under the counter as the last step
+//! before the write writes. A thread locked, or left with no post, after a
+//! reply or an edit started waiting doesn't drop it: it waits, or stays
+//! refused, until a decider refuses it or its author withdraws it, and
+//! approving it meanwhile meets the forum's refusal.
 //!
 //! **Locks.** Every write takes the steps of [`crate::cord_space_write`],
 //! which holds what each buys: the author's account, the gate, then, for a
@@ -111,13 +140,21 @@
 //! [`CordCountedKind::Forum`]), and the writer checked again against the
 //! space's audience.
 //!
+//! A thread create, a reply, and an edit ask approval there
+//! ([`crate::cord_space_write`] §Approval); a delete and a thread update take
+//! the counter without asking.
+//!
 //! From there to its commit it's the space's only writer, so it reads the
 //! nonce, the post, and the thread (whether it's locked, whether a post is
 //! left) with no lock of their own, and writes the post's row, then its
-//! thread's. A thread's row is written by no one else: a purge never writes
-//! it, and a read mark's foreign key only key-shares it, which an update of no
-//! key column doesn't conflict with. A post's is written by a purge too, which
-//! nulls the author of its accounts' posts and who deleted one:
+//! thread's. A hold's row comes before both (lib.rs §Lock order): a write that
+//! waits inserts or changes its hold and writes no post; an approval takes its
+//! hold before it writes; a delete and an edit written rather than held drop
+//! the post's held edit before they write the post. A thread's row is written
+//! by no one else: a purge never writes it, and a read mark's foreign key only
+//! key-shares it, which an update of no key column doesn't conflict with. A
+//! post's is written by a purge too, which nulls the author of its accounts'
+//! posts and who deleted one:
 //!
 //! - an edit writes a live post of its own writer's, and a delete a live post
 //!   whose author's account it holds, so a purge that would write either is
@@ -152,6 +189,11 @@ use crate::cord_authz::CordRole;
 use crate::cord_forum_read_queries::{
     CordForumThreadUnread, cord_forum_unread_sql, query_cord_forum_threads_unread,
 };
+use crate::cord_hold_queries::{
+    CordHoldAct, CordHoldDraft, CordHoldError, CordHoldRow, CordHoldTaking, CordPostHeld,
+    CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop, query_cord_hold_edit_set,
+    query_cord_hold_insert,
+};
 use crate::cord_member_queries::query_cord_may_moderate;
 use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
 use crate::cord_sets::CordPushAudience;
@@ -159,8 +201,9 @@ use crate::cord_space_counter_queries::CordCountedKind;
 use crate::cord_space_gate::{CordSpaceGateError, query_cord_space_for_member};
 use crate::cord_space_queries::CordSpaceKind;
 use crate::cord_space_write::{
-    CordSpaceNumbering, CordSpaceWriter, query_cord_space_write_author_lock,
+    CordSpaceNumbering, CordSpaceRoute, CordSpaceWriter, query_cord_space_write_author_lock,
     query_cord_space_write_gate, query_cord_space_write_lock_to_number,
+    query_cord_space_write_route_to_number,
 };
 use crate::cord_text::{CordTextBodyError, validate_cord_text_body};
 
@@ -375,6 +418,14 @@ pub enum CordForumError {
     /// An edit names a title for a reply, which has none.
     #[error("a reply has no title")]
     ReplyTitle,
+    /// A create repeats the nonce of a hold refused or withdrawn (module doc
+    /// §Approval).
+    #[error("the post wasn't approved")]
+    NotApproved,
+    /// A hold refused: past the author's cap, or, approving one, it isn't
+    /// there or changed.
+    #[error(transparent)]
+    Hold(#[from] CordHoldError),
     /// A driver or decode failure.
     #[error(transparent)]
     Db(#[from] CellError),
@@ -596,6 +647,11 @@ pub struct CordForumPostChanged {
     /// Who the change's push may reach, read under the counter's lock; `None`
     /// when nothing changed, which pushes nothing.
     pub written: Option<CordPushAudience>,
+    /// The post's held edit, waiting or refused, which a delete or an edit
+    /// written rather than held drops, so approving it later can't write over
+    /// these words (module doc §Approval); read as withdrawn, for its push.
+    /// Empty for an approval's write, which took its own.
+    pub dropped_holds: Vec<CordHoldRow>,
 }
 
 /// What a thread update names: the thread, who changes it where, and the
@@ -635,9 +691,9 @@ struct CordForumWrite {
     role: CordRole,
 }
 
-/// The steps every write to a forum space takes before its own (module doc
+/// The steps a delete and a thread update take before their own (module doc
 /// §Locks), a delete's naming the post whose author's account it takes before
-/// the counter.
+/// the counter. Neither ever waits for approval, so neither asks.
 async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
     client: &C,
     writer: &CordSpaceWriter,
@@ -650,6 +706,27 @@ async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
     }
     let numbering = query_cord_space_write_lock_to_number(client, gated).await?;
     Ok(CordForumWrite { numbering, role })
+}
+
+/// A write to a forum space that may wait for approval, past its steps
+/// (module doc §Locks): its counter held and approval asked, and its writer's
+/// role as the gate read it.
+struct CordForumRoute {
+    route: CordSpaceRoute<CordSpaceNumbering>,
+    role: CordRole,
+}
+
+/// The steps a thread create, a reply, and an edit take before their own
+/// (module doc §Locks), approval asked under the counter (module doc
+/// §Approval).
+async fn route_cord_forum_write<C: GenericClient + ?Sized>(
+    client: &C,
+    writer: &CordSpaceWriter,
+) -> Result<CordForumRoute, CordForumError> {
+    let gated = query_cord_space_write_gate(client, writer, CordCountedKind::Forum).await?;
+    let role = gated.role();
+    let route = query_cord_space_write_route_to_number(client, gated).await?;
+    Ok(CordForumRoute { route, role })
 }
 
 /// The numbers a new post takes: its own and its change's.
@@ -811,38 +888,86 @@ async fn query_cord_forum_thread_touch<C: GenericClient + ?Sized>(
     ))
 }
 
-/// Start a thread in its forum space, writing the thread and its opening
-/// post, or answer the thread its author already started there under its
-/// nonce, writing nothing (module doc §The nonce).
+/// Start a thread in its forum space, or hold it where approval is asked.
+///
+/// It writes the thread and its opening post, or holds the two (module doc
+/// §Approval); or answers the thread its author already started there under
+/// its nonce, or the hold that nonce already has, writing nothing (module doc
+/// §The nonce).
 ///
 /// The locks are the module doc's (§Locks).
 ///
 /// # Errors
 ///
-/// [`CordForumError::NonceTaken`] when the nonce names a reply, the gate's
-/// refusals, or a driver failure.
+/// [`CordForumError::NonceTaken`] when the nonce names a reply, written or
+/// held, [`CordForumError::NotApproved`] when it names a thread held and not
+/// approved, [`CordForumError::Hold`] past the author's cap of held posts, the
+/// gate's refusals, or a driver failure.
 pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
     client: &C,
     draft: &CordForumThreadDraft<'_>,
-) -> Result<CordForumThreadCreated, CordForumError> {
+) -> Result<CordPostSent<CordForumThreadCreated>, CordForumError> {
+    thread_create(client, draft, None).await
+}
+
+/// A thread create's one body: asking approval (`approving` of `None`), or
+/// writing the hold `approving` names as its author
+/// ([`query_cord_forum_hold_write`]).
+async fn thread_create<C: GenericClient + ?Sized>(
+    client: &C,
+    draft: &CordForumThreadDraft<'_>,
+    approving: Option<&CordHoldTaking>,
+) -> Result<CordPostSent<CordForumThreadCreated>, CordForumError> {
     let CordForumThreadDraft {
         writer,
         title,
         body,
         nonce,
     } = *draft;
-    let CordForumWrite { numbering, .. } = lock_cord_forum_write(client, &writer, None).await?;
-    if let Some(post) = query_cord_forum_post_by_nonce(client, &writer, nonce).await? {
-        if post.parent_id.is_some() {
-            return Err(CordForumError::NonceTaken);
+    let CordForumRoute { route, .. } = route_cord_forum_write(client, &writer).await?;
+    let numbering = if let Some(taking) = approving {
+        route.approved(client, &writer, taking).await?
+    } else {
+        if let Some(post) = query_cord_forum_post_by_nonce(client, &writer, nonce).await? {
+            if post.parent_id.is_some() {
+                return Err(CordForumError::NonceTaken);
+            }
+            let thread =
+                query_cord_forum_thread_get(client, writer.space_id, post.thread_id).await?;
+            return Ok(CordPostSent::Written(CordForumThreadCreated {
+                thread,
+                post,
+                written: None,
+            }));
         }
-        let thread = query_cord_forum_thread_get(client, writer.space_id, post.thread_id).await?;
-        return Ok(CordForumThreadCreated {
-            thread,
-            post,
-            written: None,
-        });
-    }
+        if let Some(held) = held_by_nonce(client, &writer, nonce, false).await? {
+            return Ok(held);
+        }
+        match route {
+            CordSpaceRoute::Write(numbering) => numbering,
+            CordSpaceRoute::Hold(holding) => {
+                let hold = query_cord_hold_insert(
+                    client,
+                    holding.writer(),
+                    &CordHoldDraft {
+                        act: CordHoldAct::Create,
+                        parent_id: None,
+                        thread_id: None,
+                        edits_id: None,
+                        title: Some(title),
+                        body,
+                        nonce: Some(nonce),
+                        attachments: &[],
+                    },
+                )
+                .await?;
+                return Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
+                    hold,
+                    changed: true,
+                })));
+            }
+        }
+    };
     let CordForumPostNumbers { seq, changed_seq } =
         query_cord_forum_next_post(client, &numbering).await?;
     let sql = format!(
@@ -879,16 +1004,46 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
         )
         .await?;
     let post = decode_post_row(&row);
-    Ok(CordForumThreadCreated {
+    Ok(CordPostSent::Written(CordForumThreadCreated {
         thread,
         post,
         written: Some(numbering.audience),
-    })
+    }))
 }
 
-/// Reply to a post in its forum space, or answer the reply its author
-/// already wrote there under its nonce, writing nothing (module doc §The
-/// nonce).
+/// The hold the writer keeps under `nonce` in the space, as a create of the
+/// shape `reply` names answers it: none, the hold waiting again, or the
+/// refusal of a nonce held for the other shape or held and not approved
+/// (module doc §The nonce). Called under the counter, after the written posts'
+/// lookup.
+async fn held_by_nonce<C: GenericClient + ?Sized, W>(
+    client: &C,
+    writer: &CordSpaceWriter,
+    nonce: &str,
+    reply: bool,
+) -> Result<Option<CordPostSent<W>>, CordForumError> {
+    let Some(hold) =
+        query_cord_hold_by_nonce(client, writer.space_id, writer.actor_id, nonce).await?
+    else {
+        return Ok(None);
+    };
+    if hold.parent_id.is_some() != reply {
+        return Err(CordForumError::NonceTaken);
+    }
+    if !hold.is_open() {
+        return Err(CordForumError::NotApproved);
+    }
+    Ok(Some(CordPostSent::Waiting(Box::new(CordPostHeld {
+        hold,
+        changed: false,
+    }))))
+}
+
+/// Reply to a post in its forum space, or hold the reply where approval is
+/// asked (module doc §Approval).
+///
+/// Or it answers the reply its author already wrote there under its nonce, or
+/// the hold that nonce already has, writing nothing (module doc §The nonce).
 ///
 /// A new reply is written below its parent and moves its thread's activity.
 /// The reply's thread is its parent's, and its depth one past its parent's.
@@ -901,26 +1056,43 @@ pub async fn query_cord_forum_thread_create<C: GenericClient + ?Sized>(
 /// [`CordForumError::ThreadNotFound`] when its thread has no post left,
 /// [`CordForumError::ThreadLocked`] when it's locked and the writer a plain
 /// member, [`CordForumError::NonceTaken`] when the nonce names an opening post,
-/// the gate's refusals, or a driver failure.
+/// written or held, [`CordForumError::NotApproved`] when it names a reply held
+/// and not approved, [`CordForumError::Hold`] past the author's cap of held
+/// posts, the gate's refusals, or a driver failure.
 pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
     client: &C,
     draft: &CordForumReplyDraft<'_>,
-) -> Result<CordForumReplyCreated, CordForumError> {
+) -> Result<CordPostSent<CordForumReplyCreated>, CordForumError> {
+    reply_create(client, draft, None).await
+}
+
+/// A reply's one body: asking approval (`approving` of `None`), or writing
+/// the hold `approving` names as its author.
+async fn reply_create<C: GenericClient + ?Sized>(
+    client: &C,
+    draft: &CordForumReplyDraft<'_>,
+    approving: Option<&CordHoldTaking>,
+) -> Result<CordPostSent<CordForumReplyCreated>, CordForumError> {
     let CordForumReplyDraft {
         writer,
         parent_id,
         body,
         nonce,
     } = *draft;
-    let CordForumWrite { numbering, role } = lock_cord_forum_write(client, &writer, None).await?;
-    if let Some(post) = query_cord_forum_post_by_nonce(client, &writer, nonce).await? {
-        if post.parent_id.is_none() {
-            return Err(CordForumError::NonceTaken);
+    let CordForumRoute { route, role } = route_cord_forum_write(client, &writer).await?;
+    if approving.is_none() {
+        if let Some(post) = query_cord_forum_post_by_nonce(client, &writer, nonce).await? {
+            if post.parent_id.is_none() {
+                return Err(CordForumError::NonceTaken);
+            }
+            return Ok(CordPostSent::Written(CordForumReplyCreated {
+                post,
+                written: None,
+            }));
         }
-        return Ok(CordForumReplyCreated {
-            post,
-            written: None,
-        });
+        if let Some(held) = held_by_nonce(client, &writer, nonce, true).await? {
+            return Ok(held);
+        }
     }
     let parent = query_cord_forum_post_get(client, writer.space_id, parent_id).await?;
     let thread_id = parent.thread_id;
@@ -928,6 +1100,31 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
     let thread =
         require_live(query_cord_forum_thread_get(client, writer.space_id, thread_id).await?)?;
     require_unlocked(&thread, role)?;
+    let numbering = match (approving, route) {
+        (Some(taking), route) => route.approved(client, &writer, taking).await?,
+        (None, CordSpaceRoute::Write(numbering)) => numbering,
+        (None, CordSpaceRoute::Hold(holding)) => {
+            let hold = query_cord_hold_insert(
+                client,
+                holding.writer(),
+                &CordHoldDraft {
+                    act: CordHoldAct::Create,
+                    parent_id: Some(parent_id),
+                    thread_id: Some(thread_id),
+                    edits_id: None,
+                    title: None,
+                    body,
+                    nonce: Some(nonce),
+                    attachments: &[],
+                },
+            )
+            .await?;
+            return Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
+                hold,
+                changed: true,
+            })));
+        }
+    };
     let CordForumPostNumbers { seq, changed_seq } =
         query_cord_forum_next_post(client, &numbering).await?;
     let sql = format!(
@@ -964,23 +1161,28 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
         &[&seq],
     )
     .await?;
-    Ok(CordForumReplyCreated {
+    Ok(CordPostSent::Written(CordForumReplyCreated {
         post,
         written: Some(CordForumReplyWritten {
             thread,
             audience: numbering.audience,
         }),
-    })
+    }))
 }
 
-/// Replace the body of the post `target` names with `body`, as its author,
-/// and, on an opening post, its title with `title` when given (module doc
-/// §Edits and deletes).
+/// Edit the post `target` names as its author, or hold the edit where
+/// approval is asked.
+///
+/// Its body becomes `body`, and, on an opening post, its title `title` when
+/// given (module doc §Edits and deletes); or the new words are held (module
+/// doc §Approval), the post standing as it is.
 ///
 /// Both are validated ([`validate_cord_forum_post_body`],
 /// [`validate_cord_forum_thread_title`]). What they replace is kept as a
-/// revision, the post's `revision` bumped and `edited_at` stamped. An edit that
-/// changes neither writes nothing.
+/// revision, the post's `revision` bumped and `edited_at` stamped, and its
+/// held edit dropped. An edit that changes neither writes nothing, unless an
+/// edit of the post waits, whose words it then replaces; written, such an
+/// edit still drops the held edit.
 ///
 /// # Errors
 ///
@@ -988,16 +1190,29 @@ pub async fn query_cord_forum_reply_create<C: GenericClient + ?Sized>(
 /// deleted, [`CordForumError::PostForbidden`] for one the writer didn't write
 /// (a purged author's included), [`CordForumError::ThreadLocked`] when its
 /// thread is locked and the writer a plain member,
-/// [`CordForumError::ReplyTitle`] for a title on a reply, the gate's refusals,
-/// or a driver failure.
+/// [`CordForumError::ReplyTitle`] for a title on a reply,
+/// [`CordForumError::Hold`] past the author's cap of held posts, the gate's
+/// refusals, or a driver failure.
 pub async fn query_cord_forum_post_update<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordForumPostTarget,
     body: &str,
     title: Option<&str>,
-) -> Result<CordForumPostChanged, CordForumError> {
+) -> Result<CordPostSent<CordForumPostChanged>, CordForumError> {
+    post_update(client, target, body, title, None).await
+}
+
+/// An edit's one body: asking approval (`approving` of `None`), or writing
+/// the held edit `approving` names as its author.
+async fn post_update<C: GenericClient + ?Sized>(
+    client: &C,
+    target: &CordForumPostTarget,
+    body: &str,
+    title: Option<&str>,
+    approving: Option<&CordHoldTaking>,
+) -> Result<CordPostSent<CordForumPostChanged>, CordForumError> {
     let CordForumPostTarget { writer, post_id } = *target;
-    let CordForumWrite { numbering, role } = lock_cord_forum_write(client, &writer, None).await?;
+    let CordForumRoute { route, role } = route_cord_forum_write(client, &writer).await?;
     let post = query_cord_forum_post_get(client, writer.space_id, post_id).await?;
     if post.deleted_at.is_some() {
         return Err(CordForumError::PostNotFound);
@@ -1011,13 +1226,51 @@ pub async fn query_cord_forum_post_update<C: GenericClient + ?Sized>(
         return Err(CordForumError::ReplyTitle);
     }
     // an opening post keeps the title it has when none is given, a reply none
-    let title = title.or(post.title.as_deref());
-    if post.body == body && post.title.as_deref() == title {
-        return Ok(CordForumPostChanged {
+    let new_title = title.or(post.title.as_deref());
+    let unchanged = post.body == body && post.title.as_deref() == new_title;
+    let numbering = match (approving, route) {
+        (Some(taking), route) => route.approved(client, &writer, taking).await?,
+        (None, CordSpaceRoute::Write(numbering)) => numbering,
+        (None, CordSpaceRoute::Hold(holding)) => {
+            return match query_cord_hold_edit_set(
+                client,
+                holding.writer(),
+                post.id,
+                Some(post.thread_id),
+                title,
+                body,
+                unchanged,
+            )
+            .await?
+            {
+                Some((hold, changed)) => Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
+                    hold,
+                    changed,
+                }))),
+                // back to what's written, with no edit waiting: nothing to ask
+                None => Ok(CordPostSent::Written(CordForumPostChanged {
+                    thread,
+                    post,
+                    written: None,
+                    dropped_holds: Vec::new(),
+                })),
+            };
+        }
+    };
+    // written, not held: a held edit of it can no longer be approved over
+    // these words; an approval took its own already
+    let dropped_holds = if approving.is_none() {
+        query_cord_hold_edit_drop(client, post.id).await?
+    } else {
+        Vec::new()
+    };
+    if unchanged {
+        return Ok(CordPostSent::Written(CordForumPostChanged {
             thread,
             post,
             written: None,
-        });
+            dropped_holds,
+        }));
     }
     let changed_seq = query_cord_forum_next_change(client, &numbering).await?;
     client
@@ -1035,13 +1288,147 @@ pub async fn query_cord_forum_post_update<C: GenericClient + ?Sized>(
         post_columns("cord_forum_post"),
     );
     let row = client
-        .query_one(&sql, &[&post.id, &title, &body, &changed_seq])
+        .query_one(&sql, &[&post.id, &new_title, &body, &changed_seq])
         .await?;
-    Ok(CordForumPostChanged {
+    Ok(CordPostSent::Written(CordForumPostChanged {
         thread: query_cord_forum_thread_touch(client, post.thread_id, changed_seq, "", &[]).await?,
         post: decode_post_row(&row),
         written: Some(numbering.audience),
-    })
+        dropped_holds,
+    }))
+}
+
+/// What approving a forum hold wrote: the thread and the post as the write
+/// left them, and who their push may reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordForumHoldWritten {
+    pub thread: CordForumThreadRow,
+    pub post: CordForumPostRow,
+    /// Who the push may reach; `None` for an edit that left the post as it
+    /// was.
+    pub audience: Option<CordPushAudience>,
+}
+
+/// Write the open forum hold `hold` as its author `writer` names: what
+/// approving it does.
+///
+/// It goes through the ordinary thread create, reply, or edit, taking the hold
+/// `taking` names as the last step before the write writes (module doc
+/// §Approval).
+///
+/// The author's account and gate are the write's, so an author who has left
+/// the cord, or can no longer see its space, is refused as their own write
+/// would be, and the forum's rules are asked as of now: a reply or an edit in
+/// a thread locked since is [`CordForumError::ThreadLocked`], a reply in a
+/// thread with no post left [`CordForumError::ThreadNotFound`], an edit of a
+/// post deleted since [`CordForumError::PostNotFound`]; a reply to a parent
+/// deleted since is written, as any reply to it would be.
+///
+/// # Errors
+///
+/// The write's refusals as the author, [`CordForumError::Hold`] when the hold
+/// is gone or changed, or a driver failure.
+pub async fn query_cord_forum_hold_write<C: GenericClient + ?Sized>(
+    client: &C,
+    writer: &CordSpaceWriter,
+    hold: &CordHoldRow,
+    taking: &CordHoldTaking,
+) -> Result<CordForumHoldWritten, CordForumError> {
+    let not_written = || CordForumError::Hold(CordHoldError::NotFound);
+    match (
+        hold.act,
+        hold.parent_id,
+        hold.edits_id,
+        hold.nonce.as_deref(),
+    ) {
+        (CordHoldAct::Create, None, _, Some(nonce)) => {
+            let title = hold
+                .title
+                .as_deref()
+                .ok_or_else(|| CellError::Decode("a held thread has no title".to_owned()))?;
+            let created = thread_create(
+                client,
+                &CordForumThreadDraft {
+                    writer: *writer,
+                    title,
+                    body: &hold.body,
+                    nonce,
+                },
+                Some(taking),
+            )
+            .await?
+            .written()
+            .ok_or_else(not_written)?;
+            Ok(CordForumHoldWritten {
+                thread: created.thread,
+                post: created.post,
+                audience: created.written,
+            })
+        }
+        (CordHoldAct::Create, Some(parent_id), _, Some(nonce)) => {
+            let created = reply_create(
+                client,
+                &CordForumReplyDraft {
+                    writer: *writer,
+                    parent_id,
+                    body: &hold.body,
+                    nonce,
+                },
+                Some(taking),
+            )
+            .await?
+            .written()
+            .ok_or_else(not_written)?;
+            let written = created.written.ok_or_else(not_written)?;
+            Ok(CordForumHoldWritten {
+                thread: written.thread,
+                post: created.post,
+                audience: Some(written.audience),
+            })
+        }
+        (CordHoldAct::Edit, _, Some(post_id), _) => {
+            let changed = post_update(
+                client,
+                &CordForumPostTarget {
+                    writer: *writer,
+                    post_id,
+                },
+                &hold.body,
+                hold.title.as_deref(),
+                Some(taking),
+            )
+            .await?
+            .written()
+            .ok_or_else(not_written)?;
+            Ok(CordForumHoldWritten {
+                thread: changed.thread,
+                post: changed.post,
+                audience: changed.written,
+            })
+        }
+        _ => Err(CellError::Decode("a hold breaks its table's checks".to_owned()).into()),
+    }
+}
+
+/// Whether the post `post_id` of the forum space `space_id` is its thread's
+/// opening post, which alone carries a title: `None` when the space holds no
+/// such post. A plain read.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_forum_post_opens_thread<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    post_id: Uuid,
+) -> Result<Option<bool>, CellError> {
+    Ok(client
+        .query_opt(
+            "SELECT parent_id IS NULL FROM cord_forum_post WHERE id = $1 AND space_id = $2",
+            &[&post_id, &space_id],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 
 /// Delete the post `target` names, and answer its tombstone (module doc §Edits
@@ -1077,9 +1464,12 @@ pub async fn query_cord_forum_post_delete<C: GenericClient + ?Sized>(
             thread: query_cord_forum_thread_get(client, writer.space_id, post.thread_id).await?,
             post,
             written: None,
+            dropped_holds: Vec::new(),
         });
     }
     let changed_seq = query_cord_forum_next_change(client, &numbering).await?;
+    // an edit of it held goes with its words (module doc §Approval)
+    let dropped_holds = query_cord_hold_edit_drop(client, post.id).await?;
     client
         .execute(
             "DELETE FROM cord_forum_revision WHERE post_id = $1",
@@ -1112,6 +1502,7 @@ pub async fn query_cord_forum_post_delete<C: GenericClient + ?Sized>(
         .await?,
         post: decode_post_row(&row),
         written: Some(numbering.audience),
+        dropped_holds,
     })
 }
 

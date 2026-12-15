@@ -13,10 +13,10 @@ import { assert_frontend_specs_registered } from '@fuzdev/fuz_app/testing/cross_
 import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.ts';
 import {
 	CordForumEventParams,
-	CordForumPostCreateOutput,
+	CordForumPostCreateWritten,
 	CordForumPostListOutput,
 	CordForumReadSetOutput,
-	CordForumThreadCreateOutput,
+	CordForumThreadCreateWritten,
 	CordForumThreadListOutput,
 	CordForumUnreadListOutput,
 	CordSpaceKind,
@@ -70,7 +70,7 @@ describe('a forum-only build', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const board = await create_space(fixture, cord.id, 'forum', 'the board');
-		const start = async (title: string): Promise<CordForumThreadCreateOutput> =>
+		const start = async (title: string): Promise<CordForumThreadCreateWritten> =>
 			expect_output(
 				await call(fixture, fixture, 'cord_forum_thread_create', {
 					cord_id: cord.id,
@@ -79,9 +79,9 @@ describe('a forum-only build', () => {
 					body: `about ${title}`,
 					nonce: crypto.randomUUID()
 				}),
-				CordForumThreadCreateOutput
+				CordForumThreadCreateWritten
 			);
-		const reply = async (parent_id: string): Promise<CordForumPostCreateOutput['post']> =>
+		const reply = async (parent_id: string): Promise<CordForumPostCreateWritten['post']> =>
 			expect_output(
 				await call(fixture, fixture, 'cord_forum_post_create', {
 					cord_id: cord.id,
@@ -90,7 +90,7 @@ describe('a forum-only build', () => {
 					body: 'a reply',
 					nonce: crypto.randomUUID()
 				}),
-				CordForumPostCreateOutput
+				CordForumPostCreateWritten
 			).post;
 		const picnic = await start('the picnic');
 		await start('the rota');
@@ -126,7 +126,7 @@ describe('a forum-only build', () => {
 		const cord = await create_cord(fixture);
 		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
 		const where = { cord_id: cord.id, space_id: board };
-		const start = async (title: string): Promise<CordForumThreadCreateOutput> =>
+		const start = async (title: string): Promise<CordForumThreadCreateWritten> =>
 			expect_output(
 				await call(fixture, fixture, 'cord_forum_thread_create', {
 					...where,
@@ -134,7 +134,7 @@ describe('a forum-only build', () => {
 					body: title,
 					nonce: crypto.randomUUID()
 				}),
-				CordForumThreadCreateOutput
+				CordForumThreadCreateWritten
 			);
 		await start('before');
 		const ada = await fixture.create_account({ username: 'ada' });
@@ -277,7 +277,7 @@ describe('a forum-only build', () => {
 					body: 'who brings what?',
 					nonce: crypto.randomUUID()
 				}),
-				CordForumThreadCreateOutput
+				CordForumThreadCreateWritten
 			);
 			assert.deepEqual(await pushed(opening.id), { ...where, thread, post: opening });
 			const { post } = expect_output(
@@ -287,7 +287,7 @@ describe('a forum-only build', () => {
 					body: 'plates',
 					nonce: crypto.randomUUID()
 				}),
-				CordForumPostCreateOutput
+				CordForumPostCreateWritten
 			);
 			const replied = await pushed(post.id);
 			assert.deepEqual(replied.post, post);

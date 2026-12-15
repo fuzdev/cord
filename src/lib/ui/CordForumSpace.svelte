@@ -241,7 +241,7 @@
 			ok: true,
 			keep: true,
 			settled: sent.settled.then((settled) => {
-				if (settled.ok) open_started(settled.thread);
+				if (settled.ok && settled.thread) open_started(settled.thread);
 				return settled;
 			})
 		};

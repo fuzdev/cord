@@ -388,7 +388,7 @@
 			ok: true,
 			keep: true,
 			settled: sent.settled.then((settled) => {
-				if (settled.ok) then?.(settled.post, text);
+				if (settled.ok && settled.post) then?.(settled.post, text);
 				return settled;
 			})
 		};

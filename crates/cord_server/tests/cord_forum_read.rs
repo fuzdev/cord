@@ -1136,7 +1136,9 @@ async fn scenario_an_uncommitted_reply_stays_unread(world: &World) {
         },
     )
     .await
-    .expect("the reply");
+    .expect("the reply")
+    .written()
+    .expect("an owner's reply is written");
     assert_eq!(
         world
             .thread_read_through(&board, board.member, &thread, FAR)

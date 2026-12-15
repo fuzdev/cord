@@ -5,27 +5,33 @@
 //!   cookie session only. Starts a thread (`title`, under the cord name
 //!   rules) with its opening post (`body`, under `cord_text`'s rules), both
 //!   numbered next in the space ([`crate::cord_forum_queries`]), and answers
-//!   `{thread, post}`; once it commits, publishes them as
-//!   [`CORD_FORUM_EVENT_METHOD`] (§Pushes). It takes the client's `nonce`: a
-//!   create repeating a nonce its author already used in the space for a
-//!   thread answers that thread and post, writing and publishing nothing; one
-//!   its author used for a reply is refused as invalid params, with no reason.
+//!   `{outcome: 'written', thread, post}`; once it commits, publishes them as
+//!   [`CORD_FORUM_EVENT_METHOD`] (§Pushes). Or it waits (§Approval). It takes
+//!   the client's `nonce`: a create repeating a nonce its author already used
+//!   in the space for a thread answers that thread and post, writing and
+//!   publishing nothing; one its author used for a reply, written or held, is
+//!   refused as invalid params, with no reason.
 //! - `cord_forum_post_create`: any member who sees the space, over a cookie
 //!   session only. Replies to a post of the space (`parent_id`), below it in
 //!   its thread, moving the thread's activity and reply count, and answers
-//!   `{post}`; once it commits, publishes the post with its thread as it now
-//!   stands, as a thread create does. A nonce its author already used for a
-//!   reply answers that reply, writing and publishing nothing; one used for a
-//!   thread is refused as invalid params.
+//!   `{outcome: 'written', post}`; once it commits, publishes the post with
+//!   its thread as it now stands, as a thread create does. Or it waits
+//!   (§Approval). A nonce its author already used for a reply answers that
+//!   reply, writing and publishing nothing; one used for a thread, written or
+//!   held, is refused as invalid params.
 //!   A deleted post is answered like any other while its thread has a post
 //!   left. In a locked thread only an owner or steward replies; anyone else is
 //!   refused [`ERROR_CORD_FORUM_THREAD_LOCKED`].
 //! - `cord_forum_post_update`: the post's author, over a cookie session only.
 //!   Replaces its `body`, and its `title` when one is given, which only a
 //!   thread's opening post has (a title for a reply is refused as an invalid
-//!   title), keeps what they replaced as a revision, and answers `{thread,
-//!   post}`, publishing both. An edit that changes nothing answers them as they
-//!   stand and publishes nothing. A deleted post is
+//!   title), keeps what they replaced as a revision, and answers `{outcome:
+//!   'written', thread, post}`, publishing both. Or it waits (§Approval):
+//!   a new edit replaces what waits, its title included, an absent title
+//!   keeping the post's as a written edit's does (`cord_hold_update`, the
+//!   author's change of what waits, keeps the held title when it names
+//!   none). An edit that changes nothing answers them as they stand and
+//!   publishes nothing. A deleted post is
 //!   [`ERROR_CORD_FORUM_POST_NOT_FOUND`], someone else's
 //!   [`ERROR_CORD_FORUM_POST_FORBIDDEN`], and one in a locked thread, for
 //!   anyone but an owner or steward, [`ERROR_CORD_FORUM_THREAD_LOCKED`].
@@ -34,8 +40,9 @@
 //!   [`ERROR_CORD_FORUM_POST_FORBIDDEN`]), over a cookie session only, in a
 //!   locked thread too. Erases its words, every earlier version of them, and
 //!   an opening post's title, leaving a tombstone in its place with the replies
-//!   below it, and answers `{thread, post}`, publishing both. One already
-//!   deleted changes nothing for anyone who may delete it. Audited as
+//!   below it, and answers `{thread, post}`, publishing both, and drops an edit
+//!   of it that waits (§Approval). One already deleted changes nothing for
+//!   anyone who may delete it. Never waits. Audited as
 //!   [`CORD_FORUM_POST_DELETE_AUDIT_EVENT`] only when the deleter isn't its
 //!   author.
 //! - `cord_forum_thread_update`: an owner or steward (else
@@ -100,6 +107,26 @@
 //!   [`crate::cord_forum_read_queries::CORD_FORUM_UNREAD_SEQS_MAX`], with
 //!   `has_more`). The numbers, not a count, so a reader merges them with what
 //!   it hears and what it marks.
+//!
+//! **Approval.** Where approval is asked ([`crate::cord_approval`]), a
+//! member's thread, reply, and edit wait for an owner's or steward's approval
+//! ([`crate::cord_forum_queries`] §Approval), each asked only once the
+//! forum's own rules pass, so what waits could have been written. Each then
+//! answers `{outcome: 'waiting', hold}`, the hold as `cord_hold_list` answers
+//! it, pushed only to its author and the cord's owners and stewards as
+//! `cord_hold_event` ([`crate::cord_hold_actions`]), and takes no number, so
+//! it's in no list, no change list, and nobody's unread. A create repeating the
+//! nonce of a hold answers it again while it waits, and
+//! `cord_post_not_approved` once it was refused or withdrawn; one past its
+//! author's cap of open holds is `cord_hold_limit_reached`. A delete, a pin, a
+//! lock, and the read marks never wait. A delete, or an edit written rather
+//! than held, drops the post's held edit, pushed to its author and deciders
+//! as withdrawn. An approval writes as the author
+//! through these same writes, under the forum's rules as they stand then (a
+//! reply or edit in a thread locked since is `cord_forum_thread_locked`, a
+//! reply in a thread with no post left `cord_forum_thread_not_found`, either
+//! leaving the hold as it is), and pushes `cord_forum_event` as they do, the
+//! written post carrying the hold's nonce.
 //!
 //! **What's unread** to a caller is every post another actor wrote that they
 //! haven't read and nobody deleted, a thread's opening post among them
@@ -175,10 +202,17 @@ use crate::cord_forum_queries::{
     query_cord_forum_thread_create, query_cord_forum_thread_list, query_cord_forum_thread_update,
     validate_cord_forum_post_body, validate_cord_forum_thread_title,
 };
+use crate::cord_forum_queries::{query_cord_forum_hold_write, query_cord_forum_post_opens_thread};
 use crate::cord_forum_read_queries::{
     CORD_FORUM_READ_SEQS_MAX, CordForumThreadUnread, CordForumUnread, query_cord_forum_read_set,
     query_cord_forum_read_through, query_cord_forum_thread_read_through,
     query_cord_forum_unread_list,
+};
+use crate::cord_hold_actions::{
+    author_cannot_post, hold_error, post_not_approved, queue_cord_hold_event, to_cord_hold_json,
+};
+use crate::cord_hold_queries::{
+    CordHoldAct, CordHoldRow, CordHoldTaking, CordPostHeld, CordPostSent,
 };
 use crate::cord_member_actions::require_member;
 use crate::cord_sets::CordSets;
@@ -255,6 +289,48 @@ impl CordForum {
     #[must_use]
     pub fn action_specs(&self) -> Vec<ActionSpec> {
         cord_forum_action_specs(&self.sets)
+    }
+
+    /// Write the open `hold` as its author `writer` names, approving it
+    /// ([`query_cord_forum_hold_write`]), and queue what it wrote as
+    /// [`CORD_FORUM_EVENT_METHOD`]: the forum's arm of
+    /// [`crate::cord_kinds::CordKinds::write_hold`].
+    ///
+    /// # Errors
+    ///
+    /// `cord_hold_author_cannot_post` when the author's own gate refuses
+    /// them now; the forum's own refusals as the author's write meets them
+    /// now (`cord_forum_thread_locked`, `cord_forum_thread_not_found`,
+    /// `cord_forum_post_not_found`), which leave the hold as it is; the
+    /// hold's refusals; or the write's.
+    pub(crate) async fn write_hold<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        ctx: &ActionContext<'_>,
+        writer: &CordSpaceWriter,
+        hold: &CordHoldRow,
+        taking: &CordHoldTaking,
+    ) -> Result<(), JsonrpcError> {
+        const METHOD: &str = "cord_hold_approve";
+        let written = query_cord_forum_hold_write(client, writer, hold, taking)
+            .await
+            .map_err(|e| match e {
+                // the author's own gate, as it stands now
+                CordForumError::CordNotFound
+                | CordForumError::SpaceNotFound
+                | CordForumError::PostForbidden => author_cannot_post(),
+                e => forum_error(METHOD, e),
+            })?;
+        if let Some(audience) = written.audience {
+            self.sets.queue_publish(
+                ctx.post_commit_effects,
+                writer.cord_id,
+                audience,
+                CORD_FORUM_EVENT_METHOD,
+                to_cord_forum_event_params(writer.cord_id, &written.thread, Some(&written.post)),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -673,12 +749,56 @@ fn forum_error(method: &str, e: CordForumError) -> JsonrpcError {
         CordForumError::ThreadLocked => {
             forbidden("the thread is locked", Some(ERROR_CORD_FORUM_THREAD_LOCKED))
         }
-        CordForumError::ReplyTitle => invalid_input_params(
-            "a reply has no title",
-            Some(ERROR_CORD_FORUM_THREAD_TITLE_INVALID),
-        ),
+        CordForumError::ReplyTitle => cord_hold_title_refused("a reply has no title"),
+        CordForumError::NotApproved => post_not_approved(),
+        CordForumError::Hold(e) => hold_error(method, e),
         CordForumError::Db(e) => internal_error_with_source(method, &e),
     }
+}
+
+/// A title refused for a post that carries none, a reply's or, held, a
+/// chat message's, with [`ERROR_CORD_FORUM_THREAD_TITLE_INVALID`].
+pub(crate) fn cord_hold_title_refused(detail: &str) -> JsonrpcError {
+    invalid_input_params(detail, Some(ERROR_CORD_FORUM_THREAD_TITLE_INVALID))
+}
+
+/// Check and trim an author's new words for a forum hold, waiting or
+/// refused: a post's body rules, every refusal carrying
+/// [`ERROR_CORD_FORUM_POST_BODY_INVALID`], and, when `titled`, that the hold
+/// carries a title, a held thread's or a held edit of an opening post's, else
+/// [`ERROR_CORD_FORUM_THREAD_TITLE_INVALID`]. The forum's arm of
+/// [`crate::cord_kinds::CordKinds::hold_draft_validate`].
+///
+/// # Errors
+///
+/// The draft's refusal, with its reason, or the spine's internal error on a
+/// driver failure.
+pub(crate) async fn cord_forum_hold_draft_validate<C: GenericClient + ?Sized>(
+    client: &C,
+    hold: &CordHoldRow,
+    titled: bool,
+    body: &str,
+) -> Result<String, JsonrpcError> {
+    let body = validate_cord_forum_post_body(body).map_err(|e| {
+        invalid_input_params(&e.to_string(), Some(ERROR_CORD_FORUM_POST_BODY_INVALID))
+    })?;
+    if !titled {
+        return Ok(body);
+    }
+    let carries = match (hold.act, hold.edits_id) {
+        (CordHoldAct::Create, _) => hold.parent_id.is_none(),
+        (CordHoldAct::Edit, Some(post_id)) => {
+            query_cord_forum_post_opens_thread(client, hold.space_id, post_id)
+                .await
+                .map_err(|e| internal_error_with_source("cord_hold_update", &e))?
+                .unwrap_or(false)
+        }
+        (CordHoldAct::Edit, None) => false,
+    };
+    if !carries {
+        return Err(cord_hold_title_refused("a reply has no title"));
+    }
+    Ok(body)
 }
 
 // -- Params validation --------------------------------------------------------
@@ -947,8 +1067,9 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
     input: &CordForumThreadCreateInput,
     sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
+    const METHOD: &str = "cord_forum_thread_create";
     require_member(auth, input.cord_id)?;
-    let created = query_cord_forum_thread_create(
+    let sent = query_cord_forum_thread_create(
         client,
         &CordForumThreadDraft {
             writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
@@ -958,7 +1079,13 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
         },
     )
     .await
-    .map_err(|e| forum_error("cord_forum_thread_create", e))?;
+    .map_err(|e| forum_error(METHOD, e))?;
+    let created = match sent {
+        CordPostSent::Written(created) => created,
+        CordPostSent::Waiting(held) => {
+            return answer_waiting(client, ctx, sets, METHOD, &held).await;
+        }
+    };
     // a repeat was published when it was written
     if let Some(audience) = created.written {
         sets.queue_publish(
@@ -970,9 +1097,41 @@ async fn handle_cord_forum_thread_create<C: GenericClient + ?Sized>(
         );
     }
     Ok(json!({
+        "outcome": "written",
         "thread": to_cord_forum_thread_json(&created.thread),
         "post": to_cord_forum_post_json(&created.post),
     }))
+}
+
+/// A create's or an edit's answer once it waits: `{outcome: 'waiting', hold}`,
+/// the hold pushed to its author and deciders when this call held it or
+/// changed its words (module doc §Approval).
+async fn answer_waiting<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    sets: &CordSets,
+    method: &str,
+    held: &CordPostHeld,
+) -> Result<Value, JsonrpcError> {
+    if held.changed {
+        queue_cord_hold_event(client, ctx, sets, method, &held.hold).await?;
+    }
+    Ok(json!({ "outcome": "waiting", "hold": to_cord_hold_json(&held.hold) }))
+}
+
+/// Push each held edit a delete or a written edit dropped, as withdrawn, to
+/// its author and deciders.
+async fn queue_dropped_holds<C: GenericClient + ?Sized>(
+    client: &C,
+    ctx: &ActionContext<'_>,
+    sets: &CordSets,
+    method: &str,
+    dropped: &[CordHoldRow],
+) -> Result<(), JsonrpcError> {
+    for hold in dropped {
+        queue_cord_hold_event(client, ctx, sets, method, hold).await?;
+    }
+    Ok(())
 }
 
 async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
@@ -982,8 +1141,9 @@ async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
     input: &CordForumPostCreateInput,
     sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
+    const METHOD: &str = "cord_forum_post_create";
     require_member(auth, input.cord_id)?;
-    let created = query_cord_forum_reply_create(
+    let sent = query_cord_forum_reply_create(
         client,
         &CordForumReplyDraft {
             writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
@@ -993,7 +1153,13 @@ async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
         },
     )
     .await
-    .map_err(|e| forum_error("cord_forum_post_create", e))?;
+    .map_err(|e| forum_error(METHOD, e))?;
+    let created = match sent {
+        CordPostSent::Written(created) => created,
+        CordPostSent::Waiting(held) => {
+            return answer_waiting(client, ctx, sets, METHOD, &held).await;
+        }
+    };
     // a repeat was published when it was written
     if let Some(written) = created.written {
         sets.queue_publish(
@@ -1004,7 +1170,7 @@ async fn handle_cord_forum_post_create<C: GenericClient + ?Sized>(
             to_cord_forum_event_params(input.cord_id, &written.thread, Some(&created.post)),
         );
     }
-    Ok(json!({ "post": to_cord_forum_post_json(&created.post) }))
+    Ok(json!({ "outcome": "written", "post": to_cord_forum_post_json(&created.post) }))
 }
 
 async fn handle_cord_forum_post_update<C: GenericClient + ?Sized>(
@@ -1014,8 +1180,9 @@ async fn handle_cord_forum_post_update<C: GenericClient + ?Sized>(
     input: &CordForumPostUpdateInput,
     sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
+    const METHOD: &str = "cord_forum_post_update";
     require_member(auth, input.cord_id)?;
-    let mut changed = query_cord_forum_post_update(
+    let sent = query_cord_forum_post_update(
         client,
         &CordForumPostTarget {
             writer: CordSpaceWriter::of_request(auth, input.cord_id, input.space_id),
@@ -1025,7 +1192,13 @@ async fn handle_cord_forum_post_update<C: GenericClient + ?Sized>(
         input.title.as_deref(),
     )
     .await
-    .map_err(|e| forum_error("cord_forum_post_update", e))?;
+    .map_err(|e| forum_error(METHOD, e))?;
+    let mut changed = match sent {
+        CordPostSent::Written(changed) => changed,
+        CordPostSent::Waiting(held) => {
+            return answer_waiting(client, ctx, sets, METHOD, &held).await;
+        }
+    };
     if let Some(audience) = changed.written.take() {
         sets.queue_publish(
             ctx.post_commit_effects,
@@ -1035,7 +1208,10 @@ async fn handle_cord_forum_post_update<C: GenericClient + ?Sized>(
             to_cord_forum_event_params(input.cord_id, &changed.thread, Some(&changed.post)),
         );
     }
-    Ok(to_cord_forum_post_changed_json(&changed))
+    queue_dropped_holds(client, ctx, sets, METHOD, &changed.dropped_holds).await?;
+    let mut answer = to_cord_forum_post_changed_json(&changed);
+    answer["outcome"] = json!("written");
+    Ok(answer)
 }
 
 async fn handle_cord_forum_post_delete<C: GenericClient + ?Sized>(
@@ -1082,6 +1258,14 @@ async fn handle_cord_forum_post_delete<C: GenericClient + ?Sized>(
             to_cord_forum_event_params(input.cord_id, &changed.thread, Some(post)),
         );
     }
+    queue_dropped_holds(
+        client,
+        ctx,
+        sets,
+        "cord_forum_post_delete",
+        &changed.dropped_holds,
+    )
+    .await?;
     Ok(to_cord_forum_post_changed_json(&changed))
 }
 

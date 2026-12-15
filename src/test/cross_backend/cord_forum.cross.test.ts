@@ -30,14 +30,14 @@ import {
 } from './cord_cross_helpers.ts';
 import {
 	CordForumPostChangeListOutput,
-	CordForumPostCreateOutput,
+	CordForumPostCreateWritten,
 	CordForumPostDeleteOutput,
 	CordForumPostListOutput,
-	CordForumPostUpdateOutput,
+	CordForumPostUpdateWritten,
 	CordForumReadThroughOutput,
 	CordForumReadSetOutput,
 	CordForumThreadChangeListOutput,
-	CordForumThreadCreateOutput,
+	CordForumThreadCreateWritten,
 	CordForumThreadListOutput,
 	CordForumThreadReadThroughOutput,
 	CordForumThreadUpdateOutput,
@@ -103,7 +103,7 @@ const start = async (
 	cord_id: string,
 	space_id: string,
 	title: string
-): Promise<CordForumThreadCreateOutput> =>
+): Promise<CordForumThreadCreateWritten> =>
 	expect_output(
 		await call(fixture, caller, 'cord_forum_thread_create', {
 			cord_id,
@@ -112,7 +112,7 @@ const start = async (
 			body: `about ${title}`,
 			nonce: crypto.randomUUID()
 		}),
-		CordForumThreadCreateOutput
+		CordForumThreadCreateWritten
 	);
 
 /** Reply to `parent_id` in `space_id` as `caller`. */
@@ -122,7 +122,7 @@ const reply = async (
 	cord_id: string,
 	space_id: string,
 	parent_id: string
-): Promise<CordForumPostCreateOutput['post']> =>
+): Promise<CordForumPostCreateWritten['post']> =>
 	expect_output(
 		await call(fixture, caller, 'cord_forum_post_create', {
 			cord_id,
@@ -131,7 +131,7 @@ const reply = async (
 			body: 'a reply',
 			nonce: crypto.randomUUID()
 		}),
-		CordForumPostCreateOutput
+		CordForumPostCreateWritten
 	).post;
 
 describe('cord forum', () => {
@@ -150,7 +150,7 @@ describe('cord forum', () => {
 				body: ' who brings what?\n',
 				nonce: 'the-picnic'
 			}),
-			CordForumThreadCreateOutput
+			CordForumThreadCreateWritten
 		);
 		assert.strictEqual(thread.title, 'the picnic');
 		assert.strictEqual(thread.seq, 1);
@@ -282,7 +282,7 @@ describe('cord forum', () => {
 		const socket = await open_session_ws(ws_target, fixture, { admitted: false });
 		try {
 			const { thread, post } = parse_or_throw(
-				CordForumThreadCreateOutput,
+				CordForumThreadCreateWritten,
 				await socket.request('cord_forum_thread_create', {
 					cord_id: cord.id,
 					space_id: board,
@@ -292,7 +292,7 @@ describe('cord forum', () => {
 				})
 			);
 			const { post: answer } = parse_or_throw(
-				CordForumPostCreateOutput,
+				CordForumPostCreateWritten,
 				await socket.request('cord_forum_post_create', {
 					cord_id: cord.id,
 					space_id: board,
@@ -339,9 +339,9 @@ describe('cord forum', () => {
 				body: title,
 				nonce
 			});
-		const first = expect_output(await thread_create('first', 't-1'), CordForumThreadCreateOutput);
+		const first = expect_output(await thread_create('first', 't-1'), CordForumThreadCreateWritten);
 		assert.deepEqual(
-			expect_output(await thread_create('again', 't-1'), CordForumThreadCreateOutput),
+			expect_output(await thread_create('again', 't-1'), CordForumThreadCreateWritten),
 			first
 		);
 		const reply_create = (parent_id: string, nonce: string) =>
@@ -354,17 +354,17 @@ describe('cord forum', () => {
 			});
 		const answered = expect_output(
 			await reply_create(first.post.id, 'r-1'),
-			CordForumPostCreateOutput
+			CordForumPostCreateWritten
 		);
 		assert.deepEqual(
-			expect_output(await reply_create(answered.post.id, 'r-1'), CordForumPostCreateOutput),
+			expect_output(await reply_create(answered.post.id, 'r-1'), CordForumPostCreateWritten),
 			answered
 		);
 		assert_invalid_params(await reply_create(first.post.id, 't-1'), "a thread's nonce on a reply");
 		assert_invalid_params(await thread_create('third', 'r-1'), "a reply's nonce on a thread");
 		// nothing more was numbered
 		assert.strictEqual(
-			expect_output(await thread_create('fourth', 't-4'), CordForumThreadCreateOutput).thread.seq,
+			expect_output(await thread_create('fourth', 't-4'), CordForumThreadCreateWritten).thread.seq,
 			3
 		);
 	});
@@ -683,7 +683,7 @@ describe('cord forum', () => {
 
 		const edited = expect_output(
 			await edit(ada, post.id, { body: ' who comes? ', title: ' the big picnic ' }),
-			CordForumPostUpdateOutput
+			CordForumPostUpdateWritten
 		);
 		assert.strictEqual(edited.thread.title, 'the big picnic');
 		assert.deepEqual([edited.post.body, edited.post.revision], ['who comes?', 1]);
@@ -920,7 +920,7 @@ describe("the forum's client states over a socket", () => {
 				taken(threads.start_thread('the picnic', 'who brings what?')),
 				'the thread start'
 			);
-			assert.ok(settled.ok);
+			assert.ok(settled.ok && settled.thread, 'written');
 			assert.strictEqual(settled.thread.author_id, ada.actor.id);
 			assert.deepEqual(titles(), ['the picnic', 'a', 'c', 'b']);
 
@@ -982,7 +982,7 @@ describe("the forum's client states over a socket", () => {
 			const theirs = await reply(fixture, fixture, cord.id, board, opening.id);
 			const through = state.tree.loaded_through_seq;
 			const settled = await settled_soon(taken(state.reply(parent, 'down here')), 'the reply');
-			assert.ok(settled.ok);
+			assert.ok(settled.ok && settled.post, 'written');
 			assert.strictEqual(settled.post.depth, 5);
 			assert.strictEqual(settled.post.author_id, ada.actor.id);
 			assert.isTrue(state.tree.posts.has(settled.post.id), 'the reply joins the tree');
@@ -1049,7 +1049,7 @@ describe("the forum's client states over a socket", () => {
 			assert.strictEqual(lost.status, 'unknown');
 			drop = false;
 			const again = await settled_soon(taken(threads.start_thread('t', 'b')), 'the retry');
-			assert.ok(again.ok);
+			assert.ok(again.ok && again.thread, 'written');
 			const listed = expect_output(
 				await call(fixture, fixture, 'cord_forum_thread_list', {
 					cord_id: cord.id,
@@ -1079,7 +1079,7 @@ describe("the forum's client states over a socket", () => {
 			assert.strictEqual(lost_reply.status, 'unknown');
 			drop = false;
 			const reply_again = await settled_soon(taken(state.reply(opening.id, 'hi')), 'the retry');
-			assert.ok(reply_again.ok);
+			assert.ok(reply_again.ok && reply_again.post, 'written');
 			const posts = expect_output(
 				await call(fixture, fixture, 'cord_forum_post_list', {
 					cord_id: cord.id,
@@ -1242,7 +1242,7 @@ describe("the forum's client states over a socket", () => {
 
 			// ada's own shows at once, once, and never waits
 			const own = await settled_soon(taken(state.reply(first.id, 'mine')), 'the reply');
-			assert.ok(own.ok);
+			assert.ok(own.ok && own.post, 'written');
 			await tab.until(() => threads.threads[0]!.reply_count === 2, 'its push');
 			assert.isTrue(state.tree.posts.has(own.post.id));
 			assert.strictEqual(state.waiting_count, 0);
@@ -1283,7 +1283,7 @@ describe("the forum's client states over a socket", () => {
 					title: 'the new rota',
 					body: 'for spring'
 				}),
-				CordForumPostUpdateOutput
+				CordForumPostUpdateWritten
 			);
 			await tab.until(() => state.thread?.title === 'the new rota', 'the edit');
 			assert.strictEqual(state.opening?.body, 'for spring');

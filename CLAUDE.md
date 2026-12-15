@@ -147,12 +147,13 @@ The rules someone editing elsewhere would break.
   again. Its types hold the gate before the counter; what a write locks
   between them is the caller's to order.
 - **Whether a post waits for approval is `cord_post_waits`, asked once,
-  under the counter** (`cord_approval.rs`): any switch on, unless the writer
-  is exempt (owners and stewards). A held post reaches a write only through
-  approval's token, which deletes its hold as the write's last step
-  (`cord_space_write.rs` § Approval, `cord_hold_queries.rs`). A hold's row is
-  locked after the counter and a message's row, never before. Chat asks it;
-  the forum's writes don't yet.
+  under the counter** (`cord_approval.rs`): any switch on, unless the writer is
+  exempt (owners and stewards). A held post reaches a write only through
+  approval's token, which deletes its hold as the last step before the write
+  writes (`cord_space_write.rs` § Approval, `cord_hold_queries.rs`). A hold's
+  row is locked after the counter and a chat message's row, never before, and
+  before a forum post's or thread's row. Chat's create and edit ask it, and the
+  forum's thread, reply, and edit.
 - **`seq` orders, never time.** A `created_at` is its transaction's start, so
   it can sort a later commit earlier (`cord_space_counter_queries.rs`,
   `migrations.rs`).

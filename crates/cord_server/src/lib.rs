@@ -119,21 +119,28 @@
 //!    KEY SHARE` to change a chat message, `FOR UPDATE` to change who sees the
 //!    space, and dropped by the space's delete.
 //! 10. **The message's row**, `FOR NO KEY UPDATE` ([`cord_chat_queries`]). A
-//!     forum's writes lock no row after the counter, which each holds alone:
-//!     they write the post's, then its thread's ([`cord_forum_queries`]).
+//!     forum's writes lock no post or thread row after the counter, which
+//!     each holds alone (a hold's row is the one they take, below): they
+//!     write the post's, then its thread's ([`cord_forum_queries`]), a
+//!     reply's foreign key key-sharing its parent's (below).
 //!
-//!     **A held post's row**, after the message's ([`cord_hold_queries`]): a
-//!     write that waits inserts it, or changes a held edit's, under the
-//!     counter and any message's row; an approval takes it (deletes it) as
-//!     its write's last step there; a chat delete, and a chat edit written
-//!     rather than held, drop the message's held edit under the message's
-//!     row. A refusal and the author's own verbs lock it `FOR UPDATE` holding
-//!     only their caller's account, and remove, leave, ban, an accept, and a
-//!     space's delete drop the rows they reach after everything else they
-//!     lock but the publish fence. The attachment sweep's expiry locks the
-//!     refused rows it erases holding nothing else, skipping any locked, and
-//!     commits before it reads a fact. Each closes no cycle, since none of
-//!     these waits on a counter or a message's row while holding a hold's.
+//!     **A held post's row**, after the message's, and before a forum's post
+//!     and thread rows ([`cord_hold_queries`]): a write that waits inserts it,
+//!     or changes a held edit's, under the counter and any message's row, and
+//!     writes no post; an approval takes it (deletes it) as the last step
+//!     before its write writes; a chat delete, and a chat edit written rather
+//!     than held, drop the message's held edit under the message's row, and a
+//!     forum's delete and written edit drop the post's before they write the
+//!     post. In a forum the counter, held `FOR NO KEY UPDATE` by every one of
+//!     these, orders them first, so the post's row and the hold's never meet
+//!     between two of them. A refusal and the author's own verbs lock it `FOR
+//!     UPDATE` holding only their caller's account, and remove, leave, ban, an
+//!     accept, and a space's delete drop the rows they reach after everything
+//!     else they lock but the publish fence. The attachment sweep's expiry
+//!     locks the refused rows it erases holding nothing else, skipping any
+//!     locked, and commits before it reads a fact. Each closes no cycle, since
+//!     none of these waits on a counter, a message's row, or a post's or
+//!     thread's row while holding a hold's.
 //! 11. **An actor's own rows**: its read markers, a space's before its threads'
 //!     ([`cord_forum_read_queries`]), those in thread order, and each thread's
 //!     before the rows of posts read past it; its places on spaces' lists; and

@@ -247,8 +247,8 @@ use crate::cord_chat_attachment_queries::{
     query_cord_chat_attachments_insert,
 };
 use crate::cord_hold_queries::{
-    CordHoldAct, CordHoldDraft, CordHoldError, CordHoldRow, CordHoldTaking,
-    query_cord_hold_by_nonce, query_cord_hold_edit_drop, query_cord_hold_edit_set,
+    CordHoldAct, CordHoldDraft, CordHoldError, CordHoldRow, CordHoldTaking, CordPostHeld,
+    CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop, query_cord_hold_edit_set,
     query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
@@ -383,44 +383,6 @@ pub struct CordChatMessageCreated {
     /// Who the new message's push may reach, read under the counter's lock;
     /// `None` for a repeat, which wrote nothing and pushes nothing.
     pub written: Option<CordPushAudience>,
-}
-
-/// What a create or an edit did where approval is asked
-/// ([`crate::cord_approval`]): it was written, or it waits.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CordChatSent<W> {
-    /// Written, as `W` says.
-    Written(W),
-    /// Held for approval (module doc §Approval), boxed: a hold is the larger.
-    Waiting(Box<CordChatHeld>),
-}
-
-impl<W> CordChatSent<W> {
-    /// What was written, or `None` for what waits.
-    pub fn written(self) -> Option<W> {
-        match self {
-            Self::Written(written) => Some(written),
-            Self::Waiting(_) => None,
-        }
-    }
-
-    /// What waits, or `None` for what was written.
-    pub fn waiting(self) -> Option<Box<CordChatHeld>> {
-        match self {
-            Self::Written(_) => None,
-            Self::Waiting(held) => Some(held),
-        }
-    }
-}
-
-/// A create or an edit held for approval.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CordChatHeld {
-    /// The hold, open.
-    pub hold: CordHoldRow,
-    /// Whether this call held it or changed its words, so the hold's push
-    /// goes out; `false` for a repeat of its nonce, or the same words.
-    pub changed: bool,
 }
 
 /// Why a message body was refused.
@@ -726,7 +688,7 @@ pub struct CordChatMessageDraft<'a> {
 pub async fn query_cord_chat_message_create<C: GenericClient + ?Sized>(
     client: &C,
     draft: &CordChatMessageDraft<'_>,
-) -> Result<CordChatSent<CordChatMessageCreated>, CordChatError> {
+) -> Result<CordPostSent<CordChatMessageCreated>, CordChatError> {
     create_message(client, draft, None).await
 }
 
@@ -736,7 +698,7 @@ async fn create_message<C: GenericClient + ?Sized>(
     client: &C,
     draft: &CordChatMessageDraft<'_>,
     approving: Option<&CordHoldTaking>,
-) -> Result<CordChatSent<CordChatMessageCreated>, CordChatError> {
+) -> Result<CordPostSent<CordChatMessageCreated>, CordChatError> {
     let CordChatMessageDraft {
         writer,
         body,
@@ -779,7 +741,7 @@ async fn create_message<C: GenericClient + ?Sized>(
             let mut message = [decode_message_row(&row)];
             query_cord_chat_message_parts_fill(client, &mut message).await?;
             let [message] = message;
-            return Ok(CordChatSent::Written(CordChatMessageCreated {
+            return Ok(CordPostSent::Written(CordChatMessageCreated {
                 message,
                 written: None,
             }));
@@ -788,7 +750,7 @@ async fn create_message<C: GenericClient + ?Sized>(
             if !hold.is_open() {
                 return Err(CordChatError::NotApproved);
             }
-            return Ok(CordChatSent::Waiting(Box::new(CordChatHeld {
+            return Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
                 hold,
                 changed: false,
             })));
@@ -802,6 +764,7 @@ async fn create_message<C: GenericClient + ?Sized>(
                     &CordHoldDraft {
                         act: CordHoldAct::Create,
                         parent_id: None,
+                        thread_id: None,
                         edits_id: None,
                         title: None,
                         body,
@@ -810,7 +773,7 @@ async fn create_message<C: GenericClient + ?Sized>(
                     },
                 )
                 .await?;
-                return Ok(CordChatSent::Waiting(Box::new(CordChatHeld {
+                return Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
                     hold,
                     changed: true,
                 })));
@@ -832,7 +795,7 @@ async fn create_message<C: GenericClient + ?Sized>(
     message.mentions = mentions;
     message.attachments =
         query_cord_chat_attachments_insert(client, message.id, attachments).await?;
-    Ok(CordChatSent::Written(CordChatMessageCreated {
+    Ok(CordPostSent::Written(CordChatMessageCreated {
         message,
         written: Some(numbering.audience),
     }))
@@ -848,9 +811,11 @@ pub struct CordChatHoldWritten {
     pub audience: Option<CordPushAudience>,
 }
 
-/// Write the open chat hold `hold` as its author `writer` names, through the
-/// ordinary create or edit, taking the hold `taking` names as the write's last
-/// step (module doc §Approval): what approving it does.
+/// Write the open chat hold `hold` as its author `writer` names: what
+/// approving it does.
+///
+/// It goes through the ordinary create or edit, taking the hold `taking` names
+/// as the last step before the write writes (module doc §Approval).
 ///
 /// The author's account and gate are the write's, so an author who has left
 /// the cord, or can no longer see its space, is refused as their own write
@@ -1087,7 +1052,7 @@ pub async fn query_cord_chat_message_update<C: GenericClient + ?Sized>(
     client: &C,
     target: &CordChatMessageTarget,
     body: &str,
-) -> Result<CordChatSent<CordChatMessageEdited>, CordChatError> {
+) -> Result<CordPostSent<CordChatMessageEdited>, CordChatError> {
     update_message(client, target, body, None).await
 }
 
@@ -1098,7 +1063,7 @@ async fn update_message<C: GenericClient + ?Sized>(
     target: &CordChatMessageTarget,
     body: &str,
     approving: Option<&CordHoldTaking>,
-) -> Result<CordChatSent<CordChatMessageEdited>, CordChatError> {
+) -> Result<CordPostSent<CordChatMessageEdited>, CordChatError> {
     let LockedChatMessage {
         message,
         mentions,
@@ -1131,17 +1096,19 @@ async fn update_message<C: GenericClient + ?Sized>(
                 client,
                 holding.writer(),
                 message.id,
+                None,
+                None,
                 body,
                 unchanged,
             )
             .await?
             {
-                Some((hold, changed)) => Ok(CordChatSent::Waiting(Box::new(CordChatHeld {
+                Some((hold, changed)) => Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
                     hold,
                     changed,
                 }))),
                 // back to what's written, with no edit waiting: nothing to ask
-                None => Ok(CordChatSent::Written(CordChatMessageEdited {
+                None => Ok(CordPostSent::Written(CordChatMessageEdited {
                     message,
                     written: None,
                     dropped_holds: Vec::new(),
@@ -1157,7 +1124,7 @@ async fn update_message<C: GenericClient + ?Sized>(
         Vec::new()
     };
     if unchanged {
-        return Ok(CordChatSent::Written(CordChatMessageEdited {
+        return Ok(CordPostSent::Written(CordChatMessageEdited {
             message,
             written: None,
             dropped_holds,
@@ -1186,7 +1153,7 @@ async fn update_message<C: GenericClient + ?Sized>(
     message.mentions = mentions;
     message.reactions = reactions;
     message.attachments = attachments;
-    Ok(CordChatSent::Written(CordChatMessageEdited {
+    Ok(CordPostSent::Written(CordChatMessageEdited {
         message,
         written: Some(audience),
         dropped_holds,

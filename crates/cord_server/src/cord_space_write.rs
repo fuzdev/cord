@@ -86,8 +86,10 @@
 //! number or its row but through approving its hold, and approval, writing as
 //! the author through the same route, asks the question once: its answer
 //! decides nothing but whether a hold is taken as well
-//! ([`CordSpaceRoute::approved`]). The forum's writes don't ask yet, and lock
-//! their counter through [`query_cord_space_write_lock_to_number`].
+//! ([`CordSpaceRoute::approved`]). A write that never waits (a delete, a
+//! reaction, a forum's pin or lock) locks its counter through
+//! [`query_cord_space_write_lock_to_number`] or
+//! [`query_cord_space_write_lock_to_change`], asking nothing.
 //!
 //! Call these inside one transaction; the locks are held until it ends.
 
@@ -250,8 +252,8 @@ pub async fn query_cord_space_write_author_lock<C: GenericClient + ?Sized>(
 /// nothing of approval.
 ///
 /// It checks the writer again against the space's audience (module doc §The
-/// re-check). The forum's writes take it, which don't wait yet (module doc
-/// §Approval).
+/// re-check). A forum's delete and thread update take it, which never wait
+/// (module doc §Approval).
 ///
 /// # Errors
 ///
@@ -261,7 +263,6 @@ pub async fn query_cord_space_write_lock_to_number<C: GenericClient + ?Sized>(
     client: &C,
     gated: CordSpaceWriteGated,
 ) -> Result<CordSpaceNumbering, CordSpaceGateError> {
-    // TODO the forum's writes route through approval, and this goes
     let (space_id, counted) = (gated.writer.space_id, gated.counted);
     let (audience, _) = lock_counter(client, gated, "FOR NO KEY UPDATE").await?;
     Ok(CordSpaceNumbering {

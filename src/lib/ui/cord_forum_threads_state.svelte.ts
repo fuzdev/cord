@@ -67,6 +67,10 @@
  * pinned ones and any row with newer activity. A push is this tab's own when
  * the signed-in actor wrote it under a nonce this state sent. Every reader
  * sees the nonces, so no one else's counts.
+ * Where approval is asked (`posts_wait`), the server answers a start as
+ * `waiting`: it settles as sent with no thread, and lists nowhere until it's
+ * approved and pushed, as anyone's new thread is. Nothing yet shows what
+ * waits.
  * A thread list carries no nonces, so a thread whose outcome was unknown and
  * that only a catch-up finds waits as anyone's does; sent again, it lists.
  *
@@ -112,8 +116,11 @@ import {
 } from './cord_forum_thread_list.ts';
 import type { CordTextFailure, CordTextRefusal } from './cord_text_draft.svelte.ts';
 
-/** How a thread's start settled: the thread, or a failure with words. */
-export type CordForumStartSettled = Result<{ thread: CordForumThreadJson }, CordTextFailure>;
+/**
+ * How a thread's start settled: the thread, `null` when it waits for
+ * approval, or a failure with words.
+ */
+export type CordForumStartSettled = Result<{ thread: CordForumThreadJson | null }, CordTextFailure>;
 
 /**
  * What `start_thread` answers at once: refused with words, or taken, with
@@ -432,11 +439,15 @@ export class CordForumThreadsState {
 					nonce
 				})
 				.then(
-					({ thread }) => {
+					(sent) => {
+						// one waiting for approval lists nowhere until it's approved
+						const thread = sent.outcome === 'written' ? sent.thread : null;
 						if (!this.#disposed) {
-							this.#learn([thread]);
-							if (this.list.loading) this.#pushed_since_fetch.push(thread);
-							this.#list_started(thread);
+							if (thread) {
+								this.#learn([thread]);
+								if (this.list.loading) this.#pushed_since_fetch.push(thread);
+								this.#list_started(thread);
+							}
 							this.#starts.delete(nonce);
 							this.#nonces.landed(nonce);
 						}

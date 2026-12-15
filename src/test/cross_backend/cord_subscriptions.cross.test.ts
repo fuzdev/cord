@@ -31,11 +31,11 @@ import {
 	CordChatReactionOutput,
 	CORD_REACTION_EMOJIS,
 	CordForumEventParams,
-	CordForumPostCreateOutput,
+	CordForumPostCreateWritten,
 	CordForumPostDeleteOutput,
 	CordForumPostListOutput,
-	CordForumPostUpdateOutput,
-	CordForumThreadCreateOutput,
+	CordForumPostUpdateWritten,
+	CordForumThreadCreateWritten,
 	CordForumThreadUpdateOutput,
 	CordSpaceCreateOutput,
 	CordSpacesChangedParams,
@@ -364,7 +364,7 @@ describe("a cord's presence set over the WebSocket", () => {
 						body: 'who brings what?',
 						nonce: 'n-thread'
 					}),
-					CordForumThreadCreateOutput
+					CordForumThreadCreateWritten
 				);
 			const started = await start();
 			const reply = async () =>
@@ -375,7 +375,7 @@ describe("a cord's presence set over the WebSocket", () => {
 						body: 'plates',
 						nonce: 'n-reply'
 					}),
-					CordForumPostCreateOutput
+					CordForumPostCreateWritten
 				);
 			const { post } = await reply();
 			const { thread } = expect_output(
@@ -405,7 +405,7 @@ describe("a cord's presence set over the WebSocket", () => {
 					title: 'the big picnic',
 					body: 'who brings what?'
 				}),
-				CordForumPostUpdateOutput
+				CordForumPostUpdateWritten
 			);
 			const erased = async () =>
 				expect_output(
@@ -419,7 +419,7 @@ describe("a cord's presence set over the WebSocket", () => {
 				{ ...where, thread: started.thread, post: started.post },
 				{ ...where, thread, post },
 				{ ...where, thread: pinned.thread, post: null },
-				{ ...where, ...edited },
+				{ ...where, thread: edited.thread, post: edited.post },
 				{ ...where, ...deleted }
 			];
 			for (const socket of sockets) {
@@ -466,7 +466,7 @@ describe("a cord's presence set over the WebSocket", () => {
 					body: 'for the few',
 					nonce: crypto.randomUUID()
 				}),
-				CordForumThreadCreateOutput
+				CordForumThreadCreateWritten
 			);
 			await ada_socket.wait_for(
 				is_notification_with<CordForumEventParams>(

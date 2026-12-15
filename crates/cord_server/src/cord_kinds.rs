@@ -53,7 +53,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cord_chat_actions::{CordChat, cord_chat_hold_body_validate};
-use crate::cord_forum_actions::CordForum;
+use crate::cord_forum_actions::{
+    CordForum, cord_forum_hold_draft_validate, cord_hold_title_refused,
+};
 use crate::cord_hold_actions::{cord_hold_action_specs, hold_not_found};
 use crate::cord_hold_queries::{CordHoldRow, CordHoldTaking};
 use crate::cord_lines::{
@@ -131,21 +133,14 @@ impl CordKinds {
         kinds
     }
 
-    /// Whether a space of `kind` asks approval of its writes now: chat's,
-    /// when mounted. The forum holds no post yet, so a forum's posts never
-    /// wait.
-    // TODO the forum's writes route through approval
-    #[must_use]
-    pub const fn asks_approval(&self, kind: CordSpaceKind) -> bool {
-        matches!(kind, CordSpaceKind::Chat) && self.chat.is_some()
-    }
-
     /// In the approval's transaction, write the open `hold` of `space` as its
     /// author `writer` through the space's kind's ordinary write, taking the
-    /// hold as the write's last step, and queue the kind's own push of what
-    /// it wrote ([`crate::cord_hold_actions`]): chat writes or edits a message
-    /// ([`crate::cord_chat_actions::CordChat::write_hold`]). The forum holds
-    /// nothing yet, so a hold there is none.
+    /// hold as the write's last step before it writes, and queue the kind's
+    /// own push of what it wrote ([`crate::cord_hold_actions`]): chat writes
+    /// or edits a message
+    /// ([`crate::cord_chat_actions::CordChat::write_hold`]), and the forum
+    /// starts a thread, replies, or edits a post
+    /// ([`crate::cord_forum_actions::CordForum::write_hold`]).
     ///
     /// # Errors
     ///
@@ -159,31 +154,46 @@ impl CordKinds {
         hold: &CordHoldRow,
         taking: &CordHoldTaking,
     ) -> Result<(), JsonrpcError> {
-        match (space.kind, &self.chat) {
-            (CordSpaceKind::Chat, Some(chat)) => {
-                chat.write_hold(client, ctx, writer, hold, taking).await
-            }
-            _ => Err(hold_not_found()),
+        match space.kind {
+            CordSpaceKind::Chat => match &self.chat {
+                Some(chat) => chat.write_hold(client, ctx, writer, hold, taking).await,
+                None => Err(hold_not_found()),
+            },
+            CordSpaceKind::Forum => match &self.forum {
+                Some(forum) => forum.write_hold(client, ctx, writer, hold, taking).await,
+                None => Err(hold_not_found()),
+            },
+            CordSpaceKind::Line => Err(hold_not_found()),
         }
     }
 
-    /// Check and normalize `body`, an author's new words for `hold`, waiting
-    /// or refused, of `space`, by the space's kind's rules, with its own
-    /// reason.
+    /// Check an author's new draft for `hold`, waiting or refused, of
+    /// `space`, by the space's kind's rules, with its own reasons: `body`,
+    /// answered normalized, and, when `titled`, whether the hold carries a
+    /// title at all (the title's own rules are the forum's, checked with the
+    /// params): only a held thread and a held edit of a thread's opening post
+    /// do, and a refusal is the forum's invalid title, in chat too.
     ///
     /// # Errors
     ///
-    /// The kind's refusal of the words.
-    pub(crate) async fn hold_body_validate<C: GenericClient + ?Sized>(
+    /// The kind's refusal of the draft.
+    pub(crate) async fn hold_draft_validate<C: GenericClient + ?Sized>(
         &self,
         client: &C,
         space: &CordSpaceRow,
         hold: &CordHoldRow,
+        titled: bool,
         body: &str,
     ) -> Result<String, JsonrpcError> {
-        match (space.kind, &self.chat) {
-            (CordSpaceKind::Chat, Some(_)) => {
+        match (space.kind, &self.chat, &self.forum) {
+            (CordSpaceKind::Chat, Some(_), _) => {
+                if titled {
+                    return Err(cord_hold_title_refused("a chat message has no title"));
+                }
                 cord_chat_hold_body_validate(client, hold, body).await
+            }
+            (CordSpaceKind::Forum, _, Some(_)) => {
+                cord_forum_hold_draft_validate(client, hold, titled, body).await
             }
             _ => Err(hold_not_found()),
         }

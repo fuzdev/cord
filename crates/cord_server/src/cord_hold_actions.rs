@@ -15,8 +15,9 @@
 //!   they read; the hold's author writes it now, through the kind's ordinary
 //!   write as them, their own gate checked afresh (someone who left, was
 //!   banned, or can no longer see the space is
-//!   `cord_hold_author_cannot_post`), the hold taken as the write's last step
-//!   (one whose words changed since is `cord_hold_changed`). The kind
+//!   `cord_hold_author_cannot_post`), the hold taken as the last step before
+//!   the write writes (one whose words changed since is
+//!   `cord_hold_changed`). The kind
 //!   publishes what it wrote as its ordinary event, and the hold's push goes
 //!   out as approved. Audited as [`CORD_HOLD_APPROVE_AUDIT_EVENT`].
 //! - `cord_hold_refuse`: an owner or steward, never of their own hold, one
@@ -29,9 +30,12 @@
 //! - `cord_hold_withdraw`: its author, of one waiting or refused (a
 //!   dismissal). Its words and files are erased at once. Not audited.
 //! - `cord_hold_update`: its author. Replaces the words (`body`, the kind's
-//!   rules for it, its reason the kind's), bumping its `revision`: a waiting
-//!   one's (the same words change nothing), or a refused one's, which sends
-//!   it again as waiting, under the cap.
+//!   rules for it, its reason the kind's, and `title` when given, under the
+//!   forum's title rules, `cord_forum_thread_title_invalid` for a hold that
+//!   carries none: only a held thread and a held edit of an opening post
+//!   do), bumping its `revision`: a waiting one's (the same words change
+//!   nothing), or a refused one's, which sends it again as waiting, under the
+//!   cap. Absent, `title` stays as held.
 //!
 //! The decisions and the author's own verbs answer `{hold}`, the hold as it
 //! leaves them, and, when they changed it, push it as
@@ -49,11 +53,11 @@
 //!
 //! **Locks.** Approval reads the hold with no lock, then locks the decider's
 //! and the author's accounts `FOR KEY SHARE` in id order (lib.rs §Lock order,
-//! step 4), reads the decider's role and the space afresh, then runs the
-//! kind's write as the author, whose last step takes the hold
+//! step 4), reads the decider's role and the space afresh, then runs the kind's
+//! write as the author, which takes the hold as its last step before it writes
 //! ([`crate::cord_space_write`] §Approval). A refusal and the author's own
-//! verbs lock their caller's account, read the gate afresh, and lock the
-//! hold `FOR UPDATE` last (after step 10).
+//! verbs lock their caller's account, read the gate afresh, and lock the hold
+//! `FOR UPDATE` last (after step 10).
 //!
 //! **Credentials.** A cookie session only, every one: the list shows words
 //! nobody else has read yet, which read like the cord live; a decision
@@ -78,6 +82,8 @@ use uuid::Uuid;
 use crate::cord_actions::{audit_cord_event, cord_not_found};
 use crate::cord_attachments::CordAttachment;
 use crate::cord_authz::CordRole;
+use crate::cord_forum_actions::ERROR_CORD_FORUM_THREAD_TITLE_INVALID;
+use crate::cord_forum_queries::validate_cord_forum_thread_title;
 use crate::cord_hold_queries::{
     CordHoldError, CordHoldRow, CordHoldState, CordHoldTaking, cord_hold_approved,
     query_cord_hold_close, query_cord_hold_deciders, query_cord_hold_get, query_cord_hold_lock,
@@ -183,17 +189,23 @@ struct CordHoldInput {
 
 /// The input of `cord_hold_update`. Decoded by hand
 /// ([`parse_cord_hold_update_params`]): `body` is a string here, and the
-/// kind's rules, with its reason, are applied once the hold is read.
+/// kind's rules, with its reason, are applied once the hold is read; `title`
+/// is checked by the forum's title rules here, as the twin's schema does, and
+/// whether the hold carries one once it's read.
 #[derive(Debug)]
 struct CordHoldUpdateInput {
     cord_id: Uuid,
     space_id: Uuid,
     hold_id: Uuid,
     body: String,
+    /// Validated and trimmed ([`validate_cord_forum_thread_title`]); `None`
+    /// leaves the held title as it is.
+    title: Option<String>,
 }
 
 /// The keys of `CordHoldUpdateInput`'s TS twin.
-const CORD_HOLD_UPDATE_KEYS: &[&str] = &["cord_id", "space_id", "hold_id", "body", "acting"];
+const CORD_HOLD_UPDATE_KEYS: &[&str] =
+    &["cord_id", "space_id", "hold_id", "body", "title", "acting"];
 
 fn parse_cord_hold_update_params(params: &Value) -> Result<CordHoldUpdateInput, JsonrpcError> {
     reject_unknown_keys(params, CORD_HOLD_UPDATE_KEYS)?;
@@ -205,11 +217,28 @@ fn parse_cord_hold_update_params(params: &Value) -> Result<CordHoldUpdateInput, 
         .and_then(Value::as_str)
         .ok_or_else(|| invalid_input_params("body must be a string", None))?
         .to_owned();
+    // absent leaves it; a null is refused, as the twin's `optional` refuses it
+    let title = match params.get("title") {
+        None => None,
+        Some(title) => {
+            let invalid = |detail: &str| {
+                invalid_input_params(detail, Some(ERROR_CORD_FORUM_THREAD_TITLE_INVALID))
+            };
+            let title = title
+                .as_str()
+                .ok_or_else(|| invalid("title must be a string"))?;
+            Some(
+                validate_cord_forum_thread_title(title)
+                    .map_err(|e| invalid(&format!("the title: {e}")))?,
+            )
+        }
+    };
     Ok(CordHoldUpdateInput {
         cord_id,
         space_id,
         hold_id,
         body,
+        title,
     })
 }
 
@@ -242,6 +271,7 @@ pub fn to_cord_hold_json(hold: &CordHoldRow) -> Value {
         "author_id": hold.author_id,
         "act": hold.act.as_str(),
         "parent_id": hold.parent_id,
+        "thread_id": hold.thread_id,
         "edits_id": hold.edits_id,
         "title": hold.title,
         "body": hold.body,
@@ -610,13 +640,14 @@ async fn handle_cord_hold_update<C: GenericClient + ?Sized>(
         .filter(|hold| hold.keeps_words() && hold.author_id == auth.actor.id)
         .ok_or_else(hold_not_found)?;
     let body = kinds
-        .hold_body_validate(client, &space, &hold, &input.body)
+        .hold_draft_validate(client, &space, &hold, input.title.is_some(), &input.body)
         .await?;
+    let title = input.title.as_deref().or(hold.title.as_deref());
     let (hold, changed) = if hold.is_open() {
-        query_cord_hold_words_set(client, &hold, hold.title.as_deref(), &body).await
+        query_cord_hold_words_set(client, &hold, title, &body).await
     } else {
         // sent again, as waiting
-        query_cord_hold_reopen(client, &hold, hold.title.as_deref(), &body)
+        query_cord_hold_reopen(client, &hold, title, &body)
             .await
             .map(|hold| (hold, true))
     }
@@ -754,6 +785,7 @@ mod tests {
             author_id: Uuid::from_u128(4),
             act: CordHoldAct::Create,
             parent_id: None,
+            thread_id: None,
             edits_id: None,
             title: None,
             body: "hi".to_owned(),
@@ -778,6 +810,7 @@ mod tests {
                 "author_id": Uuid::from_u128(4),
                 "act": "create",
                 "parent_id": null,
+                "thread_id": null,
                 "edits_id": null,
                 "title": null,
                 "body": "hi",
@@ -832,6 +865,24 @@ mod tests {
         .expect("parses");
         // the kind trims and checks it once the hold is read
         assert_eq!(parsed.body, " x ");
+        assert_eq!(parsed.title, None);
+        let titled = parse_cord_hold_update_params(
+            &json!({ "cord_id": ID, "space_id": ID, "hold_id": ID, "body": "x", "title": " t " }),
+        )
+        .expect("parses");
+        assert_eq!(titled.title.as_deref(), Some("t"));
+        for title in [json!(null), json!(7), json!(""), json!("a\nb")] {
+            let err = parse_cord_hold_update_params(
+                &json!({ "cord_id": ID, "space_id": ID, "hold_id": ID, "body": "x", "title": title }),
+            )
+            .expect_err("refused");
+            assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{title}");
+            assert_eq!(
+                err.data.and_then(|d| d.get("reason").cloned()),
+                Some(json!(ERROR_CORD_FORUM_THREAD_TITLE_INVALID)),
+                "{title}"
+            );
+        }
         for params in [
             json!({ "cord_id": ID, "space_id": ID, "hold_id": ID }),
             json!({ "cord_id": ID, "space_id": ID, "hold_id": ID, "body": 7 }),

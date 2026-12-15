@@ -69,7 +69,11 @@
  * nothing, for words unchanged. It isn't optimistic: the post keeps its
  * words until the server answers, then takes the copy answered and the edit
  * closes; a failure keeps it open with words. An opening post's edit carries
- * the thread's title. `delete_post` deletes a post, the caller's own or, for
+ * the thread's title. Where approval is asked (`posts_wait`), the server
+ * answers a reply or an edit as `waiting`: a reply settles as sent with no
+ * post, and shows nowhere until it's approved and pushed; an edit closes
+ * with the post as it stands. Nothing yet shows what waits.
+ * `delete_post` deletes a post, the caller's own or, for
  * an owner or steward, another's (the server judges), and `update_thread`
  * pins, unpins, locks, or unlocks the thread, each merging what the server
  * answers, each on a slot whose failure the page words (`post_delete`,
@@ -142,8 +146,8 @@ import type {
 	CordTextSettled
 } from './cord_text_draft.svelte.ts';
 
-/** How a reply settled: the post, or a failure with words. */
-export type CordForumReplySettled = Result<{ post: CordForumPostJson }, CordTextFailure>;
+/** How a reply settled: the post, `null` when it waits for approval, or a failure with words. */
+export type CordForumReplySettled = Result<{ post: CordForumPostJson | null }, CordTextFailure>;
 
 /**
  * What `reply` answers at once: refused with words, or taken, with how it
@@ -433,9 +437,11 @@ export class CordForumThreadState {
 			this.#api
 				.cord_forum_post_create({ cord_id, space_id, parent_id, body: checked.body, nonce })
 				.then(
-					({ post }) => {
+					(sent) => {
+						// one waiting for approval isn't in the tree until it's approved
+						const post = sent.outcome === 'written' ? sent.post : null;
 						if (!this.#disposed) {
-							this.tree = cord_forum_tree_add_post(this.tree, post);
+							if (post) this.tree = cord_forum_tree_add_post(this.tree, post);
 							this.#sends.delete(nonce);
 							this.#nonces.landed(nonce);
 							this.#check_short();
@@ -528,7 +534,8 @@ export class CordForumThreadState {
 				.then(
 					(output): CordTextSettled => {
 						if (!this.#disposed) {
-							this.#merge(output.thread, output.post);
+							// an edit waiting for approval leaves the post as it stands
+							if (output.outcome === 'written') this.#merge(output.thread, output.post);
 							if (this.editing === post_id) this.editing = null;
 						}
 						return { ok: true };

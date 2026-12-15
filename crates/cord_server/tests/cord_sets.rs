@@ -177,9 +177,10 @@ impl World {
         // the thread is the push's alone
         assert_eq!(
             answered.as_object().map(serde_json::Map::len),
-            Some(1),
+            Some(2),
             "{answered}"
         );
+        assert_eq!(answered["outcome"], "written", "{answered}");
         answered["post"].clone()
     }
 
@@ -2082,6 +2083,8 @@ async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World,
         )
         .await
         .expect("the reply")
+        .written()
+        .expect("an owner's reply is written")
         .written
         .expect("a new reply")
         .audience
@@ -2097,6 +2100,8 @@ async fn scenario_a_forum_write_before_the_change_reads_before_it(world: &World,
         )
         .await
         .expect("the thread")
+        .written()
+        .expect("an owner's thread is written")
         .written
         .expect("a new thread")
     };
@@ -2138,7 +2143,9 @@ async fn scenario_a_demotion_waits_for_a_forum_write(world: &World) {
         },
     )
     .await
-    .expect("the thread");
+    .expect("the thread")
+    .written()
+    .expect("an owner's thread is written");
     assert_reaches(
         &written.written.expect("a new thread"),
         &[owner, steward, listed],

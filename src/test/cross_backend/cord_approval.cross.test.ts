@@ -30,12 +30,19 @@ import {
 	CordChatMessageDeleteOutput,
 	CordChatMessageListOutput,
 	CordChatMessageUpdateOutput,
+	CordForumEventParams,
+	CordForumPostCreateOutput,
+	CordForumPostListOutput,
+	CordForumPostUpdateOutput,
+	CordForumThreadCreateOutput,
+	CordForumThreadListOutput,
 	CordHoldEventParams,
 	CordHoldListOutput,
 	CordHoldOutput,
 	CordSpaceListOutput,
 	ERROR_CORD_HOLD_NOT_FOUND,
 	ERROR_CORD_POST_NOT_APPROVED,
+	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	type CordChatSentOutput,
 	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
@@ -54,8 +61,11 @@ import { CORD_STEWARD } from '#lib/cord_roles.ts';
  * deciders; and in a restricted space a held post's `cord_hold_event` reaches
  * its author and the cord's owners and stewards alone, never another viewer
  * of the space, while the approved message's `cord_chat_event` reaches every
- * viewer. Each test starts from a fresh keeper and no cords
- * (`_testing_reset`).
+ * viewer. In a forum the same: a member's thread waits and, approved, is
+ * pushed as `cord_forum_event` and listed; a reply refused is reopened by its
+ * author's change, then approved; an opening post's edit waits beside it,
+ * retitled by its author, and approved writes both. Each test starts from a
+ * fresh keeper and no cords (`_testing_reset`).
  */
 
 /** Send `body` to `space_id` as `caller` under `nonce`, answering the outcome. */
@@ -433,6 +443,252 @@ describe('approval', () => {
 				);
 			}
 			assert.deepEqual(await listed(fixture, fixture, cord.id), []);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+});
+
+describe('approval in a forum', () => {
+	/** The hold a forum write's answer carries, failing unless it waits. */
+	const to_hold = (sent: { outcome: string; hold?: CordHoldJson }): CordHoldJson => {
+		if (sent.outcome !== 'waiting' || !sent.hold) {
+			assert.fail(`expected waiting, got ${JSON.stringify(sent)}`);
+		}
+		return sent.hold;
+	};
+
+	test('a member’s thread waits, is listed by its author, and once approved is pushed and listed', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const cyd = await fixture.create_account({ username: 'cyd' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, cyd, CORD_STEWARD);
+		const spaces = async (caller: Caller) =>
+			expect_output(
+				await call(fixture, caller, 'cord_space_list', { cord_id: cord.id }),
+				CordSpaceListOutput
+			).spaces[0]!;
+		assert.include(await spaces(ada), { posts_wait: true });
+		assert.include(await spaces(cyd), { posts_wait: false });
+		const sockets = [await open_socket(fixture), await open_socket(ada)];
+		const [owner_socket, ada_socket] = sockets as [WsTransportClient, WsTransportClient];
+		try {
+			for (const socket of sockets) await subscribe(socket, cord.id);
+			const nonce = crypto.randomUUID();
+			const held = to_hold(
+				expect_output(
+					await call(fixture, ada, 'cord_forum_thread_create', {
+						cord_id: cord.id,
+						space_id: board,
+						title: ' the picnic ',
+						body: 'who brings what?',
+						nonce
+					}),
+					CordForumThreadCreateOutput
+				)
+			);
+			assert.include(held, {
+				act: 'create',
+				title: 'the picnic',
+				body: 'who brings what?',
+				parent_id: null,
+				thread_id: null,
+				nonce
+			});
+			assert.deepEqual(await listed(fixture, ada, cord.id), [held.id]);
+			const titles = async () =>
+				expect_output(
+					await call(fixture, ada, 'cord_forum_thread_list', {
+						cord_id: cord.id,
+						space_id: board,
+						order: 'new'
+					}),
+					CordForumThreadListOutput
+				).threads.map((t) => t.title);
+			assert.deepEqual(await titles(), []);
+
+			expect_output(
+				await call(fixture, cyd, 'cord_hold_approve', { ...hold_params(held), revision: 0 }),
+				CordHoldOutput
+			);
+			for (const socket of sockets) {
+				await socket.wait_for(
+					is_notification_with<CordForumEventParams>(
+						'cord_forum_event',
+						(p) => p.post?.nonce === nonce && p.thread.author_id === ada.actor.id
+					),
+					WAIT_MS
+				);
+			}
+			await ada_socket.wait_for(
+				is_notification_with<CordHoldEventParams>(
+					'cord_hold_event',
+					(p) => p.hold.id === held.id && p.hold.state === 'approved'
+				),
+				WAIT_MS
+			);
+			await settle(owner_socket);
+			assert.deepEqual(await titles(), ['the picnic']);
+			assert.deepEqual(await listed(fixture, ada, cord.id), []);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test('a reply refused is reopened by its author, then approved below its parent', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const opened = expect_output(
+			await call(fixture, fixture, 'cord_forum_thread_create', {
+				cord_id: cord.id,
+				space_id: board,
+				title: 'the rota',
+				body: 'who waters?',
+				nonce: crypto.randomUUID()
+			}),
+			CordForumThreadCreateOutput
+		);
+		if (opened.outcome !== 'written') assert.fail("the owner's thread is written");
+		const nonce = crypto.randomUUID();
+		const reply = () =>
+			call(fixture, ada, 'cord_forum_post_create', {
+				cord_id: cord.id,
+				space_id: board,
+				parent_id: opened.post.id,
+				body: 'not me',
+				nonce
+			});
+		const held = to_hold(expect_output(await reply(), CordForumPostCreateOutput));
+		assert.include(held, { parent_id: opened.post.id, thread_id: opened.thread.id });
+		expect_output(
+			await call(fixture, fixture, 'cord_hold_refuse', hold_params(held)),
+			CordHoldOutput
+		);
+		assert_refused(await reply(), ERROR_CORD_POST_NOT_APPROVED, JSONRPC_ERROR_CODES.conflict);
+		// a title is no reply's
+		assert_refused(
+			await call(fixture, ada, 'cord_hold_update', {
+				...hold_params(held),
+				body: 'me, on mondays',
+				title: 'a title'
+			}),
+			ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+			JSONRPC_ERROR_CODES.invalid_params
+		);
+		const reopened = expect_output(
+			await call(fixture, ada, 'cord_hold_update', {
+				...hold_params(held),
+				body: 'me, on mondays'
+			}),
+			CordHoldOutput
+		).hold;
+		assert.include(reopened, { state: 'waiting', body: 'me, on mondays', revision: 1 });
+		expect_output(
+			await call(fixture, fixture, 'cord_hold_approve', { ...hold_params(reopened), revision: 1 }),
+			CordHoldOutput
+		);
+		const posts = expect_output(
+			await call(fixture, ada, 'cord_forum_post_list', {
+				cord_id: cord.id,
+				space_id: board,
+				thread_id: opened.thread.id
+			}),
+			CordForumPostListOutput
+		).posts;
+		assert.deepEqual(
+			posts.map((p) => [p.parent_id, p.author_id, p.body, p.nonce]),
+			[
+				[null, fixture.actor.id, 'who waters?', opened.post.nonce],
+				[opened.post.id, ada.actor.id, 'me, on mondays', nonce]
+			]
+		);
+	});
+
+	test('an opening post’s edit waits beside it, is retitled, and approved writes both', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const started = to_hold(
+			expect_output(
+				await call(fixture, ada, 'cord_forum_thread_create', {
+					cord_id: cord.id,
+					space_id: board,
+					title: 'seeds',
+					body: 'which ones?',
+					nonce: crypto.randomUUID()
+				}),
+				CordForumThreadCreateOutput
+			)
+		);
+		expect_output(
+			await call(fixture, fixture, 'cord_hold_approve', { ...hold_params(started), revision: 0 }),
+			CordHoldOutput
+		);
+		const thread = expect_output(
+			await call(fixture, ada, 'cord_forum_thread_list', {
+				cord_id: cord.id,
+				space_id: board,
+				order: 'new'
+			}),
+			CordForumThreadListOutput
+		).threads[0]!;
+		const opening = expect_output(
+			await call(fixture, ada, 'cord_forum_post_list', {
+				cord_id: cord.id,
+				space_id: board,
+				thread_id: thread.id
+			}),
+			CordForumPostListOutput
+		).posts[0]!;
+		const edit = to_hold(
+			expect_output(
+				await call(fixture, ada, 'cord_forum_post_update', {
+					cord_id: cord.id,
+					space_id: board,
+					post_id: opening.id,
+					body: 'which ones, and when?'
+				}),
+				CordForumPostUpdateOutput
+			)
+		);
+		assert.include(edit, { act: 'edit', edits_id: opening.id, thread_id: thread.id, title: null });
+		const retitled = expect_output(
+			await call(fixture, ada, 'cord_hold_update', {
+				...hold_params(edit),
+				body: 'which ones, and when?',
+				title: 'seeds for spring'
+			}),
+			CordHoldOutput
+		).hold;
+		assert.include(retitled, { title: 'seeds for spring', revision: 1 });
+		const sockets = [await open_socket(ada)];
+		try {
+			for (const socket of sockets) await subscribe(socket, cord.id);
+			expect_output(
+				await call(fixture, fixture, 'cord_hold_approve', {
+					...hold_params(retitled),
+					revision: 1
+				}),
+				CordHoldOutput
+			);
+			await sockets[0]!.wait_for(
+				is_notification_with<CordForumEventParams>(
+					'cord_forum_event',
+					(p) =>
+						p.post?.id === opening.id &&
+						p.post.body === 'which ones, and when?' &&
+						p.thread.title === 'seeds for spring'
+				),
+				WAIT_MS
+			);
 		} finally {
 			await close_all(sockets);
 		}

@@ -69,6 +69,7 @@ export const create_chat_hold = (
 	author_id: AUTHOR,
 	act: 'create',
 	parent_id: null,
+	thread_id: null,
 	edits_id: null,
 	title: null,
 	body: `m${seq}`,
@@ -80,6 +81,18 @@ export const create_chat_hold = (
 	updated_at: CREATED_AT,
 	...overrides
 });
+
+/**
+ * A forum post numbered `seq` held for approval: a reply to the post
+ * `parent_id` of the thread `thread_id`, `p1` under the nonce `n1`, waiting;
+ * `overrides` makes it a thread or an edit.
+ */
+export const create_forum_hold = (
+	seq: number,
+	parent_id: Uuid,
+	thread_id: Uuid,
+	overrides: Partial<CordHoldJson> = {}
+): CordHoldJson => create_chat_hold(seq, { parent_id, thread_id, body: `p${seq}`, ...overrides });
 
 /** `m` edited to `body`, its next revision. */
 export const to_edited = (

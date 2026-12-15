@@ -17,6 +17,16 @@
 //! the message has no file; the cap; and the drops (leave, a ban, a space's
 //! delete, a message's delete, an edit written over a held one, a purge).
 //!
+//! The forum routed the same way: its thread, reply, and edit held for a
+//! member and written for an owner and a steward, `posts_wait` in a forum
+//! space; each nonce's repeat while waiting, refused, or withdrawn, and a
+//! nonce kept to its shape across a held thread and a held reply; approval
+//! writing each as the author, refused in a thread locked since or left with
+//! no post (the hold kept), written below a parent deleted since; a delete or
+//! a written edit dropping a held edit; the author's retitling of a held
+//! thread or opening post's edit, and its refusal elsewhere; the cap across
+//! the kinds, and leaving and a space's delete dropping forum holds.
+//!
 //! On PostgreSQL, the races: approval against an edit of what waits and
 //! against its author's leaving, in both orders; against a purge of its
 //! author, the purge first; and holding the counter against the space's
@@ -39,6 +49,10 @@ use cord_server::cord_approval_actions::ERROR_CORD_APPROVAL_FORBIDDEN;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
 use cord_server::cord_chat_queries::{CordChatMessageTarget, query_cord_chat_message_update};
+use cord_server::cord_forum_actions::{
+    ERROR_CORD_FORUM_POST_BODY_INVALID, ERROR_CORD_FORUM_THREAD_LOCKED,
+    ERROR_CORD_FORUM_THREAD_NOT_FOUND, ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+};
 use cord_server::cord_hold_actions::{
     ERROR_CORD_HOLD_AUTHOR_CANNOT_POST, ERROR_CORD_HOLD_CHANGED, ERROR_CORD_HOLD_LIMIT_REACHED,
     ERROR_CORD_HOLD_NOT_FOUND, ERROR_CORD_HOLD_OWN, ERROR_CORD_POST_NOT_APPROVED,
@@ -1322,4 +1336,615 @@ async fn approval_and_a_space_delete_meet_at_the_counter() {
     assert_eq!(p.hold_rows().await, 0);
     let approved = p.approve(p.owner, &late).await;
     assert_rpc_err(&approved, StatusCode::NOT_FOUND, ERROR_CORD_SPACE_NOT_FOUND);
+}
+
+// -- The forum ----------------------------------------------------------------
+
+/// A forum space on the porch, everyone's, and the forum's calls on it.
+struct Board<'a> {
+    p: &'a Porch,
+    space: Uuid,
+}
+
+impl<'a> Board<'a> {
+    async fn new(p: &'a Porch, name: &str) -> Self {
+        let space =
+            p.d.create_space(
+                p.owner,
+                json!({ "cord_id": p.cord, "kind": "forum", "name": name }),
+            )
+            .await;
+        Self { p, space }
+    }
+
+    fn params(&self, extra: Value) -> Value {
+        common::with_params(
+            json!({ "cord_id": self.p.cord, "space_id": self.space }),
+            extra,
+        )
+    }
+
+    async fn thread_call(&self, actor: Uuid, title: &str, nonce: &str) -> CordCallResult {
+        self.p
+            .d
+            .call(
+                actor,
+                "cord_forum_thread_create",
+                self.params(json!({ "title": title, "body": title, "nonce": nonce })),
+            )
+            .await
+    }
+
+    async fn thread(&self, actor: Uuid, title: &str, nonce: &str) -> Value {
+        assert_rpc_ok(self.thread_call(actor, title, nonce).await)
+    }
+
+    async fn reply_call(
+        &self,
+        actor: Uuid,
+        parent: &Value,
+        body: &str,
+        nonce: &str,
+    ) -> CordCallResult {
+        self.p
+            .d
+            .call(
+                actor,
+                "cord_forum_post_create",
+                self.params(json!({ "parent_id": parent, "body": body, "nonce": nonce })),
+            )
+            .await
+    }
+
+    async fn reply(&self, actor: Uuid, parent: &Value, body: &str, nonce: &str) -> Value {
+        assert_rpc_ok(self.reply_call(actor, parent, body, nonce).await)
+    }
+
+    async fn edit(&self, actor: Uuid, post: &Value, body: &str, title: Option<&str>) -> Value {
+        let mut params = self.params(json!({ "post_id": post, "body": body }));
+        if let Some(title) = title {
+            params["title"] = json!(title);
+        }
+        self.p.d.ok(actor, "cord_forum_post_update", params).await
+    }
+
+    async fn delete(&self, actor: Uuid, post: &Value) -> Value {
+        self.p
+            .d
+            .ok(
+                actor,
+                "cord_forum_post_delete",
+                self.params(json!({ "post_id": post })),
+            )
+            .await
+    }
+
+    async fn flags(&self, thread: &Value, flags: Value) {
+        self.p
+            .d
+            .ok(
+                self.p.owner,
+                "cord_forum_thread_update",
+                self.params(common::with_params(json!({ "thread_id": thread }), flags)),
+            )
+            .await;
+    }
+
+    /// A thread the owner starts, written: its thread and opening post ids.
+    async fn opened(&self, title: &str, nonce: &str) -> (Value, Value) {
+        let sent = self.thread(self.p.owner, title, nonce).await;
+        assert_eq!(sent["outcome"], "written", "{sent}");
+        (sent["thread"]["id"].clone(), sent["post"]["id"].clone())
+    }
+
+    /// The thread's posts, oldest first, as `(author, body)`.
+    async fn posts(&self, thread: &Value) -> Vec<(Value, String)> {
+        let listed = self
+            .p
+            .d
+            .ok(
+                self.p.owner,
+                "cord_forum_post_list",
+                self.params(json!({ "thread_id": thread })),
+            )
+            .await;
+        listed["posts"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|post| {
+                (
+                    post["author_id"].clone(),
+                    post["body"].as_str().expect("a body").to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The titles of the threads listed, newest first.
+    async fn titles(&self) -> Vec<String> {
+        let listed = self
+            .p
+            .d
+            .ok(
+                self.p.owner,
+                "cord_forum_thread_list",
+                self.params(json!({ "order": "new" })),
+            )
+            .await;
+        listed["threads"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|thread| thread["title"].as_str().expect("a title").to_owned())
+            .collect()
+    }
+}
+
+/// The answer's hold, failing unless it waits.
+fn waiting(sent: &Value) -> Value {
+    assert_eq!(sent["outcome"], "waiting", "{sent}");
+    sent["hold"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forum_thread_reply_and_edit_wait_for_a_member_and_are_written_as_them() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+
+    // a member's posts wait in a forum, an owner's and a steward's never
+    let posts_wait = |listed: &Value| {
+        listed["spaces"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|space| space["id"] == json!(b.space))
+            .map(|space| space["posts_wait"].clone())
+            .expect("the board")
+    };
+    for (actor, waits) in [(p.member, true), (p.owner, false), (p.steward, false)] {
+        let listed =
+            p.d.ok(actor, "cord_space_list", json!({ "cord_id": p.cord }))
+                .await;
+        assert_eq!(posts_wait(&listed), json!(waits));
+    }
+    let (thread, opening) = b.opened("the plan", "plan").await;
+    let stewards = b.reply(p.steward, &opening, "a steward's", "s1").await;
+    assert_eq!(stewards["outcome"], "written", "{stewards}");
+
+    // a member's thread waits, with its title and words, numbered nothing
+    let held_thread = waiting(&b.thread(p.member, "a question", "q").await);
+    assert_eq!(
+        (
+            &held_thread["act"],
+            &held_thread["title"],
+            &held_thread["body"],
+            &held_thread["parent_id"],
+            &held_thread["thread_id"],
+            &held_thread["nonce"],
+        ),
+        (
+            &json!("create"),
+            &json!("a question"),
+            &json!("a question"),
+            &Value::Null,
+            &Value::Null,
+            &json!("q"),
+        )
+    );
+    assert_eq!(b.titles().await, ["the plan"]);
+    // a member's reply waits, under its parent and thread
+    let held_reply = waiting(&b.reply(p.member, &opening, "me too", "r").await);
+    assert_eq!(
+        (
+            &held_reply["parent_id"],
+            &held_reply["thread_id"],
+            &held_reply["title"]
+        ),
+        (&opening, &thread, &Value::Null)
+    );
+    assert_eq!(b.posts(&thread).await.len(), 2);
+    assert_eq!(p.hold_rows().await, 2);
+    assert_eq!(p.listed(p.steward).await.len(), 2);
+    assert!(p.listed(p.other).await.is_empty());
+
+    // approved: written as the member, the nonces carried, numbered then
+    let approved = assert_rpc_ok(p.approve(p.owner, &held_thread).await);
+    assert_eq!(approved["hold"]["state"], "approved");
+    assert_eq!(b.titles().await, ["a question", "the plan"]);
+    assert_rpc_ok(p.approve(p.steward, &held_reply).await);
+    assert_eq!(
+        b.posts(&thread).await,
+        [
+            (json!(p.owner), "the plan".to_owned()),
+            (json!(p.steward), "a steward's".to_owned()),
+            (json!(p.member), "me too".to_owned()),
+        ]
+    );
+    let repeat = b.thread(p.member, "a question", "q").await;
+    assert_eq!(
+        (
+            &repeat["outcome"],
+            &repeat["post"]["author_id"],
+            &repeat["post"]["nonce"]
+        ),
+        (&json!("written"), &json!(p.member), &json!("q"))
+    );
+    let repeat = b.reply(p.member, &opening, "me too", "r").await;
+    assert_eq!(
+        (&repeat["outcome"], &repeat["post"]["nonce"]),
+        (&json!("written"), &json!("r"))
+    );
+    assert_eq!(p.hold_rows().await, 0);
+    let audited = audits(p.pool(), "cord_hold_approve").await;
+    assert_eq!(audited.len(), 2);
+    assert_eq!(audited[0]["act"], "create");
+
+    // a member's edit of their own opening post waits beside it, titled
+    let opened = &repeat;
+    let member_thread = b.thread(p.member, "a question", "q").await;
+    let member_opening = member_thread["post"]["id"].clone();
+    let member_thread_id = member_thread["thread"]["id"].clone();
+    let held_edit = waiting(
+        &b.edit(
+            p.member,
+            &member_opening,
+            "a better question",
+            Some("better"),
+        )
+        .await,
+    );
+    assert_eq!(
+        (
+            &held_edit["act"],
+            &held_edit["edits_id"],
+            &held_edit["thread_id"],
+            &held_edit["title"],
+            &held_edit["nonce"],
+        ),
+        (
+            &json!("edit"),
+            &member_opening,
+            &member_thread_id,
+            &json!("better"),
+            &Value::Null,
+        )
+    );
+    assert_eq!(b.titles().await, ["a question", "the plan"]);
+    assert_eq!(
+        b.posts(&member_thread_id).await,
+        [(json!(p.member), "a question".to_owned())]
+    );
+    // another edit replaces the words held, and keeps the title only if given
+    let replaced = waiting(
+        &b.edit(p.member, &member_opening, "better still", None)
+            .await,
+    );
+    assert_eq!(
+        (&replaced["id"], &replaced["revision"], &replaced["title"]),
+        (&held_edit["id"], &json!(1), &Value::Null)
+    );
+    let titled = waiting(
+        &b.edit(p.member, &member_opening, "better still", Some("best"))
+            .await,
+    );
+    assert_eq!(titled["revision"], json!(2));
+    assert_rpc_ok(p.approve(p.owner, &titled).await);
+    assert_eq!(b.titles().await, ["best", "the plan"]);
+    assert_eq!(
+        b.posts(&member_thread_id).await,
+        [(json!(p.member), "better still".to_owned())]
+    );
+    let _ = opened;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forum_nonce_answers_its_hold_and_keeps_its_shape() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+    let (_, opening) = b.opened("the plan", "plan").await;
+    let other_kind = |result: CordCallResult| {
+        let refused = result.expect_err("refused");
+        assert_eq!(refused.code, fuz_http::JsonrpcErrorCode::InvalidParams);
+        assert_eq!(refused.data, None);
+    };
+
+    // waiting: the same hold again, whatever else it names
+    let thread = waiting(&b.thread(p.member, "a question", "t").await);
+    assert_eq!(waiting(&b.thread(p.member, "another", "t").await), thread);
+    let reply = waiting(&b.reply(p.member, &opening, "me too", "r").await);
+    assert_eq!(
+        waiting(&b.reply(p.member, &opening, "again", "r").await),
+        reply
+    );
+    assert_eq!(p.hold_rows().await, 2);
+    // a held thread's nonce for a reply, and a held reply's for a thread
+    other_kind(b.reply_call(p.member, &opening, "x", "t").await);
+    other_kind(b.thread_call(p.member, "x", "r").await);
+
+    // refused, then withdrawn: not approved, each still its own shape
+    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&reply))
+        .await;
+    assert_rpc_err(
+        &b.reply_call(p.member, &opening, "me too", "r").await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_POST_NOT_APPROVED,
+    );
+    p.d.ok(p.member, "cord_hold_withdraw", p.hold_params(&thread))
+        .await;
+    assert_rpc_err(
+        &b.thread_call(p.member, "a question", "t").await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_POST_NOT_APPROVED,
+    );
+    other_kind(b.reply_call(p.member, &opening, "x", "t").await);
+    other_kind(b.thread_call(p.member, "x", "r").await);
+
+    // written first: the written post answers, never a hold
+    let mine = b.thread(p.member, "mine", "w").await;
+    let mine = waiting(&mine);
+    assert_rpc_ok(p.approve(p.owner, &mine).await);
+    let again = b.thread(p.member, "mine", "w").await;
+    assert_eq!(again["outcome"], "written", "{again}");
+    other_kind(b.reply_call(p.member, &opening, "x", "w").await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approving_in_a_forum_meets_its_rules_as_they_stand() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+
+    // a thread locked since: refused as locked, the reply and the edit left
+    // waiting, until it's unlocked
+    let (locked, locked_opening) = b.opened("locked later", "l").await;
+    let reply = waiting(&b.reply(p.member, &locked_opening, "in time", "lr").await);
+    let own = waiting(&b.thread(p.member, "mine", "mine").await);
+    assert_rpc_ok(p.approve(p.owner, &own).await);
+    let mine = b.thread(p.member, "mine", "mine").await;
+    let (mine_thread, mine_opening) = (mine["thread"]["id"].clone(), mine["post"]["id"].clone());
+    let edit = waiting(&b.edit(p.member, &mine_opening, "changed", None).await);
+    b.flags(&locked, json!({ "locked": true })).await;
+    b.flags(&mine_thread, json!({ "locked": true })).await;
+    for hold in [&reply, &edit] {
+        assert_rpc_err(
+            &p.approve(p.owner, hold).await,
+            StatusCode::FORBIDDEN,
+            ERROR_CORD_FORUM_THREAD_LOCKED,
+        );
+    }
+    assert_eq!(p.listed(p.owner).await.len(), 2);
+    assert_eq!(p.hold_rows().await, 2);
+    b.flags(&locked, json!({ "locked": false })).await;
+    assert_rpc_ok(p.approve(p.owner, &reply).await);
+    // a member promoted since writes in a locked thread, as they could
+    p.d.ok(
+        p.owner,
+        "cord_member_role_set",
+        json!({ "cord_id": p.cord, "actor_id": p.member, "role": "cord_steward" }),
+    )
+    .await;
+    assert_rpc_ok(p.approve(p.owner, &edit).await);
+    assert_eq!(
+        b.posts(&mine_thread).await,
+        [(json!(p.member), "changed".to_owned())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn approving_a_reply_meets_its_thread_and_parent_as_they_stand() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+
+    // a thread with no post left: not found, the hold left waiting
+    let (gone, gone_opening) = b.opened("gone", "g").await;
+    let orphan = waiting(&b.reply(p.member, &gone_opening, "anyone?", "o").await);
+    assert_eq!(orphan["thread_id"], gone);
+    b.delete(p.owner, &gone_opening).await;
+    assert_rpc_err(
+        &p.approve(p.owner, &orphan).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_FORUM_THREAD_NOT_FOUND,
+    );
+    let listed =
+        p.d.ok(p.member, "cord_hold_list", json!({ "cord_id": p.cord }))
+            .await;
+    assert_eq!(
+        (
+            &listed["holds"][0]["state"],
+            &listed["holds"][0]["thread_id"]
+        ),
+        (&json!("waiting"), &gone)
+    );
+    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&orphan))
+        .await;
+
+    // a parent deleted while its thread lives: written below it
+    let (lives, lives_opening) = b.opened("lives", "lv").await;
+    let parent = b.reply(p.steward, &lives_opening, "soon gone", "sg").await;
+    let parent = parent["post"]["id"].clone();
+    let below = waiting(&b.reply(p.member, &parent, "below it", "b").await);
+    b.delete(p.steward, &parent).await;
+    assert_rpc_ok(p.approve(p.owner, &below).await);
+    assert_eq!(
+        b.posts(&lives).await,
+        [
+            (json!(p.owner), "lives".to_owned()),
+            (json!(p.steward), String::new()),
+            (json!(p.member), "below it".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forum_delete_or_a_written_edit_drops_the_held_edit() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+    let held = waiting(&b.thread(p.member, "mine", "m").await);
+    assert_rpc_ok(p.approve(p.owner, &held).await);
+    let mine = b.thread(p.member, "mine", "m").await;
+    let (thread, opening) = (mine["thread"]["id"].clone(), mine["post"]["id"].clone());
+    let reply = b.reply(p.owner, &opening, "the owner's", "o").await;
+    let _ = reply;
+    let held = waiting(&b.reply(p.member, &opening, "a reply", "mr").await);
+    assert_rpc_ok(p.approve(p.owner, &held).await);
+    let my_reply = b.reply(p.member, &opening, "a reply", "mr").await["post"]["id"].clone();
+
+    // the post's delete drops its held edit: approving it finds nothing
+    let edit = waiting(&b.edit(p.member, &my_reply, "a better reply", None).await);
+    b.delete(p.member, &my_reply).await;
+    assert_rpc_err(
+        &p.approve(p.owner, &edit).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_HOLD_NOT_FOUND,
+    );
+
+    // an edit written over a held one (approval off since) drops it
+    let edit = waiting(&b.edit(p.member, &opening, "held words", None).await);
+    p.d.ok(
+        p.owner,
+        "cord_approval_set",
+        json!({ "cord_id": p.cord, "approval_required": false }),
+    )
+    .await;
+    let written = b.edit(p.member, &opening, "newer words", None).await;
+    assert_eq!(written["outcome"], "written", "{written}");
+    assert_eq!(p.hold_rows().await, 0);
+    assert_rpc_err(
+        &p.approve(p.owner, &edit).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_HOLD_NOT_FOUND,
+    );
+    assert_eq!(b.posts(&thread).await[0].1, "newer words");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_author_retitles_a_held_thread_and_nothing_else() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+    let (_, opening) = b.opened("the plan", "plan").await;
+    let update = |hold: &Value, body: &str, title: Option<&str>| {
+        let mut params = p.hold_params(hold);
+        params["body"] = json!(body);
+        if let Some(title) = title {
+            params["title"] = json!(title);
+        }
+        p.d.call(p.member, "cord_hold_update", params)
+    };
+
+    // a held thread: its title and words change, the title kept when absent
+    let thread = waiting(&b.thread(p.member, "a qestion", "t").await);
+    let retitled = assert_rpc_ok(update(&thread, "the words", Some("  a question ")).await);
+    assert_eq!(
+        (
+            &retitled["hold"]["title"],
+            &retitled["hold"]["body"],
+            &retitled["hold"]["revision"]
+        ),
+        (&json!("a question"), &json!("the words"), &json!(1))
+    );
+    let kept = assert_rpc_ok(update(&thread, "more words", None).await);
+    assert_eq!(kept["hold"]["title"], "a question");
+    assert_rpc_err(
+        &update(&thread, "x", Some("")).await,
+        StatusCode::BAD_REQUEST,
+        ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+    );
+    assert_rpc_err(
+        &update(&thread, "  ", None).await,
+        StatusCode::BAD_REQUEST,
+        ERROR_CORD_FORUM_POST_BODY_INVALID,
+    );
+    assert_rpc_ok(p.approve(p.owner, &kept["hold"]).await);
+    assert_eq!(b.titles().await, ["a question", "the plan"]);
+
+    // a reply carries none, refused or waiting; nor does a chat message
+    let reply = waiting(&b.reply(p.member, &opening, "me too", "r").await);
+    assert_rpc_err(
+        &update(&reply, "me too", Some("a title")).await,
+        StatusCode::BAD_REQUEST,
+        ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+    );
+    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&reply))
+        .await;
+    assert_rpc_err(
+        &update(&reply, "me too", Some("a title")).await,
+        StatusCode::BAD_REQUEST,
+        ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+    );
+    // reopened by its words alone
+    let reopened = assert_rpc_ok(update(&reply, "me three", None).await);
+    assert_eq!(reopened["hold"]["state"], "waiting");
+    let chat = p.hold(p.member, "hello", "c").await;
+    assert_rpc_err(
+        &update(&chat, "hello", Some("a title")).await,
+        StatusCode::BAD_REQUEST,
+        ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+    );
+
+    // an edit: of an opening post titled, of a reply not
+    let mine = b.thread(p.member, "a question", "t").await;
+    let mine = mine["post"]["id"].clone();
+    let edit = waiting(&b.edit(p.member, &mine, "new words", None).await);
+    let retitled = assert_rpc_ok(update(&edit, "new words", Some("retitled")).await);
+    assert_eq!(retitled["hold"]["title"], "retitled");
+    assert_rpc_ok(p.approve(p.owner, &reopened["hold"]).await);
+    let my_reply = b.reply(p.member, &opening, "me three", "r").await["post"]["id"].clone();
+    let reply_edit = waiting(&b.edit(p.member, &my_reply, "me four", None).await);
+    assert_rpc_err(
+        &update(&reply_edit, "me four", Some("a title")).await,
+        StatusCode::BAD_REQUEST,
+        ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forum_holds_count_toward_the_cap_and_go_with_their_author() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+    let (_, opening) = b.opened("the plan", "plan").await;
+
+    // the cap counts chat's and the forum's together
+    p.hold(p.member, "in chat", "c").await;
+    for n in 1..CORD_HOLD_PER_AUTHOR_MAX {
+        if n % 2 == 0 {
+            waiting(&b.thread(p.member, "a thread", &format!("t{n}")).await);
+        } else {
+            waiting(
+                &b.reply(p.member, &opening, "a reply", &format!("r{n}"))
+                    .await,
+            );
+        }
+    }
+    assert_rpc_err(
+        &b.thread_call(p.member, "past it", "past").await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_HOLD_LIMIT_REACHED,
+    );
+    assert_rpc_err(
+        &b.reply_call(p.member, &opening, "past it", "past").await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_HOLD_LIMIT_REACHED,
+    );
+
+    // leaving drops every one; another member's stay
+    let kept = waiting(&b.thread(p.other, "kept", "k").await);
+    p.d.ok(p.member, "cord_leave", json!({ "cord_id": p.cord }))
+        .await;
+    assert_eq!(p.hold_rows().await, 1);
+    assert_eq!(p.listed(p.owner).await, [kept["id"].clone()]);
+    // and the space's delete drops the rest
+    p.d.ok(
+        p.owner,
+        "cord_space_delete",
+        json!({ "cord_id": p.cord, "space_id": b.space }),
+    )
+    .await;
+    assert_eq!(p.hold_rows().await, 0);
 }

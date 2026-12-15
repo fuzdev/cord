@@ -2809,6 +2809,10 @@ async fn write_thread<C: deadpool_postgres::GenericClient + ?Sized>(
         },
     )
     .await
+    .map(|sent| {
+        sent.written()
+            .expect("the forum's suites write with approval off")
+    })
 }
 
 /// Reply to `parent` in `author`'s space under `nonce`, in `client`'s
@@ -2829,6 +2833,10 @@ async fn write_reply<C: deadpool_postgres::GenericClient + ?Sized>(
         },
     )
     .await
+    .map(|sent| {
+        sent.written()
+            .expect("the forum's suites write with approval off")
+    })
 }
 
 /// `author` on another space of theirs.
@@ -3074,7 +3082,12 @@ async fn write_edit<C: deadpool_postgres::GenericClient + ?Sized>(
     post_id: Uuid,
     body: &str,
 ) -> Result<cord_server::cord_forum_queries::CordForumPostChanged, CordForumError> {
-    query_cord_forum_post_update(client, &CordForumPostTarget { writer, post_id }, body, None).await
+    query_cord_forum_post_update(client, &CordForumPostTarget { writer, post_id }, body, None)
+        .await
+        .map(|sent| {
+            sent.written()
+                .expect("the forum's suites write with approval off")
+        })
 }
 
 /// A delete of `post_id`, in `client`'s transaction.

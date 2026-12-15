@@ -27,7 +27,12 @@ import {
 } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
-import { create_forum_post, create_forum_thread, to_row_id as id } from './cord_fixtures.ts';
+import {
+	create_forum_hold,
+	create_forum_post,
+	create_forum_thread,
+	to_row_id as id
+} from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -187,6 +192,7 @@ describe('CordForumThreadState editing', () => {
 		assert.strictEqual(state.tree.posts.get(id(2))!.body, 'p2');
 		assert.strictEqual(state.editing, id(2));
 		updates[0]!.answer({
+			outcome: 'written',
 			thread: thread_at(1, 2, { changed_seq: 3 }),
 			post: post(2, 1, { body: 'better', revision: 1, changed_seq: 3 })
 		});
@@ -194,6 +200,25 @@ describe('CordForumThreadState editing', () => {
 		assert.strictEqual(state.tree.posts.get(id(2))!.body, 'better');
 		assert.isNull(state.editing);
 		assert.strictEqual(state.waiting_count, 0);
+	});
+
+	test('an edit waiting for approval closes, the post standing as it is', async () => {
+		const { state, updates } = await open([post(1, null), post(2, 1)]);
+		state.start_edit(id(2));
+		const sent = state.save_edit('better');
+		updates[0]!.answer({
+			outcome: 'waiting',
+			hold: create_forum_hold(1, id(1), thread_at(1, 2).id, {
+				act: 'edit',
+				parent_id: null,
+				edits_id: id(2),
+				nonce: null,
+				body: 'better'
+			})
+		});
+		assert.isTrue(sent.ok && (await sent.settled).ok);
+		assert.strictEqual(state.tree.posts.get(id(2))!.body, 'p2');
+		assert.isNull(state.editing);
 	});
 
 	test('an opening post’s edit carries the title only when it changed', async () => {
@@ -208,6 +233,7 @@ describe('CordForumThreadState editing', () => {
 			title: 'a new title'
 		});
 		updates[0]!.answer({
+			outcome: 'written',
 			thread: thread_at(1, 2, { title: 'a new title', changed_seq: 3 }),
 			post: post(1, null, { revision: 1, changed_seq: 3 })
 		});

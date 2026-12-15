@@ -117,7 +117,7 @@ In the transaction:
   for it: a chat or forum space's counter
 - `member_joined_rows` — an accept brought someone in: chat and the forum
   read them through their spaces
-- `write_hold`, `hold_body_validate` — approving a hold writes it through
+- `write_hold`, `hold_draft_validate` — approving a hold writes it through
   its kind's ordinary write as its author; an author's new words for one
   follow its kind's rules
 - `lock_space_audience` — before a change to who sees a space writes: chat's

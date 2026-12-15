@@ -974,7 +974,10 @@ export type CordHoldState = Infer<typeof CordHoldState>;
  * stewards see it; no one else is ever answered it. `act` says what it
  * holds: a new post, its `nonce` the client's key for it, or new words for
  * the written post `edits_id`, which stands as written meanwhile. `title` is
- * a forum thread's, `null` for chat; `parent_id` a forum reply's.
+ * a forum thread's, or a forum opening post's new one (`null` keeping it),
+ * `null` for chat; `parent_id` a forum reply's; `thread_id` the thread a
+ * forum reply or edit is in, kept even once that thread has no post left,
+ * `null` for a held thread and for chat.
  * `attachments` are the files a new chat message carries, read at
  * `to_cord_held_attachment_path`. `revision` counts its author's changes to
  * it, `0` as held, and a decision names the one its decider read. `state` is
@@ -990,6 +993,7 @@ export const CordHoldJson = object({
 	author_id: Uuid,
 	act: CordHoldAct,
 	parent_id: nullable(Uuid),
+	thread_id: nullable(Uuid),
 	edits_id: nullable(Uuid),
 	title: nullable(string),
 	body: string,
@@ -1002,13 +1006,17 @@ export const CordHoldJson = object({
 });
 export type CordHoldJson = Infer<typeof CordHoldJson>;
 
+/** A create's or an edit's answer once it waits for approval: the hold. */
+export const CordHoldWaitingOutput = object({ outcome: literal('waiting'), hold: CordHoldJson });
+export type CordHoldWaitingOutput = Infer<typeof CordHoldWaitingOutput>;
+
 /**
  * What a create or an edit where approval may be asked answers: written, the
  * message as the list answers it, or waiting, the post held for approval.
  */
 export const CordChatSentOutput = tagged_union('outcome', [
 	object({ outcome: literal('written'), message: CordChatMessageJson }),
-	object({ outcome: literal('waiting'), hold: CordHoldJson })
+	CordHoldWaitingOutput
 ]);
 export type CordChatSentOutput = Infer<typeof CordChatSentOutput>;
 
@@ -1744,10 +1752,19 @@ export const CordForumThreadCreateInput = object({
 });
 export type CordForumThreadCreateInput = Infer<typeof CordForumThreadCreateInput>;
 
-export const CordForumThreadCreateOutput = object({
+/** A thread create's answer once written: the thread and its opening post as the lists answer them. */
+export const CordForumThreadCreateWritten = object({
+	outcome: literal('written'),
 	thread: CordForumThreadJson,
 	post: CordForumPostJson
 });
+export type CordForumThreadCreateWritten = Infer<typeof CordForumThreadCreateWritten>;
+
+/** What a thread create answers: written, or waiting, held for approval. */
+export const CordForumThreadCreateOutput = tagged_union('outcome', [
+	CordForumThreadCreateWritten,
+	CordHoldWaitingOutput
+]);
 export type CordForumThreadCreateOutput = Infer<typeof CordForumThreadCreateOutput>;
 
 /** The orders a thread list reads in: by activity, pins first, or the newest first. */
@@ -1863,7 +1880,18 @@ export const CordForumPostCreateInput = object({
 });
 export type CordForumPostCreateInput = Infer<typeof CordForumPostCreateInput>;
 
-export const CordForumPostCreateOutput = object({ post: CordForumPostJson });
+/** A reply's answer once written: the post as the lists answer it. */
+export const CordForumPostCreateWritten = object({
+	outcome: literal('written'),
+	post: CordForumPostJson
+});
+export type CordForumPostCreateWritten = Infer<typeof CordForumPostCreateWritten>;
+
+/** What a reply answers: written, or waiting, held for approval. */
+export const CordForumPostCreateOutput = tagged_union('outcome', [
+	CordForumPostCreateWritten,
+	CordHoldWaitingOutput
+]);
 export type CordForumPostCreateOutput = Infer<typeof CordForumPostCreateOutput>;
 
 export const CordForumPostListInput = object({
@@ -1929,10 +1957,22 @@ export const CordForumPostUpdateInput = object({
 });
 export type CordForumPostUpdateInput = Infer<typeof CordForumPostUpdateInput>;
 
-export const CordForumPostUpdateOutput = object({
+/** An edit's answer once written: the post and its thread as they now stand. */
+export const CordForumPostUpdateWritten = object({
+	outcome: literal('written'),
 	thread: CordForumThreadJson,
 	post: CordForumPostJson
 });
+export type CordForumPostUpdateWritten = Infer<typeof CordForumPostUpdateWritten>;
+
+/**
+ * What an edit answers: written, or waiting, the new words held while the
+ * post stands as it is.
+ */
+export const CordForumPostUpdateOutput = tagged_union('outcome', [
+	CordForumPostUpdateWritten,
+	CordHoldWaitingOutput
+]);
 export type CordForumPostUpdateOutput = Infer<typeof CordForumPostUpdateOutput>;
 
 export const CordForumPostDeleteInput = object({
@@ -2333,6 +2373,11 @@ export const CordHoldUpdateInput = object({
 	body: meta(string, {
 		description:
 			"The post's new words, by its kind's rules (a chat message's, or a forum post's), with that kind's reason."
+	}),
+	title: meta(optional(CordForumThreadTitle), {
+		description:
+			"A held forum thread's new title, or a held edit's of a thread's opening post; absent, the title stays as held. Refused for any other post.",
+		invalid_reason: ERROR_CORD_FORUM_THREAD_TITLE_INVALID
 	}),
 	acting: ActingActor
 });
@@ -2885,7 +2930,7 @@ export const cord_forum_thread_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered, and once written they're pushed to every socket subscribed to the cord that may see the space as `cord_forum_event`. A `nonce` its author already used in the space for a thread answers that thread and post, writing and pushing nothing; one used for a reply is refused. A cookie session only, since it speaks in its author's name."
+		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered as `written`, and once written they're pushed to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's thread waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a thread answers that thread and post, or the thread still waiting, writing and pushing nothing; one whose thread wasn't approved is refused, and so is one used for a reply. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_thread_list_action_spec = {
@@ -2912,7 +2957,7 @@ export const cord_forum_post_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Reply to a post in a forum space, below it in its thread. Any member who sees the space; in a locked thread, owners and stewards alone. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. A `nonce` its author already used in the space for a reply answers that reply, writing and pushing nothing; one used for a thread is refused. A cookie session only, since it speaks in its author's name."
+		"Reply to a post in a forum space, below it in its thread. Any member who sees the space; in a locked thread, owners and stewards alone. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered as `written`, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's reply waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a reply answers that reply, or the reply still waiting, writing and pushing nothing; one whose reply wasn't approved is refused, and so is one used for a thread. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_list_action_spec = {
@@ -2939,7 +2984,7 @@ export const cord_forum_post_update_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Edit a forum post: its author only, never a deleted one, and in a locked thread only while its author is an owner or steward. `title` is for a thread's opening post, whose title it is; left out, the title stays. What it replaces is kept on the server, and the post's `revision` goes up; the post and its thread are answered and pushed as `cord_forum_event`. An edit that changes nothing writes and pushes nothing. A cookie session only, since it speaks in its author's name."
+		"Edit a forum post: its author only, never a deleted one, and in a locked thread only while its author is an owner or steward. `title` is for a thread's opening post, whose title it is; left out, the title stays. What it replaces is kept on the server, and the post's `revision` goes up; the post and its thread are answered as `written` and pushed as `cord_forum_event`. Where approval is asked, a member's edit waits instead, answered as `waiting`, the post standing as it is; another edit replaces the words waiting, and an edit written drops them. An edit that changes nothing writes and pushes nothing. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_delete_action_spec = {
@@ -2953,7 +2998,7 @@ export const cord_forum_post_delete_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Delete a forum post: its author, in a locked thread too, or an owner or steward whose role may remove its author's (its role now, or a former member's last role; any owner or steward once its author's account is purged). Its text, an opening post's title, and every earlier version of them are gone; it keeps its place, with the replies below it, as an empty post saying whether its author deleted it, answered with its thread and pushed as `cord_forum_event`. A thread whose every post is deleted is gone from the lists. One already deleted changes nothing for anyone who may delete it. An owner's or steward's delete of another's post is audited, without its text. A cookie session only."
+		"Delete a forum post: its author, in a locked thread too, or an owner or steward whose role may remove its author's (its role now, or a former member's last role; any owner or steward once its author's account is purged). Its text, an opening post's title, and every earlier version of them are gone; it keeps its place, with the replies below it, as an empty post saying whether its author deleted it, answered with its thread and pushed as `cord_forum_event`; an edit of it waiting for approval goes with it. A thread whose every post is deleted is gone from the lists. One already deleted changes nothing for anyone who may delete it. An owner's or steward's delete of another's post is audited, without its text. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_thread_update_action_spec = {

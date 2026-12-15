@@ -38,6 +38,9 @@ import {
 	CordInviteCreateOutput,
 	CordInviteJson,
 	CordHoldJson,
+	CordForumPostCreateOutput,
+	CordForumPostUpdateOutput,
+	CordForumThreadCreateOutput,
 	CordJson,
 	CordMemberJson,
 	CordUpdateInput,
@@ -1007,6 +1010,7 @@ describe('the output shapes', () => {
 				author_id: id,
 				act: 'edit',
 				parent_id: id,
+				thread_id: id,
 				edits_id: id,
 				title: 't',
 				body: 'hi',
@@ -1017,7 +1021,7 @@ describe('the output shapes', () => {
 				created_at: AT,
 				updated_at: AT
 			},
-			nullable: ['parent_id', 'edits_id', 'title', 'nonce']
+			nullable: ['parent_id', 'thread_id', 'edits_id', 'title', 'nonce']
 		},
 		{
 			schema: CordChatMessageJson,
@@ -1137,6 +1141,28 @@ describe('the output shapes', () => {
 				assert.ok(!is(schema, without), `${key} is required`);
 				assert.strictEqual(is(schema, { ...value, [key]: null }), nullable.includes(key), key);
 			}
+		}
+	});
+
+	test("the forum's thread, reply, and edit answer written or waiting, tagged", () => {
+		const value_of = (schema: unknown): Record<string, unknown> =>
+			cases.find((c) => c.schema === schema)!.value;
+		const [thread, post, hold] = [
+			value_of(CordForumThreadJson),
+			value_of(CordForumPostJson),
+			value_of(CordHoldJson)
+		];
+		const waiting = { outcome: 'waiting', hold };
+		for (const [schema, written] of [
+			[CordForumThreadCreateOutput, { thread, post }],
+			[CordForumPostCreateOutput, { post }],
+			[CordForumPostUpdateOutput, { thread, post }]
+		] as const) {
+			assert.ok(is(schema, { outcome: 'written', ...written }));
+			assert.ok(is(schema, waiting));
+			assert.ok(!is(schema, written), 'untagged');
+			assert.ok(!is(schema, { outcome: 'written', hold }), 'the waiting arm under the other tag');
+			assert.ok(!is(schema, { ...waiting, ...written }), 'both');
 		}
 	});
 

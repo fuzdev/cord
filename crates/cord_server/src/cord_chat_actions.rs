@@ -142,7 +142,7 @@ use crate::cord_chat_attachment_queries::query_cord_chat_message_attached;
 use crate::cord_chat_queries::{
     CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX, CordChatBodyError,
     CordChatError, CordChatMessageCreated, CordChatMessageDraft, CordChatMessageEdited,
-    CordChatMessagePage, CordChatMessageRow, CordChatMessageTarget, CordChatReaction, CordChatSent,
+    CordChatMessagePage, CordChatMessageRow, CordChatMessageTarget, CordChatReaction,
     CordChatUnread, query_cord_chat_hold_write, query_cord_chat_message_create,
     query_cord_chat_message_delete, query_cord_chat_message_list, query_cord_chat_message_update,
     query_cord_chat_reaction_set, query_cord_chat_read_set, query_cord_chat_unread_list,
@@ -152,7 +152,9 @@ use crate::cord_hold_actions::{
     author_cannot_post, hold_error, hold_not_found, post_not_approved, queue_cord_hold_event,
     to_cord_hold_json,
 };
-use crate::cord_hold_queries::{CordHoldRow, CordHoldTaking, query_cord_hold_attachment_drafts};
+use crate::cord_hold_queries::{
+    CordHoldRow, CordHoldTaking, CordPostSent, query_cord_hold_attachment_drafts,
+};
 use crate::cord_member_actions::require_member;
 use crate::cord_reactions::cord_reaction_emoji;
 use crate::cord_sets::{CordPushAudience, CordSets};
@@ -523,13 +525,13 @@ fn chat_error(method: &str, e: CordChatError) -> JsonrpcError {
 
 /// A create's or an edit's answer: `{outcome: 'written', message}` or
 /// `{outcome: 'waiting', hold}` (module doc §Approval).
-fn to_cord_chat_sent_json<W: CordChatWrite>(sent: &CordChatSent<W>) -> Value {
+fn to_cord_chat_sent_json<W: CordChatWrite>(sent: &CordPostSent<W>) -> Value {
     match sent {
-        CordChatSent::Written(written) => json!({
+        CordPostSent::Written(written) => json!({
             "outcome": "written",
             "message": to_cord_chat_message_json(written.message()),
         }),
-        CordChatSent::Waiting(held) => {
+        CordPostSent::Waiting(held) => {
             json!({ "outcome": "waiting", "hold": to_cord_hold_json(&held.hold) })
         }
     }
@@ -781,11 +783,11 @@ async fn publish_sent<C: GenericClient + ?Sized, W: CordChatWrite>(
     cord_id: Uuid,
     sets: &CordSets,
     method: &str,
-    sent: CordChatSent<W>,
+    sent: CordPostSent<W>,
 ) -> Result<Value, JsonrpcError> {
     let answer = to_cord_chat_sent_json(&sent);
     match sent {
-        CordChatSent::Written(written) => {
+        CordPostSent::Written(written) => {
             let (message, audience, dropped_holds) = written.into_parts();
             if let Some(audience) = audience {
                 sets.queue_publish(
@@ -800,7 +802,7 @@ async fn publish_sent<C: GenericClient + ?Sized, W: CordChatWrite>(
                 queue_cord_hold_event(client, ctx, sets, method, hold).await?;
             }
         }
-        CordChatSent::Waiting(held) => {
+        CordPostSent::Waiting(held) => {
             if held.changed {
                 queue_cord_hold_event(client, ctx, sets, method, &held.hold).await?;
             }

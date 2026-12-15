@@ -26,7 +26,12 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 
 import { cord_error_text } from './cord_error_text.ts';
-import { create_forum_thread, create_opening_post, to_row_id as id } from './cord_fixtures.ts';
+import {
+	create_forum_hold,
+	create_forum_thread,
+	create_opening_post,
+	to_row_id as id
+} from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -322,18 +327,38 @@ describe('CordForumThreadsState starting a thread', () => {
 			nonce: 'nonce1'
 		});
 		const started = thread(10);
-		creates[0]!.answer({ thread: started, post: opening(started, 'nonce1') });
+		creates[0]!.answer({ outcome: 'written', thread: started, post: opening(started, 'nonce1') });
 		const settled = sent.ok ? await sent.settled : null;
 		assert.isTrue(settled?.ok);
-		assert.strictEqual(settled?.ok && settled.thread.id, started.id);
+		assert.strictEqual(settled?.ok && settled.thread?.id, started.id);
 		assert.deepEqual(titles(state), ['t9', 't10', 't5']);
+	});
+
+	test('a thread waiting for approval settles as sent, with no thread, and lists nowhere', async () => {
+		const { state, creates } = await open([thread(9, { pinned: true }), thread(5)], false);
+		const sent = state.start_thread('a title', 'hello');
+		creates[0]!.answer({
+			outcome: 'waiting',
+			hold: create_forum_hold(1, id(9), id(9), {
+				parent_id: null,
+				thread_id: null,
+				title: 'a title',
+				nonce: 'nonce1'
+			})
+		});
+		const settled = sent.ok ? await sent.settled : null;
+		assert.deepEqual(settled, { ok: true, thread: null });
+		assert.deepEqual(titles(state), ['t9', 't5']);
+		// it landed: the same words again are a new thread
+		state.start_thread('a title', 'hello');
+		assert.notStrictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
 	});
 
 	test('in the new order a thread started lists first', async () => {
 		const { state, creates } = await open([thread(9, { pinned: true }), thread(5)], false, 'new');
 		const sent = state.start_thread('a title', 'hello');
 		const started = thread(10);
-		creates[0]!.answer({ thread: started, post: opening(started, 'nonce1') });
+		creates[0]!.answer({ outcome: 'written', thread: started, post: opening(started, 'nonce1') });
 		if (sent.ok) await sent.settled;
 		assert.deepEqual(titles(state), ['t10', 't9', 't5']);
 	});
@@ -352,7 +377,11 @@ describe('CordForumThreadsState starting a thread', () => {
 		const retry = state.start_thread('a title', 'hello');
 		assert.strictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
 		const started = thread(1);
-		creates[1]!.answer({ thread: started, post: opening(started, creates[1]!.input.nonce) });
+		creates[1]!.answer({
+			outcome: 'written',
+			thread: started,
+			post: opening(started, creates[1]!.input.nonce)
+		});
 		if (retry.ok) await retry.settled;
 		// the next thread, even with the same words, is a new one
 		state.start_thread('a title', 'hello');
@@ -388,7 +417,11 @@ describe('CordForumThreadsState starting a thread', () => {
 		const sent = landed.state.start_thread('a title', 'hello');
 		landed.state.dispose();
 		const started = thread(2);
-		landed.creates[0]!.answer({ thread: started, post: opening(started, 'nonce1') });
+		landed.creates[0]!.answer({
+			outcome: 'written',
+			thread: started,
+			post: opening(started, 'nonce1')
+		});
 		const settled = sent.ok ? await sent.settled : null;
 		assert.isTrue(settled?.ok);
 		assert.deepEqual(titles(landed.state), ['t1']);
@@ -1024,7 +1057,7 @@ describe('CordForumThreadsState listing this tab’s own threads', () => {
 		// landed, the same words are a new thread, the answer still on its way
 		state.start_thread('a title', 'hello');
 		assert.strictEqual(creates[1]!.input.nonce, 'nonce2');
-		creates[0]!.answer({ thread: started, post: opening(started, 'nonce1') });
+		creates[0]!.answer({ outcome: 'written', thread: started, post: opening(started, 'nonce1') });
 		await settle();
 		assert.deepEqual(titles(state), ['t2', 't4', 't3']);
 	});
@@ -1034,7 +1067,7 @@ describe('CordForumThreadsState listing this tab’s own threads', () => {
 		const sent = state.start_thread('a title', 'hello');
 		const fetched = state.fetch('new');
 		const started = thread(4);
-		creates[0]!.answer({ thread: started, post: opening(started, 'nonce1') });
+		creates[0]!.answer({ outcome: 'written', thread: started, post: opening(started, 'nonce1') });
 		if (sent.ok) await sent.settled;
 		lists[1]!.answer({ threads: [thread(3)], has_more: false });
 		await fetched;
@@ -1054,7 +1087,7 @@ describe('CordForumThreadsState listing this tab’s own threads', () => {
 		const { state, creates } = await open_live([thread(3)], false);
 		const sent = state.start_thread('a title', 'hello');
 		const started = thread(4);
-		creates[0]!.answer({ thread: started, post: opening(started, 'nonce1') });
+		creates[0]!.answer({ outcome: 'written', thread: started, post: opening(started, 'nonce1') });
 		if (sent.ok) await sent.settled;
 		push(state, started, { nonce: 'nonce1' });
 		assert.deepEqual(titles(state), ['t4', 't3']);

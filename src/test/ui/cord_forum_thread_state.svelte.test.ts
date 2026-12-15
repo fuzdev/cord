@@ -31,7 +31,12 @@ import {
 } from '#lib/ui/cord_catch_up.svelte.ts';
 
 import { cord_error_text } from './cord_error_text.ts';
-import { create_forum_post, create_forum_thread, to_row_id as id } from './cord_fixtures.ts';
+import {
+	create_forum_hold,
+	create_forum_post,
+	create_forum_thread,
+	to_row_id as id
+} from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
@@ -91,6 +96,7 @@ const create_held_api = () => {
 	const creates: Array<{
 		input: CreateInput;
 		answer: (post: CordForumPostJson) => void;
+		answer_output: (output: CordForumPostCreateOutput) => void;
 		fail: (error: unknown) => void;
 	}> = [];
 	const read =
@@ -111,7 +117,12 @@ const create_held_api = () => {
 		cord_forum_post_change_list: read('cord_forum_post_change_list'),
 		cord_forum_post_create: (input: CreateInput) =>
 			new Promise<CordForumPostCreateOutput>((resolve, reject) => {
-				creates.push({ input, answer: (p) => resolve({ post: p }), fail: reject });
+				creates.push({
+					input,
+					answer: (p) => resolve({ outcome: 'written', post: p }),
+					answer_output: resolve,
+					fail: reject
+				});
 			})
 	});
 	return { api, lists, creates };
@@ -451,8 +462,23 @@ describe('CordForumThreadState replying', () => {
 		creates[0]!.answer(post(4, 3, 3));
 		const settled = sent.ok ? await sent.settled : null;
 		assert.isTrue(settled?.ok);
-		assert.strictEqual(settled?.ok && settled.post.id, id(4));
+		assert.strictEqual(settled?.ok && settled.post?.id, id(4));
 		assert.deepEqual(state.tree.replies.get(id(3)), [id(4)]);
+	});
+
+	test('a reply waiting for approval settles as sent, with no post, and joins no tree', async () => {
+		const { state, creates } = await open([post(1, null, 0), post(2, 1, 1)]);
+		const sent = state.reply(id(2), 'hello');
+		creates[0]!.answer_output({
+			outcome: 'waiting',
+			hold: create_forum_hold(1, id(2), THREAD, { nonce: 'nonce1' })
+		});
+		const settled = sent.ok ? await sent.settled : null;
+		assert.deepEqual(settled, { ok: true, post: null });
+		assert.isUndefined(state.tree.replies.get(id(2)));
+		// it landed: the same words again are a new reply
+		state.reply(id(2), 'hello');
+		assert.notStrictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
 	});
 
 	test('a reply whose outcome is unknown is sent again under its nonce, a fresh one after it lands', async () => {
@@ -728,7 +754,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 		assert.isTrue(state.tree.posts.has(id(2)));
 		const settled = await sent.settled;
 		assert.ok(settled.ok);
-		assert.strictEqual(settled.post.id, id(2));
+		assert.strictEqual(settled.post?.id, id(2));
 		// landed, the same words are a new reply, the answer still on its way
 		state.reply(id(1), 'hello');
 		assert.strictEqual(creates[1]!.input.nonce, 'nonce2');

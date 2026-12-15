@@ -8,7 +8,9 @@
 //! refuses it, or its author withdraws it. The table is the base chain's and
 //! names no kind; what's held is a kind's to write (`act` `create`, a new
 //! post, or `edit`, new words for the written post `edits_id`), so the kind
-//! validates it and writes it ([`crate::cord_kinds::CordKinds`]).
+//! validates it and writes it ([`crate::cord_kinds::CordKinds`]). A forum's
+//! hold also names its thread (`thread_id`), a held reply's or edit's, set as
+//! it's held.
 //!
 //! **What a hold keeps.** A create keeps its nonce, unique per author and
 //! space beside the written rows' (a write looks for its nonce among the
@@ -53,18 +55,20 @@
 //! A hold whose author is no longer a live member of the cord reads as none
 //! too, as does one whose words are erased.
 //!
-//! **Locks.** A hold's row comes after the space's counter, and after a
-//! chat edit's message row: lib.rs §Lock order, after step 10. A write that
-//! holds takes its counter first ([`crate::cord_space_write`]), then inserts
-//! or changes its hold; a decision and the author's own changes lock it `FOR
-//! UPDATE` as their last lock, so two meet only there, the second reading
-//! what the first wrote. Approval takes it under the counter, the last step
-//! of the kind's write ([`crate::cord_space_write::CordSpaceHolding::take`]).
-//! The drops take it from their own places: a removal under the cord's lock
-//! and after the accounts, which a write holding the counter never waits on,
-//! a space delete after the counter, and a post's delete or written edit
-//! under the post's row. The expiry takes the refused rows it erases alone,
-//! skipping any locked, in a transaction of its own.
+//! **Locks.** A hold's row comes after the space's counter, after a chat edit's
+//! message row, and before a forum's post and thread rows: lib.rs §Lock order,
+//! after step 10. A write that holds takes its counter first
+//! ([`crate::cord_space_write`]), then inserts or changes its hold; a decision
+//! and the author's own changes lock it `FOR UPDATE` as their last lock, so two
+//! meet only there, the second reading what the first wrote. Approval takes it
+//! under the counter, the last step of the kind's write before it writes
+//! ([`crate::cord_space_write::CordSpaceHolding::take`]). The drops take it
+//! from their own places: a removal under the cord's lock and after the
+//! accounts, which a write holding the counter never waits on, a space delete
+//! after the counter, and a post's delete or written edit under a chat
+//! message's row, or under a forum's counter before the post's row. The expiry
+//! takes the refused rows it erases alone, skipping any locked, in a
+//! transaction of its own.
 //!
 //! Call the write functions inside a transaction; their locks are held until
 //! it ends.
@@ -99,13 +103,14 @@ pub const CORD_HOLD_PER_AUTHOR_MAX: usize = 20;
 pub const CORD_HOLD_REFUSED_KEEP_SECONDS: u32 = 30 * 24 * 60 * 60;
 
 /// `cord_hold`'s columns, every read's projection, decoded by name.
-pub const CORD_HOLD_COLUMNS: [&str; 14] = [
+pub const CORD_HOLD_COLUMNS: [&str; 15] = [
     "id",
     "cord_id",
     "space_id",
     "author_id",
     "act",
     "parent_id",
+    "thread_id",
     "edits_id",
     "title",
     "body",
@@ -183,6 +188,9 @@ pub struct CordHoldRow {
     pub act: CordHoldAct,
     /// The kind's: the post a reply answers.
     pub parent_id: Option<Uuid>,
+    /// A forum's: the thread a held reply or edit belongs to, `None` for a
+    /// held thread and in chat.
+    pub thread_id: Option<Uuid>,
     /// An edit's written post.
     pub edits_id: Option<Uuid>,
     /// A forum opening post's.
@@ -274,6 +282,7 @@ fn decode_hold_row(row: &Row) -> Result<CordHoldRow, CellError> {
         author_id: row.get(col!(CORD_HOLD_COLUMNS, "author_id")),
         act,
         parent_id: row.get(col!(CORD_HOLD_COLUMNS, "parent_id")),
+        thread_id: row.get(col!(CORD_HOLD_COLUMNS, "thread_id")),
         edits_id: row.get(col!(CORD_HOLD_COLUMNS, "edits_id")),
         title: row.get(col!(CORD_HOLD_COLUMNS, "title")),
         body: row.get(col!(CORD_HOLD_COLUMNS, "body")),
@@ -400,12 +409,52 @@ pub async fn query_cord_hold_by_nonce<C: GenericClient + ?Sized>(
     decode_one(client, row).await
 }
 
+/// What a kind's create or edit did where approval is asked
+/// ([`crate::cord_approval`]): it was written, or it waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CordPostSent<W> {
+    /// Written, as the kind's `W` says.
+    Written(W),
+    /// Held for approval, boxed: a hold is the larger.
+    Waiting(Box<CordPostHeld>),
+}
+
+impl<W> CordPostSent<W> {
+    /// What was written, or `None` for what waits.
+    pub fn written(self) -> Option<W> {
+        match self {
+            Self::Written(written) => Some(written),
+            Self::Waiting(_) => None,
+        }
+    }
+
+    /// What waits, or `None` for what was written.
+    pub fn waiting(self) -> Option<Box<CordPostHeld>> {
+        match self {
+            Self::Written(_) => None,
+            Self::Waiting(held) => Some(held),
+        }
+    }
+}
+
+/// A create or an edit held for approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordPostHeld {
+    /// The hold, open.
+    pub hold: CordHoldRow,
+    /// Whether this call held it or changed its words, so the hold's push
+    /// goes out; `false` for a repeat of its nonce, or the same words.
+    pub changed: bool,
+}
+
 /// What a write that waits holds: its words and, for a create, its nonce
 /// and files.
 #[derive(Debug, Clone, Copy)]
 pub struct CordHoldDraft<'a> {
     pub act: CordHoldAct,
     pub parent_id: Option<Uuid>,
+    /// A forum reply's or edit's thread.
+    pub thread_id: Option<Uuid>,
     pub edits_id: Option<Uuid>,
     pub title: Option<&'a str>,
     /// Validated by the kind.
@@ -453,8 +502,9 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
     check_cord_hold_cap(client, writer.cord_id, writer.actor_id).await?;
     let sql = format!(
         "INSERT INTO cord_hold
-             (cord_id, space_id, author_id, act, parent_id, edits_id, title, body, nonce)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             (cord_id, space_id, author_id, act, parent_id, edits_id, title, body, nonce,
+              thread_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
          RETURNING {}",
         hold_columns("cord_hold"),
     );
@@ -471,6 +521,7 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
                 &draft.title,
                 &draft.body,
                 &draft.nonce,
+                &draft.thread_id,
             ],
         )
         .await?;
@@ -501,7 +552,14 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
     Ok(hold)
 }
 
-/// Hold an edit of the written post `edits_id` as `writer`'s.
+/// Hold an edit of the written post `edits_id` as `writer`'s: `body`, and
+/// `title`, a forum opening post's new title, `None` keeping the post's; a
+/// forum post's `thread_id` beside it.
+///
+/// A new edit replaces what waits, its title included: `None` replaces a
+/// held title too, keeping the post's once approved, as a written edit
+/// does. (The author's own change of a hold, `cord_hold_update`, passes
+/// the held title on when it names none.)
 ///
 /// The post's held edit, locked `FOR UPDATE`, has its words replaced: a
 /// waiting one's `revision` bumped (a body the same as the one waiting
@@ -511,8 +569,9 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
 /// nothing, when `unchanged` (the words are the post's own) and no edit of it
 /// waits, so an edit back to what's written never waits.
 ///
-/// The caller holds the space's counter and the post's row, and routed the
-/// edit to wait; the row keeps two of these from racing to insert.
+/// The caller holds the space's counter, in the mode that orders its edits
+/// (chat's, with the message's row; a forum's, alone), and routed the edit to
+/// wait; that keeps two of these from racing to insert.
 ///
 /// # Errors
 ///
@@ -521,6 +580,8 @@ pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
     client: &C,
     writer: &CordSpaceWriter,
     edits_id: Uuid,
+    thread_id: Option<Uuid>,
+    title: Option<&str>,
     body: &str,
     unchanged: bool,
 ) -> Result<Option<(CordHoldRow, bool)>, CordHoldError> {
@@ -534,12 +595,12 @@ pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
         .query_opt(&sql, &[&edits_id, &writer.space_id])
         .await?;
     match decode_one(client, held).await? {
-        Some(held) if held.is_open() => query_cord_hold_words_set(client, &held, None, body)
+        Some(held) if held.is_open() => query_cord_hold_words_set(client, &held, title, body)
             .await
             .map(Some),
         _ if unchanged => Ok(None),
         Some(refused) => {
-            let reopened = query_cord_hold_reopen(client, &refused, None, body).await?;
+            let reopened = query_cord_hold_reopen(client, &refused, title, body).await?;
             Ok(Some((reopened, true)))
         }
         None => {
@@ -549,8 +610,9 @@ pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
                 &CordHoldDraft {
                     act: CordHoldAct::Edit,
                     parent_id: None,
+                    thread_id,
                     edits_id: Some(edits_id),
-                    title: None,
+                    title,
                     body,
                     nonce: None,
                     attachments: &[],

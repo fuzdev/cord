@@ -348,7 +348,14 @@ INSERT INTO cord_setting (id, approval_required) VALUES (1, false)
 ///   post `edits_id`, which names a row of the kind's own table with no
 ///   foreign key, since the base never references a kind's tables).
 ///   `parent_id` is the kind's: the post a reply answers, unchecked here.
-///   `title` is a forum opening post's.
+///   `thread_id` is a forum's: the thread a held reply or edit is in (the
+///   reply's parent's, the edited post's), set as it's held, `NULL` for a
+///   held thread and in chat. Stored rather than joined as a hold is read,
+///   since the hold reads are kind-neutral and a join would name the
+///   forum's tables, which may not exist (§Kind namespaces); a post never
+///   moves between threads, so it never goes stale, and it stays the
+///   thread's once that thread has no post left. `title` is a forum opening
+///   post's.
 /// - `nonce` is a create's, the author's client's key, unique per author and
 ///   space as a written row's is; an edit has none. A closed create keeps
 ///   its nonce, so a stale retry answers "not approved" rather than holding
@@ -377,6 +384,7 @@ CREATE TABLE IF NOT EXISTS cord_hold (
     author_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
     act TEXT NOT NULL,
     parent_id UUID,
+    thread_id UUID,
     edits_id UUID,
     title TEXT,
     body TEXT NOT NULL,

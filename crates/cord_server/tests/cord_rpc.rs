@@ -308,7 +308,9 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             nonce: "to-be-answered",
         }
     ))
-    .expect("a thread");
+    .expect("a thread")
+    .written()
+    .expect("an owner's thread is written");
     let (thread_id, post_id) = (thread.thread.id.to_string(), thread.post.id.to_string());
     let forum = forum.to_string();
     let keyring = testing_keyring();
@@ -1193,7 +1195,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_forum_thread_create",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": forum, "title": "another", "body": "b", "nonce": "another" }),
-            Expect::Ok(&["post", "thread"]),
+            Expect::Ok(&["outcome", "post", "thread"]),
         ),
         (
             "cord_forum_thread_list",
@@ -1205,7 +1207,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_forum_post_create",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": forum, "parent_id": post_id, "body": "b", "nonce": "a-reply" }),
-            Expect::Ok(&["post"]),
+            Expect::Ok(&["outcome", "post"]),
         ),
         (
             "cord_forum_post_list",
@@ -1229,7 +1231,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_forum_post_update",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": forum, "post_id": post_id, "body": "b" }),
-            Expect::Ok(&["post", "thread"]),
+            Expect::Ok(&["outcome", "post", "thread"]),
         ),
         (
             "cord_forum_thread_update",

@@ -244,7 +244,7 @@ struct CordSpaceReader {
 impl CordSpaceReader {
     /// Whether a post by the reader in `space` would wait now.
     const fn posts_wait(self, kinds: &CordKinds, space: &CordSpaceRow) -> bool {
-        kinds.asks_approval(space.kind)
+        kinds.holds(space.kind)
             && cord_post_waits(
                 CordApprovalSwitches {
                     instance: self.instance,

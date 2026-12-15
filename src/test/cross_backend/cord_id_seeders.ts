@@ -22,7 +22,7 @@ import {
 	CORD_REACTION_EMOJIS,
 	CordChatAttachmentUploadOutput,
 	CordChatMessageCreateOutput,
-	CordForumThreadCreateOutput,
+	CordForumThreadCreateWritten,
 	CordInviteAcceptOutput,
 	CordMemberBanOutput,
 	CordMemberRoleSetOutput,
@@ -131,7 +131,7 @@ const seeded_world = async (fixture: Fixture, member_calls: boolean) => {
 			body: 'a seeded post',
 			nonce: 'a-seeded-thread'
 		}),
-		CordForumThreadCreateOutput
+		CordForumThreadCreateWritten
 	);
 	const { invite } = await mint(fixture, fixture, cord.id);
 	const uploaded = await fixture.fresh_transport()(
