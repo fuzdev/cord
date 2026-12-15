@@ -45,6 +45,9 @@ use common::{
     create_cord_approving, full_chain_db, held_tx, postgres_full_chain_db,
 };
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
+use cord_server::cord_approval::{
+    CordApprovalSwitches, CordSpaceApproval, query_cord_approval_switches,
+};
 use cord_server::cord_approval_actions::ERROR_CORD_APPROVAL_FORBIDDEN;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_actions::ERROR_CORD_CHAT_MESSAGE_BODY_INVALID;
@@ -63,8 +66,7 @@ use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_write::CordSpaceWriter;
 use fuz_db::Pool;
 use fuz_testing::{
-    assert_rpc_err, assert_rpc_ok, grant_role, seed_account_actor, until_blocked_by,
-    until_lock_waiters,
+    assert_rpc_err, assert_rpc_ok, seed_account_actor, until_blocked_by, until_lock_waiters,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -143,6 +145,18 @@ impl Porch {
         let mut params = self.hold_params(hold);
         params["revision"] = hold["revision"].clone();
         self.d.call(actor, "cord_hold_approve", params).await
+    }
+
+    /// Refuse `hold` as `actor`, at the revision `hold` carries.
+    async fn refuse(&self, actor: Uuid, hold: &Value) -> CordCallResult {
+        let mut params = self.hold_params(hold);
+        params["revision"] = hold["revision"].clone();
+        self.d.call(actor, "cord_hold_refuse", params).await
+    }
+
+    /// Refuse `hold` as `actor`, expecting it refused, and answer the hold.
+    async fn refused(&self, actor: Uuid, hold: &Value) -> Value {
+        assert_rpc_ok(self.refuse(actor, hold).await)["hold"].clone()
     }
 
     /// The ids of the holds `actor` lists in the cord.
@@ -317,34 +331,6 @@ async fn the_switches_are_their_owners_and_say_who_waits() {
     )
     .await;
 
-    // the instance's: an instance admin's alone, and it reaches every cord
-    let admin = seed_account_actor(p.pool(), "porch_admin").await.1;
-    grant_role(p.pool(), admin, fuz_auth::ROLE_ADMIN).await;
-    for method in ["cord_setting_get", "cord_setting_update"] {
-        let refused =
-            p.d.call(p.owner, method, json!({ "approval_required": true }))
-                .await
-                .expect_err("refused");
-        assert_eq!(
-            fuz_http::error_code_to_http_status(refused.code),
-            StatusCode::FORBIDDEN
-        );
-    }
-    let read = p.d.ok(admin, "cord_setting_get", json!({})).await;
-    assert_eq!(read, json!({ "approval_required": false }));
-    let set =
-        p.d.ok(
-            admin,
-            "cord_setting_update",
-            json!({ "approval_required": true }),
-        )
-        .await;
-    assert_eq!(set, json!({ "approval_required": true }));
-    assert_eq!(
-        audits(p.pool(), "cord_setting_update").await,
-        [json!({ "old": false, "new": true })]
-    );
-    p.hold(p.member, "the instance asks", "instance").await;
     assert_eq!(
         p.send(p.steward, "a steward's", "steward").await["outcome"],
         "written"
@@ -392,18 +378,17 @@ async fn a_cord_made_before_approval_reads_as_on() {
     assert_eq!(listed["spaces"][0]["posts_wait"], true);
     p.hold(p.member, "an old cord", "old").await;
 
-    // a missing settings row reads as on
-    client
-        .execute("DELETE FROM cord_setting", &[])
+    // a space gone reads as both switches on
+    let gone = query_cord_approval_switches(&client, Uuid::new_v4())
         .await
-        .expect("drop the settings row");
-    p.d.ok(
-        p.owner,
-        "cord_approval_set",
-        json!({ "cord_id": p.cord, "approval_required": false }),
-    )
-    .await;
-    p.hold(p.member, "no settings", "no-settings").await;
+        .expect("read the switches");
+    assert_eq!(
+        gone,
+        CordApprovalSwitches {
+            cord: true,
+            space: CordSpaceApproval::Always,
+        }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -449,13 +434,17 @@ async fn a_held_create_is_read_decided_and_written_as_its_author() {
     assert_eq!(scoped["holds"].as_array().map(Vec::len), Some(1));
 
     // another member: no such hold, as for a missing one
-    for method in ["cord_hold_refuse", "cord_hold_withdraw"] {
-        assert_rpc_err(
-            &p.d.call(p.other, method, p.hold_params(&hold)).await,
-            StatusCode::NOT_FOUND,
-            ERROR_CORD_HOLD_NOT_FOUND,
-        );
-    }
+    assert_rpc_err(
+        &p.refuse(p.other, &hold).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_HOLD_NOT_FOUND,
+    );
+    assert_rpc_err(
+        &p.d.call(p.other, "cord_hold_withdraw", p.hold_params(&hold))
+            .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_HOLD_NOT_FOUND,
+    );
     assert_rpc_err(
         &p.approve(p.other, &hold).await,
         StatusCode::NOT_FOUND,
@@ -524,12 +513,11 @@ async fn a_refusal_keeps_the_words_for_its_author_and_deciders() {
     let p = Porch::new(db.pool().clone()).await;
 
     let refused = p.hold(p.member, "the words", "refused").await;
-    let closed =
-        p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&refused))
-            .await;
+    let closed = p.refused(p.owner, &refused).await;
+    // a refusal is a change: the revision moves
     assert_eq!(
-        (&closed["hold"]["state"], &closed["hold"]["body"]),
-        (&json!("refused"), &json!("the words"))
+        (&closed["state"], &closed["body"], &closed["revision"]),
+        (&json!("refused"), &json!("the words"), &json!(1))
     );
     let audited = audits(p.pool(), "cord_hold_refuse").await;
     assert_eq!(audited.len(), 1);
@@ -544,7 +532,7 @@ async fn a_refusal_keeps_the_words_for_its_author_and_deciders() {
         let listed =
             p.d.ok(reader, "cord_hold_list", json!({ "cord_id": p.cord }))
                 .await;
-        assert_eq!(listed["holds"], json!([closed["hold"]]), "{reader}");
+        assert_eq!(listed["holds"], json!([closed]), "{reader}");
     }
     assert!(p.listed(p.other).await.is_empty());
     assert!(!closed.to_string().contains(&p.owner.to_string()));
@@ -559,9 +547,15 @@ async fn a_refusal_keeps_the_words_for_its_author_and_deciders() {
         StatusCode::CONFLICT,
         ERROR_CORD_POST_NOT_APPROVED,
     );
+    // a second decider's copy from before the refusal learns it changed;
+    // refused already at the revision named, it's no hold to refuse
     assert_rpc_err(
-        &p.d.call(p.steward, "cord_hold_refuse", p.hold_params(&refused))
-            .await,
+        &p.refuse(p.steward, &refused).await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_HOLD_CHANGED,
+    );
+    assert_rpc_err(
+        &p.refuse(p.steward, &closed).await,
         StatusCode::NOT_FOUND,
         ERROR_CORD_HOLD_NOT_FOUND,
     );
@@ -574,34 +568,49 @@ async fn a_refusal_keeps_the_words_for_its_author_and_deciders() {
             &sent_again["hold"]["revision"],
             &sent_again["hold"]["body"]
         ),
-        (&json!("waiting"), &json!(1), &json!("the words, kinder"))
+        (&json!("waiting"), &json!(2), &json!("the words, kinder"))
     );
     // a retry of the send answers it waiting again
-    assert_eq!(p.hold(p.member, "again", "refused").await["revision"], 1);
+    assert_eq!(p.hold(p.member, "again", "refused").await["revision"], 2);
 
-    // a decider undoes a refusal by approving it, at the revision read
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&refused))
-        .await;
+    // a decider undoes a refusal by approving it at the refusal's revision;
+    // an approval or a refusal naming the revision read before it learns it
+    // changed, so neither overrules the refusal unseen
+    let refused_again = p.refused(p.owner, &sent_again["hold"]).await;
+    assert_eq!(refused_again["revision"], 3);
     assert_rpc_err(
-        &p.approve(p.owner, &refused).await,
+        &p.approve(p.steward, &sent_again["hold"]).await,
         StatusCode::CONFLICT,
         ERROR_CORD_HOLD_CHANGED,
     );
-    let approved = assert_rpc_ok(p.approve(p.owner, &sent_again["hold"]).await);
-    assert_eq!(approved["hold"]["state"], "approved");
+    assert_rpc_err(
+        &p.refuse(p.steward, &sent_again["hold"]).await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_HOLD_CHANGED,
+    );
+    assert_eq!(audits(p.pool(), "cord_hold_refuse").await.len(), 2);
+    let approved = assert_rpc_ok(p.approve(p.steward, &refused_again).await);
+    assert_eq!(
+        (&approved["hold"]["state"], &approved["hold"]["revision"]),
+        (&json!("approved"), &json!(4))
+    );
     assert_eq!(p.bodies().await, ["the words, kinder"]);
 
     // dismissed by its author, the words are erased at once, and the nonce
     // stays not approved
     let dismissed = p.hold(p.member, "never mind", "dismissed").await;
-    p.d.ok(p.steward, "cord_hold_refuse", p.hold_params(&dismissed))
-        .await;
+    p.refused(p.steward, &dismissed).await;
     let gone =
         p.d.ok(p.member, "cord_hold_withdraw", p.hold_params(&dismissed))
             .await;
+    // held, refused, dismissed: each a change
     assert_eq!(
-        (&gone["hold"]["state"], &gone["hold"]["body"]),
-        (&json!("withdrawn"), &json!(""))
+        (
+            &gone["hold"]["state"],
+            &gone["hold"]["body"],
+            &gone["hold"]["revision"]
+        ),
+        (&json!("withdrawn"), &json!(""), &json!(2))
     );
     assert!(p.listed(p.member).await.is_empty());
     assert!(p.listed(p.owner).await.is_empty());
@@ -661,12 +670,37 @@ async fn a_refusal_keeps_the_words_for_its_author_and_deciders() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_of_words_changed_since_they_were_read_changes_nothing() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+
+    let read = p.hold(p.member, "the first words", "changed").await;
+    let mut params = p.hold_params(&read);
+    params["body"] = json!("the second words");
+    let changed = p.d.ok(p.member, "cord_hold_update", params).await["hold"].clone();
+    assert_eq!(changed["revision"], 1);
+    // the decider read the first words: their refusal is refused, and
+    // nothing is refused, audited, or changed
+    assert_rpc_err(
+        &p.refuse(p.owner, &read).await,
+        StatusCode::CONFLICT,
+        ERROR_CORD_HOLD_CHANGED,
+    );
+    assert!(audits(p.pool(), "cord_hold_refuse").await.is_empty());
+    let listed =
+        p.d.ok(p.member, "cord_hold_list", json!({ "cord_id": p.cord }))
+            .await;
+    assert_eq!(listed["holds"], json!([changed]));
+    // at the revision they read now, it's refused
+    assert_eq!(p.refused(p.owner, &changed).await["revision"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_is_sent_again_only_under_the_cap() {
     let db = full_chain_db().await;
     let p = Porch::new(db.pool().clone()).await;
     let refused = p.hold(p.member, "first", "first").await;
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&refused))
-        .await;
+    p.refused(p.owner, &refused).await;
     // a refused one doesn't count
     for n in 0..CORD_HOLD_PER_AUTHOR_MAX {
         p.hold(p.member, "one more", &format!("n{n}")).await;
@@ -772,8 +806,7 @@ async fn an_author_changes_what_waits_and_nobody_decides_their_own() {
         ERROR_CORD_HOLD_OWN,
     );
     assert_rpc_err(
-        &p.d.call(p.member, "cord_hold_refuse", p.hold_params(&mine))
-            .await,
+        &p.refuse(p.member, &mine).await,
         StatusCode::FORBIDDEN,
         ERROR_CORD_HOLD_OWN,
     );
@@ -955,8 +988,7 @@ async fn an_edit_written_drops_the_one_held_so_older_words_never_win() {
         p.d.ok(p.member, "cord_chat_message_update", edit("v3"))
             .await["hold"]
             .clone();
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&v3))
-        .await;
+    p.refused(p.owner, &v3).await;
     // edited again while approval is asked, the refused edit is sent again
     let v4 =
         p.d.ok(p.member, "cord_chat_message_update", edit("v4"))
@@ -964,7 +996,8 @@ async fn an_edit_written_drops_the_one_held_so_older_words_never_win() {
             .clone();
     assert_eq!(
         (&v4["id"], &v4["state"], &v4["revision"]),
-        (&v3["id"], &json!("waiting"), &json!(1))
+        // held, refused, sent again: each a change
+        (&v3["id"], &json!("waiting"), &json!(2))
     );
     // held over the written v2, sent again over it too
     assert_eq!(
@@ -975,8 +1008,7 @@ async fn an_edit_written_drops_the_one_held_so_older_words_never_win() {
         ),
         (&json!(0), &json!(1), &json!(1))
     );
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&v4))
-        .await;
+    p.refused(p.owner, &v4).await;
     p.d.ok(p.owner, "cord_approval_set", approval(false)).await;
     let unchanged =
         p.d.ok(p.member, "cord_chat_message_update", edit("v2"))
@@ -1145,8 +1177,7 @@ async fn an_author_who_can_no_longer_post_there_is_never_written_for() {
         ERROR_CORD_HOLD_AUTHOR_CANNOT_POST,
     );
     // refused instead
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&hold))
-        .await;
+    p.refused(p.owner, &hold).await;
 }
 
 /// A held edit of `message` by its author `writer`, in a transaction the
@@ -1705,8 +1736,7 @@ async fn a_forum_nonce_answers_its_hold_and_keeps_its_shape() {
     other_kind(b.thread_call(p.member, "x", "r").await);
 
     // refused, then withdrawn: not approved, each still its own shape
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&reply))
-        .await;
+    p.refused(p.owner, &reply).await;
     assert_rpc_err(
         &b.reply_call(p.member, &opening, "me too", "r").await,
         StatusCode::CONFLICT,
@@ -1799,8 +1829,7 @@ async fn approving_a_reply_meets_its_thread_and_parent_as_they_stand() {
         ),
         (&json!("waiting"), &gone)
     );
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&orphan))
-        .await;
+    p.refused(p.owner, &orphan).await;
 
     // a parent deleted while its thread lives: written below it
     let (lives, lives_opening) = b.opened("lives", "lv").await;
@@ -1910,8 +1939,7 @@ async fn an_author_retitles_a_held_thread_and_nothing_else() {
         StatusCode::BAD_REQUEST,
         ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
     );
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&reply))
-        .await;
+    p.refused(p.owner, &reply).await;
     assert_rpc_err(
         &update(&reply, "me too", Some("a title")).await,
         StatusCode::BAD_REQUEST,
@@ -2026,27 +2054,27 @@ async fn an_edit_back_to_the_written_words_withdraws_the_held_one() {
     // through the hold's own change: answered withdrawn, its words erased
     let second = waiting(&held("changed").await);
     let withdrawn = update(&second, " as written ").await;
+    // the withdrawal is a change, its deleted row's copy one revision on
     assert_eq!(
         (
             &withdrawn["hold"]["id"],
             &withdrawn["hold"]["state"],
-            &withdrawn["hold"]["body"]
+            &withdrawn["hold"]["body"],
+            &withdrawn["hold"]["revision"]
         ),
-        (&second["id"], &json!("withdrawn"), &json!(""))
+        (&second["id"], &json!("withdrawn"), &json!(""), &json!(1))
     );
     assert_eq!(p.hold_rows().await, 0);
 
     // a refused one goes the same way, by either path
     let third = waiting(&held("changed").await);
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&third))
-        .await;
+    p.refused(p.owner, &third).await;
     assert_eq!(
         update(&third, "as written").await["hold"]["state"],
         "withdrawn"
     );
     let fourth = waiting(&held("changed").await);
-    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&fourth))
-        .await;
+    p.refused(p.owner, &fourth).await;
     let back =
         p.d.ok(p.member, "cord_chat_message_update", edit("as written"))
             .await;

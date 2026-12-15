@@ -972,26 +972,6 @@ pub async fn query_cord_spaces_restricted_lock<C: GenericClient + ?Sized>(
     Ok(spaces)
 }
 
-/// Whether the cord `cord_id` holds a live restricted space, of any kind. A
-/// plain read with no lock.
-///
-/// # Errors
-///
-/// [`CellError`] on a driver failure.
-pub async fn query_cord_has_restricted_space<C: GenericClient + ?Sized>(
-    client: &C,
-    cord_id: Uuid,
-) -> Result<bool, CellError> {
-    let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM cell c WHERE {LIVE_SPACES_OF_CORD}
-           AND COALESCE((c.data->>'restricted')::boolean, false))"
-    );
-    let row = client
-        .query_one(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND])
-        .await?;
-    Ok(row.get(0))
-}
-
 /// The actors listed on the space `space_id` of the cord `cord_id` who are
 /// live members of it, sorted. A plain read with no lock.
 ///

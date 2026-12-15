@@ -499,6 +499,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
             "cord_id": w.row("cord_id"),
             "space_id": w.row("chat_space_id"),
             "hold_id": w.row("hold_id"),
+            "revision": 0,
         })]),
     ),
     (

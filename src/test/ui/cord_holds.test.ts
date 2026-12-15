@@ -51,12 +51,20 @@ const entry = (hold: CordHoldJson, overrides: Partial<CordHoldEntry> = {}): Cord
 	...overrides
 });
 
-/** `hold` erased as the server pushes it gone. */
+/** `hold` erased as the server pushes it gone, one revision on. */
 const gone = (hold: CordHoldJson, state: 'approved' | 'withdrawn'): CordHoldJson => ({
 	...hold,
 	body: '',
 	attachments: [],
+	revision: hold.revision + 1,
 	state
+});
+
+/** `hold` refused, as the server pushes it, one revision on. */
+const refuse = (hold: CordHoldJson): CordHoldJson => ({
+	...hold,
+	revision: hold.revision + 1,
+	state: 'refused'
 });
 
 describe('to_merged_cord_hold', () => {
@@ -68,24 +76,27 @@ describe('to_merged_cord_hold', () => {
 	});
 
 	test('a higher revision wins whatever its state', () => {
-		const refused = { ...waiting, state: 'refused' as const };
-		const reopened = { ...waiting, revision: 1, body: 'again' };
+		const refused = refuse(waiting);
+		const reopened = { ...refused, revision: 2, state: 'waiting' as const, body: 'again' };
+		assert.deepEqual(to_merged_cord_hold(entry(waiting), refused)?.hold, refused);
 		assert.deepEqual(to_merged_cord_hold(entry(refused), reopened)?.hold, reopened);
+		const withdrawn = gone(refused, 'withdrawn');
+		assert.strictEqual(to_merged_cord_hold(entry(refused), withdrawn)?.hold.state, 'withdrawn');
 		// and an older one never brings back what it replaced
 		assert.isNull(to_merged_cord_hold(entry(reopened), refused));
 		assert.isNull(to_merged_cord_hold(entry(reopened), waiting));
-	});
-
-	test('between equal revisions, gone over refused over waiting', () => {
-		const refused = { ...waiting, state: 'refused' as const };
-		assert.deepEqual(to_merged_cord_hold(entry(waiting), refused)?.hold, refused);
-		assert.isNull(to_merged_cord_hold(entry(refused), waiting));
-		const withdrawn = gone(waiting, 'withdrawn');
-		assert.strictEqual(to_merged_cord_hold(entry(refused), withdrawn)?.hold.state, 'withdrawn');
 		assert.isNull(to_merged_cord_hold(entry(withdrawn), refused));
 		assert.isNull(to_merged_cord_hold(entry(withdrawn), waiting));
-		// the same copy again changes nothing
+	});
+
+	test('the revision alone decides: an equal one changes nothing, whatever its state', () => {
+		// the same copy again
 		assert.isNull(to_merged_cord_hold(entry(waiting), waiting));
+		// one revision is one change's copy, so no state outranks another there
+		const refused = { ...waiting, state: 'refused' as const };
+		assert.isNull(to_merged_cord_hold(entry(waiting), refused));
+		assert.isNull(to_merged_cord_hold(entry(refused), waiting));
+		assert.isNull(to_merged_cord_hold(entry(waiting), { ...waiting, state: 'withdrawn' }));
 	});
 
 	test('gone over words keeps the words, an approved one awaiting its write', () => {
@@ -120,7 +131,7 @@ describe('to_merged_cord_hold', () => {
 		assert.isNull(to_merged_cord_hold(dropped, waiting, 1));
 		assert.isNull(to_merged_cord_hold(dropped, waiting, 2));
 		// a newer copy pushed merges, still hidden
-		const refused = { ...waiting, state: 'refused' as const };
+		const refused = refuse(waiting);
 		const pushed = to_merged_cord_hold(dropped, refused);
 		assert.deepEqual(pushed, entry(refused, { dropped_as_of_read: 2 }));
 		// a read begun after lists it: shown again, as the copy it already had
@@ -142,16 +153,13 @@ describe('to_merged_cord_hold', () => {
 		assert.isNull(after_withdrawn.dropped_as_of_read);
 		assert.isFalse(cord_hold_entry_shows(after_withdrawn));
 		// refused while hidden: the later read's waiting listing shows it refused
-		const refused = to_merged_cord_hold(entry(waiting, { dropped_as_of_read: 2 }), {
-			...waiting,
-			state: 'refused'
-		});
+		const refused = to_merged_cord_hold(entry(waiting, { dropped_as_of_read: 2 }), refuse(waiting));
 		assert.ok(refused);
 		const after_refused = to_merged_cord_hold(refused, waiting, 3);
 		assert.strictEqual(after_refused?.hold.state, 'refused');
 		assert.isTrue(after_refused && cord_hold_entry_open(after_refused));
 		// a newer copy from the read wins as ever
-		const reopened = { ...waiting, revision: 1, body: 'again' };
+		const reopened = { ...waiting, revision: 2, body: 'again' };
 		assert.deepEqual(
 			to_merged_cord_hold(entry(waiting, { dropped_as_of_read: 2 }), reopened, 3),
 			entry(reopened)

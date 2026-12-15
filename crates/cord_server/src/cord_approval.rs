@@ -1,11 +1,8 @@
 //! Approval: whether a post waits for an owner's or steward's approval
-//! before anyone else reads it, and the three switches that say so.
+//! before anyone else reads it, and the two switches that say so.
 //!
 //! **The switches.** Each layer only adds a wait:
 //!
-//! - the instance's, in `cord_setting` (one row, [`CORD_SETTING_COLUMNS`]):
-//!   "approval required in every cord", an instance admin's, starting off.
-//!   A missing row reads as on, so losing it closes, never opens;
 //! - the cord's, `approval_required` in its cell's `data`
 //!   ([`crate::cord_queries::CordData`]), its owners', starting on. Absent
 //!   reads as on, so a cord made before approval existed closes;
@@ -15,10 +12,15 @@
 //!   [`CordSpaceApproval::Always`]. Absent reads as following the cord, and a
 //!   space's create writes it.
 //!
-//! **The policy.** A post waits when any layer says so and its writer isn't
-//! exempt ([`cord_post_waits`]). The exemption beats every layer: someone has
-//! to post to approve, and owners and stewards decide, so they post without
-//! waiting ([`crate::cord_authz::CordRole::can_post_without_approval`]). It's
+//! There is no instance-wide switch: only instance admins create cords, and
+//! each starts with approval on, so an admin overriding a cord's owners has
+//! no use yet. One would be an additive migration.
+//!
+//! **The policy.** A post waits when either layer says so and its writer
+//! isn't exempt ([`cord_post_waits`]). The exemption beats both layers:
+//! someone has to post to approve, and owners and stewards decide, so they
+//! post without waiting
+//! ([`crate::cord_authz::CordRole::can_post_without_approval`]). It's
 //! a permission the two roles hold, never a test of the role, so a later
 //! grant can give it to a member too (a cord-scoped role registered with no
 //! grant path, read beside the membership role); nothing builds that yet,
@@ -32,12 +34,12 @@
 //!
 //! **Flips.** A switch's write locks its cord's row ([`query_cord_approval_set`])
 //! or its space's ([`crate::cord_space_queries::query_cord_space_approval_set`]),
-//! or the instance's row, never a counter: a write reads the switches plainly
-//! under its counter, so one that read the old value is ordered before the
-//! flip. That's harmless either way: turning approval on never pulls back
-//! what was written, and turning it off leaves what waits waiting, to be
-//! decided one by one. The instance's switch pushes nothing; a write's answer
-//! says whether it waited.
+//! never a counter: a write reads the switches plainly under its counter, so
+//! one that read the old value is ordered before the flip. That's harmless
+//! either way: turning approval on never pulls back what was written, and
+//! turning it off leaves what waits waiting, to be decided one by one. Each
+//! flip pushes `cord_spaces_changed`, since every space's `posts_wait`
+//! follows it.
 
 use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;
@@ -50,17 +52,14 @@ use crate::cord_authz::CordRole;
 use crate::cord_member_queries::{query_cord_lock, query_cord_member_role};
 use crate::cord_queries::{CordRow, query_cord_get};
 
-/// `cord_setting`'s columns: the instance's settings, one row (module doc).
-pub const CORD_SETTING_COLUMNS: [&str; 3] = ["id", "approval_required", "updated_at"];
-
 /// What a space's own switch says: follow its cord's, or always wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CordSpaceApproval {
-    /// Posts wait when the cord's or the instance's switch says so.
+    /// Posts wait when the cord's switch says so.
     #[default]
     Cord,
-    /// Posts always wait, whatever the cord's and the instance's switches.
+    /// Posts always wait, whatever the cord's switch says.
     Always,
 }
 
@@ -86,11 +85,9 @@ impl CordSpaceApproval {
     }
 }
 
-/// The three switches over one space, as read together.
+/// The two switches over one space, as read together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CordApprovalSwitches {
-    /// The instance's: approval required in every cord.
-    pub instance: bool,
     /// The cord's.
     pub cord: bool,
     /// The space's.
@@ -98,16 +95,16 @@ pub struct CordApprovalSwitches {
 }
 
 impl CordApprovalSwitches {
-    /// Whether any layer asks posts to wait, before the exemption.
+    /// Whether either layer asks posts to wait, before the exemption.
     #[must_use]
     pub const fn require(self) -> bool {
-        self.instance || self.cord || matches!(self.space, CordSpaceApproval::Always)
+        self.cord || matches!(self.space, CordSpaceApproval::Always)
     }
 }
 
-/// Whether a post waits: any layer of `switches` asks for approval, and its
-/// writer isn't `exempt` (module doc §The policy). The exemption beats every
-/// layer.
+/// Whether a post waits: either layer of `switches` asks for approval, and
+/// its writer isn't `exempt` (module doc §The policy). The exemption beats
+/// both layers.
 #[must_use]
 pub const fn cord_post_waits(switches: CordApprovalSwitches, exempt: bool) -> bool {
     !exempt && switches.require()
@@ -121,11 +118,11 @@ pub const fn cord_post_exempt(role: CordRole) -> bool {
     role.can_post_without_approval()
 }
 
-/// Read the switches over the space `space_id`: its own, its cord's (its
-/// parent cell), and the instance's row. A plain read with no lock; a write
-/// calls it holding the space's counter (module doc §Flips).
+/// Read the switches over the space `space_id`: its own and its cord's (its
+/// parent cell). A plain read with no lock; a write calls it holding the
+/// space's counter (module doc §Flips).
 ///
-/// A space whose row is gone reads every layer as on.
+/// A space whose row is gone reads both layers as on.
 ///
 /// # Errors
 ///
@@ -134,7 +131,6 @@ pub async fn query_cord_approval_switches<C: GenericClient + ?Sized>(
     client: &C,
     space_id: Uuid,
 ) -> Result<CordApprovalSwitches, CellError> {
-    let instance = query_cord_setting_approval_required(client).await?;
     let row = client
         .query_opt(
             "SELECT s.data->>'approval',
@@ -144,66 +140,15 @@ pub async fn query_cord_approval_switches<C: GenericClient + ?Sized>(
             &[&space_id],
         )
         .await?;
-    // a space gone reads as every switch on
+    // a space gone reads as both switches on
     let gone = CordApprovalSwitches {
-        instance,
         cord: true,
         space: CordSpaceApproval::Always,
     };
     Ok(row.map_or(gone, |row| CordApprovalSwitches {
-        instance,
         cord: row.get(1),
         space: CordSpaceApproval::from_stored(row.get::<_, Option<&str>>(0)),
     }))
-}
-
-/// The instance's approval switch; a missing row reads as on (module doc).
-/// A plain read with no lock.
-///
-/// # Errors
-///
-/// [`CellError::Db`] on a driver failure.
-pub async fn query_cord_setting_approval_required<C: GenericClient + ?Sized>(
-    client: &C,
-) -> Result<bool, CellError> {
-    Ok(client
-        .query_opt(
-            "SELECT approval_required FROM cord_setting WHERE id = 1",
-            &[],
-        )
-        .await?
-        .is_none_or(|row| row.get(0)))
-}
-
-/// Set the instance's approval switch to `required`, answering what it was
-/// (a missing row read as on) and what it is.
-///
-/// The caller is an instance admin, as the verb's gate checks. Writes the
-/// row whether or not it was there, locking it.
-///
-/// # Errors
-///
-/// [`CellError::Db`] on a driver failure.
-pub async fn query_cord_setting_approval_set<C: GenericClient + ?Sized>(
-    client: &C,
-    required: bool,
-) -> Result<CordSwitchChange<bool>, CellError> {
-    let old = client
-        .query_opt(
-            "SELECT approval_required FROM cord_setting WHERE id = 1 FOR UPDATE",
-            &[],
-        )
-        .await?
-        .is_none_or(|row| row.get(0));
-    client
-        .execute(
-            "INSERT INTO cord_setting (id, approval_required) VALUES (1, $1)
-             ON CONFLICT (id) DO UPDATE
-               SET approval_required = EXCLUDED.approval_required, updated_at = NOW()",
-            &[&required],
-        )
-        .await?;
-    Ok(CordSwitchChange { old, new: required })
 }
 
 /// A switch's value before a flip and after it.
@@ -306,28 +251,21 @@ pub async fn query_cord_approval_set<C: GenericClient + ?Sized>(
 mod tests {
     use super::*;
 
-    /// Every row of the policy's truth table: each layer alone, every
-    /// combination, under the exemption and without it.
+    /// Every row of the policy's truth table: each layer alone, both
+    /// together, under the exemption and without it.
     #[test]
-    fn a_post_waits_when_any_layer_asks_and_its_writer_isnt_exempt() {
-        for instance in [false, true] {
-            for cord in [false, true] {
-                for space in [CordSpaceApproval::Cord, CordSpaceApproval::Always] {
-                    let switches = CordApprovalSwitches {
-                        instance,
-                        cord,
-                        space,
-                    };
-                    let asks = instance || cord || space == CordSpaceApproval::Always;
-                    assert_eq!(switches.require(), asks, "{switches:?}");
-                    assert_eq!(cord_post_waits(switches, false), asks, "{switches:?}");
-                    // the exemption beats every layer, the instance's included
-                    assert!(!cord_post_waits(switches, true), "{switches:?}");
-                }
+    fn a_post_waits_when_either_layer_asks_and_its_writer_isnt_exempt() {
+        for cord in [false, true] {
+            for space in [CordSpaceApproval::Cord, CordSpaceApproval::Always] {
+                let switches = CordApprovalSwitches { cord, space };
+                let asks = cord || space == CordSpaceApproval::Always;
+                assert_eq!(switches.require(), asks, "{switches:?}");
+                assert_eq!(cord_post_waits(switches, false), asks, "{switches:?}");
+                // the exemption beats both layers
+                assert!(!cord_post_waits(switches, true), "{switches:?}");
             }
         }
         let open = CordApprovalSwitches {
-            instance: false,
             cord: false,
             space: CordSpaceApproval::Cord,
         };

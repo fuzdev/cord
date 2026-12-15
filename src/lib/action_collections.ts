@@ -89,8 +89,6 @@ export const ActionSpecs: ActionSpecs = {
 	cord_space_member_list: cord_specs.cord_space_member_list_action_spec,
 	cord_approval_set: cord_specs.cord_approval_set_action_spec,
 	cord_space_approval_set: cord_specs.cord_space_approval_set_action_spec,
-	cord_setting_get: cord_specs.cord_setting_get_action_spec,
-	cord_setting_update: cord_specs.cord_setting_update_action_spec,
 	cord_presence_get: cord_specs.cord_presence_get_action_spec,
 	cord_presence_set: cord_specs.cord_presence_set_action_spec,
 	cord_chat_message_create: cord_specs.cord_chat_message_create_action_spec,
@@ -214,8 +212,6 @@ export type ActionSpecs = {
 	readonly cord_space_member_list: typeof cord_specs.cord_space_member_list_action_spec;
 	readonly cord_approval_set: typeof cord_specs.cord_approval_set_action_spec;
 	readonly cord_space_approval_set: typeof cord_specs.cord_space_approval_set_action_spec;
-	readonly cord_setting_get: typeof cord_specs.cord_setting_get_action_spec;
-	readonly cord_setting_update: typeof cord_specs.cord_setting_update_action_spec;
 	readonly cord_presence_get: typeof cord_specs.cord_presence_get_action_spec;
 	readonly cord_presence_set: typeof cord_specs.cord_presence_set_action_spec;
 	readonly cord_chat_message_create: typeof cord_specs.cord_chat_message_create_action_spec;
@@ -372,8 +368,6 @@ export interface ActionInputs {
 	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.input>;
 	cord_approval_set: Infer<typeof cord_specs.cord_approval_set_action_spec.input>;
 	cord_space_approval_set: Infer<typeof cord_specs.cord_space_approval_set_action_spec.input>;
-	cord_setting_get: Infer<typeof cord_specs.cord_setting_get_action_spec.input>;
-	cord_setting_update: Infer<typeof cord_specs.cord_setting_update_action_spec.input>;
 	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.input>;
 	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.input>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.input>;
@@ -540,8 +534,6 @@ export interface ActionCallInputs {
 	cord_space_member_list: InferInput<typeof cord_specs.cord_space_member_list_action_spec.input>;
 	cord_approval_set: InferInput<typeof cord_specs.cord_approval_set_action_spec.input>;
 	cord_space_approval_set: InferInput<typeof cord_specs.cord_space_approval_set_action_spec.input>;
-	cord_setting_get: InferInput<typeof cord_specs.cord_setting_get_action_spec.input>;
-	cord_setting_update: InferInput<typeof cord_specs.cord_setting_update_action_spec.input>;
 	cord_presence_get: InferInput<typeof cord_specs.cord_presence_get_action_spec.input>;
 	cord_presence_set: InferInput<typeof cord_specs.cord_presence_set_action_spec.input>;
 	cord_chat_message_create: InferInput<
@@ -716,8 +708,6 @@ export interface ActionOutputs {
 	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.output>;
 	cord_approval_set: Infer<typeof cord_specs.cord_approval_set_action_spec.output>;
 	cord_space_approval_set: Infer<typeof cord_specs.cord_space_approval_set_action_spec.output>;
-	cord_setting_get: Infer<typeof cord_specs.cord_setting_get_action_spec.output>;
-	cord_setting_update: Infer<typeof cord_specs.cord_setting_update_action_spec.output>;
 	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.output>;
 	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.output>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.output>;
@@ -1110,16 +1100,6 @@ export interface ActionEventDatas {
 		'cord_space_approval_set',
 		ActionInputs['cord_space_approval_set'],
 		ActionOutputs['cord_space_approval_set']
-	>;
-	cord_setting_get: ActionEventRequestResponseData<
-		'cord_setting_get',
-		ActionInputs['cord_setting_get'],
-		ActionOutputs['cord_setting_get']
-	>;
-	cord_setting_update: ActionEventRequestResponseData<
-		'cord_setting_update',
-		ActionInputs['cord_setting_update'],
-		ActionOutputs['cord_setting_update']
 	>;
 	cord_presence_get: ActionEventRequestResponseData<
 		'cord_presence_get',

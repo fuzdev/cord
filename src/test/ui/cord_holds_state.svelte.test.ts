@@ -28,12 +28,20 @@ const OTHER_CORD = '99999999-9999-4999-8999-999999999999' as Uuid;
 const AUTHOR = '44444444-4444-4444-8444-444444444444' as Uuid;
 const OTHER_AUTHOR = '66666666-6666-4666-8666-666666666666' as Uuid;
 
-/** `hold` erased as the server pushes it gone. */
+/** `hold` erased as the server pushes it gone, one revision on. */
 const gone = (hold: CordHoldJson, state: 'approved' | 'withdrawn'): CordHoldJson => ({
 	...hold,
 	body: '',
 	attachments: [],
+	revision: hold.revision + 1,
 	state
+});
+
+/** `hold` refused, as the server answers and pushes it, one revision on. */
+const refuse = (hold: CordHoldJson): CordHoldJson => ({
+	...hold,
+	revision: hold.revision + 1,
+	state: 'refused'
 });
 
 /** A push of `hold` in its cord. */
@@ -84,8 +92,8 @@ describe('CordHoldsState', () => {
 		const state = create_state({ cord_hold_list: () => Promise.resolve({ holds: [] }) });
 		await state.fetch(CORD);
 		const waiting = create_chat_hold(1);
-		const refused = { ...waiting, state: 'refused' as const };
-		const reopened = { ...waiting, revision: 1, body: 'again' };
+		const refused = refuse(waiting);
+		const reopened = { ...waiting, revision: 2, body: 'again' };
 		state.receive(push(refused));
 		state.receive(push(waiting));
 		assert.strictEqual(state.get(waiting.id)?.state, 'refused');
@@ -274,7 +282,7 @@ describe('CordHoldsState', () => {
 		held.lists[1]!.resolve([]);
 		await settle();
 		const again = state.fetch(CORD);
-		state.receive(push({ ...hold, state: 'refused' }));
+		state.receive(push(refuse(hold)));
 		held.lists[2]!.resolve([hold]);
 		await again;
 		assert.deepEqual(
@@ -483,7 +491,7 @@ describe('CordHoldsState', () => {
 					? Promise.resolve({ hold: gone(hold, 'approved') })
 					: Promise.reject(rpc_error(ERROR_CORD_HOLD_CHANGED));
 			},
-			cord_hold_refuse: () => Promise.resolve({ hold: { ...hold, state: 'refused' } })
+			cord_hold_refuse: () => Promise.resolve({ hold: refuse(hold) })
 		});
 		await state.fetch(CORD);
 		const read = state.get(hold.id)!;
@@ -491,7 +499,7 @@ describe('CordHoldsState', () => {
 		assert.isFalse(await state.approve(read));
 		assert.strictEqual(
 			cord_error_text(state.hold_approve.error(hold.id), CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS),
-			'Its author changed it since you read it. It shows as it is now, to look over again.'
+			'It changed since you read it. It shows as it is now, to look over again.'
 		);
 		await settle();
 		assert.strictEqual(lists, 2);
@@ -502,15 +510,54 @@ describe('CordHoldsState', () => {
 		assert.deepEqual(state.open, []);
 	});
 
-	test('refuse merges the refusal', async () => {
-		const hold = create_chat_hold(1);
+	test('refuse sends the revision held and merges the refusal', async () => {
+		// changed twice since it was held, so the revision sent is the copy's own
+		const hold = create_chat_hold(1, { revision: 2 });
+		const refused: Array<number> = [];
 		const state = create_state({
 			cord_hold_list: () => Promise.resolve({ holds: [hold] }),
-			cord_hold_refuse: () => Promise.resolve({ hold: { ...hold, state: 'refused' } })
+			cord_hold_refuse: (input: { revision: number }) => {
+				refused.push(input.revision);
+				return Promise.resolve({ hold: refuse(hold) });
+			}
 		});
 		await state.fetch(CORD);
 		assert.isTrue(await state.refuse(hold));
-		assert.strictEqual(state.open[0]?.state, 'refused');
+		assert.deepEqual(refused, [2]);
+		assert.deepEqual(
+			state.open.map((h) => [h.state, h.revision]),
+			[['refused', 3]]
+		);
+	});
+
+	test('refused as changed, a refusal reads again and shows it as it is now', async () => {
+		let hold = create_chat_hold(1);
+		let lists = 0;
+		const state = create_state({
+			cord_hold_list: () => {
+				lists++;
+				return Promise.resolve({ holds: [hold] });
+			},
+			cord_hold_refuse: (input: { revision: number }) =>
+				input.revision === hold.revision
+					? Promise.resolve({ hold: refuse(hold) })
+					: Promise.reject(rpc_error(ERROR_CORD_HOLD_CHANGED))
+		});
+		await state.fetch(CORD);
+		const read = state.get(hold.id)!;
+		// another decider refused it meanwhile
+		hold = refuse(hold);
+		assert.isFalse(await state.refuse(read));
+		assert.strictEqual(
+			cord_error_text(state.hold_refuse.error(hold.id), CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS),
+			'It changed since you read it. It shows as it is now, to look over again.'
+		);
+		await settle();
+		assert.strictEqual(lists, 2);
+		assert.deepEqual(
+			state.open.map((h) => [h.state, h.revision]),
+			[['refused', 1]]
+		);
 	});
 
 	test('reset forgets the cord and its holds, and a read on its way lands nowhere', async () => {

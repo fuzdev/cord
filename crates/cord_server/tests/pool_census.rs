@@ -63,7 +63,6 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
             "cord_space_approval_set",
             json!({"cord_id": id, "space_id": id, "approval": "cord"}),
         ),
-        ("cord_setting_update", json!({"approval_required": false})),
         ("cord_hold_list", json!({"cord_id": id})),
         (
             "cord_hold_approve",
@@ -71,7 +70,7 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
         ),
         (
             "cord_hold_refuse",
-            json!({"cord_id": id, "space_id": id, "hold_id": id}),
+            json!({"cord_id": id, "space_id": id, "hold_id": id, "revision": 0}),
         ),
         (
             "cord_hold_withdraw",

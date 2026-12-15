@@ -44,9 +44,9 @@
 //!
 //! - [`CORD_STEWARD_RENAME`] and `CORD_SPACE_MEMBER_SCHEMA`, each for the
 //!   reason its doc gives;
-//! - `CORD_SETTING_SCHEMA` and `CORD_HOLD_SCHEMA`, which hold posts back for
-//!   approval: a binary from before them knows no approval, so it would
-//!   publish every post at once, and leave what waits unread.
+//! - `CORD_HOLD_SCHEMA`, which holds posts back for approval: a binary from
+//!   before it knows no approval, so it would publish every post at once,
+//!   and leave what waits unread.
 //!
 //! `CORD_FORUM_CHANGE_SCHEMA` takes a column an older binary reads, so one
 //! forced past it fails every read and write of a forum's threads, and harms
@@ -73,7 +73,6 @@
 
 use fuz_db::{ColumnProjections, Migration, MigrationNamespace};
 
-use crate::cord_approval::CORD_SETTING_COLUMNS;
 use crate::cord_ban_queries::CORD_BAN_COLUMNS;
 use crate::cord_chat_attachment_queries::CORD_CHAT_ATTACHMENT_COLUMNS;
 use crate::cord_chat_queries::{
@@ -308,30 +307,6 @@ CREATE TABLE IF NOT EXISTS cord_presence_cord (
 CREATE INDEX IF NOT EXISTS cord_presence_cord_cord_idx ON cord_presence_cord (cord_id);
 ";
 
-/// `cord_setting`: the instance's own settings, one row
-/// ([`crate::cord_approval`]).
-///
-/// - `id` is always `1`, held by a CHECK, so the table is one row.
-/// - `approval_required` is the instance's approval switch: whether every
-///   post in every cord waits for an owner's or steward's approval. The
-///   migration inserts it off, since each cord starts with its own switch
-///   on; a missing row reads as on, so losing the row closes, never opens.
-/// - `updated_at` is when a setting last changed; the audit events say who
-///   changed it.
-///
-/// A one-way fence: a binary older than [`CORD_HOLD_SCHEMA`] publishes
-/// what this instance holds back, so neither may be forced past (§Rollback).
-const CORD_SETTING_SCHEMA: &str = r"
-CREATE TABLE IF NOT EXISTS cord_setting (
-    id SMALLINT PRIMARY KEY DEFAULT 1,
-    approval_required BOOLEAN NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CONSTRAINT cord_setting_one_row CHECK (id = 1)
-);
-INSERT INTO cord_setting (id, approval_required) VALUES (1, false)
-    ON CONFLICT (id) DO NOTHING;
-";
-
 /// `cord_hold` and `cord_hold_attachment`: what waits for approval, one row
 /// per post or edit held, and the files a held post carries
 /// ([`crate::cord_hold_queries`]).
@@ -367,9 +342,10 @@ INSERT INTO cord_setting (id, approval_required) VALUES (1, false)
 ///   space as a written row's is; an edit has none. A closed create keeps
 ///   its nonce, so a stale retry answers "not approved" rather than holding
 ///   it again.
-/// - `revision` counts the author's changes to the waiting words, `0` as
-///   held; a decision names the revision it saw. At most one edit, waiting
-///   or refused, per written post.
+/// - `revision` counts every change to the hold, `0` as held: its author's
+///   words, a refusal, sending it again, a withdrawal, the expiry
+///   ([`crate::cord_hold_queries`] §The revision); a decision names the
+///   revision it saw. At most one edit, waiting or refused, per written post.
 /// - `closed_as` is `NULL` while the hold waits, else how it closed:
 ///   `refused` keeps its words and files, for its author to copy, change and
 ///   send again, or dismiss, and for its deciders to approve after all;
@@ -382,7 +358,8 @@ INSERT INTO cord_setting (id, approval_required) VALUES (1, false)
 ///   RESTRICT` (§The restricting foreign key), so a held file keeps its bytes
 ///   while its hold keeps its words.
 ///
-/// A one-way fence, as [`CORD_SETTING_SCHEMA`] is (§Rollback).
+/// A one-way fence: a binary older than it publishes what it holds back, so
+/// it may never be forced past (§Rollback).
 const CORD_HOLD_SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS cord_hold (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -463,10 +440,6 @@ const MIGRATIONS: &[Migration] = &[
         sql: CORD_PRESENCE_SCHEMA,
     },
     Migration {
-        name: "cord_setting_schema",
-        sql: CORD_SETTING_SCHEMA,
-    },
-    Migration {
         name: "cord_hold_schema",
         sql: CORD_HOLD_SCHEMA,
     },
@@ -507,7 +480,6 @@ pub const CORD_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_space_member", &CORD_SPACE_MEMBER_COLUMNS),
         ("cord_presence", &CORD_PRESENCE_COLUMNS),
         ("cord_presence_cord", &CORD_PRESENCE_CORD_COLUMNS),
-        ("cord_setting", &CORD_SETTING_COLUMNS),
         ("cord_hold", &CORD_HOLD_COLUMNS),
         ("cord_hold_attachment", &CORD_HOLD_ATTACHMENT_COLUMNS),
     ],

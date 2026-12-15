@@ -27,8 +27,9 @@
 //! reach its viewers alone; someone taken off its list, or a steward demoted
 //! while unlisted, hears nothing written there after while their
 //! subscription to the cord stays; opening it reaches everyone again; and
-//! every change to a cord's spaces, or to who sees them, tells its
-//! subscribers `cord_spaces_changed`, nameless. On PostgreSQL alone, a chat
+//! every change to a cord's spaces, or to who sees them, and every role
+//! that changed, tells its subscribers
+//! `cord_spaces_changed`, nameless. On PostgreSQL alone, a chat
 //! or forum write and a change to who sees its space (its list, or
 //! restricting it) meet at the space's counter, so the write's push reads its
 //! audience wholly before or wholly after; a
@@ -1408,6 +1409,48 @@ async fn space_changes_tell_the_cord() {
             [&expected],
             "{method}"
         );
+    }
+}
+
+/// Any role that changed tells the cord its spaces changed, in a cord with no
+/// restricted space too: across the managers' line every space's
+/// `posts_wait` follows the role, and between owner and steward what the
+/// member may change does. A role set that changes nothing tells no one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_that_changed_tells_the_cord() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+    let owner = seed_actor(pool, "line_owner").await;
+    let member = seed_actor(pool, "line_member").await;
+    let other = seed_actor(pool, "line_other").await;
+    let cord = create_cord(pool, "the open hall", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+    add_member(pool, cord, other, CordRole::Member).await;
+    world.chat(owner, cord, "the hall").await;
+    let (_, mut members) = world.subscribed(member, cord).await;
+    let (_, mut others) = world.subscribed(other, cord).await;
+    let expected = json!({ "cord_id": cord });
+    frames(&mut members);
+    frames(&mut others);
+    let set = |role: &str| json!({ "cord_id": cord, "actor_id": member, "role": role });
+
+    for (role, told) in [
+        ("cord_steward", true),
+        // the same role again changes nothing
+        ("cord_steward", false),
+        // owner and steward, both ways, are changes too
+        ("cord_owner", true),
+        ("cord_owner", false),
+        ("cord_steward", true),
+        ("cord_member", true),
+    ] {
+        world.ok(owner, "cord_member_role_set", set(role)).await;
+        for receiver in [&mut members, &mut others] {
+            let heard = frames(receiver);
+            let want: &[&Value] = if told { &[&expected] } else { &[] };
+            assert_eq!(spaces_changed(&heard), want, "{role}");
+        }
     }
 }
 

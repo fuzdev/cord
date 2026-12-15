@@ -40,13 +40,14 @@ import {
 	CordHoldListOutput,
 	CordHoldOutput,
 	CordSpaceListOutput,
+	ERROR_CORD_HOLD_CHANGED,
 	ERROR_CORD_HOLD_NOT_FOUND,
 	ERROR_CORD_POST_NOT_APPROVED,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	type CordChatSentOutput,
 	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
-import { CORD_STEWARD } from '#lib/cord_roles.ts';
+import { CORD_MEMBER, CORD_OWNER, CORD_STEWARD } from '#lib/cord_roles.ts';
 
 /**
  * Approval end to end against a spawned `testing_cordd`: a new cord's switch
@@ -214,10 +215,10 @@ describe('approval', () => {
 		const refused_nonce = crypto.randomUUID();
 		const refused = await hold(fixture, ada, cord.id, table, 'not this', refused_nonce);
 		const closed = expect_output(
-			await call(fixture, fixture, 'cord_hold_refuse', hold_params(refused)),
+			await call(fixture, fixture, 'cord_hold_refuse', { ...hold_params(refused), revision: 0 }),
 			CordHoldOutput
 		);
-		assert.include(closed.hold, { state: 'refused', body: 'not this' });
+		assert.include(closed.hold, { state: 'refused', body: 'not this', revision: 1 });
 		const kept = expect_output(
 			await call(fixture, ada, 'cord_hold_list', { cord_id: cord.id }),
 			CordHoldListOutput
@@ -398,7 +399,12 @@ describe('approval', () => {
 				await socket.wait_for(
 					is_notification_with<CordHoldEventParams>(
 						'cord_hold_event',
-						(p) => p.hold.id === held.hold.id && p.hold.state === 'withdrawn' && p.hold.body === ''
+						// the drop is a change: one revision past the copy held
+						(p) =>
+							p.hold.id === held.hold.id &&
+							p.hold.state === 'withdrawn' &&
+							p.hold.body === '' &&
+							p.hold.revision === held.hold.revision + 1
 					),
 					WAIT_MS
 				);
@@ -437,7 +443,10 @@ describe('approval', () => {
 					is_notification_with<CordHoldEventParams>(
 						'cord_hold_event',
 						(p) =>
-							p.hold.id === held_again.hold.id && p.hold.state === 'withdrawn' && p.hold.body === ''
+							p.hold.id === held_again.hold.id &&
+							p.hold.state === 'withdrawn' &&
+							p.hold.body === '' &&
+							p.hold.revision === held_again.hold.revision + 1
 					),
 					WAIT_MS
 				);
@@ -634,7 +643,7 @@ describe('approval in a forum', () => {
 		const held = to_hold(expect_output(await reply(), CordForumPostCreateOutput));
 		assert.include(held, { parent_id: opened.post.id, thread_id: opened.thread.id });
 		expect_output(
-			await call(fixture, fixture, 'cord_hold_refuse', hold_params(held)),
+			await call(fixture, fixture, 'cord_hold_refuse', { ...hold_params(held), revision: 0 }),
 			CordHoldOutput
 		);
 		assert_refused(await reply(), ERROR_CORD_POST_NOT_APPROVED, JSONRPC_ERROR_CODES.conflict);
@@ -655,9 +664,10 @@ describe('approval in a forum', () => {
 			}),
 			CordHoldOutput
 		).hold;
-		assert.include(reopened, { state: 'waiting', body: 'me, on mondays', revision: 1 });
+		// held, refused, sent again: each a change
+		assert.include(reopened, { state: 'waiting', body: 'me, on mondays', revision: 2 });
 		expect_output(
-			await call(fixture, fixture, 'cord_hold_approve', { ...hold_params(reopened), revision: 1 }),
+			await call(fixture, fixture, 'cord_hold_approve', { ...hold_params(reopened), revision: 2 }),
 			CordHoldOutput
 		);
 		const posts = expect_output(
@@ -769,6 +779,188 @@ describe('approval in a forum', () => {
 				),
 				WAIT_MS
 			);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+	test('a decision names the revision read: one changed since is refused, and nothing moves', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const cyd = await fixture.create_account({ username: 'cyd' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, cyd, CORD_STEWARD);
+		const sockets = [await open_socket(fixture), await open_socket(ada)];
+		const [owner_socket, ada_socket] = sockets as [WsTransportClient, WsTransportClient];
+		try {
+			for (const socket of sockets) await subscribe(socket, cord.id);
+			const read = await hold(fixture, ada, cord.id, table, 'the first words');
+			const changed = expect_output(
+				await call(fixture, ada, 'cord_hold_update', {
+					...hold_params(read),
+					body: 'the second words'
+				}),
+				CordHoldOutput
+			).hold;
+			assert.strictEqual(changed.revision, 1);
+			// the owner read the first words: refused as changed, nothing audited or pushed
+			assert_refused(
+				await call(fixture, fixture, 'cord_hold_refuse', { ...hold_params(read), revision: 0 }),
+				ERROR_CORD_HOLD_CHANGED,
+				JSONRPC_ERROR_CODES.conflict
+			);
+			assert.deepEqual(await audit_events(fixture, 'cord_hold_refuse'), []);
+			for (const socket of sockets) {
+				await socket.wait_for(
+					is_notification_with<CordHoldEventParams>(
+						'cord_hold_event',
+						(p) => p.hold.id === read.id && p.hold.revision === 1
+					),
+					WAIT_MS
+				);
+				await settle(socket);
+				assert.deepEqual(
+					hold_events(socket).map((p) => [p.hold.state, p.hold.revision]),
+					[
+						['waiting', 0],
+						['waiting', 1]
+					]
+				);
+			}
+
+			// a steward refuses what they read; the owner's approval of the copy
+			// before it, or a second refusal of it, learns it changed
+			const refused = expect_output(
+				await call(fixture, cyd, 'cord_hold_refuse', { ...hold_params(changed), revision: 1 }),
+				CordHoldOutput
+			).hold;
+			assert.include(refused, { state: 'refused', revision: 2, body: 'the second words' });
+			for (const method of ['cord_hold_approve', 'cord_hold_refuse'] as const) {
+				assert_refused(
+					await call(fixture, fixture, method, { ...hold_params(changed), revision: 1 }),
+					ERROR_CORD_HOLD_CHANGED,
+					JSONRPC_ERROR_CODES.conflict
+				);
+			}
+			// refused already, at the revision named: no hold to refuse
+			assert_refused(
+				await call(fixture, fixture, 'cord_hold_refuse', { ...hold_params(refused), revision: 2 }),
+				ERROR_CORD_HOLD_NOT_FOUND,
+				JSONRPC_ERROR_CODES.not_found
+			);
+			// undone by approving it at the refusal's revision, pushed one on
+			const approved = expect_output(
+				await call(fixture, fixture, 'cord_hold_approve', { ...hold_params(refused), revision: 2 }),
+				CordHoldOutput
+			).hold;
+			assert.include(approved, { state: 'approved', revision: 3 });
+			await ada_socket.wait_for(
+				is_notification_with<CordHoldEventParams>(
+					'cord_hold_event',
+					(p) => p.hold.id === read.id && p.hold.state === 'approved' && p.hold.revision === 3
+				),
+				WAIT_MS
+			);
+			await settle(owner_socket);
+			assert.deepEqual(
+				hold_events(owner_socket).map((p) => [p.hold.state, p.hold.revision]),
+				[
+					['waiting', 0],
+					['waiting', 1],
+					['refused', 2],
+					['approved', 3]
+				]
+			);
+		} finally {
+			await close_all(sockets);
+		}
+	});
+
+	test('a switch flipped, or a role changed, reaches a member’s posts_wait', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		const sockets = [await open_socket(ada), await open_socket(bea)];
+		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
+		const told = (socket: WsTransportClient) =>
+			socket.messages.filter(is_notification('cord_spaces_changed')).length;
+		const posts_wait = async (caller: Caller) =>
+			expect_output(
+				await call(fixture, caller, 'cord_space_list', { cord_id: cord.id }),
+				CordSpaceListOutput
+			).spaces.find((space) => space.id === table)?.posts_wait;
+		/** Run `step`, then wait until each socket has heard one more `cord_spaces_changed`. */
+		const each_told = async (step: () => Promise<unknown>) => {
+			const before = sockets.map(told);
+			await step();
+			for (const [i, socket] of sockets.entries()) {
+				// the received frames are matched first, in order, then new ones
+				let heard = 0;
+				await socket.wait_for(
+					(frame) => is_notification('cord_spaces_changed')(frame) && ++heard > before[i]!,
+					WAIT_MS
+				);
+			}
+		};
+		try {
+			for (const socket of sockets) await subscribe(socket, cord.id);
+			assert.isTrue(await posts_wait(ada));
+
+			// the cord's switch off: ada's posts no longer wait
+			await each_told(() =>
+				call(fixture, fixture, 'cord_approval_set', {
+					cord_id: cord.id,
+					approval_required: false
+				})
+			);
+			assert.isFalse(await posts_wait(ada));
+			// the space always asks: they wait again
+			await each_told(() =>
+				call(fixture, fixture, 'cord_space_approval_set', {
+					cord_id: cord.id,
+					space_id: table,
+					approval: 'always'
+				})
+			);
+			assert.isTrue(await posts_wait(ada));
+
+			// no restricted space here, and still a promotion tells the cord,
+			// and a demotion
+			await each_told(() =>
+				call(fixture, fixture, 'cord_member_role_set', {
+					cord_id: cord.id,
+					actor_id: ada.actor.id,
+					role: CORD_STEWARD
+				})
+			);
+			assert.isFalse(await posts_wait(ada));
+			// steward to owner and back tells the cord too: what ada may
+			// change follows it
+			for (const role of [CORD_OWNER, CORD_STEWARD]) {
+				await each_told(() =>
+					call(fixture, fixture, 'cord_member_role_set', {
+						cord_id: cord.id,
+						actor_id: ada.actor.id,
+						role
+					})
+				);
+				assert.isFalse(await posts_wait(ada));
+			}
+			await each_told(() =>
+				call(fixture, fixture, 'cord_member_role_set', {
+					cord_id: cord.id,
+					actor_id: ada.actor.id,
+					role: CORD_MEMBER
+				})
+			);
+			assert.isTrue(await posts_wait(ada));
+			assert.isTrue(await posts_wait(bea));
+			for (const socket of [ada_socket, bea_socket]) assert.strictEqual(told(socket), 6);
 		} finally {
 			await close_all(sockets);
 		}

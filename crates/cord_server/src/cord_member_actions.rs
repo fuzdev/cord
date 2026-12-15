@@ -73,9 +73,11 @@
 //! reads which of those spaces the member can no longer see, through the
 //! visibility predicate, and once it commits the lines among them end the
 //! member's seat and watch with `access_ended`
-//! (`CordKinds::queue_space_viewers_lost`); it then
-//! tells the cord its spaces changed (`cord_spaces_changed`), as a promotion
-//! does when the cord holds a restricted space. A promotion from member
+//! (`CordKinds::queue_space_viewers_lost`). Any role that changed tells the
+//! cord its spaces changed (`cord_spaces_changed`), whatever it opened or
+//! closed: across the managers' line every space's `posts_wait` follows the
+//! role ([`crate::cord_approval`]), and between owner and steward what the
+//! member may change on them does. A promotion from member
 //! opens the restricted spaces the member isn't listed on: after the cord's
 //! locks it locks those spaces' rows (`FOR NO KEY UPDATE`, in id order) while
 //! the member is still one, then makes the change, then starts the member
@@ -131,10 +133,7 @@ use crate::cord_member_queries::{
 };
 use crate::cord_sets::CordSets;
 use crate::cord_space_actions::queue_cord_spaces_changed;
-use crate::cord_space_queries::{
-    query_cord_has_restricted_space, query_cord_spaces_hidden_lock,
-    query_cord_spaces_restricted_lock,
-};
+use crate::cord_space_queries::{query_cord_spaces_hidden_lock, query_cord_spaces_restricted_lock};
 use crate::invite::queries::{
     CORD_INVITE_END_REASON_MINTER_BANNED, CORD_INVITE_END_REASON_MINTER_DEMOTED,
     CORD_INVITE_END_REASON_MINTER_LEFT, CORD_INVITE_END_REASON_MINTER_REMOVED,
@@ -535,9 +534,6 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
             for space in &hidden {
                 kinds.queue_space_viewers_lost(ctx.post_commit_effects, space, &[input.actor_id]);
             }
-            if !hidden.is_empty() {
-                queue_cord_spaces_changed(ctx.post_commit_effects, sets, input.cord_id);
-            }
         } else {
             // a promotion opens every restricted space to the member, who
             // starts read through each chat or forum space it opened, as
@@ -548,13 +544,13 @@ async fn handle_cord_member_role_set<C: GenericClient + ?Sized>(
                     .await
                     .map_err(|e| internal_error_with_source(METHOD, &e))?;
             }
-            if query_cord_has_restricted_space(client, input.cord_id)
-                .await
-                .map_err(|e| internal_error_with_source(METHOD, &e))?
-            {
-                queue_cord_spaces_changed(ctx.post_commit_effects, sets, input.cord_id);
-            }
         }
+    }
+    if change.changed() {
+        // any role that changed tells the cord: across the managers' line
+        // every space's `posts_wait` follows it, restricted spaces or not, and
+        // between owner and steward what the member may change does
+        queue_cord_spaces_changed(ctx.post_commit_effects, sets, input.cord_id);
     }
     audit_member_change(
         client,

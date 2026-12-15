@@ -77,8 +77,6 @@ export const ActionMethod = literals([
 	'cord_space_member_list',
 	'cord_approval_set',
 	'cord_space_approval_set',
-	'cord_setting_get',
-	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -200,8 +198,6 @@ export const RequestResponseActionMethod = literals([
 	'cord_space_member_list',
 	'cord_approval_set',
 	'cord_space_approval_set',
-	'cord_setting_get',
-	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -344,8 +340,6 @@ export const FrontendActionMethod = literals([
 	'cord_space_member_list',
 	'cord_approval_set',
 	'cord_space_approval_set',
-	'cord_setting_get',
-	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -474,8 +468,6 @@ export const BackendActionMethod = literals([
 	'cord_space_member_list',
 	'cord_approval_set',
 	'cord_space_approval_set',
-	'cord_setting_get',
-	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -595,8 +587,6 @@ export const BackendRequestResponseMethod = literals([
 	'cord_space_member_list',
 	'cord_approval_set',
 	'cord_space_approval_set',
-	'cord_setting_get',
-	'cord_setting_update',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
@@ -993,16 +983,6 @@ export interface FrontendActionsApi {
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_space_approval_set'] }, { error: JsonrpcErrorObject }>
-	>;
-	cord_setting_get: (
-		input?: ActionCallInputs['cord_setting_get'],
-		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_setting_get'] }, { error: JsonrpcErrorObject }>>;
-	cord_setting_update: (
-		input: ActionCallInputs['cord_setting_update'],
-		options?: RpcClientCallOptions
-	) => Promise<
-		Result<{ value: ActionOutputs['cord_setting_update'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_presence_get: (
 		input?: ActionCallInputs['cord_presence_get'],

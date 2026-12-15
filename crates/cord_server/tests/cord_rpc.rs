@@ -646,18 +646,6 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id, "space_id": chat, "approval": "never" }),
             None,
         ),
-        (
-            "cord_setting_get",
-            Admits::Actors,
-            json!({ "extra": 1 }),
-            None,
-        ),
-        (
-            "cord_setting_update",
-            Admits::Actors,
-            json!({ "approval_required": null }),
-            None,
-        ),
         // what waits for approval (`cord_hold_actions.rs`)
         (
             "cord_hold_list",
@@ -674,7 +662,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         (
             "cord_hold_refuse",
             Admits::Actors,
-            json!({ "cord_id": id, "space_id": chat }),
+            json!({ "cord_id": id, "space_id": chat, "hold_id": other, "revision": -1 }),
             None,
         ),
         (
@@ -1425,18 +1413,6 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Expect::Ok(&["space"]),
         ),
         (
-            "cord_setting_get",
-            Caller::Admin,
-            json!({}),
-            Expect::Ok(&["approval_required"]),
-        ),
-        (
-            "cord_setting_update",
-            Caller::Admin,
-            json!({ "approval_required": false }),
-            Expect::Ok(&["approval_required"]),
-        ),
-        (
             "cord_approval_set",
             Caller::Outsider,
             json!({ "cord_id": id, "approval_required": false }),
@@ -1449,18 +1425,6 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
-            "cord_setting_get",
-            Caller::Outsider,
-            json!({}),
-            not_an_instance_admin(),
-        ),
-        (
-            "cord_setting_update",
-            Caller::Outsider,
-            json!({ "approval_required": true }),
-            not_an_instance_admin(),
-        ),
-        (
             "cord_approval_set",
             Caller::AdminToken,
             json!({}),
@@ -1468,18 +1432,6 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         (
             "cord_space_approval_set",
-            Caller::AdminToken,
-            json!({}),
-            session_required(),
-        ),
-        (
-            "cord_setting_get",
-            Caller::AdminToken,
-            json!({}),
-            session_required(),
-        ),
-        (
-            "cord_setting_update",
             Caller::AdminToken,
             json!({}),
             session_required(),
@@ -1531,7 +1483,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         (
             "cord_hold_refuse",
             Caller::Admin,
-            json!({ "cord_id": id, "space_id": chat, "hold_id": other }),
+            json!({ "cord_id": id, "space_id": chat, "hold_id": other, "revision": 0 }),
             Expect::Refused(
                 StatusCode::NOT_FOUND,
                 NOT_FOUND,

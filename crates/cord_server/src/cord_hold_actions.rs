@@ -16,13 +16,17 @@
 //!   write as them, their own gate checked afresh (someone who left, was
 //!   banned, or can no longer see the space is
 //!   `cord_hold_author_cannot_post`), the hold taken as the last step before
-//!   the write writes (one whose words changed since is
-//!   `cord_hold_changed`). The kind
-//!   publishes what it wrote as its ordinary event, and the hold's push goes
-//!   out as approved. Audited as [`CORD_HOLD_APPROVE_AUDIT_EVENT`].
+//!   the write writes (one changed since, by new words or a refusal, is
+//!   `cord_hold_changed`). The kind publishes what it wrote as its ordinary
+//!   event, and the hold's push goes out as approved. Audited as
+//!   [`CORD_HOLD_APPROVE_AUDIT_EVENT`].
 //! - `cord_hold_refuse`: an owner or steward, never of their own hold, one
-//!   waiting. Its words and files stay for its author to copy, change, or
-//!   dismiss, until the attachment sweep erases them
+//!   waiting. Names the `revision` they read, as approval does: a hold at
+//!   another is `cord_hold_changed`, before whether it's refused already is
+//!   weighed, so a second decider reading a stale copy learns it changed
+//!   rather than that it's gone; refused already at the revision named is
+//!   `cord_hold_not_found`. Its words and files stay for its author to copy,
+//!   change, or dismiss, until the attachment sweep erases them
 //!   ([`crate::cord_hold_queries`] §A refusal keeps the words); its nonce
 //!   stays, so a stale retry is `cord_post_not_approved`. Audited as
 //!   [`CORD_HOLD_REFUSE_AUDIT_EVENT`], never with the words. Its author hears
@@ -41,7 +45,9 @@
 //!   withdrawn and pushes it (`CordKinds::hold_edit_is_written`).
 //!
 //! The decisions and the author's own verbs answer `{hold}`, the hold as it
-//! leaves them, and, when they changed it, push it as
+//! leaves them, at the revision their change made
+//! ([`crate::cord_hold_queries`] §The revision), and, when they changed it,
+//! push it as
 //! [`CORD_HOLD_EVENT_METHOD`] to its author and the cord's live owners and
 //! stewards alone, whoever else sees the space.
 //!
@@ -50,9 +56,10 @@
 //! (`cord_space_not_found` for one that isn't a live space they see, of a
 //! kind that holds), then the hold (`cord_hold_not_found` for one the space
 //! doesn't hold, one whose words are erased, one already refused to a
-//! refusal, and another member's to anyone but its deciders, and to its
-//! deciders for the author's own verbs). Deciding one's own hold is
-//! `cord_hold_own`, after the masks.
+//! refusal at the revision it names, and another member's to anyone but its
+//! deciders, and to its deciders for the author's own verbs). Deciding one's
+//! own hold is `cord_hold_own`, after the masks, then a decision naming
+//! another revision is `cord_hold_changed`.
 //!
 //! **Locks.** Approval reads the hold with no lock, then locks the decider's
 //! and the author's accounts `FOR KEY SHARE` in id order (lib.rs §Lock order,
@@ -105,7 +112,8 @@ use crate::cord_space_write::CordSpaceWriter;
 pub const ERROR_CORD_HOLD_NOT_FOUND: &str = "cord_hold_not_found";
 /// Error reason: nobody decides their own held post.
 pub const ERROR_CORD_HOLD_OWN: &str = "cord_hold_own";
-/// Error reason: the held post's words changed since the decider read them.
+/// Error reason: the held post changed since the decider read it: its
+/// author's new words, or another decider's refusal.
 pub const ERROR_CORD_HOLD_CHANGED: &str = "cord_hold_changed";
 /// Error reason: the held post's author can no longer post there: they left
 /// the cord, were removed or banned, or can no longer see the space.
@@ -172,7 +180,27 @@ struct CordHoldApproveInput {
     _acting: Option<Uuid>,
 }
 
-/// The input of `cord_hold_refuse` and `cord_hold_withdraw`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordHoldRefuseInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    space_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    hold_id: Uuid,
+    // the twin's integer schema: any integral spelling, never negative
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_int")]
+    revision: u32,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+/// The input of `cord_hold_withdraw`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CordHoldInput {
@@ -505,11 +533,7 @@ async fn handle_cord_hold_approve<C: GenericClient + ?Sized>(
     if hold.author_id == auth.actor.id {
         return Err(own_hold());
     }
-    let revision =
-        i32::try_from(input.revision).map_err(|_| hold_error(METHOD, CordHoldError::Changed))?;
-    if hold.revision != revision {
-        return Err(hold_error(METHOD, CordHoldError::Changed));
-    }
+    let revision = decided_revision(METHOD, &hold, input.revision)?;
     let accounts = lock_actor_accounts(client, &[auth.actor.id, hold.author_id])
         .await
         .map_err(|e| internal_error_with_source(METHOD, &e))?;
@@ -569,17 +593,37 @@ async fn handle_cord_hold_approve<C: GenericClient + ?Sized>(
     Ok(json!({ "hold": to_cord_hold_json(&approved) }))
 }
 
-/// `cord_hold_refuse` (`refuse`), by a decider, of a hold waiting, or
+/// The revision a decision names, which must be `hold`'s: any other is
+/// [`CordHoldError::Changed`], as one too large to be a revision is.
+fn decided_revision(method: &str, hold: &CordHoldRow, named: u32) -> Result<i32, JsonrpcError> {
+    i32::try_from(named)
+        .ok()
+        .filter(|named| *named == hold.revision)
+        .ok_or_else(|| hold_error(method, CordHoldError::Changed))
+}
+
+/// Which hold a close names, and, for a refusal, the revision its decider
+/// read.
+#[derive(Debug, Clone, Copy)]
+struct CordHoldClosing {
+    cord_id: Uuid,
+    space_id: Uuid,
+    hold_id: Uuid,
+    /// `Some` for `cord_hold_refuse`, `None` for `cord_hold_withdraw`.
+    refuse_at: Option<u32>,
+}
+
+/// `cord_hold_refuse`, by a decider, of a hold waiting, or
 /// `cord_hold_withdraw`, by the author, of one waiting or refused.
 async fn handle_cord_hold_close<C: GenericClient + ?Sized>(
     client: &C,
     ctx: &ActionContext<'_>,
     auth: &RequestActorContext,
-    input: &CordHoldInput,
-    refuse: bool,
+    input: CordHoldClosing,
     kinds: &CordKinds,
     sets: &CordSets,
 ) -> Result<Value, JsonrpcError> {
+    let refuse = input.refuse_at.is_some();
     let method = if refuse {
         "cord_hold_refuse"
     } else {
@@ -593,14 +637,20 @@ async fn handle_cord_hold_close<C: GenericClient + ?Sized>(
         .filter(|hold| hold.keeps_words() && reads(hold, role, auth.actor.id))
         .ok_or_else(hold_not_found)?;
     let own = hold.author_id == auth.actor.id;
-    let state = match (refuse, own) {
-        (true, true) => return Err(own_hold()),
-        // refused already
-        (true, false) if !hold.is_open() => return Err(hold_not_found()),
-        (true, false) => CordHoldState::Refused,
-        (false, true) => CordHoldState::Withdrawn,
+    let state = match (input.refuse_at, own) {
+        (Some(_), true) => return Err(own_hold()),
+        (Some(named), false) => {
+            // a stale copy learns it changed, before whether it's refused
+            decided_revision(method, &hold, named)?;
+            if !hold.is_open() {
+                // refused already, at the revision named
+                return Err(hold_not_found());
+            }
+            CordHoldState::Refused
+        }
+        (None, true) => CordHoldState::Withdrawn,
         // a decider withdraws nothing of another's
-        (false, false) => return Err(hold_not_found()),
+        (None, false) => return Err(hold_not_found()),
     };
     let closed = query_cord_hold_close(client, &hold, state)
         .await
@@ -738,10 +788,16 @@ pub(crate) fn cord_hold_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<
             hold_handler(kinds, sets, |params, ctx, kinds, sets| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input: CordHoldInput = parse_strict_params(params)?;
+                    let input: CordHoldRefuseInput = parse_strict_params(params)?;
+                    let closing = CordHoldClosing {
+                        cord_id: input.cord_id,
+                        space_id: input.space_id,
+                        hold_id: input.hold_id,
+                        refuse_at: Some(input.revision),
+                    };
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_hold_close(auth, &input, true, &kinds, &sets)
+                        handle_cord_hold_close(auth, closing, &kinds, &sets)
                     )
                 })
             }),
@@ -756,9 +812,15 @@ pub(crate) fn cord_hold_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
                     let input: CordHoldInput = parse_strict_params(params)?;
+                    let closing = CordHoldClosing {
+                        cord_id: input.cord_id,
+                        space_id: input.space_id,
+                        hold_id: input.hold_id,
+                        refuse_at: None,
+                    };
                     fuz_db::action_db_call_ctx!(
                         ctx,
-                        handle_cord_hold_close(auth, &input, false, &kinds, &sets)
+                        handle_cord_hold_close(auth, closing, &kinds, &sets)
                     )
                 })
             }),
@@ -843,6 +905,8 @@ mod tests {
         );
         let approved = to_cord_hold_json(&cord_hold_approved(&hold));
         assert_eq!(approved["state"], json!("approved"));
+        // the approval is a change: one past the revision approved
+        assert_eq!(approved["revision"], json!(3));
         assert_eq!(approved["body"], json!(""));
         assert_eq!(approved["attachments"], json!([]));
     }

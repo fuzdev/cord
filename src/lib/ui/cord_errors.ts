@@ -445,13 +445,14 @@ export const CORD_FORUM_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 };
 
 /**
- * cord's words for a decision on a waiting post, on the queue page: changed
- * words are read again there, so the words say it's shown as it is now.
+ * cord's words for a decision on a waiting post: a post changed since it was
+ * read (its author's new words, or another decider's decision) is read again
+ * where it's decided, so the words say it's shown as it is now.
  */
 export const CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	...CORD_REQUEST_ERROR_REASONS,
 	[ERROR_CORD_HOLD_CHANGED]: () =>
-		'Its author changed it since you read it. It shows as it is now, to look over again.'
+		'It changed since you read it. It shows as it is now, to look over again.'
 };
 
 /** What a read that's tried again by itself says when the connection dropped. */

@@ -46,13 +46,15 @@
  * (`CordTextSent`), refusing at once what's blank, unless the post may be
  * empty, or too long (a held edit changed back to its post's own words is
  * answered withdrawn, and goes); `withdraw` withdraws one waiting or
- * dismisses one refused; `approve` (at the `revision` held) and `refuse` decide one, the
- * cord's owners' and stewards'. Each runs on a slot keyed by the hold's id
- * (`hold_update`, `hold_withdraw`, `hold_approve`, `hold_refuse`) and merges
- * what it answers. Expiry pushes nothing, so `cord_hold_not_found` answering
- * any of them means the hold is gone: it's dropped, and the slot keeps no
- * error. An approval refused as `cord_hold_changed` reads the holds again, so
- * what shows is what the decider would approve next time; its error stays.
+ * dismisses one refused; `approve` and `refuse` decide one, the cord's
+ * owners' and stewards', each at the `revision` held. Each runs on a slot
+ * keyed by the hold's id (`hold_update`, `hold_withdraw`, `hold_approve`,
+ * `hold_refuse`) and merges what it answers. Expiry pushes nothing, so
+ * `cord_hold_not_found` answering any of them means the hold is gone: it's
+ * dropped, and the slot keeps no error. A decision refused as
+ * `cord_hold_changed` (new words, or another decider's decision, since the
+ * copy held) reads the holds again, so what shows is what the decider would
+ * decide next time; its error stays.
  *
  * `fetch`, `receive`, `held`, `note_written`, and `set_subscribed` read
  * nothing trackably, so a component may call them from an `$effect`.
@@ -436,35 +438,45 @@ export class CordHoldsState {
 	 * @returns whether it was approved; a failure is on `hold_approve`
 	 */
 	async approve(hold: CordHoldJson): Promise<boolean> {
-		const cord_id = this.cord_id;
-		if (!cord_id) return false;
-		const output = await this.#act(this.hold_approve, hold, (signal) =>
+		return this.#decide(this.hold_approve, hold, (cord_id, signal) =>
 			this.#api.cord_hold_approve(
 				{ cord_id, space_id: hold.space_id, hold_id: hold.id, revision: hold.revision },
 				{ signal }
 			)
 		);
-		if (
-			!output &&
-			this.cord_id === cord_id &&
-			rpc_error_reason(this.hold_approve.get(hold.id)?.error_data) === ERROR_CORD_HOLD_CHANGED
-		) {
-			void this.#catch_up.run();
-		}
-		return !!output;
 	}
 
 	/**
-	 * Refuse a waiting hold: its author keeps its words a while.
+	 * Refuse a waiting hold at the `revision` held: its author keeps its words
+	 * a while. Refused as changed since, the holds are read again.
 	 *
 	 * @returns whether it was refused; a failure is on `hold_refuse`
 	 */
 	async refuse(hold: CordHoldJson): Promise<boolean> {
+		return this.#decide(this.hold_refuse, hold, (cord_id, signal) =>
+			this.#api.cord_hold_refuse(
+				{ cord_id, space_id: hold.space_id, hold_id: hold.id, revision: hold.revision },
+				{ signal }
+			)
+		);
+	}
+
+	/** A decision on `slot`: refused as `cord_hold_changed`, the holds are read again. */
+	async #decide(
+		slot: KeyedAsyncSlot<Uuid, CordHoldOutput>,
+		hold: CordHoldJson,
+		call: (cord_id: Uuid, signal: AbortSignal) => Promise<CordHoldOutput>
+	): Promise<boolean> {
 		const cord_id = this.cord_id;
 		if (!cord_id) return false;
-		const output = await this.#act(this.hold_refuse, hold, (signal) =>
-			this.#api.cord_hold_refuse({ cord_id, space_id: hold.space_id, hold_id: hold.id }, { signal })
-		);
+		const output = await this.#act(slot, hold, (signal) => call(cord_id, signal));
+		if (
+			!output &&
+			this.cord_id === cord_id &&
+			rpc_error_reason(slot.get(hold.id)?.error_data) === ERROR_CORD_HOLD_CHANGED
+		) {
+			void this.#catch_up.run();
+		}
 		return !!output;
 	}
 }

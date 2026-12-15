@@ -35,8 +35,7 @@
 //!
 //! Its `_testing_reset` also drops every line's seats and watches and every
 //! cord's presence set, its watches and holds, telling no one, so none
-//! outlives its test, and seeds the instance's settings row again as its
-//! migration does, approval off. It mounts none of the spine's room, presence, or gate
+//! outlives its test. It mounts none of the spine's room, presence, or gate
 //! backdoors (`_testing_room_evict`, `_testing_gate`, and the
 //! `_testing_presence_*` ones): those drive the spine's reference authorizers,
 //! where `testing_cordd` mounts cord's own; cord's suites publish, evict, and
@@ -114,12 +113,6 @@ fn cord_tables(kinds: CordKindMounts) -> Vec<&'static str> {
     })
     .collect()
 }
-
-/// The instance's settings row as `cord_setting_schema` seeds it, written
-/// again after a reset's truncate empties it
-/// (`cord_server::cord_approval`).
-const CORD_SETTING_SEED_SQL: &str =
-    "INSERT INTO cord_setting (id, approval_required) VALUES (1, false)";
 
 /// The env var naming the space kinds to mount; unset mounts every kind.
 const KINDS_ENV: &str = "CORD_TESTING_KINDS";
@@ -246,16 +239,7 @@ async fn main() -> ExitCode {
                 lines.clear();
             }
             cord_sets.clear();
-            let truncated = truncate(db.clone());
-            Box::pin(async move {
-                truncated.await?;
-                // the instance's settings row, as its migration seeds it:
-                // emptied with the rest, it would read as approval required
-                db.execute(CORD_SETTING_SEED_SQL, &[]).await.map_err(|e| {
-                    fuz_http::internal_error_with_source("_testing_reset cord_setting seed", &e)
-                })?;
-                Ok(())
-            })
+            truncate(db)
         });
         let mut specs = testing_standard_specs(&runtime, Some(reset_state))?;
         specs.push(cord_testing_actions::create_testing_cord_invite_expire_action_spec());

@@ -195,7 +195,8 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 	cord_hold_refuse: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
-		hold_id: r.hold_id
+		hold_id: r.hold_id,
+		revision: 0
 	})),
 	cord_hold_withdraw: seed(
 		(r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, hold_id: r.hold_id }),

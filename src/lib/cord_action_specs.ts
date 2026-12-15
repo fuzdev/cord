@@ -207,7 +207,7 @@ export const ERROR_CORD_APPROVAL_FORBIDDEN = 'cord_approval_forbidden';
 export const ERROR_CORD_HOLD_NOT_FOUND = 'cord_hold_not_found';
 /** Error reason: nobody decides their own post. */
 export const ERROR_CORD_HOLD_OWN = 'cord_hold_own';
-/** Error reason: the waiting post's words changed since the decider read them. */
+/** Error reason: the waiting post changed since the decider read it: new words, or another decision. */
 export const ERROR_CORD_HOLD_CHANGED = 'cord_hold_changed';
 /**
  * Error reason: the waiting post's author can no longer post there: they
@@ -744,7 +744,7 @@ export const CORD_KIND_MOUNTS_ALL: CordKindMounts = Object.freeze({
 
 /**
  * A space's own approval switch: `cord`, its posts waiting when the cord's
- * or the instance's switch says so, or `always`, whatever they say.
+ * switch says so, or `always`, whatever the cord's says.
  */
 export const CordSpaceApproval = literals(['cord', 'always']);
 export type CordSpaceApproval = Infer<typeof CordSpaceApproval>;
@@ -758,7 +758,7 @@ export type CordSpaceApproval = Infer<typeof CordSpaceApproval>;
  * the kinds it knows and mounts (`is_cord_known_space`), as
  * `CordKnownSpace`, and no view meets another kind. `approval` is its own
  * approval switch, and `posts_wait` whether a post of the caller's there
- * waits for approval now, every switch and the caller's role weighed: the
+ * waits for approval now, both switches and the caller's role weighed: the
  * cord's owners and stewards never wait, and a line never asks.
  */
 export const CordSpaceJson = object({
@@ -983,8 +983,10 @@ export type CordHoldState = Infer<typeof CordHoldState>;
  * forum reply or edit is in, kept even once that thread has no post left,
  * `null` for a held thread and for chat.
  * `attachments` are the files a new chat message carries, read at
- * `to_cord_held_attachment_path`. `revision` counts its author's changes to
- * it, `0` as held, and a decision names the one its decider read. `state` is
+ * `to_cord_held_attachment_path`. `revision` counts every change to it, `0`
+ * as held: its author's new words, a refusal, sending it again, a withdrawal,
+ * an approval, a drop, each copy answered or pushed carrying the number its
+ * change made; both decisions name the one their decider read. `state` is
  * `waiting` until it's decided; refused, it keeps its words and files, for
  * its author to copy, change (which sends it again), or dismiss, and its
  * deciders to approve after all, never saying who refused it; gone any other
@@ -2312,29 +2314,6 @@ export type CordSpaceApprovalSetInput = Infer<typeof CordSpaceApprovalSetInput>;
 export const CordSpaceApprovalSetOutput = object({ space: CordSpaceJson });
 export type CordSpaceApprovalSetOutput = Infer<typeof CordSpaceApprovalSetOutput>;
 
-/** The instance's settings, as its admins read and change them. */
-export const CordSettingJson = object({
-	approval_required: boolean
-});
-export type CordSettingJson = Infer<typeof CordSettingJson>;
-
-export const CordSettingGetInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
-export type CordSettingGetInput = Infer<typeof CordSettingGetInput>;
-
-export const CordSettingGetOutput = CordSettingJson;
-export type CordSettingGetOutput = Infer<typeof CordSettingGetOutput>;
-
-export const CordSettingUpdateInput = object({
-	approval_required: meta(boolean, {
-		description: "Whether every cord's members' posts wait for approval, whatever each cord says."
-	}),
-	acting: ActingActor
-});
-export type CordSettingUpdateInput = Infer<typeof CordSettingUpdateInput>;
-
-export const CordSettingUpdateOutput = CordSettingJson;
-export type CordSettingUpdateOutput = Infer<typeof CordSettingUpdateOutput>;
-
 export const CordHoldListInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord to read.' }),
 	space_id: meta(optional(Uuid), {
@@ -2363,13 +2342,24 @@ const cord_hold_ids = {
 export const CordHoldApproveInput = object({
 	...cord_hold_ids,
 	revision: meta(pipe(number, safe_integer, min_value(0)), {
-		description: "The post's `revision` the caller read, so nobody approves words they didn't."
+		description:
+			"The post's `revision` the caller read, so nobody approves words they didn't, or a post another decider has refused since; a refused post's own revision undoes the refusal."
 	}),
 	acting: ActingActor
 });
 export type CordHoldApproveInput = Infer<typeof CordHoldApproveInput>;
 
-/** A decision's or an author's change's input: the waiting post. */
+export const CordHoldRefuseInput = object({
+	...cord_hold_ids,
+	revision: meta(pipe(number, safe_integer, min_value(0)), {
+		description:
+			"The post's `revision` the caller read, so nobody refuses words they didn't, or a post another decider has decided since."
+	}),
+	acting: ActingActor
+});
+export type CordHoldRefuseInput = Infer<typeof CordHoldRefuseInput>;
+
+/** An author's withdrawal's input: the waiting or refused post. */
 export const CordHoldInput = object({ ...cord_hold_ids, acting: ActingActor });
 export type CordHoldInput = Infer<typeof CordHoldInput>;
 
@@ -2905,11 +2895,13 @@ export const CordSpacesChangedParams = object({
 export type CordSpacesChangedParams = Infer<typeof CordSpacesChangedParams>;
 
 /**
- * A cord's spaces changed, or who sees them did: pushed to every socket
- * subscribed to the cord once the change has committed. It's nameless (it
- * says only which cord), since a change to a restricted space is no one's
- * business but its viewers', so a client refetches its spaces and unread
- * counts. It mounts whatever the kinds.
+ * A cord's spaces changed, or who sees them did, or whose posts wait in
+ * them, or what a member may change on them (an approval switch flipped,
+ * or a role changed): pushed to every socket subscribed to the cord once
+ * the change has committed. It's nameless (it says only which cord), since
+ * a change to a restricted space is no one's business but its viewers', so
+ * a client refetches its spaces and unread counts. It mounts whatever the
+ * kinds.
  */
 export const cord_spaces_changed_action_spec = {
 	method: 'cord_spaces_changed',
@@ -3209,43 +3201,6 @@ export const cord_space_approval_set_action_spec = {
 		"Set a space's approval: following the cord's, or always asked. The cord's owners only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_setting_get_action_spec = {
-	method: 'cord_setting_get',
-	kind: 'request_response',
-	initiator: 'frontend',
-	auth: {
-		account: 'required',
-		actor: 'required',
-		roles: [ROLE_ADMIN],
-		credential_types: ['session']
-	},
-	side_effects: false,
-	input: CordSettingGetInput,
-	output: CordSettingGetOutput,
-	async: true,
-	description:
-		"The instance's settings, for instance admins (a global `admin` grant). A cookie session only."
-} satisfies RequestResponseActionSpec;
-
-export const cord_setting_update_action_spec = {
-	method: 'cord_setting_update',
-	kind: 'request_response',
-	initiator: 'frontend',
-	auth: {
-		account: 'required',
-		actor: 'required',
-		roles: [ROLE_ADMIN],
-		credential_types: ['session']
-	},
-	side_effects: true,
-	input: CordSettingUpdateInput,
-	output: CordSettingUpdateOutput,
-	async: true,
-	rate_limit: 'mutation',
-	description:
-		"Change the instance's settings: whether every cord's members' posts wait for approval. Instance admins only. A cookie session only."
-} satisfies RequestResponseActionSpec;
-
 export const cord_hold_list_action_spec = {
 	method: 'cord_hold_list',
 	kind: 'request_response',
@@ -3280,12 +3235,12 @@ export const cord_hold_refuse_action_spec = {
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
-	input: CordHoldInput,
+	input: CordHoldRefuseInput,
 	output: CordHoldOutput,
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Refuse a waiting post: its author hears it wasn't approved, and nothing of who decided, and keeps its words and files for a while (`CORD_HOLD_REFUSED_KEEP_SECONDS`) to copy, change, or dismiss. The cord's owners and stewards, never of their own. A cookie session only."
+		"Refuse a waiting post at the `revision` read: its author hears it wasn't approved, and nothing of who decided, and keeps its words and files for a while (`CORD_HOLD_REFUSED_KEEP_SECONDS`) to copy, change, or dismiss. The cord's owners and stewards, never of their own. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_hold_withdraw_action_spec = {
@@ -3320,9 +3275,8 @@ export const cord_hold_update_action_spec = {
  * A post held for approval held, changed, or decided: pushed to its author's
  * sockets and the cord's owners' and stewards', subscribed to the cord, once
  * it has committed, and to no one else, whoever sees the space. A reader
- * keeps the copy with the higher `revision`, and between equal ones a gone
- * one over a refused one over a waiting one. It mounts with a kind that holds
- * posts, chat or the forum.
+ * keeps the copy with the higher `revision`, which every change to it moves.
+ * It mounts with a kind that holds posts, chat or the forum.
  */
 export const cord_hold_event_action_spec = {
 	method: 'cord_hold_event',
@@ -3386,9 +3340,7 @@ export const cord_hold_notification_action_specs: Array<ActionSpecUnion> = [
 /** The approval switches' verbs, which mount whatever the kinds. */
 export const cord_approval_action_specs: Array<RequestResponseActionSpec> = [
 	cord_approval_set_action_spec,
-	cord_space_approval_set_action_spec,
-	cord_setting_get_action_spec,
-	cord_setting_update_action_spec
+	cord_space_approval_set_action_spec
 ];
 
 /** The notifications chat pushes, which mount with the chat kind. */

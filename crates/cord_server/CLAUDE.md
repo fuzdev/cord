@@ -60,8 +60,8 @@ before adding a lock, and add the lock's place to it.
 
 **Approval:**
 
-- `cord_approval.rs`, `cord_approval_actions.rs` — the instance's, a cord's,
-  and a space's switches, the one policy over them, and their verbs
+- `cord_approval.rs`, `cord_approval_actions.rs` — a cord's and a space's
+  switches, the one policy over them, and their verbs
 - `cord_hold_queries.rs`, `cord_hold_actions.rs` — what waits (`cord_hold`),
   its cap and drops, what a refusal keeps and when the attachment sweep
   erases it, and reading and deciding it

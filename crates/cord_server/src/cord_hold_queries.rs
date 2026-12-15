@@ -18,10 +18,20 @@
 //! [`query_cord_hold_by_nonce`]). An edit has none; a post has at most one
 //! edit held, waiting or refused, and another edit of it replaces its words
 //! ([`query_cord_hold_edit_set`]). The author may change a hold's words while
-//! it waits ([`query_cord_hold_words_set`]), each change bumping its
-//! `revision`, which a decision names, so nobody approves words they didn't
-//! read. An approved hold is deleted as its post is written, the written row
-//! then carrying the nonce.
+//! it waits ([`query_cord_hold_words_set`]). An approved hold is deleted as
+//! its post is written, the written row then carrying the nonce.
+//!
+//! **The revision.** A hold's `revision` counts every change to it, as a
+//! chat message's does: its author's new words, a refusal, sending it again,
+//! a withdrawal or a dismissal, an approval, a drop that's pushed, and the
+//! expiry. Every copy a verb answers or pushes carries the number its change
+//! made, a deleted row's included ([`cord_hold_approved`], and the erased
+//! copy a withdrawn edit or a drop answers), so a reader keeps the copy with
+//! the higher one and needs nothing else. The same words change nothing. Both
+//! decisions name the revision their decider read, so nobody approves or
+//! refuses words they didn't read, and an approval begun before another
+//! decider's refusal can't overrule it unseen: undoing a refusal is
+//! approving the refused hold at its own revision.
 //!
 //! **A refusal keeps the words.** A refused hold keeps its words and files,
 //! still read by its author and its deciders alone, for
@@ -205,7 +215,7 @@ pub struct CordHoldRow {
     pub body: String,
     /// A create's.
     pub nonce: Option<String>,
-    /// The author's changes to its words, `0` as held.
+    /// Every change to it, `0` as held (module doc §The revision).
     pub revision: i32,
     /// [`CordHoldState::Waiting`] while open, else how it closed.
     pub state: CordHoldState,
@@ -242,7 +252,8 @@ pub enum CordHoldError {
     /// The author holds as many waiting holds in the cord as they may.
     #[error("the author holds as many posts waiting as they may")]
     LimitReached,
-    /// The hold's words changed since the decider read them.
+    /// The hold changed since the decider read it: its words, or another
+    /// decision.
     #[error("the held post changed")]
     Changed,
     /// A driver or decode failure.
@@ -795,7 +806,8 @@ impl CordHoldTaking {
 ///
 /// [`CordHoldError::NotFound`] for a hold whose words are erased, or that
 /// isn't the writer's or in the space; [`CordHoldError::Changed`] for one
-/// whose words changed since the decider read them; or a driver failure.
+/// changed since the decider read it (new words, or a refusal); or a driver
+/// failure.
 pub(crate) async fn query_cord_hold_take<C: GenericClient + ?Sized>(
     client: &C,
     writer: &CordSpaceWriter,
@@ -814,14 +826,14 @@ pub(crate) async fn query_cord_hold_take<C: GenericClient + ?Sized>(
     Ok(())
 }
 
-/// Close `hold`, locked by the caller, as `state`.
+/// Close `hold`, locked by the caller, as `state`, bumping its `revision`.
 ///
 /// Refused, it must wait, and keeps its words and files, the refusal's time
 /// its `updated_at` (module doc §A refusal keeps the words). Withdrawn, it
 /// may wait or be refused, and its words and files are erased: a create
 /// leaves a tombstone, its nonce kept; an edit is deleted.
 ///
-/// Answers the hold as closed.
+/// Answers the hold as closed, at its new revision, a deleted edit's too.
 ///
 /// # Errors
 ///
@@ -834,7 +846,8 @@ pub async fn query_cord_hold_close<C: GenericClient + ?Sized>(
     if state == CordHoldState::Refused {
         debug_assert!(hold.is_open());
         let sql = format!(
-            "UPDATE cord_hold SET closed_as = 'refused', updated_at = NOW()
+            "UPDATE cord_hold
+             SET closed_as = 'refused', revision = revision + 1, updated_at = NOW()
              WHERE id = $1
              RETURNING {}",
             hold_columns("cord_hold"),
@@ -862,7 +875,7 @@ pub async fn query_cord_hold_close<C: GenericClient + ?Sized>(
             let sql = format!(
                 "UPDATE cord_hold
                  SET closed_as = $2, body = '', title = CASE WHEN title IS NULL THEN NULL ELSE '' END,
-                     updated_at = NOW()
+                     revision = revision + 1, updated_at = NOW()
                  WHERE id = $1
                  RETURNING {}",
                 hold_columns("cord_hold"),
@@ -874,11 +887,14 @@ pub async fn query_cord_hold_close<C: GenericClient + ?Sized>(
 }
 
 /// `hold` as it reads once it has left as `state` with its words erased: what
-/// an approval, and a drop that's pushed, answer of the row they deleted.
+/// an approval, and a drop that's pushed, answer of the row they deleted. The
+/// deleting is a change, so its `revision` is one past the row's (module doc
+/// §The revision).
 fn cord_hold_erased(hold: &CordHoldRow, state: CordHoldState) -> CordHoldRow {
     CordHoldRow {
         body: String::new(),
         title: hold.title.as_ref().map(|_| String::new()),
+        revision: hold.revision + 1,
         state,
         attachments: Vec::new(),
         ..hold.clone()
@@ -887,7 +903,7 @@ fn cord_hold_erased(hold: &CordHoldRow, state: CordHoldState) -> CordHoldRow {
 
 /// `hold` as its approval left it, deleted as its post was written: for the
 /// answer and the push, it reads as [`CordHoldState::Approved`], its words
-/// gone.
+/// gone, one revision past the one approved.
 #[must_use]
 pub fn cord_hold_approved(hold: &CordHoldRow) -> CordHoldRow {
     cord_hold_erased(hold, CordHoldState::Approved)
@@ -1098,7 +1114,8 @@ pub async fn query_cord_holds_refused_expire<C: GenericClient + ?Sized>(
         .execute(
             "UPDATE cord_hold
              SET closed_as = 'expired', body = '',
-                 title = CASE WHEN title IS NULL THEN NULL ELSE '' END, updated_at = NOW()
+                 title = CASE WHEN title IS NULL THEN NULL ELSE '' END,
+                 revision = revision + 1, updated_at = NOW()
              WHERE id = ANY($1) AND act = 'create'",
             &[&ids],
         )

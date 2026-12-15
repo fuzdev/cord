@@ -1889,7 +1889,7 @@ async fn a_held_posts_files_wait_with_it() {
         .rpc(
             owner,
             "cord_hold_refuse",
-            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": refused_hold["id"] }),
+            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": refused_hold["id"], "revision": refused_hold["revision"] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1961,7 +1961,7 @@ async fn a_held_posts_files_wait_with_it() {
         .rpc(
             owner,
             "cord_hold_refuse",
-            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": edit_hold["id"] }),
+            json!({ "cord_id": w.cord, "space_id": w.table, "hold_id": edit_hold["id"], "revision": edit_hold["revision"] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");

@@ -63,10 +63,10 @@
 //! tables; each actor's place in a space, in
 //! [`cord_read_marker_queries`]; and what they've read of a forum past it, in
 //! [`cord_forum_read_queries`]. Whether a member's post waits for an owner's
-//! or steward's approval, the instance's, a cord's, and a space's switches
-//! and the one policy over them, is [`cord_approval`], their verbs
-//! [`cord_approval_actions`]; what waits, over the base `cord_hold` tables,
-//! [`cord_hold_queries`], and its verbs [`cord_hold_actions`].
+//! or steward's approval, a cord's and a space's switches and the one policy
+//! over them, is [`cord_approval`], their verbs [`cord_approval_actions`];
+//! what waits, over the base `cord_hold` tables, [`cord_hold_queries`], and
+//! its verbs [`cord_hold_actions`].
 //!
 //! ## Lock order
 //!
@@ -166,8 +166,7 @@
 //!
 //! **The approval switches** are read plainly under the counter, by every
 //! write that may wait ([`cord_space_write`] §Approval), and a flip never
-//! takes a counter: the instance's locks its `cord_setting` row `FOR UPDATE`
-//! and nothing else, the cord's takes step 2, a space's step 8. So a write
+//! takes a counter: the cord's takes step 2, a space's step 8. So a write
 //! holding the counter while a flip commits goes by the switches it read,
 //! and a flip waits on no write. What a flip changes is only who waits from
 //! then on; nothing it does waits on, or frees, a post already held.

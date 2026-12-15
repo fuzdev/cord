@@ -6,13 +6,17 @@
  * views place them.
  *
  * **Merging.** Pushes and reads arrive in any order, so of two copies of a
- * hold the one with the higher `revision` wins, and between equal ones a gone
- * one (`approved`, `withdrawn`) over a refused one over a waiting one
- * (`to_merged_cord_hold`). A gone copy carries no words, so one that wins
- * over a copy with words keeps those words, and an approved one is marked as
- * still to be written (`awaiting_write`): its post shows as waiting until the
- * kind's own copy of it arrives, so it isn't gone from view before its
- * written post is there.
+ * hold the one with the higher `revision` wins, and nothing else is weighed
+ * (`to_merged_cord_hold`): the server moves it on every change, a refusal,
+ * an approval, and a withdrawal or drop included, so two copies at one
+ * revision are one change's, alike. A gone copy (`approved`, `withdrawn`)
+ * carries no words, and every gone copy is newer than any with words, so one
+ * that wins over a copy with words keeps those words, and an approved one is
+ * marked as still to be written (`awaiting_write`): its post shows as waiting
+ * until the kind's own copy of it arrives, so it isn't gone from view before
+ * its written post is there. The words kept are the newest this view had,
+ * which are the approved ones unless a change in between never reached it;
+ * the written copy replaces them either way.
  *
  * **Dropped.** A read is the whole list, so a hold it lacks is gone, and so
  * is one a verb finds gone: it's dropped (`dropped_as_of_read`), hidden
@@ -93,14 +97,6 @@ export const CORD_HOLD_REFUSED_NOTE_DECIDER = `Its author still has it, for ${to
 export const to_cord_hold_mark = (state: CordHoldState): string =>
 	state === 'refused' ? CORD_HOLD_REFUSED_MARK : CORD_HOLD_WAITING_MARK;
 
-/** How a state ranks between copies of equal `revision`: gone over refused over waiting. */
-const STATE_RANK: Readonly<Record<CordHoldState, number>> = {
-	waiting: 0,
-	refused: 1,
-	approved: 2,
-	withdrawn: 2
-};
-
 /** Whether a hold in `state` is gone: approved and written, or withdrawn, its words erased. */
 export const is_cord_hold_gone = (state: CordHoldState): boolean =>
 	state === 'approved' || state === 'withdrawn';
@@ -144,10 +140,7 @@ export const to_merged_cord_hold = (
 		read !== null && held.dropped_as_of_read !== null && read > held.dropped_as_of_read;
 	const dropped_as_of_read = shown_again ? null : held.dropped_as_of_read;
 	const h = held.hold;
-	const newer =
-		incoming.revision > h.revision ||
-		(incoming.revision === h.revision && STATE_RANK[incoming.state] > STATE_RANK[h.state]);
-	if (!newer) return shown_again ? { ...held, dropped_as_of_read } : null;
+	if (incoming.revision <= h.revision) return shown_again ? { ...held, dropped_as_of_read } : null;
 	if (!is_cord_hold_gone(incoming.state) || is_cord_hold_gone(h.state)) {
 		return { hold: incoming, awaiting_write: false, written: held.written, dropped_as_of_read };
 	}

@@ -314,7 +314,6 @@ describe('cord action specs', () => {
 			'cord_space_member_remove',
 			'cord_approval_set',
 			'cord_space_approval_set',
-			'cord_setting_update',
 			'cord_presence_set',
 			'cord_chat_message_create',
 			'cord_chat_message_update',
@@ -367,8 +366,6 @@ describe('cord action specs', () => {
 			// approval: its switches, what waits, and deciding it
 			'cord_approval_set',
 			'cord_space_approval_set',
-			'cord_setting_get',
-			'cord_setting_update',
 			'cord_hold_list',
 			'cord_hold_approve',
 			'cord_hold_refuse',

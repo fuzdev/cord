@@ -75,9 +75,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::cord_actions::{audit_cord_event, cord_not_found, parse_name_param};
-use crate::cord_approval::{
-    CordApprovalSwitches, cord_post_exempt, cord_post_waits, query_cord_setting_approval_required,
-};
+use crate::cord_approval::{CordApprovalSwitches, cord_post_exempt, cord_post_waits};
 use crate::cord_authz::{CordRole, cord_role_in};
 use crate::cord_hold_queries::query_cord_holds_drop_space;
 use crate::cord_kinds::CordKinds;
@@ -110,9 +108,11 @@ pub const ERROR_CORD_SPACE_LIMIT_REACHED: &str = "cord_space_limit_reached";
 /// Its params are `{cord_id}`, nameless, so a client
 /// refetches its spaces and unread counts (`crate::cord_sets` §Restricted
 /// spaces). A space's create, update, and delete publish it, and so do a
-/// list change that changed anyone, a demotion that closed a space to its
-/// member, and a promotion in a cord that holds a restricted space
-/// ([`crate::cord_member_actions`]). The TS twin is
+/// list change that changed anyone, any role that changed, whatever it opened
+/// or closed ([`crate::cord_member_actions`]), and a flip of a cord's or a
+/// space's approval switch ([`crate::cord_approval_actions`]): a space's
+/// `posts_wait` follows both, and a move between owner and steward changes
+/// what its holder may change on them. The TS twin is
 /// `cord_spaces_changed_action_spec` in `cord_action_specs.ts`.
 pub const CORD_SPACES_CHANGED_METHOD: &str = "cord_spaces_changed";
 
@@ -230,13 +230,11 @@ struct CordSpaceDeleteInput {
 
 // -- Wire outputs -------------------------------------------------------------
 
-/// What a reader's view of a cord's spaces says of approval: the
-/// instance's and the cord's switches, read once, and whether the reader is
-/// exempt, so each space's `posts_wait` is theirs
-/// ([`crate::cord_approval`]).
+/// What a reader's view of a cord's spaces says of approval: the cord's
+/// switch, read once, and whether the reader is exempt, so each space's
+/// `posts_wait` is theirs ([`crate::cord_approval`]).
 #[derive(Debug, Clone, Copy)]
 struct CordSpaceReader {
-    instance: bool,
     cord: bool,
     exempt: bool,
 }
@@ -247,7 +245,6 @@ impl CordSpaceReader {
         kinds.holds(space.kind)
             && cord_post_waits(
                 CordApprovalSwitches {
-                    instance: self.instance,
                     cord: self.cord,
                     space: space.approval,
                 },
@@ -264,15 +261,11 @@ async fn query_cord_space_reader<C: GenericClient + ?Sized>(
     cord_id: Uuid,
     role: CordRole,
 ) -> Result<CordSpaceReader, JsonrpcError> {
-    let instance = query_cord_setting_approval_required(client)
-        .await
-        .map_err(|e| internal_error_with_source(method, &e))?;
     let cord = query_cord_get(client, cord_id)
         .await
         .map_err(|e| internal_error_with_source(method, &e))?
         .is_none_or(|cord| cord.approval_required);
     Ok(CordSpaceReader {
-        instance,
         cord,
         exempt: cord_post_exempt(role),
     })
@@ -280,8 +273,8 @@ async fn query_cord_space_reader<C: GenericClient + ?Sized>(
 
 /// A space as the cord's members see it: `CordSpaceJson` in
 /// `cord_action_specs.ts`. `approval` is its own switch; `posts_wait` whether
-/// a post by this reader there waits now, all three switches and the
-/// reader's exemption weighed.
+/// a post by this reader there waits now, both switches and the reader's
+/// exemption weighed.
 fn to_cord_space_json(space: &CordSpaceRow, posts_wait: bool) -> Value {
     json!({
         "id": space.id,

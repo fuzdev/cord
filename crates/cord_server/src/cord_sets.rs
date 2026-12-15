@@ -81,8 +81,9 @@
 //! subscription (`access_ended` ends a line's seat or watch, never a cord's
 //! watch): the client reads any end of a cord's watch as removal from the
 //! cord. A nameless `cord_spaces_changed` (`{cord_id}`) goes to the whole set
-//! after any change to the cord's spaces or to who sees them, so a client
-//! refetches its spaces and unread counts.
+//! after any change to the cord's spaces or to who sees them, a flip of an
+//! approval switch, or any role that changed, so a client refetches its
+//! spaces and unread counts.
 //!
 //! **What the fence covers.** It orders cord's own removal verbs against
 //! cord's publishes, and nothing else (the spine's doc). An account

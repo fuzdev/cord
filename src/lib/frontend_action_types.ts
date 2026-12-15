@@ -863,34 +863,6 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'cord_space_approval_set', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	cord_setting_get?: {
-		send_request?: (
-			action_event: TypedActionEvent<'cord_setting_get', 'send_request', 'handling'>
-		) => void | Promise<void>;
-		receive_response?: (
-			action_event: TypedActionEvent<'cord_setting_get', 'receive_response', 'handling'>
-		) => void | Promise<void>;
-		send_error?: (
-			action_event: TypedActionEvent<'cord_setting_get', 'send_error', 'handling'>
-		) => void | Promise<void>;
-		receive_error?: (
-			action_event: TypedActionEvent<'cord_setting_get', 'receive_error', 'handling'>
-		) => void | Promise<void>;
-	};
-	cord_setting_update?: {
-		send_request?: (
-			action_event: TypedActionEvent<'cord_setting_update', 'send_request', 'handling'>
-		) => void | Promise<void>;
-		receive_response?: (
-			action_event: TypedActionEvent<'cord_setting_update', 'receive_response', 'handling'>
-		) => void | Promise<void>;
-		send_error?: (
-			action_event: TypedActionEvent<'cord_setting_update', 'send_error', 'handling'>
-		) => void | Promise<void>;
-		receive_error?: (
-			action_event: TypedActionEvent<'cord_setting_update', 'receive_error', 'handling'>
-		) => void | Promise<void>;
-	};
 	cord_presence_get?: {
 		send_request?: (
 			action_event: TypedActionEvent<'cord_presence_get', 'send_request', 'handling'>
