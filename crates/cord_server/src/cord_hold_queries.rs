@@ -45,9 +45,12 @@
 //! flight left behind them; a space's delete, for the space's
 //! ([`query_cord_holds_drop_space`]); and a post's delete, or an edit of it
 //! written rather than held, for its held edit ([`query_cord_hold_edit_drop`]),
-//! so approving one later never writes over newer words. Only the last is
-//! pushed, as withdrawn; the others' change is pushed, or ends the reader's
-//! watch.
+//! so approving one later never writes over newer words. An edit back to the
+//! post's own words, through the kind's edit or `cord_hold_update`, withdraws
+//! its held edit too, since nothing is left to approve; so a post's revision
+//! moves while an edit of it is held only as that edit is approved. Only
+//! these last are pushed, as withdrawn; the others' change is pushed, or ends
+//! the reader's watch.
 //!
 //! **Who reads one.** Its author and the cord's live owners and stewards
 //! who see its space, which managers always do; to anyone else in the cord a
@@ -103,7 +106,7 @@ pub const CORD_HOLD_PER_AUTHOR_MAX: usize = 20;
 pub const CORD_HOLD_REFUSED_KEEP_SECONDS: u32 = 30 * 24 * 60 * 60;
 
 /// `cord_hold`'s columns, every read's projection, decoded by name.
-pub const CORD_HOLD_COLUMNS: [&str; 15] = [
+pub const CORD_HOLD_COLUMNS: [&str; 16] = [
     "id",
     "cord_id",
     "space_id",
@@ -112,6 +115,7 @@ pub const CORD_HOLD_COLUMNS: [&str; 15] = [
     "parent_id",
     "thread_id",
     "edits_id",
+    "edits_revision",
     "title",
     "body",
     "nonce",
@@ -193,6 +197,8 @@ pub struct CordHoldRow {
     pub thread_id: Option<Uuid>,
     /// An edit's written post.
     pub edits_id: Option<Uuid>,
+    /// An edit's: its written post's `revision` as it was held.
+    pub edits_revision: Option<i32>,
     /// A forum opening post's.
     pub title: Option<String>,
     /// Empty once erased.
@@ -284,6 +290,7 @@ fn decode_hold_row(row: &Row) -> Result<CordHoldRow, CellError> {
         parent_id: row.get(col!(CORD_HOLD_COLUMNS, "parent_id")),
         thread_id: row.get(col!(CORD_HOLD_COLUMNS, "thread_id")),
         edits_id: row.get(col!(CORD_HOLD_COLUMNS, "edits_id")),
+        edits_revision: row.get(col!(CORD_HOLD_COLUMNS, "edits_revision")),
         title: row.get(col!(CORD_HOLD_COLUMNS, "title")),
         body: row.get(col!(CORD_HOLD_COLUMNS, "body")),
         nonce: row.get(col!(CORD_HOLD_COLUMNS, "nonce")),
@@ -456,6 +463,8 @@ pub struct CordHoldDraft<'a> {
     /// A forum reply's or edit's thread.
     pub thread_id: Option<Uuid>,
     pub edits_id: Option<Uuid>,
+    /// An edit's: its written post's `revision`.
+    pub edits_revision: Option<i32>,
     pub title: Option<&'a str>,
     /// Validated by the kind.
     pub body: &'a str,
@@ -503,8 +512,8 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
     let sql = format!(
         "INSERT INTO cord_hold
              (cord_id, space_id, author_id, act, parent_id, edits_id, title, body, nonce,
-              thread_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+              thread_id, edits_revision)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING {}",
         hold_columns("cord_hold"),
     );
@@ -522,6 +531,7 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
                 &draft.body,
                 &draft.nonce,
                 &draft.thread_id,
+                &draft.edits_revision,
             ],
         )
         .await?;
@@ -552,9 +562,20 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
     Ok(hold)
 }
 
-/// Hold an edit of the written post `edits_id` as `writer`'s: `body`, and
-/// `title`, a forum opening post's new title, `None` keeping the post's; a
-/// forum post's `thread_id` beside it.
+/// The written post an edit is held for: its id, its `revision` now, and a
+/// forum post's thread.
+#[derive(Debug, Clone, Copy)]
+pub struct CordHoldEdits {
+    pub id: Uuid,
+    pub revision: i32,
+    pub thread_id: Option<Uuid>,
+}
+
+/// Hold an edit of the written post `edits` as `writer`'s: `body`, and
+/// `title`, a forum opening post's new title, `None` keeping the post's.
+///
+/// The held edit, new or replaced, records the post's revision as its
+/// `edits_revision`.
 ///
 /// A new edit replaces what waits, its title included: `None` replaces a
 /// held title too, keeping the post's once approved, as a written edit
@@ -565,9 +586,11 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
 /// waiting one's `revision` bumped (a body the same as the one waiting
 /// changes nothing), a refused one sent again as waiting under the author's
 /// cap ([`query_cord_hold_reopen`]). With none, a new edit is held under the
-/// cap. Answers the hold, and whether this call changed it; or `None`, holding
-/// nothing, when `unchanged` (the words are the post's own) and no edit of it
-/// waits, so an edit back to what's written never waits.
+/// cap. Answers the hold, and whether this call changed it.
+///
+/// The caller never holds an edit back to the post's own words: it withdraws
+/// what's held instead ([`query_cord_hold_edit_drop`]), since nothing is left
+/// to approve.
 ///
 /// The caller holds the space's counter, in the mode that orders its edits
 /// (chat's, with the message's row; a forum's, alone), and routed the edit to
@@ -579,12 +602,15 @@ pub async fn query_cord_hold_insert<C: GenericClient + ?Sized>(
 pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
     client: &C,
     writer: &CordSpaceWriter,
-    edits_id: Uuid,
-    thread_id: Option<Uuid>,
+    edits: CordHoldEdits,
     title: Option<&str>,
     body: &str,
-    unchanged: bool,
-) -> Result<Option<(CordHoldRow, bool)>, CordHoldError> {
+) -> Result<(CordHoldRow, bool), CordHoldError> {
+    let CordHoldEdits {
+        id: edits_id,
+        revision: edits_revision,
+        thread_id,
+    } = edits;
     let sql = format!(
         "SELECT {} FROM cord_hold h
          WHERE h.edits_id = $1 AND h.space_id = $2
@@ -595,13 +621,13 @@ pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
         .query_opt(&sql, &[&edits_id, &writer.space_id])
         .await?;
     match decode_one(client, held).await? {
-        Some(held) if held.is_open() => query_cord_hold_words_set(client, &held, title, body)
-            .await
-            .map(Some),
-        _ if unchanged => Ok(None),
+        Some(held) if held.is_open() => {
+            query_cord_hold_words_set(client, &held, title, body, Some(edits_revision)).await
+        }
         Some(refused) => {
-            let reopened = query_cord_hold_reopen(client, &refused, title, body).await?;
-            Ok(Some((reopened, true)))
+            let reopened =
+                query_cord_hold_reopen(client, &refused, title, body, Some(edits_revision)).await?;
+            Ok((reopened, true))
         }
         None => {
             let hold = query_cord_hold_insert(
@@ -612,6 +638,7 @@ pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
                     parent_id: None,
                     thread_id,
                     edits_id: Some(edits_id),
+                    edits_revision: Some(edits_revision),
                     title,
                     body,
                     nonce: None,
@@ -619,7 +646,7 @@ pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
                 },
             )
             .await?;
-            Ok(Some((hold, true)))
+            Ok((hold, true))
         }
     }
 }
@@ -627,6 +654,8 @@ pub async fn query_cord_hold_edit_set<C: GenericClient + ?Sized>(
 /// Replace the words of `hold`, open and locked by the caller, with `title`
 /// and `body`, bumping its `revision`; the same words change nothing.
 /// Answers the hold, and whether this call changed it.
+///
+/// An edit held again names its post's `edits_revision`; `None` keeps it.
 ///
 /// # Errors
 ///
@@ -636,18 +665,25 @@ pub async fn query_cord_hold_words_set<C: GenericClient + ?Sized>(
     hold: &CordHoldRow,
     title: Option<&str>,
     body: &str,
+    edits_revision: Option<i32>,
 ) -> Result<(CordHoldRow, bool), CordHoldError> {
-    if hold.body == body && hold.title.as_deref() == title {
+    if hold.body == body
+        && hold.title.as_deref() == title
+        && edits_revision.is_none_or(|r| hold.edits_revision == Some(r))
+    {
         return Ok((hold.clone(), false));
     }
     let sql = format!(
         "UPDATE cord_hold
-         SET title = $2, body = $3, revision = revision + 1, updated_at = NOW()
+         SET title = $2, body = $3, revision = revision + 1, updated_at = NOW(),
+             edits_revision = COALESCE($4, edits_revision)
          WHERE id = $1
          RETURNING {}",
         hold_columns("cord_hold"),
     );
-    let row = client.query_one(&sql, &[&hold.id, &title, &body]).await?;
+    let row = client
+        .query_one(&sql, &[&hold.id, &title, &body, &edits_revision])
+        .await?;
     let mut updated = decode_hold_row(&row)?;
     updated.attachments.clone_from(&hold.attachments);
     Ok((updated, true))
@@ -655,9 +691,10 @@ pub async fn query_cord_hold_words_set<C: GenericClient + ?Sized>(
 
 /// Send the refused `hold`, locked by the caller, again as waiting.
 ///
-/// `title` and `body` become its words, its `revision` bumped, under its
-/// author's cap: what its author's change of it does (module doc §A refusal
-/// keeps the words). Its files stay. Answers the hold, waiting.
+/// `title` and `body` become its words, its `revision` bumped, and an edit's
+/// `edits_revision` its post's when named, under its author's cap: what its
+/// author's change of it does (module doc §A refusal keeps the words). Its
+/// files stay. Answers the hold, waiting.
 ///
 /// # Errors
 ///
@@ -667,18 +704,21 @@ pub async fn query_cord_hold_reopen<C: GenericClient + ?Sized>(
     hold: &CordHoldRow,
     title: Option<&str>,
     body: &str,
+    edits_revision: Option<i32>,
 ) -> Result<CordHoldRow, CordHoldError> {
     debug_assert_eq!(hold.state, CordHoldState::Refused);
     check_cord_hold_cap(client, hold.cord_id, hold.author_id).await?;
     let sql = format!(
         "UPDATE cord_hold
          SET closed_as = NULL, title = $2, body = $3, revision = revision + 1,
-             updated_at = NOW()
+             updated_at = NOW(), edits_revision = COALESCE($4, edits_revision)
          WHERE id = $1
          RETURNING {}",
         hold_columns("cord_hold"),
     );
-    let row = client.query_one(&sql, &[&hold.id, &title, &body]).await?;
+    let row = client
+        .query_one(&sql, &[&hold.id, &title, &body, &edits_revision])
+        .await?;
     let mut reopened = decode_hold_row(&row)?;
     reopened.attachments.clone_from(&hold.attachments);
     Ok(reopened)
@@ -980,8 +1020,9 @@ pub async fn query_cord_holds_drop_space<C: GenericClient + ?Sized>(
 
 /// Drop the held edit of the written post `edits_id`, waiting or refused.
 ///
-/// In the transaction that deletes the post or writes an edit of it, holding
-/// its row (module doc §What drops a hold). Answers what it dropped, read as
+/// In the transaction that deletes the post, writes an edit of it, or edits
+/// it back to its own words, holding its row (module doc §What drops a
+/// hold). Answers what it dropped, read as
 /// [`CordHoldState::Withdrawn`] with its words erased, for the caller to push.
 ///
 /// # Errors

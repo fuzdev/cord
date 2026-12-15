@@ -71,8 +71,11 @@
  * closes; a failure keeps it open with words. An opening post's edit carries
  * the thread's title. Where approval is asked (`posts_wait`), the server
  * answers a reply or an edit as `waiting`: a reply settles as sent with no
- * post, and shows nowhere until it's approved and pushed; an edit closes
- * with the post as it stands. Nothing yet shows what waits.
+ * post, and joins the tree once it's approved and pushed; an edit closes
+ * with the post as it stands. Either's hold goes to `on_held`, so the page
+ * shows it waiting in place (`CordHoldsState`); once approved, a reply of
+ * theirs that waited (`is_held_create`) shows at once, in its hold's place,
+ * as this tab's own does, rather than waiting as someone else's.
  * `delete_post` deletes a post, the caller's own or, for
  * an owner or steward, another's (the server judges), and `update_thread`
  * pins, unpins, locks, or unlocks the thread, each merging what the server
@@ -107,7 +110,8 @@ import {
 	type CordForumPostJson,
 	type CordForumPostListOutput,
 	type CordForumThreadJson,
-	type CordForumThreadUpdateOutput
+	type CordForumThreadUpdateOutput,
+	type CordHoldJson
 } from '../cord_action_specs.ts';
 import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
 import {
@@ -200,6 +204,14 @@ export interface CordForumThreadStateOptions {
 	 * go; not once something else has been sent from that form.
 	 */
 	on_own_landed?: (post: CordForumPostJson, text: string) => void;
+	/** Called with the hold a reply or an edit was answered with as it waits for approval; omitted, nothing is told. */
+	on_held?: (hold: CordHoldJson) => void;
+	/**
+	 * Whether a post of the signed-in actor's is one of theirs approved after
+	 * waiting (`CordHoldsState.held_create`), which shows at once as this
+	 * tab's own does; omitted, none is.
+	 */
+	is_held_create?: (post: CordForumPostJson) => boolean;
 	/** The most posts a page asks for; `CORD_FORUM_POST_LIST_LIMIT_MAX` by default. */
 	page_size?: number;
 	/** What the grace and a failed catch-up's retry wait on; the global timers by default. */
@@ -214,6 +226,8 @@ export class CordForumThreadState {
 	readonly #on_page: ((page: CordForumPostListOutput, after_seq: number) => void) | null;
 	readonly #on_changes: ((page: CordForumPostChangeListOutput) => void) | null;
 	readonly #on_own_landed: ((post: CordForumPostJson, text: string) => void) | null;
+	readonly #on_held: ((hold: CordHoldJson) => void) | null;
+	readonly #is_held_create: (post: CordForumPostJson) => boolean;
 	readonly #nonces: CordForumNonces;
 	readonly #page_size: number;
 	readonly #timers: CordCatchUpTimers;
@@ -279,6 +293,8 @@ export class CordForumThreadState {
 		this.#on_page = options.on_page ?? null;
 		this.#on_changes = options.on_changes ?? null;
 		this.#on_own_landed = options.on_own_landed ?? null;
+		this.#on_held = options.on_held ?? null;
+		this.#is_held_create = options.is_held_create ?? (() => false);
 		this.#nonces = new CordForumNonces(options.create_nonce);
 		this.#page_size = options.page_size ?? CORD_FORUM_POST_LIST_LIMIT_MAX;
 		this.#timers = options.timers ?? default_cord_catch_up_timers;
@@ -442,6 +458,7 @@ export class CordForumThreadState {
 						const post = sent.outcome === 'written' ? sent.post : null;
 						if (!this.#disposed) {
 							if (post) this.tree = cord_forum_tree_add_post(this.tree, post);
+							else if (sent.outcome === 'waiting') this.#on_held?.(sent.hold);
 							this.#sends.delete(nonce);
 							this.#nonces.landed(nonce);
 							this.#check_short();
@@ -536,6 +553,7 @@ export class CordForumThreadState {
 						if (!this.#disposed) {
 							// an edit waiting for approval leaves the post as it stands
 							if (output.outcome === 'written') this.#merge(output.thread, output.post);
+							else this.#on_held?.(output.hold);
 							if (this.editing === post_id) this.editing = null;
 						}
 						return { ok: true };
@@ -616,7 +634,10 @@ export class CordForumThreadState {
 		const self = this.#get_self_actor_id();
 		const is_own = (post: CordForumPostJson): boolean =>
 			self !== null && post.author_id === self && this.#sends.has(post.nonce);
-		this.tree = cord_forum_tree_take(this.tree, posts, { from_page, shows: is_own });
+		// a reply of theirs approved after waiting shows at once too, in its hold's place
+		const shows = (post: CordForumPostJson): boolean =>
+			is_own(post) || (self !== null && post.author_id === self && this.#is_held_create(post));
+		this.tree = cord_forum_tree_take(this.tree, posts, { from_page, shows });
 		// an edit open on a post deleted closes
 		if (this.editing !== null && this.tree.posts.get(this.editing)?.deleted_at !== null) {
 			this.editing = null;

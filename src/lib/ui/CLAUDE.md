@@ -50,6 +50,10 @@ Built by the page that shows it:
 
 - `cord_page_state.svelte.ts` — a cord's pages share one `CordPageState`: the
   cord, its members, your role, and the names of who wrote what
+- `cord_holds_state.svelte.ts` — with chat or the forum mounted, the cord
+  layout's one `CordHoldsState`: what waits for approval, kept live, which
+  the waiting page and the spaces' views share; `cord_hold_threads.svelte.ts`
+  — the titles of held posts' threads, for the waiting page
 - `cord_members_state.svelte.ts`, `cord_bans_state.svelte.ts`,
   `cord_former_members_state.svelte.ts`, `cord_invites_state.svelte.ts`
 - `cord_chat_state.svelte.ts` — an open chat space: paging, sending, editing,
@@ -67,7 +71,8 @@ Shared under them: `cord_catch_up.svelte.ts` (when a view reads what it could
 have missed), `cord_text_draft.svelte.ts` (a form's draft, and the shape a
 send answers in), `cord_marks.svelte.ts` (what's marked until it's seen).
 Beside them, `cord_message_focus.svelte.ts` holds where focus goes as an
-edit closes or a confirmed delete lands, for chat's log and a forum thread.
+edit closes or a confirmed delete lands, for chat's log and a forum thread,
+and as a held post is decided, withdrawn, or dismissed.
 
 ## The pure modules
 
@@ -76,6 +81,7 @@ Rules and words kept apart from the page, so they're tested without one:
 `cord_line_wire.ts`, `cord_message_log.ts`, `cord_mention_picker.ts`,
 `cord_reactions.ts`, `cord_attachments.ts`, `cord_online.ts`,
 `cord_space_audience.ts`, `cord_forum_tree.ts`, `cord_forum_thread_list.ts`,
+`cord_holds.ts` (which copy of a held post wins, and where it shows),
 `cord_forum_sends.ts`, `cord_waiting_toast.ts`, `keyboard.ts`,
 `double_click.ts`, `route_params.ts`, `media_device_options.ts`.
 
@@ -96,6 +102,9 @@ Rules and words kept apart from the page, so they're tested without one:
 - **A forum** — `CordForumSpace`, `CordForumThreadForm`, `CordForumThread`,
   `CordForumBackLink`, with `CordWaitingToast`, `CordMark`,
   `CordForumUnreadButton`, and `CordMarkAllRead`
+- **What waits for approval** — `CordHeldPost` (a held post outside a log:
+  a forum's, a held edit, the waiting page's) and `CordHoldControls` (its
+  author's and its deciders' controls, chat's log's too)
 - **Shared by the kinds** — `CordMessageLog` (a line's text and chat),
   `CordMessageForm` (those and a forum's replies and their edits),
   `CordMessageControls` (a chat message's and a forum post's edit, delete,
@@ -187,7 +196,8 @@ once the route's cord has loaded:
 
 - `/c/[cord_id]` — the overview: your role, the spaces, adding one, your
   roster override
-- `members`; for owners and stewards `invites` and `settings`
+- `members`; `waiting`, what waits for approval, its tab shown while
+  anything may; for owners and stewards `invites` and `settings`
 - `s/[space_id]` — a space, by its kind; `s/[space_id]/settings` — who sees
   it, its name, and deleting it, for owners and stewards
 - `s/[space_id]/t/[thread_id]` — a forum's thread
@@ -208,3 +218,6 @@ an input method, and touch. Don't describe it as verified:
   "mark all read", a post's controls and its edit forms, the pin and lock
   buttons and their words, and the words kept to copy where a thread can't
   take them
+- what waits for approval: the marks and their rule, the held posts in the
+  log and the forum, their controls and edit forms, the waiting tab's count,
+  and the waiting page

@@ -357,8 +357,9 @@
 		{:else}
 			<p>
 				Leaving takes you out of this cord. What you've written here stays, and once you've left you
-				can't delete it, so take down anything you'd rather not leave behind first. To come back,
-				you'll need a new invite.
+				can't delete it, so take down anything you'd rather not leave behind first. Posts of yours
+				still waiting for approval here, or not approved, are dropped. To come back, you'll need a
+				new invite.
 			</p>
 			<ConfirmButton
 				onconfirm={leave}

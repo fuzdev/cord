@@ -52,9 +52,12 @@ use fuz_realtime::ConnectionRegistry;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::cord_chat_actions::{CordChat, cord_chat_hold_body_validate};
+use crate::cord_chat_actions::{
+    CordChat, cord_chat_hold_body_validate, cord_chat_hold_edit_is_written,
+};
 use crate::cord_forum_actions::{
-    CordForum, cord_forum_hold_draft_validate, cord_hold_title_refused,
+    CordForum, cord_forum_hold_draft_validate, cord_forum_hold_edit_is_written,
+    cord_hold_title_refused,
 };
 use crate::cord_hold_actions::{cord_hold_action_specs, hold_not_found};
 use crate::cord_hold_queries::{CordHoldRow, CordHoldTaking};
@@ -194,6 +197,37 @@ impl CordKinds {
             }
             (CordSpaceKind::Forum, _, Some(_)) => {
                 cord_forum_hold_draft_validate(client, hold, titled, body).await
+            }
+            _ => Err(hold_not_found()),
+        }
+    }
+
+    /// Whether `hold`, a held edit of `space`, with `title` and `body` as its
+    /// new words, is back to its post's own: the body the post's, and the
+    /// title, when it names one, the post's too. Such an edit is withdrawn
+    /// rather than held, since nothing is left to approve. A plain read; a
+    /// held create, or a post gone, is never back.
+    ///
+    /// # Errors
+    ///
+    /// A driver failure, or `cord_hold_not_found` for a kind not mounted.
+    pub(crate) async fn hold_edit_is_written<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        space: &CordSpaceRow,
+        hold: &CordHoldRow,
+        title: Option<&str>,
+        body: &str,
+    ) -> Result<bool, JsonrpcError> {
+        let Some(post_id) = hold.edits_id else {
+            return Ok(false);
+        };
+        match (space.kind, &self.chat, &self.forum) {
+            (CordSpaceKind::Chat, Some(_), _) => {
+                cord_chat_hold_edit_is_written(client, post_id, body).await
+            }
+            (CordSpaceKind::Forum, _, Some(_)) => {
+                cord_forum_hold_edit_is_written(client, hold.space_id, post_id, title, body).await
             }
             _ => Err(hold_not_found()),
         }

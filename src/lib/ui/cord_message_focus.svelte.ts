@@ -1,7 +1,8 @@
 /**
  * Where focus goes as a message's or a post's controls go away, shared by
  * chat's log (`CordChatSpace.svelte`) and a forum thread
- * (`CordForumThread.svelte`). Each sets up its effects as it's made,
+ * (`CordForumThread.svelte`), and by a held post's controls
+ * (`CordHoldControls.svelte`). Each sets up its effects as it's made,
  * so a component builds or calls it as it mounts.
  *
  * - **An edit** (`use_cord_edit_focus`) opens a form in its item's body. As it
@@ -14,6 +15,10 @@
  *   tombstone lands. Focus still in the item, or fallen to the page's body as
  *   the popover closed, goes to `focus_after` then, read before the update
  *   lands. A delete not confirmed here (a push, another tab's) moves nothing.
+ * - **A held post decided, withdrawn, or dismissed** here
+ *   (`plan_cord_hold_focus`) may take its item or the control pressed: focus
+ *   goes on to the next item, else the group's heading, else the page's;
+ *   a held edit withdrawn or dismissed, to its post's own controls.
  *
  * Neither has a rule a test without a page could check, so the browser
  * scripts check them.
@@ -116,3 +121,61 @@ export class CordDeleteFocus {
 		});
 	}
 }
+
+/** The first button in `el`, else its first link. */
+const first_control = (el: Element): HTMLElement | null =>
+	el.querySelector<HTMLElement>('button') ?? el.querySelector<HTMLElement>('a[href]');
+
+/**
+ * Plan where focus goes once a decision on a held post, or its withdrawal or
+ * dismissal, started from the control `from` lands: its item, the `li`
+ * holding it, may go or lose that control. Call the answer once the verb has
+ * landed and the page has updated. Focus still in the item, or fallen to the
+ * page's body, moves; focus elsewhere stays.
+ *
+ * With `own` (a withdrawal or a dismissal) the post the hold sits in, a
+ * forum's `article.post` or else its `li`, may still be there: a written
+ * post the hold edited. Focus goes to its edit button (marked
+ * `data-edit-key`), else its first control, looked for in the post alone, so
+ * never in a reply nested under it. Otherwise it goes to the next
+ * item's first button (or link), else to the heading of the item's group
+ * (the one before its list, or its section's), else to the page's
+ * (`main h2`).
+ */
+export const plan_cord_hold_focus = (from: Element, own = false): (() => void) => {
+	const item = from.closest('li');
+	// the post itself, for a held edit: a forum's opening post has no `li`
+	const own_item = own ? (from.parentElement?.closest('article.post, li') ?? item) : null;
+	const list = item?.parentElement ?? null;
+	const before = list?.previousElementSibling;
+	const group_heading =
+		(before instanceof HTMLElement && /^H[1-6]$/.test(before.tagName) ? before : null) ??
+		list?.closest('section')?.querySelector<HTMLElement>('h1, h2, h3, h4, h5, h6') ??
+		null;
+	let next = item?.nextElementSibling ?? null;
+	return () => {
+		const active = document.activeElement;
+		const lost = !active || active === document.body || !active.isConnected;
+		if (!lost && !(item?.contains(active) ?? false) && !(own_item?.contains(active) ?? false)) {
+			return;
+		}
+		if (own_item?.isConnected) {
+			const control =
+				own_item.querySelector<HTMLElement>('[data-edit-key]') ?? first_control(own_item);
+			if (control) {
+				control.focus();
+				return;
+			}
+		}
+		if (item?.isConnected) next = item.nextElementSibling;
+		const target =
+			(next?.isConnected ? first_control(next) : null) ??
+			(group_heading?.isConnected ? group_heading : null) ??
+			document.querySelector<HTMLElement>('main h2');
+		if (!target) return;
+		if (target.matches('h1, h2, h3, h4, h5, h6') && !target.hasAttribute('tabindex')) {
+			target.setAttribute('tabindex', '-1');
+		}
+		target.focus();
+	};
+};

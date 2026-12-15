@@ -12,7 +12,8 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordChatMessageJson,
 	type CordChatMessageListOutput,
-	type CordChatSentOutput
+	type CordChatSentOutput,
+	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import {
@@ -31,7 +32,7 @@ import {
 } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
-import { create_chat_message, to_deleted, to_edited } from './cord_fixtures.ts';
+import { create_chat_hold, create_chat_message, to_deleted, to_edited } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
 import { cord_error_text } from './cord_error_text.ts';
 
@@ -53,6 +54,8 @@ type DeleteInput = Parameters<Api['cord_chat_message_delete']>[0];
 interface Held<I> {
 	input: I;
 	answer: (message: CordChatMessageJson) => void;
+	/** Answers it as waiting for approval (an update's alone). */
+	wait?: (hold: CordHoldJson) => void;
 	fail: (error: unknown) => void;
 }
 
@@ -75,6 +78,7 @@ const create_held_api = () => {
 				updates.push({
 					input,
 					answer: (m) => resolve({ outcome: 'written', message: m }),
+					wait: (hold) => resolve({ outcome: 'waiting', hold }),
 					fail: reject
 				});
 			}),
@@ -103,12 +107,19 @@ const open = async (
 ) => {
 	const held = create_held_api();
 	const timers = new FakeTimers();
-	const chat = new CordChatState({ api: held.api, ...IDS, timers, get_self_actor_id: () => ME });
+	const held_holds: Array<CordHoldJson> = [];
+	const chat = new CordChatState({
+		api: held.api,
+		...IDS,
+		timers,
+		get_self_actor_id: () => ME,
+		on_held: (hold) => held_holds.push(hold)
+	});
 	chat.set_subscribed(since);
 	const fetched = chat.fetch();
 	held.lists[0]!.answer({ messages: page, has_more });
 	await fetched;
-	return { ...held, chat, timers };
+	return { ...held, chat, timers, held_holds };
 };
 
 const push = (chat: CordChatState, m: CordChatMessageJson): void =>
@@ -337,6 +348,26 @@ describe('CordChatState editing', () => {
 		assert.strictEqual(entry_of(chat, 1).body, 'm1, better');
 		assert.isNotNull(entry_of(chat, 1).message.edited_at);
 		assert.isNull(chat.editing, 'closed once saved');
+	});
+
+	test('a save that waits for approval closes, the message as it stands, its hold handed over', async () => {
+		const { chat, updates, held_holds } = await open([message(1, ME)]);
+		chat.start_edit(entry_of(chat, 1).key);
+		const sent = chat.save_edit('new words');
+		assert.ok(sent.ok);
+		const hold = create_chat_hold(1, {
+			space_id: HEARTH,
+			author_id: ME,
+			act: 'edit',
+			nonce: null,
+			edits_id: message(1).id,
+			body: 'new words'
+		});
+		updates[0]!.wait!(hold);
+		assert.deepEqual(await sent.settled, { ok: true });
+		assert.isNull(chat.editing);
+		assert.strictEqual(entry_of(chat, 1).body, 'm1');
+		assert.deepEqual(held_holds, [hold]);
 	});
 
 	test('a refused save stays open with the words for why', async () => {

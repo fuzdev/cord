@@ -810,9 +810,20 @@ async fn an_edit_waits_beside_the_message_it_would_change() {
     assert_eq!(first["outcome"], "waiting", "{first}");
     let hold = first["hold"].clone();
     assert_eq!(
-        (&hold["act"], &hold["edits_id"], &hold["nonce"]),
-        (&json!("edit"), &message["id"], &json!(null))
+        (
+            &hold["act"],
+            &hold["edits_id"],
+            &hold["edits_revision"],
+            &hold["nonce"]
+        ),
+        (
+            &json!("edit"),
+            &message["id"],
+            &message["revision"],
+            &json!(null)
+        )
     );
+    assert_eq!(message["revision"], 0);
     assert_eq!(p.bodies().await, ["as written"]);
     // another edit replaces the words waiting
     let second =
@@ -822,19 +833,32 @@ async fn an_edit_waits_beside_the_message_it_would_change() {
         (
             &second["hold"]["id"],
             &second["hold"]["revision"],
-            &second["hold"]["body"]
+            &second["hold"]["body"],
+            &second["hold"]["edits_revision"]
         ),
-        (&hold["id"], &json!(1), &json!("changed twice"))
+        (&hold["id"], &json!(1), &json!("changed twice"), &json!(0))
     );
-    // the written words again, with an edit waiting: the edit waits on
+    // the written words again, with an edit waiting: nothing is left to
+    // approve, so the edit is withdrawn and the message answered as it stands
     let same =
         p.d.ok(p.member, "cord_chat_message_update", edit("as written"))
             .await;
-    assert_eq!(same["hold"]["body"], "as written");
+    assert_eq!(
+        (&same["outcome"], &same["message"]["revision"]),
+        (&json!("written"), &json!(0)),
+        "{same}"
+    );
+    assert_eq!(p.hold_rows().await, 0);
+    assert_rpc_err(
+        &p.approve(p.owner, &second["hold"]).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_HOLD_NOT_FOUND,
+    );
     let same =
         p.d.ok(p.member, "cord_chat_message_update", edit("changed twice"))
             .await;
-    assert_eq!(same["hold"]["revision"], 3);
+    assert_ne!(same["hold"]["id"], hold["id"]);
+    assert_eq!(same["hold"]["revision"], 0);
     let approved = assert_rpc_ok(p.approve(p.owner, &same["hold"]).await);
     assert_eq!(approved["hold"]["state"], "approved");
     let listed =
@@ -857,6 +881,8 @@ async fn an_edit_waits_beside_the_message_it_would_change() {
         p.d.ok(p.member, "cord_chat_message_update", edit("never shown"))
             .await;
     assert_eq!(waiting["outcome"], "waiting");
+    // held over the approved edit's revision, which a client tells it by
+    assert_eq!(waiting["hold"]["edits_revision"], 1);
     p.d.ok(
         p.member,
         "cord_chat_message_delete",
@@ -939,6 +965,15 @@ async fn an_edit_written_drops_the_one_held_so_older_words_never_win() {
     assert_eq!(
         (&v4["id"], &v4["state"], &v4["revision"]),
         (&v3["id"], &json!("waiting"), &json!(1))
+    );
+    // held over the written v2, sent again over it too
+    assert_eq!(
+        (
+            &v1["edits_revision"],
+            &v3["edits_revision"],
+            &v4["edits_revision"]
+        ),
+        (&json!(0), &json!(1), &json!(1))
     );
     p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&v4))
         .await;
@@ -1602,6 +1637,7 @@ async fn a_forum_thread_reply_and_edit_wait_for_a_member_and_are_written_as_them
             &held_edit["thread_id"],
             &held_edit["title"],
             &held_edit["nonce"],
+            &held_edit["edits_revision"],
         ),
         (
             &json!("edit"),
@@ -1609,6 +1645,7 @@ async fn a_forum_thread_reply_and_edit_wait_for_a_member_and_are_written_as_them
             &member_thread_id,
             &json!("better"),
             &Value::Null,
+            &member_thread["post"]["revision"],
         )
     );
     assert_eq!(b.titles().await, ["a question", "the plan"]);
@@ -1629,7 +1666,10 @@ async fn a_forum_thread_reply_and_edit_wait_for_a_member_and_are_written_as_them
         &b.edit(p.member, &member_opening, "better still", Some("best"))
             .await,
     );
-    assert_eq!(titled["revision"], json!(2));
+    assert_eq!(
+        (&titled["revision"], &titled["edits_revision"]),
+        (&json!(2), &member_thread["post"]["revision"])
+    );
     assert_rpc_ok(p.approve(p.owner, &titled).await);
     assert_eq!(b.titles().await, ["best", "the plan"]);
     assert_eq!(
@@ -1947,4 +1987,140 @@ async fn forum_holds_count_toward_the_cap_and_go_with_their_author() {
     )
     .await;
     assert_eq!(p.hold_rows().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_back_to_the_written_words_withdraws_the_held_one() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let approval = |on: bool| json!({ "cord_id": p.cord, "approval_required": on });
+    p.d.ok(p.owner, "cord_approval_set", approval(false)).await;
+    let message = p.send(p.member, "as written", "back").await["message"].clone();
+    p.d.ok(p.owner, "cord_approval_set", approval(true)).await;
+    let edit = |body: &str| json!({ "cord_id": p.cord, "space_id": p.chat, "message_id": message["id"], "body": body });
+    let held = |body: &str| p.d.ok(p.member, "cord_chat_message_update", edit(body));
+    let update = |hold: &Value, body: &str| {
+        let mut params = p.hold_params(hold);
+        params["body"] = json!(body);
+        p.d.ok(p.member, "cord_hold_update", params)
+    };
+
+    // through the edit: answered written, as the message stands, the held edit
+    // withdrawn, so approving it can't write the same words over again
+    let first = waiting(&held("changed").await);
+    let back =
+        p.d.ok(p.member, "cord_chat_message_update", edit("as written"))
+            .await;
+    assert_eq!(
+        (&back["outcome"], &back["message"]["revision"]),
+        (&json!("written"), &json!(0)),
+        "{back}"
+    );
+    assert_eq!(p.hold_rows().await, 0);
+    assert_rpc_err(
+        &p.approve(p.owner, &first).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_HOLD_NOT_FOUND,
+    );
+
+    // through the hold's own change: answered withdrawn, its words erased
+    let second = waiting(&held("changed").await);
+    let withdrawn = update(&second, " as written ").await;
+    assert_eq!(
+        (
+            &withdrawn["hold"]["id"],
+            &withdrawn["hold"]["state"],
+            &withdrawn["hold"]["body"]
+        ),
+        (&second["id"], &json!("withdrawn"), &json!(""))
+    );
+    assert_eq!(p.hold_rows().await, 0);
+
+    // a refused one goes the same way, by either path
+    let third = waiting(&held("changed").await);
+    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&third))
+        .await;
+    assert_eq!(
+        update(&third, "as written").await["hold"]["state"],
+        "withdrawn"
+    );
+    let fourth = waiting(&held("changed").await);
+    p.d.ok(p.owner, "cord_hold_refuse", p.hold_params(&fourth))
+        .await;
+    let back =
+        p.d.ok(p.member, "cord_chat_message_update", edit("as written"))
+            .await;
+    assert_eq!(back["outcome"], "written", "{back}");
+    assert_eq!(p.hold_rows().await, 0);
+
+    // nothing was written: the message's revision never moved
+    let listed =
+        p.d.ok(
+            p.member,
+            "cord_chat_message_list",
+            json!({ "cord_id": p.cord, "space_id": p.chat }),
+        )
+        .await;
+    assert_eq!(
+        (
+            &listed["messages"][0]["body"],
+            &listed["messages"][0]["revision"]
+        ),
+        (&json!("as written"), &json!(0))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_opening_post_edit_is_back_only_with_its_title_too() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+    let approval = |on: bool| json!({ "cord_id": p.cord, "approval_required": on });
+    p.d.ok(p.owner, "cord_approval_set", approval(false)).await;
+    let sent = b.thread(p.member, "a question", "q").await;
+    assert_eq!(sent["outcome"], "written", "{sent}");
+    let opening = sent["post"]["id"].clone();
+    p.d.ok(p.owner, "cord_approval_set", approval(true)).await;
+    let update = |hold: &Value, body: &str, title: Option<&str>| {
+        let mut params = p.hold_params(hold);
+        params["body"] = json!(body);
+        if let Some(title) = title {
+            params["title"] = json!(title);
+        }
+        p.d.ok(p.member, "cord_hold_update", params)
+    };
+
+    // the body back, the title kept: withdrawn
+    waiting(&b.edit(p.member, &opening, "better", None).await);
+    let back = b.edit(p.member, &opening, "a question", None).await;
+    assert_eq!(back["outcome"], "written", "{back}");
+    assert_eq!(p.hold_rows().await, 0);
+    // the body back, the title the thread's own: withdrawn too
+    waiting(&b.edit(p.member, &opening, "better", None).await);
+    let back = b
+        .edit(p.member, &opening, "a question", Some("a question"))
+        .await;
+    assert_eq!(back["outcome"], "written", "{back}");
+    assert_eq!(p.hold_rows().await, 0);
+
+    // a new title alone still waits
+    let retitled = waiting(
+        &b.edit(p.member, &opening, "a question", Some("a better question"))
+            .await,
+    );
+    // the hold changed back to the thread's title: withdrawn
+    let withdrawn = update(&retitled, "a question", Some("a question")).await;
+    assert_eq!(withdrawn["hold"]["state"], "withdrawn");
+    assert_eq!(p.hold_rows().await, 0);
+    // naming no title keeps the held one, so the words alone aren't back
+    let retitled = waiting(
+        &b.edit(p.member, &opening, "a question", Some("a better question"))
+            .await,
+    );
+    let kept = update(&retitled, "a question", None).await;
+    assert_eq!(
+        (&kept["hold"]["state"], &kept["hold"]["title"]),
+        (&json!("waiting"), &json!("a better question"))
+    );
+    assert_eq!(b.titles().await, ["a question"]);
 }

@@ -26,6 +26,18 @@
 	 * keeps: keyed to the viewer's account and the route's cord, the route's
 	 * space in the preview tab, and closing a tab.
 	 *
+	 * In a build that mounts chat or the forum, the layout keeps the cord's
+	 * `CordHoldsState` (what waits for approval), given by
+	 * `cord_holds_state_context` to the waiting page and the spaces' views,
+	 * read as the cord loads and kept live from its pushes: a hold's own, and
+	 * chat's and the forum's, whose written posts take the place of the holds
+	 * they answer, read again as the viewer's role changes or the cord's
+	 * spaces do, and forgotten as the layout goes. The "waiting" tab shows
+	 * to everyone while the cord asks for approval, any of its spaces always
+	 * does or makes the viewer's posts wait, or anything the viewer can read
+	 * waits; for the cord's owners and stewards it counts what waits for them
+	 * to decide.
+	 *
 	 * @module
 	 */
 
@@ -41,6 +53,9 @@
 	import { CordPageState, cord_page_state_context } from '#lib/ui/cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { cord_space_audience_state_context } from '#lib/ui/cord_space_audience_state.svelte.ts';
+	import { cord_subscriptions_state_context } from '#lib/ui/cord_subscriptions_state.svelte.ts';
+	import { CordHoldsState, cord_holds_state_context } from '#lib/ui/cord_holds_state.svelte.ts';
+	import { to_cord_holds_known } from '#lib/ui/cord_holds.ts';
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import Tabs from '#lib/ui/Tabs.svelte';
 	import Tab from '#lib/ui/Tab.svelte';
@@ -52,7 +67,8 @@
 	const { children }: { children: Snippet } = $props();
 
 	const auth_state = cord_auth_state_context.get();
-	const { api } = cord_rpc_context.get();
+	const { api, mounts } = cord_rpc_context.get();
+	const subscriptions = cord_subscriptions_state_context.get_maybe();
 
 	// the account's cord list, shared with the rail, follows what these pages learn
 	const cords_state = cords_state_context.get();
@@ -131,6 +147,82 @@
 		);
 	});
 
+	// what waits for approval, with a kind that holds posts mounted
+	const holds =
+		mounts.chat || mounts.forum ? cord_holds_state_context.set(new CordHoldsState({ api })) : null;
+	// read afresh for each account, since what one may read isn't another's
+	$effect(() => {
+		if (!holds) return;
+		holds.reset();
+		if (account_id && loaded_cord_id) void holds.fetch(loaded_cord_id);
+	});
+	// forgotten as the layout goes, so no account's holds outlive its pages
+	$effect(() => () => holds?.reset());
+	// what may be read changes with the viewer's role, so a read lists what a
+	// new role reads; and a space deleted drops its holds with no hold's push,
+	// heard only as the cord's spaces change, so a change to the spaces reads
+	// again too (a member removed, banned, or leaving pushes nothing to others,
+	// and their holds stay until the next read)
+	let holds_read_for: {
+		cord_id: string;
+		can_manage: boolean;
+		spaces: ReadonlyArray<unknown>;
+	} | null = null;
+	$effect(() => {
+		if (!holds || !account_id || !loaded_cord_id || !cord_page.role) return;
+		const { can_manage } = cord_page;
+		const spaces = spaces_state.loaded_spaces(loaded_cord_id);
+		if (!spaces) return;
+		const last = holds_read_for;
+		holds_read_for = { cord_id: loaded_cord_id, can_manage, spaces };
+		if (last?.cord_id !== loaded_cord_id) return;
+		if (last.can_manage !== can_manage || last.spaces !== spaces) void holds.fetch(loaded_cord_id);
+	});
+	$effect(() => {
+		if (loaded_cord_id)
+			holds?.set_subscribed(subscriptions?.subscribed_since(loaded_cord_id) ?? null);
+	});
+	$effect(() => {
+		if (!holds || !subscriptions) return;
+		const stops = [
+			subscriptions.listen_all_spaces('cord_hold_event', (params) => holds.receive(params)),
+			// an approved post written by its kind takes its hold's place
+			subscriptions.listen_all_spaces('cord_chat_event', (params) =>
+				holds.note_written(params.cord_id, params.message)
+			),
+			subscriptions.listen_all_spaces('cord_forum_event', (params) => {
+				if (params.post) holds.note_written(params.cord_id, params.post);
+			})
+		];
+		return () => {
+			for (const stop of stops) stop();
+		};
+	});
+	/** What the viewer can read that waits or was refused, less what's dropped and not yet read again. */
+	const known_holds = $derived.by(() => {
+		if (!holds || !loaded_cord_id || holds.loaded_cord_id !== loaded_cord_id) return [];
+		const spaces = spaces_state.loaded_spaces(loaded_cord_id) ?? [];
+		return to_cord_holds_known(
+			holds.open,
+			new Set(spaces.map((s) => s.id)),
+			cord_page.members_loaded ? (actor_id) => !!cord_page.members_state.get_member(actor_id) : null
+		);
+	});
+	const waiting_shown = $derived.by(() => {
+		const { cord } = cord_page;
+		if (!holds || !cord) return false;
+		if (cord.approval_required || known_holds.length) return true;
+		const spaces = spaces_state.loaded_spaces(cord.id) ?? [];
+		return spaces.some((s) => s.approval === 'always' || s.posts_wait);
+	});
+	/** What waits for an owner or steward to decide, others' alone. */
+	const waiting_count = $derived(
+		cord_page.can_manage
+			? known_holds.filter((h) => h.state === 'waiting' && h.author_id !== cord_page.self_actor_id)
+					.length
+			: 0
+	);
+
 	const strip_id = $props.id();
 
 	// whether a tab page renders, rather than one of this layout's own states
@@ -175,6 +267,14 @@
 				overview
 			</Tab>
 			<Tab href={resolve('/c/[cord_id]/members', { cord_id })}>members</Tab>
+			{#if waiting_shown}
+				<Tab href={resolve('/c/[cord_id]/waiting', { cord_id })}>
+					waiting{#if waiting_count}
+						<span class="count" aria-hidden="true">{waiting_count}</span>
+						<span class="sr_only">{`, ${waiting_count} to decide`}</span>
+					{/if}
+				</Tab>
+			{/if}
 			{#if cord_page.can_manage}
 				<Tab href={resolve('/c/[cord_id]/invites', { cord_id })}>invites</Tab>
 				<Tab href={resolve('/c/[cord_id]/settings', { cord_id })}>settings</Tab>
@@ -184,3 +284,14 @@
 		{@render children()}
 	{/if}
 </main>
+
+<style>
+	/* a count beside the tab's word, set apart by its shape */
+	.count {
+		margin-left: var(--space_xs);
+		padding-inline: var(--space_xs);
+		border: var(--border_width) solid var(--border_color);
+		border-radius: var(--border_radius_lg);
+		font-size: var(--font_size_sm);
+	}
+</style>

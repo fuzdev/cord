@@ -35,7 +35,10 @@
 //!   carries none: only a held thread and a held edit of an opening post
 //!   do), bumping its `revision`: a waiting one's (the same words change
 //!   nothing), or a refused one's, which sends it again as waiting, under the
-//!   cap. Absent, `title` stays as held.
+//!   cap. Absent, `title` stays as held. A held edit changed back to its
+//!   post's own words, title included, is withdrawn instead, waiting or
+//!   refused, since nothing is left to approve: it answers the hold
+//!   withdrawn and pushes it (`CordKinds::hold_edit_is_written`).
 //!
 //! The decisions and the author's own verbs answer `{hold}`, the hold as it
 //! leaves them, and, when they changed it, push it as
@@ -273,6 +276,7 @@ pub fn to_cord_hold_json(hold: &CordHoldRow) -> Value {
         "parent_id": hold.parent_id,
         "thread_id": hold.thread_id,
         "edits_id": hold.edits_id,
+        "edits_revision": hold.edits_revision,
         "title": hold.title,
         "body": hold.body,
         "nonce": hold.nonce,
@@ -643,11 +647,22 @@ async fn handle_cord_hold_update<C: GenericClient + ?Sized>(
         .hold_draft_validate(client, &space, &hold, input.title.is_some(), &input.body)
         .await?;
     let title = input.title.as_deref().or(hold.title.as_deref());
+    if kinds
+        .hold_edit_is_written(client, &space, &hold, title, &body)
+        .await?
+    {
+        // back to the post's own words: nothing is left to approve
+        let withdrawn = query_cord_hold_close(client, &hold, CordHoldState::Withdrawn)
+            .await
+            .map_err(|e| internal_error_with_source(METHOD, &e))?;
+        queue_cord_hold_event(client, ctx, sets, METHOD, &withdrawn).await?;
+        return Ok(json!({ "hold": to_cord_hold_json(&withdrawn) }));
+    }
     let (hold, changed) = if hold.is_open() {
-        query_cord_hold_words_set(client, &hold, title, &body).await
+        query_cord_hold_words_set(client, &hold, title, &body, None).await
     } else {
         // sent again, as waiting
-        query_cord_hold_reopen(client, &hold, title, &body)
+        query_cord_hold_reopen(client, &hold, title, &body, None)
             .await
             .map(|hold| (hold, true))
     }
@@ -787,6 +802,7 @@ mod tests {
             parent_id: None,
             thread_id: None,
             edits_id: None,
+            edits_revision: None,
             title: None,
             body: "hi".to_owned(),
             nonce: Some("n".to_owned()),
@@ -812,6 +828,7 @@ mod tests {
                 "parent_id": null,
                 "thread_id": null,
                 "edits_id": null,
+                "edits_revision": null,
                 "title": null,
                 "body": "hi",
                 "nonce": "n",

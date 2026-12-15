@@ -162,6 +162,26 @@ pub(crate) async fn query_cord_chat_message_attached<C: GenericClient + ?Sized>(
         .get(0))
 }
 
+/// The body of the message `message_id`, `None` once it's deleted or for no
+/// such message. A plain read, for a held edit's comparison with what's
+/// written.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub(crate) async fn query_cord_chat_message_written_body<C: GenericClient + ?Sized>(
+    client: &C,
+    message_id: Uuid,
+) -> Result<Option<String>, CellError> {
+    Ok(client
+        .query_opt(
+            "SELECT body FROM cord_chat_message WHERE id = $1 AND deleted_at IS NULL",
+            &[&message_id],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 /// Drop the message `message_id`'s attachment rows, in the transaction that
 /// deletes it. The bytes stay in the store until the attachment sweep
 /// ([`crate::cord_chat_attachment_sweep`]) erases them.

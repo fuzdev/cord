@@ -2,7 +2,10 @@
 	/**
 	 * The files a chat message carries, under its body: each read from its
 	 * place in the message (`to_cord_chat_attachment_path`), behind the chat
-	 * gate, so only someone who sees the space loads it.
+	 * gate, so only someone who sees the space loads it. A post waiting for
+	 * approval (`held`) has its files read where held files are
+	 * (`to_cord_held_attachment_path`), served to its author and the cord's
+	 * owners and stewards alone.
 	 *
 	 * A raster image the server serves inline
 	 * (`CORD_ATTACHMENT_INLINE_CONTENT_TYPES`) shows as one, loaded
@@ -20,6 +23,7 @@
 
 	import {
 		to_cord_chat_attachment_path,
+		to_cord_held_attachment_path,
 		type CordChatAttachmentJson
 	} from '../cord_action_specs.ts';
 	import { cord_attachment_is_inline, to_cord_file_size_words } from './cord_attachments.ts';
@@ -30,12 +34,16 @@
 		cord_id,
 		space_id,
 		message_id,
+		held = false,
 		message_label
 	}: {
 		attachments: ReadonlyArray<CordChatAttachmentJson>;
 		cord_id: Uuid;
 		space_id: Uuid;
+		/** The message, or with `held` the post waiting for approval. */
 		message_id: Uuid;
+		/** Whether it's a post waiting for approval, whose files are read where held files are. */
+		held?: boolean;
 		/** The message as its controls name it ("your message from …"), for each link's name. */
 		message_label: string;
 	} = $props();
@@ -44,12 +52,9 @@
 {#if attachments.length}
 	<ul class="attachments unstyled row_wrap gap_xs mt_xs mb_0">
 		{#each attachments as attachment (attachment.ordinal)}
-			{@const href = to_cord_chat_attachment_path(
-				cord_id,
-				space_id,
-				message_id,
-				attachment.ordinal
-			)}
+			{@const href = held
+				? to_cord_held_attachment_path(cord_id, space_id, message_id, attachment.ordinal)
+				: to_cord_chat_attachment_path(cord_id, space_id, message_id, attachment.ordinal)}
 			{@const name = to_cord_isolated(attachment.name)}
 			{@const size = to_cord_file_size_words(attachment.size)}
 			<li>

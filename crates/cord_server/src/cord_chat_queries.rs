@@ -85,7 +85,8 @@
 //! resolves its new body afresh against the members then, replacing the
 //! rows; an edit whose body and resolved mentions both match the message's
 //! changes nothing, while the same body reaching a different set (a member
-//! who has joined, or one mentioned who has gone, since) is a change. A
+//! who has joined, or one mentioned who has gone, since) is a change
+//! (written; where it waits, the body alone decides, § Approval). A
 //! mention an edit adds to a message past a reader's marker counts as one
 //! for them; one before it doesn't, as the message is read. A delete drops
 //! the rows with the revisions, and a purge of a mentioned actor takes
@@ -118,8 +119,9 @@
 //! member's create and edit wait: a create is held with its nonce and files,
 //! an edit as new words for the message, which stand meanwhile; another edit
 //! of it while one is held replaces the held words, sending a refused one
-//! again, and an edit back to the words it has, with none waiting, holds
-//! nothing ([`crate::cord_hold_queries`]). Each is asked after its own rules
+//! again, and an edit back to the words it has holds nothing and withdraws
+//! any edit of it held, waiting or refused, since nothing is left to approve
+//! ([`crate::cord_hold_queries`]). Each is asked after its own rules
 //! pass, so what waits could have been written, and under the counter, so a
 //! create repeating its nonce finds the written message first, then the
 //! hold: waiting, it answers it again; closed any other way, it's
@@ -247,9 +249,9 @@ use crate::cord_chat_attachment_queries::{
     query_cord_chat_attachments_insert,
 };
 use crate::cord_hold_queries::{
-    CordHoldAct, CordHoldDraft, CordHoldError, CordHoldRow, CordHoldTaking, CordPostHeld,
-    CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop, query_cord_hold_edit_set,
-    query_cord_hold_insert,
+    CordHoldAct, CordHoldDraft, CordHoldEdits, CordHoldError, CordHoldRow, CordHoldTaking,
+    CordPostHeld, CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop,
+    query_cord_hold_edit_set, query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
 use crate::cord_mention_queries::query_cord_mention_resolve;
@@ -766,6 +768,7 @@ async fn create_message<C: GenericClient + ?Sized>(
                         parent_id: None,
                         thread_id: None,
                         edits_id: None,
+                        edits_revision: None,
                         title: None,
                         body,
                         nonce: Some(nonce),
@@ -1036,11 +1039,11 @@ impl LockedChatMessage {
 ///
 /// The prior body is kept as a revision, the message's `revision` bumped and
 /// `edited_at` stamped, and its held edit dropped. A body the same as the
-/// one it has changes nothing, unless an edit of it waits, whose words it
-/// then replaces; written, such a body still drops the held edit. `body` is
-/// validated as for a message with files ([`validate_cord_chat_message_body`]):
-/// blank, it's `''`, which only a message carrying a file may be left with.
-/// The files stay as written.
+/// one it has, reaching the same mentions, writes nothing; held, the body
+/// alone decides, so a held edit always changes the words. Either still
+/// drops the held edit. `body` is validated as for a message with files
+/// ([`validate_cord_chat_message_body`]): blank, it's `''`, which only a
+/// message carrying a file may be left with. The files stay as written.
 ///
 /// # Errors
 ///
@@ -1092,28 +1095,34 @@ async fn update_message<C: GenericClient + ?Sized>(
     let audience = match route {
         CordSpaceRoute::Write(audience) => audience,
         CordSpaceRoute::Hold(holding) => {
-            return match query_cord_hold_edit_set(
-                client,
-                holding.writer(),
-                message.id,
-                None,
-                None,
-                body,
-                unchanged,
-            )
-            .await?
-            {
-                Some((hold, changed)) => Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
-                    hold,
-                    changed,
-                }))),
-                // back to what's written, with no edit waiting: nothing to ask
-                None => Ok(CordPostSent::Written(CordChatMessageEdited {
+            // the body alone decides, so a held edit's words always differ from
+            // the message's, and approving one always writes
+            if message.body == body {
+                // back to what's written: nothing is left to approve, so an
+                // edit of it waiting or refused is withdrawn
+                let dropped_holds = query_cord_hold_edit_drop(client, message.id).await?;
+                return Ok(CordPostSent::Written(CordChatMessageEdited {
                     message,
                     written: None,
-                    dropped_holds: Vec::new(),
-                })),
-            };
+                    dropped_holds,
+                }));
+            }
+            let (hold, changed) = query_cord_hold_edit_set(
+                client,
+                holding.writer(),
+                CordHoldEdits {
+                    id: message.id,
+                    revision: message.revision,
+                    thread_id: None,
+                },
+                None,
+                body,
+            )
+            .await?;
+            return Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
+                hold,
+                changed,
+            })));
         }
     };
     // written, not held: a held edit of it can no longer be approved over

@@ -30,8 +30,9 @@
 //!   a new edit replaces what waits, its title included, an absent title
 //!   keeping the post's as a written edit's does (`cord_hold_update`, the
 //!   author's change of what waits, keeps the held title when it names
-//!   none). An edit that changes nothing answers them as they stand and
-//!   publishes nothing. A deleted post is
+//!   none). An edit that changes nothing, its title unchanged or the one it
+//!   has, answers them as they stand, writes nothing, and withdraws any edit
+//!   of the post held, waiting or refused. A deleted post is
 //!   [`ERROR_CORD_FORUM_POST_NOT_FOUND`], someone else's
 //!   [`ERROR_CORD_FORUM_POST_FORBIDDEN`], and one in a locked thread, for
 //!   anyone but an owner or steward, [`ERROR_CORD_FORUM_THREAD_LOCKED`].
@@ -119,14 +120,15 @@
 //! nonce of a hold answers it again while it waits, and
 //! `cord_post_not_approved` once it was refused or withdrawn; one past its
 //! author's cap of open holds is `cord_hold_limit_reached`. A delete, a pin, a
-//! lock, and the read marks never wait. A delete, or an edit written rather
-//! than held, drops the post's held edit, pushed to its author and deciders
-//! as withdrawn. An approval writes as the author
-//! through these same writes, under the forum's rules as they stand then (a
-//! reply or edit in a thread locked since is `cord_forum_thread_locked`, a
-//! reply in a thread with no post left `cord_forum_thread_not_found`, either
-//! leaving the hold as it is), and pushes `cord_forum_event` as they do, the
-//! written post carrying the hold's nonce.
+//! lock, and the read marks never wait. A delete, an edit written rather
+//! than held, or an edit back to the post's own words drops the post's held
+//! edit, pushed to its author and deciders as withdrawn. An approval writes
+//! as the author through these same writes, under the forum's rules as they
+//! stand then (a reply or edit in a thread locked since is
+//! `cord_forum_thread_locked`, a reply in a thread with no post left
+//! `cord_forum_thread_not_found`, either leaving the hold as it is), and
+//! pushes `cord_forum_event` as they do, the written post carrying the hold's
+//! nonce.
 //!
 //! **What's unread** to a caller is every post another actor wrote that they
 //! haven't read and nobody deleted, a thread's opening post among them
@@ -202,7 +204,10 @@ use crate::cord_forum_queries::{
     query_cord_forum_thread_create, query_cord_forum_thread_list, query_cord_forum_thread_update,
     validate_cord_forum_post_body, validate_cord_forum_thread_title,
 };
-use crate::cord_forum_queries::{query_cord_forum_hold_write, query_cord_forum_post_opens_thread};
+use crate::cord_forum_queries::{
+    query_cord_forum_hold_write, query_cord_forum_post_opens_thread,
+    query_cord_forum_post_written_words,
+};
 use crate::cord_forum_read_queries::{
     CORD_FORUM_READ_SEQS_MAX, CordForumThreadUnread, CordForumUnread, query_cord_forum_read_set,
     query_cord_forum_read_through, query_cord_forum_thread_read_through,
@@ -799,6 +804,25 @@ pub(crate) async fn cord_forum_hold_draft_validate<C: GenericClient + ?Sized>(
         return Err(cord_hold_title_refused("a reply has no title"));
     }
     Ok(body)
+}
+
+/// Whether a held edit of the post `post_id` in the forum space `space_id`,
+/// with `title` and `body` as its new words, is back to the post's own
+/// (`CordKinds::hold_edit_is_written`): its body the post's, and its title,
+/// when it names one, the post's too.
+pub(crate) async fn cord_forum_hold_edit_is_written<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    post_id: Uuid,
+    title: Option<&str>,
+    body: &str,
+) -> Result<bool, JsonrpcError> {
+    let written = query_cord_forum_post_written_words(client, space_id, post_id)
+        .await
+        .map_err(|e| internal_error_with_source("cord_hold_update", &e))?;
+    Ok(written.is_some_and(|(written_title, written_body)| {
+        written_body == body && title.is_none_or(|title| written_title.as_deref() == Some(title))
+    }))
 }
 
 // -- Params validation --------------------------------------------------------

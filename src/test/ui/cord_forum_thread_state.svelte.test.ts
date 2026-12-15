@@ -11,7 +11,8 @@ import {
 	type CordForumPostCreateOutput,
 	type CordForumPostJson,
 	type CordForumPostListOutput,
-	type CordForumThreadJson
+	type CordForumThreadJson,
+	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
 import {
 	CORD_FORUM_THREAD_SHORT_GRACE,
@@ -145,16 +146,18 @@ const open = async (posts: Array<CordForumPostJson>) => {
 	const held = create_held_api();
 	let nonces = 0;
 	const gone = { count: 0 };
+	const held_holds: Array<CordHoldJson> = [];
 	const state = new CordForumThreadState({
 		api: held.api,
 		...IDS,
 		create_nonce: () => `nonce${++nonces}`,
-		on_space_gone: () => gone.count++
+		on_space_gone: () => gone.count++,
+		on_held: (hold) => held_holds.push(hold)
 	});
 	const fetched = state.fetch();
 	held.lists[0]!.answer(posts, false);
 	await fetched;
-	return { ...held, state, gone };
+	return { ...held, state, gone, held_holds };
 };
 
 describe('CordForumThreadState loading', () => {
@@ -466,15 +469,14 @@ describe('CordForumThreadState replying', () => {
 		assert.deepEqual(state.tree.replies.get(id(3)), [id(4)]);
 	});
 
-	test('a reply waiting for approval settles as sent, with no post, and joins no tree', async () => {
-		const { state, creates } = await open([post(1, null, 0), post(2, 1, 1)]);
+	test('a reply waiting for approval settles as sent, with no post, joins no tree, and hands its hold over', async () => {
+		const { state, creates, held_holds } = await open([post(1, null, 0), post(2, 1, 1)]);
 		const sent = state.reply(id(2), 'hello');
-		creates[0]!.answer_output({
-			outcome: 'waiting',
-			hold: create_forum_hold(1, id(2), THREAD, { nonce: 'nonce1' })
-		});
+		const hold = create_forum_hold(1, id(2), THREAD, { nonce: 'nonce1' });
+		creates[0]!.answer_output({ outcome: 'waiting', hold });
 		const settled = sent.ok ? await sent.settled : null;
 		assert.deepEqual(settled, { ok: true, post: null });
+		assert.deepEqual(held_holds, [hold]);
 		assert.isUndefined(state.tree.replies.get(id(2)));
 		// it landed: the same words again are a new reply
 		state.reply(id(2), 'hello');
@@ -543,7 +545,8 @@ const thread_at = (
 /** A state signed in as ada on fake timers, `posts` loaded as one page. */
 const open_live = async (
 	posts: Array<CordForumPostJson>,
-	thread: CordForumThreadJson = thread_at(posts.length - 1, posts.at(-1)?.seq ?? 0)
+	thread: CordForumThreadJson = thread_at(posts.length - 1, posts.at(-1)?.seq ?? 0),
+	held_nonces: ReadonlySet<string> = new Set()
 ) => {
 	const held = create_held_api();
 	const timers = new FakeTimers();
@@ -557,7 +560,8 @@ const open_live = async (
 		create_nonce: () => `nonce${++nonces}`,
 		get_self_actor_id: () => ADA,
 		on_space_gone: () => gone.count++,
-		on_own_landed: (p, text) => landed.push([p.seq, text])
+		on_own_landed: (p, text) => landed.push([p.seq, text]),
+		is_held_create: (p) => held_nonces.has(p.nonce)
 	});
 	const fetched = state.fetch();
 	held.lists[0]!.answer(posts, false, thread);
@@ -590,6 +594,16 @@ describe('CordForumThreadState holding what others write', () => {
 			[5, false, []]
 		]);
 		assert.deepEqual(state.show_waiting(), []);
+	});
+
+	test('a reply of yours approved after waiting shows at once; another’s under its nonce waits', async () => {
+		const posts = [post(1, null, 0), post(2, 1, 1)];
+		const { state, push } = await open_live(posts, undefined, new Set(['approved']));
+		push(post(3, 1, 1, { author_id: ADA, nonce: 'approved' }), thread_at(2, 3));
+		assert.strictEqual(state.waiting_count, 0);
+		assert.isTrue(state.tree.posts.has(id(3)));
+		push(post(4, 1, 1, { ...by_bea, nonce: 'approved' }), thread_at(3, 4));
+		assert.strictEqual(state.waiting_count, 1);
 	});
 
 	test('what’s put in place is answered in reading order, not by when it was written', async () => {

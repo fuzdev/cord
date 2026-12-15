@@ -43,6 +43,15 @@
 	 * among them, and "mark all read" (`CordMarkAllRead`) marks the whole forum,
 	 * the threads not listed yet included.
 	 *
+	 * Where approval is asked, a thread of yours that waits has no place in
+	 * the list's order yet, so it shows in a small section of its own above
+	 * the list, "Your threads waiting", from the start's answer at once and
+	 * then from the cord's `CordHoldsState`: its title and words in full,
+	 * marked "waiting for approval", or "not approved" with a line saying only
+	 * you see it and how long it's kept, with `edit` (its title and post) and
+	 * `withdraw` or `dismiss` (`CordHeldPost`). Once approved it lists as any
+	 * new thread does, and leaves the section as its written copy arrives.
+	 *
 	 * @module
 	 */
 
@@ -67,6 +76,14 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
+	import { cord_holds_state_context } from './cord_holds_state.svelte.ts';
+	import {
+		to_cord_forum_held_threads,
+		to_cord_hold_edit_rules,
+		to_cord_hold_target,
+		to_cord_space_holds_by
+	} from './cord_holds.ts';
+	import CordHeldPost from './CordHeldPost.svelte';
 	import {
 		CORD_FORUM_THREAD_DELETED,
 		to_cord_forum_thread_flags
@@ -106,6 +123,8 @@
 	const subscriptions = cord_subscriptions_state_context.get_maybe();
 	// none in a build without the forum's read state
 	const read_state = cord_forum_read_state_context.get_maybe();
+	// what waits for approval, in a build that holds posts
+	const holds = cord_holds_state_context.get_maybe();
 
 	// the page keys this component by the space, so its first ids are its only
 	// ones, which a rename or a reload of the space list, replacing `space`,
@@ -128,7 +147,10 @@
 		// up again
 		on_space_gone: async () => {
 			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) threads.resume();
-		}
+		},
+		// a thread that waits for approval shows at once, among yours waiting
+		on_held: holds ? (hold) => holds.held(hold) : undefined,
+		is_held_create: holds ? (post) => holds.held_create(post) : undefined
 	});
 	$effect(() => () => {
 		closed.abort();
@@ -242,10 +264,30 @@
 			keep: true,
 			settled: sent.settled.then((settled) => {
 				if (settled.ok && settled.thread) open_started(settled.thread);
+				// waiting for approval: it shows among yours waiting, and the form closes
+				else if (settled.ok && starting && mounted) close_form();
 				return settled;
 			})
 		};
 	};
+
+	/** Your threads waiting here, oldest first. */
+	const held_threads = $derived(
+		holds
+			? to_cord_forum_held_threads(
+					to_cord_space_holds_by(holds.shown, space_id, cord_page.self_actor_id)
+				)
+			: []
+	);
+
+	/** When a thread was started, short, for its controls' names. */
+	const to_short_time = (created_at: string): string =>
+		new Date(created_at).toLocaleString(undefined, {
+			month: 'short',
+			day: 'numeric',
+			hour: 'numeric',
+			minute: '2-digit'
+		});
 
 	/** "{n} replies", one reply singular. */
 	const to_replies = (count: number): string => (count === 1 ? '1 reply' : `${count} replies`);
@@ -298,6 +340,30 @@
 			start a thread
 		</button>
 	</p>
+{/if}
+
+{#if held_threads.length}
+	<section class="held-threads" aria-labelledby="held-threads-heading">
+		<h3 id="held-threads-heading">Your threads waiting</h3>
+		<ul class="unstyled column gap_md">
+			{#each held_threads as hold (hold.id)}
+				{@const rules = to_cord_hold_edit_rules(hold, 'forum')}
+				<li>
+					<CordHeldPost
+						{hold}
+						target={to_cord_hold_target(
+							'your',
+							'thread',
+							hold.state,
+							to_short_time(hold.created_at)
+						)}
+						max={rules.max}
+						title={rules.title}
+					/>
+				</li>
+			{/each}
+		</ul>
+	</section>
 {/if}
 
 {#if !threads.loaded}

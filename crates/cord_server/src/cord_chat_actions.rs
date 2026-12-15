@@ -38,9 +38,11 @@
 //!   resolved afresh from the new body, and its files stay as written; a
 //!   blank body is refused unless the message carries one. Nobody edits another's
 //!   message, a purged author's included (`cord_chat_message_forbidden`),
-//!   and a deleted one is `cord_chat_message_not_found`. An edit to the body
-//!   it has, reaching the same mentions, writes, publishes, and answers
-//!   nothing new. Not audited.
+//!   and a deleted one is `cord_chat_message_not_found`. An edit that
+//!   changes nothing (written, the body it has reaching the same mentions;
+//!   where it waits, the body alone) writes nothing and answers the message
+//!   as it stands, publishing only the withdrawal of any edit of the message
+//!   held, waiting or refused. Not audited.
 //! - `cord_chat_message_delete`: the message's author, or an owner or
 //!   steward whose role may remove its author's (`CordRole::can_remove`,
 //!   against the author's role now, or a former author's newest grant's;
@@ -85,9 +87,11 @@
 //! ([`crate::cord_hold_actions`]). A create repeating the nonce of a hold
 //! answers it again while it waits, and `cord_post_not_approved` once it was
 //! refused or withdrawn; one past its author's cap of open holds is
-//! `cord_hold_limit_reached`. An approval writes as the author through these
-//! same writes and pushes `cord_chat_event` as they do, the written message
-//! carrying the hold's nonce.
+//! `cord_hold_limit_reached`. A delete, an edit written rather than held, or
+//! an edit back to the message's own body drops its held edit, pushed to its
+//! author and deciders as withdrawn. An approval writes as the author
+//! through these same writes and pushes `cord_chat_event` as they do, the
+//! written message carrying the hold's nonce.
 //!
 //! The message verbs and the read set name the cord and the space, the edit,
 //! the delete, and the reaction verbs a message too; the unread list names the
@@ -138,7 +142,9 @@ use crate::cord_attachments::{
     CORD_ATTACHMENT_MAX, is_cord_attachment_content_type, validate_cord_attachment_name,
 };
 use crate::cord_attachments::{CordAttachment, CordAttachmentDraft};
-use crate::cord_chat_attachment_queries::query_cord_chat_message_attached;
+use crate::cord_chat_attachment_queries::{
+    query_cord_chat_message_attached, query_cord_chat_message_written_body,
+};
 use crate::cord_chat_queries::{
     CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX, CordChatBodyError,
     CordChatError, CordChatMessageCreated, CordChatMessageDraft, CordChatMessageEdited,
@@ -568,6 +574,19 @@ pub(crate) async fn cord_chat_hold_body_validate<C: GenericClient + ?Sized>(
         return Err(invalid(&CordChatBodyError::Blank.to_string()));
     }
     Ok(body)
+}
+
+/// Whether a held edit of the message `message_id` with `body` as its new
+/// words is back to the message's own (`CordKinds::hold_edit_is_written`).
+pub(crate) async fn cord_chat_hold_edit_is_written<C: GenericClient + ?Sized>(
+    client: &C,
+    message_id: Uuid,
+    body: &str,
+) -> Result<bool, JsonrpcError> {
+    let written = query_cord_chat_message_written_body(client, message_id)
+        .await
+        .map_err(|e| internal_error_with_source("cord_hold_update", &e))?;
+    Ok(written.as_deref() == Some(body))
 }
 
 // -- Params validation --------------------------------------------------------

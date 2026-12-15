@@ -140,6 +140,7 @@
     "cord_id",
     "created_at",
     "edits_id",
+    "edits_revision",
     "id",
     "nonce",
     "parent_id",

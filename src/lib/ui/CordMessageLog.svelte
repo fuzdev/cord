@@ -54,6 +54,14 @@
 		editing?: boolean;
 		/** The words for a change to it that failed, as a delete refused; absent or `null`, none. */
 		change_error?: string | null;
+		/**
+		 * Quiet words after its time that set it apart from what's written, as
+		 * "waiting for approval", with a dashed rule down its side; absent or
+		 * `null`, none.
+		 */
+		mark?: string | null;
+		/** A quiet line under it, as who sees a post not approved; absent or `null`, none. */
+		note?: string | null;
 	}
 
 	/** A quiet line in a log between messages, as when some may be missing. */
@@ -123,6 +131,10 @@
 	 * a message of files alone has an empty body, which takes no line.
 	 * `reactions` renders under them, out of the live region, so a
 	 * reaction added or taken back doesn't read the message aloud again.
+	 * `held_edit` renders under the body too, before the reactions, as new words
+	 * for the message waiting for approval. A message not yet written but
+	 * waiting for approval carries a `mark` in words, and a dashed rule down
+	 * its side, a shape, sets it apart; its `note` is a quiet line under it.
 	 *
 	 * @module
 	 */
@@ -146,6 +158,7 @@
 		actions,
 		editor,
 		attachments,
+		held_edit,
 		reactions
 	}: {
 		entries: ReadonlyArray<CordMessageLogEntry>;
@@ -187,6 +200,12 @@
 		 * carries; absent, nothing. Not rendered for a tombstone.
 		 */
 		attachments?: Snippet<[entry: CordMessageLogMessage]>;
+		/**
+		 * Under a message's body and files, in the live region with it, as its
+		 * new words waiting for approval; absent, nothing. Not rendered for a
+		 * tombstone or while it's edited.
+		 */
+		held_edit?: Snippet<[entry: CordMessageLogMessage]>;
 		/**
 		 * Under a message's body, out of the live region, as its reactions;
 		 * absent, nothing. It renders nothing itself for a message with none.
@@ -334,7 +353,7 @@
 	{:else if entry.kind === 'divider'}
 		<li class="divider font_size_sm" data-key={entry.key}>{entry.text}</li>
 	{:else}
-		<li data-key={entry.key} class:mentions-you={entry.mentions_you}>
+		<li data-key={entry.key} class:mentions-you={entry.mentions_you} class:held={!!entry.mark}>
 			{#if entry.mentions_you}<span class="sr_only">mentions you:</span>{/if}
 			<bdi class="text_50">{entry.name}</bdi>
 			{#if entry.created_at}
@@ -355,6 +374,9 @@
 					edited
 				</time>
 			{/if}
+			{#if entry.mark}
+				<span class="text_50 font_size_sm">{entry.mark}</span>
+			{/if}
 			{#if actions && !entry.editing}
 				<div class="actions">{@render actions(entry)}</div>
 			{/if}
@@ -374,6 +396,12 @@
 			{/if}
 			{#if attachments && !entry.tombstone}
 				{@render attachments(entry)}
+			{/if}
+			{#if entry.note}
+				<p class="text_50 font_size_sm mb_0">{entry.note}</p>
+			{/if}
+			{#if held_edit && !entry.editing && !entry.tombstone}
+				{@render held_edit(entry)}
 			{/if}
 			{#if reactions && !entry.editing && !entry.tombstone}
 				<div aria-live="off">{@render reactions(entry)}</div>
@@ -447,6 +475,11 @@
 	/* a message that mentions the reader: a rule down its left side, a shape */
 	.mentions-you {
 		border-left: var(--border_width_3) solid var(--ink_50);
+		padding-left: var(--space_xs);
+	}
+	/* a message waiting for approval: a dashed rule down its side, a shape */
+	.held {
+		border-left: var(--border_width_3) dashed var(--ink_30);
 		padding-left: var(--space_xs);
 	}
 	/* a message of many lines scrolls in place rather than filling the log */

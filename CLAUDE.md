@@ -175,7 +175,10 @@ The rules someone editing elsewhere would break.
   a thread's `activity_seq`, which only a reply moves. A purge nulls an
   author and moves no number, so a null author wins too: in a forum whichever
   copy is newer, in chat between equal ones (`cord_forum_actions.rs`
-  § Pushes, `ui/cord_chat_state.svelte.ts`, `ui/cord_forum_tree.ts`).
+  § Pushes, `ui/cord_chat_state.svelte.ts`, `ui/cord_forum_tree.ts`). A
+  held post's higher `revision` wins, and between equal ones gone over
+  refused over waiting; an approved one gives way once its kind's written
+  copy arrives, or a read no longer lists it (`ui/cord_holds.ts`).
 
 ### The kinds
 

@@ -973,8 +973,12 @@ export type CordHoldState = Infer<typeof CordHoldState>;
  * A post waiting for approval, as its author and the cord's owners and
  * stewards see it; no one else is ever answered it. `act` says what it
  * holds: a new post, its `nonce` the client's key for it, or new words for
- * the written post `edits_id`, which stands as written meanwhile. `title` is
- * a forum thread's, or a forum opening post's new one (`null` keeping it),
+ * the written post `edits_id`, which stands as written meanwhile, held over
+ * its `revision` `edits_revision` (`null` for a new post): the post's
+ * revision moves only as it's edited or deleted, which drops its held edit
+ * unless approving it, and an edit back to its own words withdraws the held
+ * one, so approving one always writes, and its copy is the one past it.
+ * `title` is a forum thread's, or a forum opening post's new one (`null` keeping it),
  * `null` for chat; `parent_id` a forum reply's; `thread_id` the thread a
  * forum reply or edit is in, kept even once that thread has no post left,
  * `null` for a held thread and for chat.
@@ -995,6 +999,7 @@ export const CordHoldJson = object({
 	parent_id: nullable(Uuid),
 	thread_id: nullable(Uuid),
 	edits_id: nullable(Uuid),
+	edits_revision: nullable(pipe(number, safe_integer, min_value(0))),
 	title: nullable(string),
 	body: string,
 	nonce: nullable(CordNonce),
@@ -2782,7 +2787,7 @@ export const cord_chat_message_update_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Edit a message: its author only, never a deleted one. The body it replaces is kept on the server, and the message's `revision` goes up; its `mentions` are read afresh from the new body; the message is answered as `written` and pushed as `cord_chat_event`. Where approval is asked, a member's edit waits instead, the message standing as it is, answered as `waiting`; another edit while one waits replaces its words. The body it already has, reaching the same mentions, changes nothing. A cookie session only, since it speaks in its author's name."
+		"Edit a message: its author only, never a deleted one. The body it replaces is kept on the server, and the message's `revision` goes up; its `mentions` are read afresh from the new body; the message is answered as `written` and pushed as `cord_chat_event`. Where approval is asked, a member's edit waits instead, the message standing as it is, answered as `waiting`; another edit while one waits replaces its words. An edit that changes nothing writes nothing, and withdraws any edit of the message held, waiting or refused: written, the body it already has reaching the same mentions; where it waits, the body alone. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_chat_message_delete_action_spec = {
@@ -2984,7 +2989,7 @@ export const cord_forum_post_update_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Edit a forum post: its author only, never a deleted one, and in a locked thread only while its author is an owner or steward. `title` is for a thread's opening post, whose title it is; left out, the title stays. What it replaces is kept on the server, and the post's `revision` goes up; the post and its thread are answered as `written` and pushed as `cord_forum_event`. Where approval is asked, a member's edit waits instead, answered as `waiting`, the post standing as it is; another edit replaces the words waiting, and an edit written drops them. An edit that changes nothing writes and pushes nothing. A cookie session only, since it speaks in its author's name."
+		"Edit a forum post: its author only, never a deleted one, and in a locked thread only while its author is an owner or steward. `title` is for a thread's opening post, whose title it is; left out, the title stays. What it replaces is kept on the server, and the post's `revision` goes up; the post and its thread are answered as `written` and pushed as `cord_forum_event`. Where approval is asked, a member's edit waits instead, answered as `waiting`, the post standing as it is; another edit replaces the words waiting, and an edit written drops them. An edit that changes nothing, its title unchanged or the one it has, writes nothing, and withdraws any edit of the post held, waiting or refused. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_delete_action_spec = {
@@ -3308,7 +3313,7 @@ export const cord_hold_update_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Change the words of a post of your own that waits, or of one refused, which sends it again to wait, under `CORD_HOLD_PER_AUTHOR_MAX`; by its kind's rules, each change bumping its `revision`. Its author only. A cookie session only."
+		"Change the words of a post of your own that waits, or of one refused, which sends it again to wait, under `CORD_HOLD_PER_AUTHOR_MAX`; by its kind's rules, a change of its words bumping its `revision`, and the same words waiting changing nothing. A held edit changed back to its post's own words, its title included, is withdrawn instead, answered and pushed as withdrawn. Its author only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 /**

@@ -14,7 +14,8 @@ import {
 	type CordForumPostListOutput,
 	type CordForumPostUpdateOutput,
 	type CordForumThreadJson,
-	type CordForumThreadUpdateOutput
+	type CordForumThreadUpdateOutput,
+	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
 import { CordForumThreadState } from '#lib/ui/cord_forum_thread_state.svelte.ts';
 import {
@@ -99,6 +100,7 @@ const open = async (
 		(input: I) =>
 			new Promise<O>((resolve, reject) => list.push({ input, answer: resolve, fail: reject }));
 	let gone = 0;
+	const held_holds: Array<CordHoldJson> = [];
 	const api = create_stub_api<Api>({
 		cord_forum_post_list: () =>
 			Promise.resolve<CordForumPostListOutput>({
@@ -117,12 +119,13 @@ const open = async (
 		...IDS,
 		timers: new FakeTimers(),
 		get_self_actor_id: () => ADA,
-		on_space_gone: () => gone++
+		on_space_gone: () => gone++,
+		on_held: (hold) => held_holds.push(hold)
 	});
 	await state.fetch();
 	const push = (p: CordForumPostJson | null, t: CordForumThreadJson): void =>
 		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: t, post: p });
-	return { state, updates, deletes, thread_updates, push, gone: () => gone };
+	return { state, updates, deletes, thread_updates, push, gone: () => gone, held_holds };
 };
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -202,21 +205,20 @@ describe('CordForumThreadState editing', () => {
 		assert.strictEqual(state.waiting_count, 0);
 	});
 
-	test('an edit waiting for approval closes, the post standing as it is', async () => {
-		const { state, updates } = await open([post(1, null), post(2, 1)]);
+	test('an edit waiting for approval closes, the post standing as it is, its hold handed over', async () => {
+		const { state, updates, held_holds } = await open([post(1, null), post(2, 1)]);
 		state.start_edit(id(2));
 		const sent = state.save_edit('better');
-		updates[0]!.answer({
-			outcome: 'waiting',
-			hold: create_forum_hold(1, id(1), thread_at(1, 2).id, {
-				act: 'edit',
-				parent_id: null,
-				edits_id: id(2),
-				nonce: null,
-				body: 'better'
-			})
+		const hold = create_forum_hold(1, id(1), thread_at(1, 2).id, {
+			act: 'edit',
+			parent_id: null,
+			edits_id: id(2),
+			nonce: null,
+			body: 'better'
 		});
+		updates[0]!.answer({ outcome: 'waiting', hold });
 		assert.isTrue(sent.ok && (await sent.settled).ok);
+		assert.deepEqual(held_holds, [hold]);
 		assert.strictEqual(state.tree.posts.get(id(2))!.body, 'p2');
 		assert.isNull(state.editing);
 	});

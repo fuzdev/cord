@@ -71,6 +71,7 @@ export const create_chat_hold = (
 	parent_id: null,
 	thread_id: null,
 	edits_id: null,
+	edits_revision: null,
 	title: null,
 	body: `m${seq}`,
 	nonce: `n${seq}`,

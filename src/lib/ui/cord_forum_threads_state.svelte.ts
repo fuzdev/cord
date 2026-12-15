@@ -68,9 +68,11 @@
  * the signed-in actor wrote it under a nonce this state sent. Every reader
  * sees the nonces, so no one else's counts.
  * Where approval is asked (`posts_wait`), the server answers a start as
- * `waiting`: it settles as sent with no thread, and lists nowhere until it's
- * approved and pushed, as anyone's new thread is. Nothing yet shows what
- * waits.
+ * `waiting`: it settles as sent with no thread, its hold handed to
+ * `on_held`, so the page shows it among the threads waiting
+ * (`CordHoldsState`), and lists nowhere until it's approved and pushed;
+ * then, the signed-in actor's (`is_held_create`), it lists at once, as a
+ * start of theirs does.
  * A thread list carries no nonces, so a thread whose outcome was unknown and
  * that only a catch-up finds waits as anyone's does; sent again, it lists.
  *
@@ -93,11 +95,13 @@ import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
 	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
 	type CordForumEventParams,
+	type CordForumPostJson,
 	type CordForumThreadChangeListOutput,
 	type CordForumThreadJson,
 	type CordForumThreadListInput,
 	type CordForumThreadListOutput,
-	type CordForumThreadOrder
+	type CordForumThreadOrder,
+	type CordHoldJson
 } from '../cord_action_specs.ts';
 import { is_cord_space_gone, to_cord_forum_send_failure } from './cord_errors.ts';
 import { CordCatchUp, type CordCatchUpTimers } from './cord_catch_up.svelte.ts';
@@ -153,6 +157,14 @@ export interface CordForumThreadsStateOptions {
 	on_space_gone?: () => void;
 	/** Called with each page read, a catch-up's among them, for what's unread in its threads. */
 	on_page?: (page: CordForumThreadListOutput | CordForumThreadChangeListOutput) => void;
+	/** Called with the hold a start was answered with as it waits for approval; omitted, nothing is told. */
+	on_held?: (hold: CordHoldJson) => void;
+	/**
+	 * Whether an opening post of the signed-in actor's is one of theirs
+	 * approved after waiting (`CordHoldsState.held_create`), whose thread
+	 * lists at once as this tab's own does; omitted, none is.
+	 */
+	is_held_create?: (post: CordForumPostJson) => boolean;
 	/** What a failed catch-up's retry waits on; the global timers by default. */
 	timers?: CordCatchUpTimers;
 }
@@ -167,6 +179,8 @@ export class CordForumThreadsState {
 	readonly #on_space_gone: (() => void) | null;
 	readonly #on_page:
 		((page: CordForumThreadListOutput | CordForumThreadChangeListOutput) => void) | null;
+	readonly #on_held: ((hold: CordHoldJson) => void) | null;
+	readonly #is_held_create: (post: CordForumPostJson) => boolean;
 	readonly #nonces: CordForumNonces;
 	readonly #catch_up: CordCatchUp;
 
@@ -267,6 +281,8 @@ export class CordForumThreadsState {
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#on_space_gone = options.on_space_gone ?? null;
 		this.#on_page = options.on_page ?? null;
+		this.#on_held = options.on_held ?? null;
+		this.#is_held_create = options.is_held_create ?? (() => false);
 		this.#nonces = new CordForumNonces(options.create_nonce);
 		this.#catch_up = new CordCatchUp({
 			read: (signal) => this.#read_changes(signal),
@@ -360,7 +376,11 @@ export class CordForumThreadsState {
 			const self = this.#get_self_actor_id();
 			if (post.parent_id !== null || self === null || post.author_id !== self) return;
 			const settle = this.#starts.get(post.nonce);
-			if (!settle) return;
+			if (!settle) {
+				// one of theirs approved after waiting lists at once, as their own start does
+				if (this.#is_held_create(post)) this.#list_started(thread);
+				return;
+			}
 			this.#list_started(thread);
 			settle({ ok: true, thread });
 		});
@@ -448,6 +468,7 @@ export class CordForumThreadsState {
 								if (this.list.loading) this.#pushed_since_fetch.push(thread);
 								this.#list_started(thread);
 							}
+							if (sent.outcome === 'waiting') this.#on_held?.(sent.hold);
 							this.#starts.delete(nonce);
 							this.#nonces.landed(nonce);
 						}

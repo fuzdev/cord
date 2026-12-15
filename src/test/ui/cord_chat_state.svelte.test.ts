@@ -131,12 +131,19 @@ const open = async (
 ) => {
 	const held = create_held_api();
 	const timers = new FakeTimers();
-	const chat = new CordChatState({ api: held.api, ...IDS, timers, get_self_actor_id: () => ME });
+	const held_holds: Array<CordHoldJson> = [];
+	const chat = new CordChatState({
+		api: held.api,
+		...IDS,
+		timers,
+		get_self_actor_id: () => ME,
+		on_held: (hold) => held_holds.push(hold)
+	});
 	chat.set_subscribed(since);
 	const fetched = chat.fetch();
 	held.lists[0]!.answer({ messages: page, has_more });
 	await fetched;
-	return { ...held, chat, timers };
+	return { ...held, chat, timers, held_holds };
 };
 
 /** A push of `message` to `HEARTH`. */
@@ -334,14 +341,16 @@ describe('CordChatState', () => {
 			assert.strictEqual(chat.joined_from, 2);
 		});
 
-		test('a send that waits for approval settles, and shows nowhere until it’s pushed', async () => {
-			const { chat, creates } = await open([message(2), message(1)], false);
+		test('a send that waits for approval settles, its hold handed over as it leaves the log', async () => {
+			const { chat, creates, held_holds } = await open([message(2), message(1)], false);
 			const sent = chat.send('hold on');
 			const { nonce } = creates[0]!.input;
-			creates[0]!.wait(create_chat_hold(9, { space_id: HEARTH, body: 'hold on', nonce }));
+			const hold = create_chat_hold(9, { space_id: HEARTH, body: 'hold on', nonce });
+			creates[0]!.wait(hold);
 			assert.deepEqual(await settled_of(sent), { ok: true });
 			assert.deepEqual(log_shape(chat), [1, 2]);
 			assert.deepEqual(chat.unsent, []);
+			assert.deepEqual(held_holds, [hold]);
 		});
 
 		test('a send past messages not loaded holds the gap, then reads it in', async () => {

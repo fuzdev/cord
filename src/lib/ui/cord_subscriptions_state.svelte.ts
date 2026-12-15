@@ -378,7 +378,7 @@ const to_space_event_handlers = (
 	cord_forum_event: {
 		receive: ({ data }) => subscriptions.receive_space_event('cord_forum_event', data.input)
 	},
-	// routed by its space, though no view listens yet: what waits shows nowhere
+	// the cord layout's `CordHoldsState` hears every space's
 	cord_hold_event: {
 		receive: ({ data }) => subscriptions.receive_space_event('cord_hold_event', data.input)
 	}

@@ -37,9 +37,10 @@
  * `retry` sends a `failed` or `unknown` one again with the same nonce, which
  * the server answers with the message it already wrote, if it did.
  * Where approval is asked (`posts_wait`), the server answers a send as
- * `waiting`: it settles as sent and leaves `unsent`, showing nowhere in the
- * log until it's approved and pushed, and an edit answered so closes with
- * the message as it stands. Nothing yet shows what waits.
+ * `waiting`: it settles as sent and leaves `unsent`, its hold handed to
+ * `on_held` in the same update, so the page shows it waiting where it was
+ * (`CordHoldsState`) until it's approved and pushed; an edit answered so
+ * closes with the message as it stands, its hold handed over the same way.
  *
  * **Files.** A `send` may carry files (`CordChatSendFiles`, from the form's
  * `CordAttachmentUploads`): then a blank text is taken too, as the empty
@@ -205,6 +206,7 @@ import {
 	type CordChatMessageJson,
 	type CordChatMessageListInput,
 	type CordChatMessageUpdateOutput,
+	type CordHoldJson,
 	type CordReactionEmoji,
 	type CordChatReactionEventParams,
 	type CordChatReactionOutput
@@ -420,6 +422,12 @@ export interface CordChatStateOptions {
 	 * holding a send under that nonce can let it go; omitted, nothing is told.
 	 */
 	on_own_landed?: (nonce: string) => void;
+	/**
+	 * Called with the hold a send or an edit of this tab's was answered with
+	 * as it waits for approval, in the update that takes it out of `unsent`;
+	 * omitted, nothing is told.
+	 */
+	on_held?: (hold: CordHoldJson) => void;
 	/** Where a failed catch-up goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
 }
@@ -432,6 +440,7 @@ export class CordChatState {
 	readonly #mark_read: ((seq: number) => void) | null;
 	readonly #on_space_gone: (() => void) | null;
 	readonly #on_own_landed: ((nonce: string) => void) | null;
+	readonly #on_held: ((hold: CordHoldJson) => void) | null;
 	readonly #log: Logger | null;
 	readonly #catch_up: CordCatchUp;
 
@@ -545,6 +554,7 @@ export class CordChatState {
 		this.#mark_read = options.mark_read ?? null;
 		this.#on_space_gone = options.on_space_gone ?? null;
 		this.#on_own_landed = options.on_own_landed ?? null;
+		this.#on_held = options.on_held ?? null;
 		this.#log = options.log ?? null;
 		this.#catch_up = new CordCatchUp({
 			read: (signal, missed_since) => this.#read_missed(signal, missed_since),
@@ -971,6 +981,7 @@ export class CordChatState {
 						// a push may have settled it first: then this merges nothing new;
 						// one waiting for approval isn't in the log until it's approved
 						if (sent.outcome === 'written') this.#merge([sent.message], send.key);
+						else this.#on_held?.(sent.hold);
 					}
 					this.#finish(send, { ok: true });
 				},
@@ -1132,6 +1143,7 @@ export class CordChatState {
 					if (!this.#disposed) {
 						// an edit waiting for approval leaves the message as it stands
 						if (output.outcome === 'written') this.#merge([output.message]);
+						else this.#on_held?.(output.hold);
 						if (this.editing === key) this.editing = null;
 					}
 					return { ok: true };

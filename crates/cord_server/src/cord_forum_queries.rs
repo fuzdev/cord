@@ -111,15 +111,17 @@
 //! its thread, its body, and its nonce; an edit as new words for the post,
 //! which stand meanwhile, with its thread, and its title when an opening
 //! post's is given. Another edit of a post while one is held replaces the held
-//! words, sending a refused one again, and an edit back to the words it has,
-//! with none waiting, holds nothing. Each is asked after the forum's own rules
-//! pass (the parent in the space, its thread with a post left and not locked
-//! to the writer, the post the writer's own and standing, a title only on an
-//! opening post), so what waits could have been written, and once, under the
-//! counter. A held post takes no number, so it's in no list, no change list,
-//! and nobody's unread. A create repeating its nonce finds the written post
-//! first, then the hold: waiting, it answers it again; closed any other way,
-//! it's [`CordForumError::NotApproved`]. A delete, a pin or a lock, and a
+//! words, sending a refused one again, and an edit back to the words it has
+//! (its title unchanged or the one it has) holds nothing and withdraws any
+//! edit of it held, waiting or refused, since nothing is left to approve.
+//! Each is asked after the forum's own rules pass (the parent in the space,
+//! its thread with a post left and not locked to the writer, the post the
+//! writer's own and standing, a title only on an opening post), so what waits
+//! could have been written, and once, under the counter. A held post takes no
+//! number, so it's in no list, no change list, and nobody's unread. A create
+//! repeating its nonce finds the written post first, then the hold: waiting,
+//! it answers it again; closed any other way, it's
+//! [`CordForumError::NotApproved`]. A delete, a pin or a lock, and a
 //! read mark never wait. A delete drops the post's held edit, and so does an
 //! edit written rather than held (approval turned off meanwhile, or its author
 //! now exempt), so approving the older words later never writes over newer
@@ -190,9 +192,9 @@ use crate::cord_forum_read_queries::{
     CordForumThreadUnread, cord_forum_unread_sql, query_cord_forum_threads_unread,
 };
 use crate::cord_hold_queries::{
-    CordHoldAct, CordHoldDraft, CordHoldError, CordHoldRow, CordHoldTaking, CordPostHeld,
-    CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop, query_cord_hold_edit_set,
-    query_cord_hold_insert,
+    CordHoldAct, CordHoldDraft, CordHoldEdits, CordHoldError, CordHoldRow, CordHoldTaking,
+    CordPostHeld, CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop,
+    query_cord_hold_edit_set, query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
 use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
@@ -954,6 +956,7 @@ async fn thread_create<C: GenericClient + ?Sized>(
                         parent_id: None,
                         thread_id: None,
                         edits_id: None,
+                        edits_revision: None,
                         title: Some(title),
                         body,
                         nonce: Some(nonce),
@@ -1112,6 +1115,7 @@ async fn reply_create<C: GenericClient + ?Sized>(
                     parent_id: Some(parent_id),
                     thread_id: Some(thread_id),
                     edits_id: None,
+                    edits_revision: None,
                     title: None,
                     body,
                     nonce: Some(nonce),
@@ -1180,9 +1184,8 @@ async fn reply_create<C: GenericClient + ?Sized>(
 /// Both are validated ([`validate_cord_forum_post_body`],
 /// [`validate_cord_forum_thread_title`]). What they replace is kept as a
 /// revision, the post's `revision` bumped and `edited_at` stamped, and its
-/// held edit dropped. An edit that changes neither writes nothing, unless an
-/// edit of the post waits, whose words it then replaces; written, such an
-/// edit still drops the held edit.
+/// held edit dropped. An edit that changes neither writes nothing, held or
+/// written, and still drops the held edit.
 ///
 /// # Errors
 ///
@@ -1232,29 +1235,33 @@ async fn post_update<C: GenericClient + ?Sized>(
         (Some(taking), route) => route.approved(client, &writer, taking).await?,
         (None, CordSpaceRoute::Write(numbering)) => numbering,
         (None, CordSpaceRoute::Hold(holding)) => {
-            return match query_cord_hold_edit_set(
-                client,
-                holding.writer(),
-                post.id,
-                Some(post.thread_id),
-                title,
-                body,
-                unchanged,
-            )
-            .await?
-            {
-                Some((hold, changed)) => Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
-                    hold,
-                    changed,
-                }))),
-                // back to what's written, with no edit waiting: nothing to ask
-                None => Ok(CordPostSent::Written(CordForumPostChanged {
+            if unchanged {
+                // back to what's written: nothing is left to approve, so an
+                // edit of it waiting or refused is withdrawn
+                let dropped_holds = query_cord_hold_edit_drop(client, post.id).await?;
+                return Ok(CordPostSent::Written(CordForumPostChanged {
                     thread,
                     post,
                     written: None,
-                    dropped_holds: Vec::new(),
-                })),
-            };
+                    dropped_holds,
+                }));
+            }
+            let (hold, changed) = query_cord_hold_edit_set(
+                client,
+                holding.writer(),
+                CordHoldEdits {
+                    id: post.id,
+                    revision: post.revision,
+                    thread_id: Some(post.thread_id),
+                },
+                title,
+                body,
+            )
+            .await?;
+            return Ok(CordPostSent::Waiting(Box::new(CordPostHeld {
+                hold,
+                changed,
+            })));
         }
     };
     // written, not held: a held edit of it can no longer be approved over
@@ -1408,6 +1415,28 @@ pub async fn query_cord_forum_hold_write<C: GenericClient + ?Sized>(
         }
         _ => Err(CellError::Decode("a hold breaks its table's checks".to_owned()).into()),
     }
+}
+
+/// The title and body of the post `post_id` of the forum space `space_id`,
+/// `None` once it's deleted or for no such post. A plain read, for a held
+/// edit's comparison with what's written.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_forum_post_written_words<C: GenericClient + ?Sized>(
+    client: &C,
+    space_id: Uuid,
+    post_id: Uuid,
+) -> Result<Option<(Option<String>, String)>, CellError> {
+    Ok(client
+        .query_opt(
+            "SELECT title, body FROM cord_forum_post
+             WHERE id = $1 AND space_id = $2 AND deleted_at IS NULL",
+            &[&post_id, &space_id],
+        )
+        .await?
+        .map(|row| (row.get(0), row.get(1))))
 }
 
 /// Whether the post `post_id` of the forum space `space_id` is its thread's

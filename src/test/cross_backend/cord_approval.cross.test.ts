@@ -447,6 +447,73 @@ describe('approval', () => {
 			await close_all(sockets);
 		}
 	});
+
+	test('an edit back to the written words withdraws the held one, by either path, pushed', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const approval = async (approval_required: boolean) =>
+			expect_output(
+				await call(fixture, fixture, 'cord_approval_set', {
+					cord_id: cord.id,
+					approval_required
+				}),
+				CordApprovalSetOutput
+			);
+		await approval(false);
+		const sent = await send(fixture, ada, cord.id, table, 'as written');
+		if (sent.outcome !== 'written') assert.fail('written while approval is off');
+		await approval(true);
+		const edit = async (body: string) =>
+			expect_output(
+				await call(fixture, ada, 'cord_chat_message_update', {
+					cord_id: cord.id,
+					space_id: table,
+					message_id: sent.message.id,
+					body
+				}),
+				CordChatMessageUpdateOutput
+			);
+		const sockets = [await open_socket(fixture), await open_socket(ada)];
+		const withdrawn = async (hold_id: string) => {
+			for (const socket of sockets) {
+				await socket.wait_for(
+					is_notification_with<CordHoldEventParams>(
+						'cord_hold_event',
+						(p) => p.hold.id === hold_id && p.hold.state === 'withdrawn' && p.hold.body === ''
+					),
+					WAIT_MS
+				);
+			}
+		};
+		try {
+			for (const socket of sockets) await subscribe(socket, cord.id);
+			// the kind's edit answers the message as it stands
+			const held = await edit('changed');
+			if (held.outcome !== 'waiting') assert.fail('the edit waits');
+			const back = await edit('as written');
+			if (back.outcome !== 'written') assert.fail('back to the written words, written');
+			assert.strictEqual(back.message.revision, sent.message.revision);
+			await withdrawn(held.hold.id);
+			// the hold's own change answers it withdrawn
+			const held_again = await edit('changed');
+			if (held_again.outcome !== 'waiting') assert.fail('the edit waits');
+			const changed_back = expect_output(
+				await call(fixture, ada, 'cord_hold_update', {
+					...hold_params(held_again.hold),
+					body: 'as written'
+				}),
+				CordHoldOutput
+			).hold;
+			assert.include(changed_back, { id: held_again.hold.id, state: 'withdrawn', body: '' });
+			await withdrawn(held_again.hold.id);
+			assert.deepEqual(await listed(fixture, fixture, cord.id), []);
+		} finally {
+			await close_all(sockets);
+		}
+	});
 });
 
 describe('approval in a forum', () => {
@@ -659,7 +726,13 @@ describe('approval in a forum', () => {
 				CordForumPostUpdateOutput
 			)
 		);
-		assert.include(edit, { act: 'edit', edits_id: opening.id, thread_id: thread.id, title: null });
+		assert.include(edit, {
+			act: 'edit',
+			edits_id: opening.id,
+			edits_revision: opening.revision,
+			thread_id: thread.id,
+			title: null
+		});
 		const retitled = expect_output(
 			await call(fixture, ada, 'cord_hold_update', {
 				...hold_params(edit),
@@ -668,7 +741,11 @@ describe('approval in a forum', () => {
 			}),
 			CordHoldOutput
 		).hold;
-		assert.include(retitled, { title: 'seeds for spring', revision: 1 });
+		assert.include(retitled, {
+			title: 'seeds for spring',
+			revision: 1,
+			edits_revision: opening.revision
+		});
 		const sockets = [await open_socket(ada)];
 		try {
 			for (const socket of sockets) await subscribe(socket, cord.id);
@@ -679,13 +756,16 @@ describe('approval in a forum', () => {
 				}),
 				CordHoldOutput
 			);
+			// past the revision the edit was held over, which is how a client
+			// knows the written post answers the held edit (`cord_hold_is_written_by`)
 			await sockets[0]!.wait_for(
 				is_notification_with<CordForumEventParams>(
 					'cord_forum_event',
 					(p) =>
 						p.post?.id === opening.id &&
 						p.post.body === 'which ones, and when?' &&
-						p.thread.title === 'seeds for spring'
+						p.thread.title === 'seeds for spring' &&
+						p.post.revision > (retitled.edits_revision ?? Number.MAX_SAFE_INTEGER)
 				),
 				WAIT_MS
 			);

@@ -1012,6 +1012,7 @@ describe('the output shapes', () => {
 				parent_id: id,
 				thread_id: id,
 				edits_id: id,
+				edits_revision: 0,
 				title: 't',
 				body: 'hi',
 				nonce: 'n-1',
@@ -1021,7 +1022,7 @@ describe('the output shapes', () => {
 				created_at: AT,
 				updated_at: AT
 			},
-			nullable: ['parent_id', 'thread_id', 'edits_id', 'title', 'nonce']
+			nullable: ['parent_id', 'thread_id', 'edits_id', 'edits_revision', 'title', 'nonce']
 		},
 		{
 			schema: CordChatMessageJson,

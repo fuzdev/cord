@@ -87,6 +87,19 @@
 	 * focus. "mark all read" (`CordMarkAllRead`)
 	 * marks the posts shown, and nothing that waits behind the toast.
 	 *
+	 * **What waits for approval** (from the cord's `CordHoldsState`, your own
+	 * alone): a reply of yours that waits shows in place under the post it
+	 * answers, after the replies written there, from the reply's answer at
+	 * once, an inline form closing as it goes; one whose post isn't shown
+	 * waits at the thread's foot. An edit of yours that waits shows under
+	 * the words it would replace. Each is a `CordHeldPost`, marked in words,
+	 * with `edit` and `withdraw`, or `dismiss` once not approved, and a post's
+	 * own `edit` gives way to its held edit's until it's decided, so an
+	 * opening post's held title is edited where it waits: its form opens with
+	 * the held title, else the thread's, and sends a title only when it's
+	 * changed. Once approved, the written copy takes the hold's place as it
+	 * arrives.
+	 *
 	 * @module
 	 */
 
@@ -100,6 +113,7 @@
 	import {
 		CORD_FORUM_POST_MAX,
 		type CordForumPostJson,
+		type CordHoldJson,
 		type CordForumThreadJson,
 		type CordKnownSpace
 	} from '../cord_action_specs.ts';
@@ -120,6 +134,13 @@
 		to_cord_forum_thread_flags
 	} from './cord_forum_thread_list.ts';
 	import { CordForumThreadState } from './cord_forum_thread_state.svelte.ts';
+	import { cord_holds_state_context } from './cord_holds_state.svelte.ts';
+	import {
+		to_cord_forum_thread_holds,
+		to_cord_hold_target,
+		to_cord_space_holds_by
+	} from './cord_holds.ts';
+	import CordHeldPost from './CordHeldPost.svelte';
 	import {
 		CORD_FORUM_INDENT_MAX,
 		CORD_FORUM_INDENT_MAX_NARROW,
@@ -175,6 +196,8 @@
 	// none in a build without the forum's read state
 	const read_state = cord_forum_read_state_context.get_maybe();
 	const get_sidebar = sidebar_state_context.get_maybe();
+	// what waits for approval, in a build that holds posts
+	const holds = cord_holds_state_context.get_maybe();
 
 	// the route keys this component by the space and the thread, so its first
 	// ids are its only ones, which a rename or a reload of the space list,
@@ -203,7 +226,10 @@
 		on_changes: read_state
 			? (page) => read_state.learn_changed_posts(cord_id, space_id, page)
 			: undefined,
-		on_own_landed: (post, text) => landed_late(post, text)
+		on_own_landed: (post, text) => landed_late(post, text),
+		// a reply or an edit that waits for approval shows at once, in place
+		on_held: holds ? (hold) => holds.held(hold) : undefined,
+		is_held_create: holds ? (post) => holds.held_create(post) : undefined
 	});
 	$effect(() => () => {
 		closed.abort();
@@ -298,6 +324,24 @@
 	/** Whether the viewer may reply here: anyone, unless it's locked. */
 	const can_reply = $derived(!thread_state.thread?.locked || manages);
 
+	/** Your posts waiting in this thread, by where they show. */
+	const held = $derived(
+		to_cord_forum_thread_holds(
+			holds ? to_cord_space_holds_by(holds.shown, space_id, cord_page.self_actor_id) : [],
+			thread_id,
+			(post_id) => thread_state.tree.posts.has(post_id)
+		)
+	);
+
+	/** What a hold of yours's controls act on: "your waiting reply from …". */
+	const hold_label = (hold: CordHoldJson): string =>
+		to_cord_hold_target(
+			'your',
+			hold.act === 'edit' ? 'edit' : 'reply',
+			hold.state,
+			to_short_time(hold.created_at)
+		);
+
 	/** Whether the viewer may edit `post`: their own, standing, unless a lock holds them. */
 	const can_edit = (post: CordForumPostJson): boolean =>
 		is_own(post) && !post.deleted_at && can_reply;
@@ -380,7 +424,8 @@
 	const send_reply = (
 		parent_id: Uuid,
 		text: string,
-		then?: (post: CordForumPostJson, text: string) => void
+		then?: (post: CordForumPostJson, text: string) => void,
+		then_held?: () => void
 	): CordTextSent => {
 		const sent = thread_state.reply(parent_id, text);
 		if (!sent.ok) return sent;
@@ -389,6 +434,8 @@
 			keep: true,
 			settled: sent.settled.then((settled) => {
 				if (settled.ok && settled.post) then?.(settled.post, text);
+				// waiting for approval: it shows under its parent, held
+				else if (settled.ok) then_held?.();
 				return settled;
 			})
 		};
@@ -418,6 +465,19 @@
 		const in_view = bottom > 0 && top < window.innerHeight;
 		replying = null;
 		if (focused) focus_post(post.id, in_view);
+	};
+
+	/**
+	 * Close the inline form once its reply waits for approval, when it's still
+	 * that post's form; it shows under the post, held.
+	 */
+	const held_inline = (parent_id: Uuid, draft: CordTextDraft) => {
+		return (): void => {
+			if (replying !== parent_id || reply_draft !== draft) return;
+			const focused = !!inline_el?.contains(document.activeElement);
+			replying = null;
+			if (focused) void tick().then(() => focus_reply_button(parent_id));
+		};
 	};
 
 	/**
@@ -603,6 +663,8 @@
 				{/each}
 			</ul>
 		{/if}
+		{@render held_replies(held.replies.get(opening.id) ?? [])}
+		{@render held_replies(held.elsewhere)}
 		<CordWaitingToast
 			words={to_cord_new_replies_words(thread_state.waiting_count)}
 			onpress={show_waiting}
@@ -666,7 +728,21 @@
 				{/each}
 			</ul>
 		{/if}
+		{@render held_replies(held.replies.get(node.post.id) ?? [])}
 	</li>
+{/snippet}
+
+<!-- your replies waiting, under the post they answer, after its written ones -->
+{#snippet held_replies(list: ReadonlyArray<CordHoldJson>)}
+	{#if list.length}
+		<ul class="replies" aria-label="your replies waiting">
+			{#each list as hold (hold.id)}
+				<li>
+					<CordHeldPost {hold} target={hold_label(hold)} max={CORD_FORUM_POST_MAX} />
+				</li>
+			{/each}
+		</ul>
+	{/if}
 {/snippet}
 
 <!-- one post: who wrote it and when, on one line whatever the time comes to, so a tick of
@@ -744,6 +820,19 @@
 			</div>
 		{:else}
 			<p class="body">{post.body}</p>
+			{@const held_edit = held.edits.get(post.id)}
+			{#if held_edit && !post.deleted_at}
+				<CordHeldPost
+					hold={held_edit}
+					target="your {held_edit.state === 'refused' ? 'edit' : 'waiting edit'} of {post_label(
+						post
+					)}{held_edit.state === 'refused' ? " that wasn't approved" : ''}"
+					max={CORD_FORUM_POST_MAX}
+					title={post.parent_id === null
+						? (held_edit.title ?? thread_state.thread?.title ?? '')
+						: undefined}
+				/>
+			{/if}
 		{/if}
 		{#if landed_on === post.id && reading?.count}
 			<button
@@ -774,7 +863,7 @@
 				<CordMessageControls
 					target={post_label(post)}
 					key={post.id}
-					onedit={can_edit(post) ? () => start_edit(post) : undefined}
+					onedit={can_edit(post) && !held.edits.has(post.id) ? () => start_edit(post) : undefined}
 					ondelete={() => confirm_delete(post)}
 					delete_verb={is_own(post) ? 'delete' : can_remove(post) ? 'remove' : null}
 					pending={thread_state.post_delete.loading(post.id)}
@@ -789,7 +878,13 @@
 		<div class="inline-reply" bind:this={inline_el}>
 			<CordMessageForm
 				draft={reply_draft}
-				send={(text) => send_reply(post.id, text, landed_inline(post.id, reply_draft))}
+				send={(text) =>
+					send_reply(
+						post.id,
+						text,
+						landed_inline(post.id, reply_draft),
+						held_inline(post.id, reply_draft)
+					)}
 				max={CORD_FORUM_POST_MAX}
 				placeholder="write a reply"
 				label={reply_label(post)}

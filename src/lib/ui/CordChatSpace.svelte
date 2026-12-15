@@ -111,6 +111,20 @@
 	 * named for its file and message. An edit never touches them, and may
 	 * leave a message carrying files with no words.
 	 *
+	 * Where approval is asked, a message of yours that waits shows at the
+	 * log's end, after everything written, since it has no place in the
+	 * order until it's approved: from the send's answer at once, in place of
+	 * the message as it was sent, then from the cord's `CordHoldsState`. It's
+	 * marked "waiting for approval", or "not approved" with a line saying
+	 * only you see it and how long it's kept, with its files, and offers
+	 * `edit`, which changes its words where it waits and sends a refused one
+	 * again to wait, and `withdraw`, or `dismiss` once refused, each of
+	 * those erasing it confirming first (`CordHoldControls`). Once approved, the written
+	 * message takes its place as it arrives. An edit of a written message
+	 * that waits shows under the words it would replace (`CordHeldPost`),
+	 * marked, with the same controls, and the message's own `edit` gives way
+	 * to it until it's decided.
+	 *
 	 * @module
 	 */
 
@@ -123,6 +137,7 @@
 		ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
 		CORD_REACTION_EMOJIS,
 		type CordReactionEmoji,
+		type CordHoldJson,
 		type CordKnownSpace
 	} from '../cord_action_specs.ts';
 	import { cord_role_can_delete_message } from '../cord_roles.ts';
@@ -131,6 +146,16 @@
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_chat_read_state_context } from './cord_chat_read_state.svelte.ts';
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
+	import { cord_holds_state_context } from './cord_holds_state.svelte.ts';
+	import {
+		CORD_HOLD_REFUSED_NOTE,
+		to_cord_chat_holds,
+		to_cord_hold_mark,
+		to_cord_hold_target,
+		to_cord_space_holds_by
+	} from './cord_holds.ts';
+	import CordHoldControls from './CordHoldControls.svelte';
+	import CordHeldPost from './CordHeldPost.svelte';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { cord_space_member_sees } from './cord_space_audience.ts';
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
@@ -162,6 +187,7 @@
 	import { to_cord_mention_candidates, type CordMentionCandidate } from './cord_mention_picker.ts';
 	import {
 		CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
+		CORD_CHAT_EDIT_GONE_MESSAGE,
 		CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS,
 		use_format_cord_error
 	} from './cord_errors.ts';
@@ -187,6 +213,8 @@
 	const visibility = cord_page_visibility_context.get_maybe();
 	const spaces_state = cord_spaces_state_context.get();
 	const audience_state = cord_space_audience_state_context.get();
+	// what waits for approval, in a build that holds posts
+	const holds = cord_holds_state_context.get_maybe();
 
 	// the page keys this component by the space, so its first ids are its only
 	// ones, which a rename or a reload of the space list, replacing `space`,
@@ -215,7 +243,9 @@
 		// up again
 		on_space_gone: async () => {
 			if (await spaces_state.recheck_space(cord_id, space_id, closed.signal)) chat.resume();
-		}
+		},
+		// a send or an edit that waits for approval shows at once, waiting
+		on_held: holds ? (hold) => holds.held(hold) : undefined
 	});
 	// closing the page stops its timers, catch-up, and queued sends
 	$effect(() => () => {
@@ -375,7 +405,43 @@
 									null
 								: null
 					};
-	const entries = $derived(chat.entries.map(to_entry));
+	/** A new message of yours waiting, as the log keys it. */
+	const to_hold_key = (hold: CordHoldJson): string => `hold:${hold.id}`;
+
+	/** Your posts waiting here: new messages at the log's end, edits by their message. */
+	const held = $derived(
+		to_cord_chat_holds(
+			holds ? to_cord_space_holds_by(holds.shown, space_id, cord_page.self_actor_id) : []
+		)
+	);
+	const held_by_key = $derived(new Map(held.creates.map((h) => [to_hold_key(h), h])));
+	/** The nonces of your new messages waiting: a send of one still unsent gives way to it. */
+	const held_nonces = $derived(new Set(held.creates.map((h) => h.nonce)));
+
+	/** The words for a refused change to a hold of yours. */
+	const hold_error = (hold: CordHoldJson): string | null =>
+		holds ? format_error(holds.hold_withdraw.error(hold.id)) || null : null;
+
+	const to_hold_entry = (hold: CordHoldJson): CordMessageLogEntry => ({
+		kind: 'message',
+		key: to_hold_key(hold),
+		name: 'you',
+		body: hold.body,
+		status: 'sent',
+		error: null,
+		created_at: hold.created_at,
+		mark: to_cord_hold_mark(hold.state),
+		note: hold.state === 'refused' ? CORD_HOLD_REFUSED_NOTE : null,
+		editing: hold_editing === hold.id,
+		change_error: hold_error(hold)
+	});
+
+	const entries = $derived([
+		...chat.entries
+			.filter((e) => !(e.kind === 'message' && !e.message && held_nonces.has(e.nonce)))
+			.map(to_entry),
+		...held.creates.map(to_hold_entry)
+	]);
 	// the log shows once it knows where to open
 	const loaded = $derived(chat.loaded && chat.opened_at !== null);
 	const earliest_key = $derived(chat.messages[0]?.key);
@@ -462,6 +528,7 @@
 		if (!chat.start_edit(entry.key)) return;
 		// an edit closes a palette open anywhere, its own message's included
 		reacting = null;
+		cancel_hold_edit();
 		edit_draft = new CordTextDraft({ keep: true, text: entry.message.body });
 	};
 
@@ -512,6 +579,56 @@
 	/** A message as its controls name it: "your message from …", or its author's. */
 	const message_label = (entry: CordChatMessageEntry): string =>
 		`${entry.own ? 'your' : `${to_cord_actor_label(actor_name(entry.message.author_id))}'s`} message from ${to_short_time(entry.message.created_at)}`;
+
+	/** What a hold of yours's controls act on: "your waiting message from …". */
+	const hold_label = (hold: CordHoldJson): string =>
+		to_cord_hold_target(
+			'your',
+			hold.act === 'create' ? 'message' : 'edit',
+			hold.state,
+			to_short_time(hold.created_at)
+		);
+
+	// a new message of yours waiting, open for editing, one at a time, and its draft
+	let hold_editing: Uuid | null = $state.raw(null);
+	let hold_edit_draft: CordTextDraft | null = $state.raw(null);
+	let hold_editor_el: HTMLElement | undefined = $state.raw();
+	const start_hold_edit = (hold: CordHoldJson): void => {
+		chat.cancel_edit();
+		reacting = null;
+		hold_editing = hold.id;
+		hold_edit_draft = new CordTextDraft({ keep: true, text: hold.body });
+	};
+	const cancel_hold_edit = (): void => {
+		hold_editing = null;
+		hold_edit_draft = null;
+	};
+	// one gone meanwhile closes its edit
+	$effect.pre(() => {
+		if (hold_editing !== null && !held.creates.some((h) => h.id === hold_editing)) {
+			cancel_hold_edit();
+		}
+	});
+	const save_hold_edit = (hold: CordHoldJson, text: string): CordTextSent => {
+		if (!holds) return { ok: false, message: CORD_CHAT_EDIT_GONE_MESSAGE };
+		const sent = holds.update(hold.id, text, {
+			max: CORD_CHAT_MESSAGE_MAX,
+			allow_blank: hold.attachments.length > 0
+		});
+		if (!sent.ok) return sent;
+		return {
+			...sent,
+			settled: sent.settled.then((settled) => {
+				if (settled.ok && hold_editing === hold.id) cancel_hold_edit();
+				return settled;
+			})
+		};
+	};
+	use_cord_edit_focus({
+		get_editing: () => hold_editing,
+		get_form: () => (hold_edit_draft ? hold_editor_el : undefined),
+		fallback: () => log?.focus()
+	});
 
 	/** The react control's name, and its palette's: for its message. */
 	const react_label = (entry: CordChatMessageEntry): string => `react to ${message_label(entry)}`;
@@ -584,6 +701,7 @@
 		{actions}
 		{editor}
 		{attachments}
+		{held_edit}
 		{reactions}
 		bind:this={log}
 	/>
@@ -664,7 +782,10 @@
      else's to remove where the tiers allow; each named for its message -->
 {#snippet actions(log_entry: CordMessageLogMessage)}
 	{@const entry = sent_by_key.get(String(log_entry.key))}
-	{#if entry && entry.message.deleted_at === null}
+	{@const hold = held_by_key.get(String(log_entry.key))}
+	{#if hold}
+		<CordHoldControls {hold} target={hold_label(hold)} onedit={() => start_hold_edit(hold)} />
+	{:else if entry && entry.message.deleted_at === null}
 		<button
 			type="button"
 			class="sized_sm plain"
@@ -679,7 +800,7 @@
 		<CordMessageControls
 			target={message_label(entry)}
 			key={entry.key}
-			onedit={entry.own ? () => start_edit(entry) : undefined}
+			onedit={entry.own && !held.edits.has(entry.message.id) ? () => start_edit(entry) : undefined}
 			ondelete={() => confirm_delete(entry.key)}
 			delete_verb={entry.own ? 'delete' : can_remove(entry) ? 'remove' : null}
 			pending={chat.message_delete.loading(entry.message.id)}
@@ -716,7 +837,17 @@
 <!-- a message's files under its body: images inline, anything else a download -->
 {#snippet attachments(log_entry: CordMessageLogMessage)}
 	{@const entry = sent_by_key.get(String(log_entry.key))}
-	{#if entry && entry.message.deleted_at === null && entry.message.attachments.length}
+	{@const hold = held_by_key.get(String(log_entry.key))}
+	{#if hold && hold.attachments.length}
+		<CordMessageAttachments
+			attachments={hold.attachments}
+			cord_id={space.cord_id}
+			space_id={space.id}
+			message_id={hold.id}
+			held
+			message_label={hold_label(hold)}
+		/>
+	{:else if entry && entry.message.deleted_at === null && entry.message.attachments.length}
 		<CordMessageAttachments
 			attachments={entry.message.attachments}
 			cord_id={space.cord_id}
@@ -728,8 +859,24 @@
 {/snippet}
 
 <!-- an edit, in the body's place: Enter saves, Escape or cancel closes it -->
-{#snippet editor(_log_entry: CordMessageLogMessage)}
-	{#if edit_draft}
+{#snippet editor(log_entry: CordMessageLogMessage)}
+	{@const hold = held_by_key.get(String(log_entry.key))}
+	{#if hold && hold_edit_draft}
+		<div class="mb_sm" bind:this={hold_editor_el}>
+			<CordMessageForm
+				draft={hold_edit_draft}
+				send={(text) => save_hold_edit(hold, text)}
+				max={CORD_CHAT_MESSAGE_MAX}
+				placeholder="your message"
+				label="edit {hold_label(hold)}"
+				submit_label="save"
+				name="edit"
+				oncancel={cancel_hold_edit}
+				autofocus
+				{mention_candidates}
+			/>
+		</div>
+	{:else if !hold && edit_draft}
 		<div class="mb_sm" bind:this={editor_el}>
 			<CordMessageForm
 				draft={edit_draft}
@@ -744,6 +891,22 @@
 				{mention_candidates}
 			/>
 		</div>
+	{/if}
+{/snippet}
+
+<!-- new words for a message of yours, waiting for approval, under the words they'd replace -->
+{#snippet held_edit(log_entry: CordMessageLogMessage)}
+	{@const entry = sent_by_key.get(String(log_entry.key))}
+	{@const hold = entry ? held.edits.get(entry.message.id) : undefined}
+	{#if entry && hold}
+		<CordHeldPost
+			{hold}
+			target="your {hold.state === 'refused' ? 'edit' : 'waiting edit'} of {message_label(
+				entry
+			)}{hold.state === 'refused' ? " that wasn't approved" : ''}"
+			max={CORD_CHAT_MESSAGE_MAX}
+			allow_blank={entry.message.attachments.length > 0}
+		/>
 	{/if}
 {/snippet}
 

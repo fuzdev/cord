@@ -229,6 +229,17 @@ export const CORD_CHAT_EDIT_GONE_MESSAGE = "That message isn't here anymore.";
 export const CORD_EDIT_UNKNOWN_MESSAGE =
 	'The connection dropped while this was on its way, so it may or may not have been saved. Saving it again is safe.';
 
+/** What a held post's edit form says for words left blank. */
+export const CORD_HOLD_EMPTY_MESSAGE =
+	"There's nothing to send. To take the post back, withdraw it instead.";
+
+/** What a held post's edit form says for a post that isn't waiting anymore. */
+export const CORD_HOLD_GONE_MESSAGE = "That post isn't waiting anymore.";
+
+/** What a held post's edit form says for words over the kind's longest, `max`. */
+export const to_cord_hold_too_long_message = (max: number): string =>
+	`That's too long to send. It's up to ${max} characters.`;
+
 /** A thread page's words for a thread its space doesn't hold. */
 export const CORD_FORUM_THREAD_NOT_FOUND_MESSAGE = 'This thread is gone, or was never here.';
 
@@ -431,6 +442,16 @@ export const CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 export const CORD_FORUM_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	...CORD_REQUEST_ERROR_REASONS,
 	[ERROR_CORD_FORUM_POST_FORBIDDEN]: () => "That post isn't yours to remove."
+};
+
+/**
+ * cord's words for a decision on a waiting post, on the queue page: changed
+ * words are read again there, so the words say it's shown as it is now.
+ */
+export const CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
+	...CORD_REQUEST_ERROR_REASONS,
+	[ERROR_CORD_HOLD_CHANGED]: () =>
+		'Its author changed it since you read it. It shows as it is now, to look over again.'
 };
 
 /** What a read that's tried again by itself says when the connection dropped. */

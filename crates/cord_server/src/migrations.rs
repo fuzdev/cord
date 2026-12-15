@@ -347,6 +347,13 @@ INSERT INTO cord_setting (id, approval_required) VALUES (1, false)
 /// - `act` is `create` (a new post) or `edit` (new words for the written
 ///   post `edits_id`, which names a row of the kind's own table with no
 ///   foreign key, since the base never references a kind's tables).
+///   `edits_revision` is an edit's: the written post's `revision` as the
+///   edit is held, or held again over a waiting or refused one, `NULL` for a
+///   create. The post's revision moves only as it's edited or deleted, which
+///   drops its held edit unless approving it, and an edit back to its own
+///   words withdraws the held one rather than waiting, so approving a held
+///   edit always writes, and a client tells its written copy by a higher
+///   revision.
 ///   `parent_id` is the kind's: the post a reply answers, unchecked here.
 ///   `thread_id` is a forum's: the thread a held reply or edit is in (the
 ///   reply's parent's, the edited post's), set as it's held, `NULL` for a
@@ -386,6 +393,7 @@ CREATE TABLE IF NOT EXISTS cord_hold (
     parent_id UUID,
     thread_id UUID,
     edits_id UUID,
+    edits_revision INTEGER,
     title TEXT,
     body TEXT NOT NULL,
     nonce TEXT,
@@ -395,6 +403,8 @@ CREATE TABLE IF NOT EXISTS cord_hold (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT cord_hold_act_known CHECK (act IN ('create', 'edit')),
     CONSTRAINT cord_hold_edits_on_edit CHECK ((act = 'edit') = (edits_id IS NOT NULL)),
+    CONSTRAINT cord_hold_edits_revision_on_edit
+        CHECK ((act = 'edit') = (edits_revision IS NOT NULL)),
     CONSTRAINT cord_hold_nonce_on_create CHECK ((act = 'create') = (nonce IS NOT NULL)),
     CONSTRAINT cord_hold_closed_known CHECK (
         closed_as IS NULL OR closed_as = 'refused'

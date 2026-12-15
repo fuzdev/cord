@@ -11,7 +11,8 @@ import {
 	type CordForumPostJson,
 	type CordForumThreadCreateOutput,
 	type CordForumThreadJson,
-	type CordForumThreadListOutput
+	type CordForumThreadListOutput,
+	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
 import { CordForumThreadsState } from '#lib/ui/cord_forum_threads_state.svelte.ts';
 import {
@@ -120,17 +121,19 @@ const open = async (
 	const held = create_held_api();
 	let nonces = 0;
 	const gone = { count: 0 };
+	const held_holds: Array<CordHoldJson> = [];
 	const state = new CordForumThreadsState({
 		api: held.api,
 		cord_id: PORCH,
 		space_id: GARDEN,
 		create_nonce: () => `nonce${++nonces}`,
-		on_space_gone: () => gone.count++
+		on_space_gone: () => gone.count++,
+		on_held: (hold) => held_holds.push(hold)
 	});
 	const fetched = state.fetch(order);
 	held.lists[0]!.answer({ threads, has_more });
 	await fetched;
-	return { ...held, state, gone };
+	return { ...held, state, gone, held_holds };
 };
 
 describe('CordForumThreadsState listing', () => {
@@ -334,20 +337,22 @@ describe('CordForumThreadsState starting a thread', () => {
 		assert.deepEqual(titles(state), ['t9', 't10', 't5']);
 	});
 
-	test('a thread waiting for approval settles as sent, with no thread, and lists nowhere', async () => {
-		const { state, creates } = await open([thread(9, { pinned: true }), thread(5)], false);
+	test('a thread waiting for approval settles as sent, with no thread, lists nowhere, and hands its hold over', async () => {
+		const { state, creates, held_holds } = await open(
+			[thread(9, { pinned: true }), thread(5)],
+			false
+		);
 		const sent = state.start_thread('a title', 'hello');
-		creates[0]!.answer({
-			outcome: 'waiting',
-			hold: create_forum_hold(1, id(9), id(9), {
-				parent_id: null,
-				thread_id: null,
-				title: 'a title',
-				nonce: 'nonce1'
-			})
+		const hold = create_forum_hold(1, id(9), id(9), {
+			parent_id: null,
+			thread_id: null,
+			title: 'a title',
+			nonce: 'nonce1'
 		});
+		creates[0]!.answer({ outcome: 'waiting', hold });
 		const settled = sent.ok ? await sent.settled : null;
 		assert.deepEqual(settled, { ok: true, thread: null });
+		assert.deepEqual(held_holds, [hold]);
 		assert.deepEqual(titles(state), ['t9', 't5']);
 		// it landed: the same words again are a new thread
 		state.start_thread('a title', 'hello');
@@ -440,7 +445,8 @@ describe('CordForumThreadsState starting a thread', () => {
 const open_live = async (
 	threads: Array<CordForumThreadJson>,
 	has_more: boolean,
-	order: 'activity' | 'new' = 'activity'
+	order: 'activity' | 'new' = 'activity',
+	held_nonces: ReadonlySet<string> = new Set()
 ) => {
 	const held = create_held_api();
 	const timers = new FakeTimers();
@@ -453,7 +459,8 @@ const open_live = async (
 		timers,
 		create_nonce: () => `nonce${++nonces}`,
 		get_self_actor_id: () => ADA,
-		on_space_gone: () => gone.count++
+		on_space_gone: () => gone.count++,
+		is_held_create: (p) => held_nonces.has(p.nonce)
 	});
 	const fetched = state.fetch(order);
 	held.lists[0]!.answer({ threads, has_more });
@@ -1112,5 +1119,17 @@ describe('CordForumThreadsState listing this tab’s own threads', () => {
 		assert.deepEqual(titles(state), ['t4', 't3']);
 		state.start_thread('a title', 'hello');
 		assert.strictEqual(creates[1]!.input.nonce, 'nonce1');
+	});
+});
+
+describe('CordForumThreadsState and what waited for approval', () => {
+	test('a thread of yours approved after waiting lists at once; another’s under its nonce waits', async () => {
+		const { state } = await open_live([thread(5)], false, 'activity', new Set(['held']));
+		push(state, thread(9), { nonce: 'held' });
+		assert.deepEqual(titles(state), ['t9', 't5']);
+		assert.deepEqual(state.changed, []);
+		push(state, thread(10), { nonce: 'held', author_id: BEA });
+		assert.deepEqual(titles(state), ['t9', 't5']);
+		assert.lengthOf(state.changed, 1);
 	});
 });
