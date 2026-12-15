@@ -23,7 +23,9 @@
  *   nothing unread: only a post numbered past every one known here is new. A
  *   lock or a pin, which has no post, says nothing to read. A push for a
  *   forum the cord's answer doesn't hold loads the cord again.
- * - **The pages an open forum reads** (`learn_threads`, `learn_posts`), which
+ * - **The pages an open forum reads** (`learn_threads`, `learn_posts`), and
+ *   the changes it catches up on (`learn_threads` again, and
+ *   `learn_changed_posts`, which says of each post it holds alone), which
  *   say what's unread beside what they show. They reach past the list's caps,
  *   and can come before it: what's learned of a forum not yet loaded is held
  *   for its threads, and not shown in the rail.
@@ -63,7 +65,9 @@ import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type {
 	CordForumEventParams,
+	CordForumPostChangeListOutput,
 	CordForumPostListOutput,
+	CordForumThreadChangeListOutput,
 	CordForumThreadListOutput,
 	CordForumThreadUnreadJson,
 	CordForumUnreadJson,
@@ -271,8 +275,15 @@ export class CordForumReadState implements CordSpaceReadState {
 		});
 	}
 
-	/** Learn what's unread in the threads of a page of `cord_forum_thread_list`. Untracked. */
-	learn_threads(cord_id: Uuid, space_id: Uuid, page: CordForumThreadListOutput): void {
+	/**
+	 * Learn what's unread in the threads of a page of `cord_forum_thread_list`
+	 * or `cord_forum_thread_change_list`, which answer it alike. Untracked.
+	 */
+	learn_threads(
+		cord_id: Uuid,
+		space_id: Uuid,
+		page: CordForumThreadListOutput | CordForumThreadChangeListOutput
+	): void {
 		untrack(() => {
 			const space = this.#space(cord_id, space_id);
 			const unread = new Map(page.unread.map((t) => [t.thread_id, t]));
@@ -303,6 +314,26 @@ export class CordForumReadState implements CordSpaceReadState {
 			this.#space(cord_id, space_id)
 				.thread(thread.id)
 				.learn({ after_seq, through_seq, seqs: unread, has_more: has_more ? null : false });
+		});
+	}
+
+	/**
+	 * Learn which posts of a page of `cord_forum_post_change_list` are unread:
+	 * it names each of its own posts, read or not, and says nothing of the
+	 * stretches between them. Untracked.
+	 */
+	learn_changed_posts(
+		cord_id: Uuid,
+		space_id: Uuid,
+		{ thread, posts, unread }: CordForumPostChangeListOutput
+	): void {
+		untrack(() => {
+			const named = new Set(unread);
+			const held = this.#space(cord_id, space_id).thread(thread.id);
+			for (const { seq } of posts) {
+				if (named.has(seq)) held.add(seq);
+				else held.remove(seq);
+			}
 		});
 	}
 

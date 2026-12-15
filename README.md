@@ -129,7 +129,15 @@ database.
   instance, where its operator can read them too. New replies and threads
   arrive as they're written without moving what you're reading: reply
   counts change in place, and a button at the bottom says what's new, then
-  puts it where it belongs, marked until you've seen it. A post is unread
+  puts it where it belongs, marked until you've seen it. Each member can
+  edit and delete their own posts, an opening post's edit taking the
+  thread's title with it, and owners and stewards can remove others' by
+  the same rules as in chat, the post keeping its place with a note that
+  it was deleted or removed; a thread whose opening post is gone lists as
+  a deleted thread while its replies stand. Owners and stewards pin a
+  thread to the top of the list by recent activity, and lock one so only
+  they can reply or edit there, while everyone can still delete what they
+  wrote. A post is unread
   until it's been on your screen: the rail counts the threads with something
   unread, each thread says how many of its posts are, and a button in it goes
   to the next one; a forum or a thread can also be marked all read

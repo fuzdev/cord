@@ -4,6 +4,7 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { CordForumThreadJson } from '#lib/cord_action_specs.ts';
 import {
 	CORD_FORUM_THREAD_DELETED,
+	to_cord_forum_thread_flags,
 	to_cord_forum_threads_changed,
 	to_cord_forum_threads_in_order,
 	to_newer_cord_forum_thread
@@ -114,4 +115,13 @@ describe('to_cord_forum_threads_changed', () => {
 			letters(changed)
 		);
 	});
+});
+
+test('a lock and a pin read as quiet words, the lock first, nothing for neither', () => {
+	const flags = (locked: boolean, pinned: boolean) =>
+		to_cord_forum_thread_flags({ locked, pinned });
+	assert.deepEqual(
+		[flags(false, false), flags(true, false), flags(false, true), flags(true, true)],
+		['', 'locked', 'pinned', 'locked · pinned']
+	);
 });

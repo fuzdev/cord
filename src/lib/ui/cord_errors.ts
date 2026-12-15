@@ -217,12 +217,22 @@ export const CORD_CHAT_EDIT_TOO_LONG_MESSAGE = `That's too long to save. A messa
 /** What a chat message's edit form says for a message that's gone while it was open. */
 export const CORD_CHAT_EDIT_GONE_MESSAGE = "That message isn't here anymore.";
 
-/** What a chat message's edit form says for an edit on the wire when the connection dropped. */
-export const CORD_CHAT_EDIT_UNKNOWN_MESSAGE =
+/** What an edit form, a chat message's or a forum post's, says for an edit on the wire when the connection dropped. */
+export const CORD_EDIT_UNKNOWN_MESSAGE =
 	'The connection dropped while this was on its way, so it may or may not have been saved. Saving it again is safe.';
 
 /** A thread page's words for a thread its space doesn't hold. */
 export const CORD_FORUM_THREAD_NOT_FOUND_MESSAGE = 'This thread is gone, or was never here.';
+
+/** What a forum post's edit form says for an edit with nothing in it. */
+export const CORD_FORUM_EDIT_EMPTY_MESSAGE =
+	"There's nothing to save. To take the post down, delete it instead.";
+
+/** What a forum post's edit form says for an edit over `CORD_FORUM_POST_MAX`. */
+export const CORD_FORUM_EDIT_TOO_LONG_MESSAGE = `That's too long to save. A post is up to ${CORD_FORUM_POST_MAX} characters.`;
+
+/** What a forum post's edit form says for a post that's gone while it was open. */
+export const CORD_FORUM_EDIT_GONE_MESSAGE = "That post isn't here anymore.";
 
 /** What a forum's thread form says for a thread with no title. */
 export const CORD_FORUM_THREAD_TITLE_EMPTY_MESSAGE = 'A thread needs a title.';
@@ -393,6 +403,16 @@ export const CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 export const CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	...CORD_REQUEST_ERROR_REASONS,
 	[ERROR_CORD_CHAT_MESSAGE_FORBIDDEN]: () => "That message isn't yours to remove."
+};
+
+/**
+ * cord's words for a delete of someone else's forum post, an owner's or
+ * steward's, as `CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS` are a chat
+ * message's.
+ */
+export const CORD_FORUM_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
+	...CORD_REQUEST_ERROR_REASONS,
+	[ERROR_CORD_FORUM_POST_FORBIDDEN]: () => "That post isn't yours to remove."
 };
 
 /** What a read that's tried again by itself says when the connection dropped. */
@@ -628,13 +648,13 @@ export const to_cord_chat_send_failure = (error: unknown): CordTextFailure => {
 };
 
 /**
- * How an edit of a chat message the server refused, or that the connection
- * lost, shows in its form: `unknown` for one on the wire when the
+ * How an edit of a chat message or a forum post the server refused, or that
+ * the connection lost, shows in its form: `unknown` for one on the wire when the
  * connection dropped, else `failed`, with the shared words for its reason.
  */
-export const to_cord_chat_edit_failure = (error: unknown): CordTextFailure =>
+export const to_cord_edit_failure = (error: unknown): CordTextFailure =>
 	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
-		? { status: 'unknown', message: CORD_CHAT_EDIT_UNKNOWN_MESSAGE }
+		? { status: 'unknown', message: CORD_EDIT_UNKNOWN_MESSAGE }
 		: { status: 'failed', message: to_cord_send_failure_message(error) };
 
 /**

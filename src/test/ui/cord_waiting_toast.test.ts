@@ -10,14 +10,24 @@ import {
 test('the words count what a press puts in place', () => {
 	assert.deepEqual([0, 1, 2].map(to_cord_new_replies_words), ['', '1 new reply', '2 new replies']);
 	assert.deepEqual(
-		[0, 1, 2].map((count) => to_cord_new_threads_words(count, count)),
+		[0, 1, 2].map((count) => to_cord_new_threads_words(count, count, count)),
 		['', '1 new thread', '2 new threads']
 	);
 	assert.deepEqual(
-		[1, 2].map((count) => to_cord_new_threads_words(count, 0)),
+		[1, 2].map((count) => to_cord_new_threads_words(count, 0, count)),
 		['new activity in 1 thread', 'new activity in 2 threads']
 	);
-	assert.strictEqual(to_cord_new_threads_words(3, 2), 'new activity in 3 threads');
+	assert.strictEqual(to_cord_new_threads_words(3, 2, 3), 'new activity in 3 threads');
+	// the ones a thread passing them moves count nothing new
+	assert.strictEqual(to_cord_new_threads_words(3, 1, 1), '1 new thread');
+	assert.strictEqual(to_cord_new_threads_words(3, 0, 1), 'new activity in 1 thread');
+});
+
+test('a move with nothing new says only that the order changed', () => {
+	assert.deepEqual(
+		[1, 2].map((count) => to_cord_new_threads_words(count, 0, 0)),
+		['the order changed', 'the order changed']
+	);
 });
 
 test('a mark says whether the thread or only its replies are new', () => {

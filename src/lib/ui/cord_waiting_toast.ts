@@ -12,13 +12,22 @@ export const to_cord_new_replies_words = (count: number): string =>
 
 /**
  * The words for `count` threads waiting on a forum's list, empty for none:
- * new threads when all of them are (`count_new`), else activity, which a
- * mix of new ones and new replies is too.
+ * new threads when every one with something new is (`count_new` of
+ * `count_active`), else activity in those with something new, a mix of new
+ * ones and new replies too; with nothing new in any (a pin or an unpin moved
+ * them), only that the order changed.
  */
-export const to_cord_new_threads_words = (count: number, count_new: number): string => {
+export const to_cord_new_threads_words = (
+	count: number,
+	count_new: number,
+	count_active: number
+): string => {
 	if (count === 0) return '';
-	if (count_new === count) return count === 1 ? '1 new thread' : `${count} new threads`;
-	return `new activity in ${count === 1 ? '1 thread' : `${count} threads`}`;
+	if (count_active === 0) return 'the order changed';
+	if (count_new === count_active) {
+		return count_new === 1 ? '1 new thread' : `${count_new} new threads`;
+	}
+	return `new activity in ${count_active === 1 ? '1 thread' : `${count_active} threads`}`;
 };
 
 /** What the mark on a thread a press added or moved says, by whether it's brand new. */

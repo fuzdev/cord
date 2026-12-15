@@ -260,6 +260,19 @@ describe('cord forum', () => {
 			}),
 			"the activity order's cursor on the new order"
 		);
+		// past every pinned thread, the most active unpinned one, which a list
+		// whose first page is all pins reads for what was there
+		await call(fixture, fixture, 'cord_forum_thread_update', {
+			cord_id: cord.id,
+			space_id: board,
+			thread_id: threads[1]!.thread.id,
+			pinned: true
+		});
+		assert.deepEqual(await list({ order: 'activity' }), [['b', 'a', 'c'], false]);
+		assert.deepEqual(
+			await list({ order: 'activity', before_pinned: true, before_activity_seq: 0, limit: 1 }),
+			[['a'], true]
+		);
 	});
 
 	test('a session socket carries forum writes and reads', async () => {
@@ -841,13 +854,18 @@ interface ForumSocketApi {
 	cord_forum_thread_create: (input: unknown) => Promise<unknown>;
 	cord_forum_post_list: (input: unknown) => Promise<unknown>;
 	cord_forum_post_create: (input: unknown) => Promise<unknown>;
+	cord_forum_thread_change_list: (input: unknown) => Promise<unknown>;
+	cord_forum_post_change_list: (input: unknown) => Promise<unknown>;
 }
 
 const socket_forum_api = (socket: WsTransportClient): ForumSocketApi => ({
 	cord_forum_thread_list: (input) => request_rpc(socket, 'cord_forum_thread_list', input),
 	cord_forum_thread_create: (input) => request_rpc(socket, 'cord_forum_thread_create', input),
 	cord_forum_post_list: (input) => request_rpc(socket, 'cord_forum_post_list', input),
-	cord_forum_post_create: (input) => request_rpc(socket, 'cord_forum_post_create', input)
+	cord_forum_post_create: (input) => request_rpc(socket, 'cord_forum_post_create', input),
+	cord_forum_thread_change_list: (input) =>
+		request_rpc(socket, 'cord_forum_thread_change_list', input),
+	cord_forum_post_change_list: (input) => request_rpc(socket, 'cord_forum_post_change_list', input)
 });
 
 const as_api = (api: ForumSocketApi): ThrowingApi<FrontendActionsApi> =>
@@ -918,7 +936,7 @@ describe("the forum's client states over a socket", () => {
 		}
 	});
 
-	test('a thread loads every page, replies at depth, and catches up past its tail', async () => {
+	test('a thread loads every page, replies at depth, and catches up by change', async () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
@@ -932,12 +950,17 @@ describe("the forum's client states over a socket", () => {
 		try {
 			const api = socket_forum_api(socket);
 			const pages: Array<unknown> = [];
+			const changes: Array<unknown> = [];
 			const state = new CordForumThreadState({
 				api: as_api({
 					...api,
 					cord_forum_post_list: (input) => {
 						pages.push((input as { after_seq: number }).after_seq);
 						return api.cord_forum_post_list(input);
+					},
+					cord_forum_post_change_list: (input) => {
+						changes.push((input as { after_changed_seq: number }).after_changed_seq);
+						return api.cord_forum_post_change_list(input);
 					}
 				}),
 				cord_id: cord.id,
@@ -966,7 +989,8 @@ describe("the forum's client states over a socket", () => {
 			assert.isFalse(state.tree.posts.has(theirs.id), 'not yet read');
 			assert.strictEqual(state.tree.loaded_through_seq, through, 'the cursor stays');
 
-			// the catch-up reads past the tail: theirs, and the own reply once
+			// the catch-up reads what changed since the first page: theirs, and
+			// the own reply once
 			pages.length = 0;
 			await state.catch_up();
 			assert.isNull(state.catching_up.error);
@@ -975,8 +999,13 @@ describe("the forum's client states over a socket", () => {
 			assert.strictEqual(state.tree.posts.size, 7);
 			assert.deepEqual(depths(), [0, 1, 2, 3, 4, 1, 5]);
 			assert.strictEqual(state.thread?.reply_count, 6);
-			assert.strictEqual(state.tree.loaded_through_seq, settled.post.seq);
-			assert.deepEqual(pages, [through]);
+			assert.strictEqual(
+				state.tree.loaded_through_seq,
+				through,
+				'a change list moves no page cursor'
+			);
+			assert.deepEqual(pages, []);
+			assert.strictEqual(changes.length, 1, 'one page of changes');
 
 			// a thread the space doesn't hold
 			const missing = new CordForumThreadState({
@@ -1169,7 +1198,11 @@ describe("the forum's client states over a socket", () => {
 			cord_forum_thread_list: (input: unknown) => tab.request('cord_forum_thread_list', input),
 			cord_forum_thread_create: (input: unknown) => tab.request('cord_forum_thread_create', input),
 			cord_forum_post_list: (input: unknown) => tab.request('cord_forum_post_list', input),
-			cord_forum_post_create: (input: unknown) => tab.request('cord_forum_post_create', input)
+			cord_forum_post_create: (input: unknown) => tab.request('cord_forum_post_create', input),
+			cord_forum_thread_change_list: (input: unknown) =>
+				tab.request('cord_forum_thread_change_list', input),
+			cord_forum_post_change_list: (input: unknown) =>
+				tab.request('cord_forum_post_change_list', input)
 		} as unknown as ThrowingApi<FrontendActionsApi>;
 		const get_self_actor_id = (): Uuid => ada.actor.id;
 		const options = { api, cord_id: cord.id, space_id: board, get_self_actor_id };

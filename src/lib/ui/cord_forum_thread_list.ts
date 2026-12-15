@@ -44,6 +44,14 @@ export const to_newer_cord_forum_thread = (
 /** What stands in for the title of a thread whose opening post was deleted, its title with it. */
 export const CORD_FORUM_THREAD_DELETED = 'deleted thread';
 
+/**
+ * What a thread's lock and pin say, as quiet words beside it ("locked ·
+ * pinned"), empty for neither: words, so neither is told by colour alone.
+ */
+export const to_cord_forum_thread_flags = (
+	thread: Pick<CordForumThreadJson, 'locked' | 'pinned'>
+): string => [thread.locked && 'locked', thread.pinned && 'pinned'].filter(Boolean).join(' · ');
+
 /** Whether a thread has a post left; one with none is gone. */
 export const is_cord_forum_thread_live = (thread: CordForumThreadJson): boolean =>
 	thread.live_count > 0;

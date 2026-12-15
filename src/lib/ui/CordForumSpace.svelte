@@ -33,6 +33,11 @@
 	 * once seen), brings the list's start into view, and takes focus to the
 	 * first of them.
 	 *
+	 * A pinned thread lists first in the activity order, and a row says
+	 * "locked" and "pinned" as quiet words beside its title, as the thread's
+	 * page says them under its title. A press that only moves rows, a pin's
+	 * or an unpin's, says only that the order changed, and marks nothing.
+	 *
 	 * In a build whose root has the forum's read state (`CordForumReadState`),
 	 * a row says how many of its thread's posts are unread, the opening one
 	 * among them, and "mark all read" (`CordMarkAllRead`) marks the whole forum,
@@ -62,13 +67,17 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
-	import { CORD_FORUM_THREAD_DELETED } from './cord_forum_thread_list.ts';
+	import {
+		CORD_FORUM_THREAD_DELETED,
+		to_cord_forum_thread_flags
+	} from './cord_forum_thread_list.ts';
 	import { CordForumThreadsState } from './cord_forum_threads_state.svelte.ts';
 	import { use_format_cord_catch_up_error, use_format_cord_error } from './cord_errors.ts';
 	import { to_cord_isolated } from './cord_names.ts';
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { CordMarks } from './cord_marks.svelte.ts';
+	import type { CordTextSent } from './cord_text_draft.svelte.ts';
 	import { to_cord_new_threads_words, to_cord_thread_mark_word } from './cord_waiting_toast.ts';
 	import CordCatchUpNotice from './CordCatchUpNotice.svelte';
 	import CordMarkAllRead from './CordMarkAllRead.svelte';
@@ -187,10 +196,12 @@
 			focus_form = false;
 			starting = true;
 		}
-		const { changed_new } = threads;
+		const { changed_new, changed_active } = threads;
 		const changed = threads.apply_order();
-		for (const id of changed) mark_words.set(id, to_cord_thread_mark_word(changed_new.has(id)));
-		marks.mark(changed);
+		// a thread only a pin moved, or one another passed, has nothing new to mark
+		const marked = changed.filter((id) => changed_active.has(id));
+		for (const id of marked) mark_words.set(id, to_cord_thread_mark_word(changed_new.has(id)));
+		marks.mark(marked);
 		const [first] = changed;
 		if (!first) return;
 		void tick().then(() => {
@@ -220,6 +231,20 @@
 	const open_started = (thread: CordForumThreadJson): void => {
 		if (!mounted || to_uuid_param(page.params.space_id) !== thread.space_id) return;
 		void goto(to_thread_href(thread.id));
+	};
+
+	/** Start a thread from the form, opening its page once it lands. */
+	const start_thread = (title: string, body: string): CordTextSent => {
+		const sent = threads.start_thread(title, body);
+		if (!sent.ok) return sent;
+		return {
+			ok: true,
+			keep: true,
+			settled: sent.settled.then((settled) => {
+				if (settled.ok) open_started(settled.thread);
+				return settled;
+			})
+		};
 	};
 
 	/** "{n} replies", one reply singular. */
@@ -255,8 +280,7 @@
 	<section>
 		<h3>start a thread</h3>
 		<CordForumThreadForm
-			start={(title, body) => threads.start_thread(title, body)}
-			onstarted={open_started}
+			send={start_thread}
 			oncancel={threads.threads.length ? close_form : undefined}
 			autofocus={focus_form}
 		/>
@@ -302,6 +326,9 @@
 						{#if thread.title}<bdi>{thread.title}</bdi>{:else}{CORD_FORUM_THREAD_DELETED}{/if}
 					</strong>
 				</a>
+				{#if thread.locked || thread.pinned}
+					<span class="text_50 font_size_sm">{to_cord_forum_thread_flags(thread)}</span>
+				{/if}
 				<CordMark {marks} key={thread.id} word={mark_words.get(thread.id)} />
 				<!-- one line whatever its count and time come to, so a row's height holds -->
 				<div class="row gap_xs text_50 font_size_sm">
@@ -342,7 +369,11 @@
 
 {#if threads.loaded}
 	<CordWaitingToast
-		words={to_cord_new_threads_words(threads.changed.length, threads.changed_new.size)}
+		words={to_cord_new_threads_words(
+			threads.changed.length,
+			threads.changed_new.size,
+			threads.changed_active.size
+		)}
 		onpress={apply_order}
 	/>
 	<CordCatchUpNotice

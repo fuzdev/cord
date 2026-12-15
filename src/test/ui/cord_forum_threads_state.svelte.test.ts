@@ -45,15 +45,26 @@ const opening = (t: CordForumThreadJson, nonce: string): CordForumPostJson =>
 
 type Api = ThrowingApi<FrontendActionsApi>;
 type ListInput = Parameters<Api['cord_forum_thread_list']>[0];
+type ChangeListInput = Parameters<Api['cord_forum_thread_change_list']>[0];
 type CreateInput = Parameters<Api['cord_forum_thread_create']>[0];
 
-/** An API whose list and create answers the test gives by hand, in call order. */
+/** A page as a test answers it: `last_change` the newest of its threads' when left out. */
+type HeldPage = Omit<CordForumThreadListOutput, 'unread' | 'last_change'> & {
+	last_change?: number;
+};
+
+/**
+ * An API whose answers the test gives by hand, in call order: the reads, the
+ * list's (`cord_forum_thread_list`) and a catch-up's
+ * (`cord_forum_thread_change_list`) in one list, and the creates.
+ */
 const create_held_api = () => {
 	const lists: Array<{
-		input: ListInput;
+		method: 'cord_forum_thread_list' | 'cord_forum_thread_change_list';
+		input: Partial<ListInput & ChangeListInput>;
 		signal: AbortSignal | undefined;
 		/** Answers the page, nothing on it unread. */
-		answer: (output: Omit<CordForumThreadListOutput, 'unread' | 'last_change'>) => void;
+		answer: (output: HeldPage) => void;
 		fail: (error: unknown) => void;
 	}> = [];
 	const creates: Array<{
@@ -61,16 +72,27 @@ const create_held_api = () => {
 		answer: (output: CordForumThreadCreateOutput) => void;
 		fail: (error: unknown) => void;
 	}> = [];
-	const api = create_stub_api<Api>({
-		cord_forum_thread_list: (input: ListInput, options?: { signal?: AbortSignal }) =>
+	const read =
+		(method: 'cord_forum_thread_list' | 'cord_forum_thread_change_list') =>
+		(input: ListInput | ChangeListInput, options?: { signal?: AbortSignal }) =>
 			new Promise<CordForumThreadListOutput>((resolve, reject) => {
 				lists.push({
+					method,
 					input,
 					signal: options?.signal,
-					answer: (output) => resolve({ ...output, unread: [], last_change: 0 }),
+					answer: ({ threads, has_more, last_change }) =>
+						resolve({
+							threads,
+							has_more,
+							unread: [],
+							last_change: last_change ?? Math.max(0, ...threads.map((t) => t.changed_seq))
+						}),
 					fail: reject
 				});
-			}),
+			});
+	const api = create_stub_api<Api>({
+		cord_forum_thread_list: read('cord_forum_thread_list'),
+		cord_forum_thread_change_list: read('cord_forum_thread_change_list'),
 		cord_forum_thread_create: (input: CreateInput) =>
 			new Promise<CordForumThreadCreateOutput>((resolve, reject) => {
 				creates.push({ input, answer: resolve, fail: reject });
@@ -131,7 +153,7 @@ describe('CordForumThreadsState listing', () => {
 		lists[1]!.answer({ threads: [thread(4)], has_more: false });
 		await more;
 		const caught = state.catch_up();
-		lists[2]!.answer({ threads: [thread(10), thread(9)], has_more: true });
+		lists[2]!.answer({ threads: [thread(10), thread(9)], has_more: false });
 		await caught;
 		assert.deepEqual(pages, [['t9'], ['t4'], ['t10', 't9']]);
 		state.dispose();
@@ -439,6 +461,9 @@ const changed = (state: CordForumThreadsState): Array<number> =>
 const changed_new = (state: CordForumThreadsState): Array<number> =>
 	[...state.changed_new].map((thread_id) => Number(thread_id.slice(-12)));
 
+const changed_active = (state: CordForumThreadsState): Array<number> =>
+	[...state.changed_active].map((thread_id) => Number(thread_id.slice(-12)));
+
 describe('CordForumThreadsState telling new threads from new replies', () => {
 	test('a thread started since is new, replies and all, until it’s shown', async () => {
 		const { state } = await open_live([thread(3), thread(2)], false);
@@ -485,6 +510,111 @@ describe('CordForumThreadsState telling new threads from new replies', () => {
 		const empty = await open_live([], false);
 		push(empty.state, thread(1));
 		assert.deepEqual(changed_new(empty.state), [1]);
+	});
+
+	test('a first page of only pinned threads reads the most active unpinned one beside it', async () => {
+		const { api, lists } = create_held_api();
+		const state = new CordForumThreadsState({ api, cord_id: PORCH, space_id: GARDEN });
+		const fetched = state.fetch('activity');
+		lists[0]!.answer({ threads: [thread(2, { pinned: true })], has_more: true });
+		await settle();
+		assert.isFalse(state.loaded, 'not shown until it knows what was there');
+		assert.deepEqual(lists[1]!.input, {
+			cord_id: PORCH,
+			space_id: GARDEN,
+			order: 'activity',
+			before_pinned: true,
+			before_activity_seq: 0,
+			limit: 1
+		});
+		lists[1]!.answer({ threads: [bumped(5, 9, 3)], has_more: true });
+		await fetched;
+		assert.deepEqual(titles(state), ['t2']);
+		const more = state.load_more();
+		lists[2]!.answer({ threads: [bumped(5, 9, 3)], has_more: true });
+		await more;
+		// an old one from below, bumped, isn't new, though its seq is past the pinned one's
+		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: bumped(7, 10, 1), post: null });
+		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: thread(11), post: null });
+		assert.deepEqual(changed(state), [11, 7]);
+		assert.deepEqual(changed_new(state), [11]);
+		// the new order's first page needs no other read
+		void state.fetch('new');
+		lists[3]!.answer({ threads: [thread(2, { pinned: true })], has_more: true });
+		await settle();
+		assert.strictEqual(lists.length, 4);
+		state.dispose();
+	});
+
+	test('a thread only a pin or an unpin moved has nothing new; replies and new threads do', async () => {
+		const { state } = await open_live([thread(5), thread(4), thread(3)], true);
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: thread(3, { pinned: true, changed_seq: 6 }),
+			post: null
+		});
+		assert.deepEqual(changed(state), [3]);
+		assert.deepEqual(changed_active(state), []);
+		push(state, bumped(4, 7, 1));
+		assert.deepEqual(changed(state), [3, 4]);
+		assert.deepEqual(changed_active(state), [4]);
+		push(state, thread(8), { nonce: 'theirs', author_id: BEA });
+		assert.deepEqual(changed_active(state), [8, 4]);
+		assert.deepEqual(changed_new(state), [8]);
+		state.apply_order();
+		assert.deepEqual(changed_active(state), []);
+		// once shown, a later reply is new again, and only that
+		push(state, bumped(5, 9, 1));
+		assert.deepEqual(changed_active(state), [5]);
+	});
+
+	test('a thread a press moved is placed anew: pinning it later says nothing new', async () => {
+		const { state } = await open_live([thread(5), thread(4), thread(3)], false);
+		push(state, bumped(3, 7, 1, { changed_seq: 7 }));
+		assert.deepEqual(changed_active(state), [3]);
+		state.apply_order();
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: bumped(4, 4, 0, { pinned: true, changed_seq: 8 }),
+			post: null
+		});
+		state.apply_order();
+		// 3, which a press moved, now sits below the pinned 4: pinning it says nothing new
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: bumped(3, 7, 1, { pinned: true, changed_seq: 9 }),
+			post: null
+		});
+		assert.include(changed(state), 3);
+		assert.deepEqual(changed_active(state), []);
+	});
+
+	test('an old thread from below the pages, pinned to the top, has nothing new', async () => {
+		const { state } = await open_live([thread(5), thread(4)], true);
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: thread(2, { pinned: true, changed_seq: 9 }),
+			post: null
+		});
+		assert.deepEqual(changed(state), [2]);
+		assert.deepEqual(changed_active(state), []);
+		assert.deepEqual(changed_new(state), []);
+	});
+
+	test('a thread passed by an unpinned one has nothing new', async () => {
+		const { state } = await open_live([thread(3, { pinned: true }), thread(5), thread(4)], false);
+		state.receive({
+			cord_id: PORCH,
+			space_id: GARDEN,
+			thread: thread(3, { pinned: false, changed_seq: 10 }),
+			post: null
+		});
+		assert.deepEqual(changed(state), [5, 4]);
+		assert.deepEqual(changed_active(state), []);
 	});
 
 	test('another order starts over from its own first page', async () => {
@@ -717,68 +847,82 @@ describe('CordForumThreadsState paging as threads move', () => {
 });
 
 describe('CordForumThreadsState catching up', () => {
-	test('reads the activity order from the top whichever order is shown, until what it knew', async () => {
+	test('reads the threads changed since the first page, whichever order is shown', async () => {
 		const { state, lists } = await open_live([thread(9), thread(8)], true, 'new');
 		state.set_subscribed(1);
+		assert.strictEqual(lists[1]!.method, 'cord_forum_thread_change_list');
 		assert.deepEqual(lists[1]!.input, {
 			cord_id: PORCH,
 			space_id: GARDEN,
-			order: 'activity',
+			after_changed_seq: 9,
 			limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX
 		});
-		lists[1]!.answer({ threads: [bumped(8, 14, 2), bumped(2, 13, 1)], has_more: true });
-		await settle();
-		const { input } = lists[2]!;
-		assert.strictEqual('before_activity_seq' in input && input.before_activity_seq, 13);
-		lists[2]!.answer({ threads: [thread(10), thread(9)], has_more: true });
-		await settle();
-		assert.strictEqual(lists.length, 3, 'the rest have had nothing since');
-		assert.deepEqual(titles(state), ['t9', 't8']);
-		assert.strictEqual(state.threads[1]!.reply_count, 2);
-		assert.deepEqual(changed(state), [10], 'not the old one further down');
-	});
-
-	test('a page of pinned threads, however old, doesn’t end it', async () => {
-		const { state, lists } = await open_live(
-			[thread(2, { pinned: true }), thread(1, { pinned: true }), thread(9)],
-			true
-		);
-		const caught = state.catch_up();
 		lists[1]!.answer({
-			threads: [thread(2, { pinned: true }), thread(1, { pinned: true })],
+			threads: [bumped(2, 13, 1, { changed_seq: 13 }), bumped(8, 14, 2, { changed_seq: 14 })],
 			has_more: true
 		});
 		await settle();
+		// on from the last thread answered
+		assert.strictEqual(lists[2]!.input.after_changed_seq, 14);
+		lists[2]!.answer({ threads: [thread(15)], has_more: false, last_change: 16 });
+		await settle();
 		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer({ threads: [thread(11), thread(9)], has_more: true });
-		await caught;
-		assert.strictEqual(lists.length, 3);
-		assert.deepEqual(changed(state), [11]);
+		assert.deepEqual(titles(state), ['t9', 't8']);
+		assert.strictEqual(state.threads[1]!.reply_count, 2);
+		assert.deepEqual(changed(state), [15], 'not the old one further down');
+		// the next reads on from where the whole read was caught up to
+		void state.catch_up();
+		assert.strictEqual(lists[3]!.input.after_changed_seq, 16);
 	});
 
-	test('what it read through moves by a whole read, never by a push or a failed one', async () => {
+	test('a later page’s change number is past the first one’s, so it isn’t read on from', async () => {
+		const { state, lists } = await open_live([thread(9)], true);
+		const more = state.load_more();
+		lists[1]!.answer({ threads: [thread(4)], has_more: false, last_change: 12 });
+		await more;
+		void state.catch_up();
+		assert.strictEqual(lists[2]!.input.after_changed_seq, 9);
+	});
+
+	test('a missed edit, lock, and delete change rows where they stand, and a pin waits', async () => {
+		const { state, lists } = await open_live([thread(5), thread(4), thread(3), thread(2)], false);
+		const caught = state.catch_up();
+		lists[1]!.answer({
+			threads: [
+				thread(5, { title: 'better', changed_seq: 6 }),
+				thread(4, { locked: true, changed_seq: 7 }),
+				thread(3, { title: '', live_count: 0, changed_seq: 8 }),
+				thread(2, { pinned: true, changed_seq: 9 })
+			],
+			has_more: false
+		});
+		await caught;
+		assert.deepEqual(titles(state), ['better', 't4', 't2']);
+		assert.isTrue(state.threads[1]!.locked);
+		assert.isTrue(state.threads[2]!.pinned);
+		assert.deepEqual(changed(state), [2]);
+		assert.deepEqual(changed_active(state), [], 'a pin has nothing new');
+	});
+
+	test('where it reads from moves by a whole read, never by a push or a failed one', async () => {
 		const { state, lists, timers } = await open_live([thread(9), thread(8)], true);
-		// 10 was missed, 11 wasn't
 		push(state, thread(11), { nonce: 'theirs', author_id: BEA });
 		state.set_subscribed(1);
-		lists[1]!.answer({ threads: [thread(12), thread(11)], has_more: true });
-		await settle();
-		assert.strictEqual(lists.length, 3, 'past the push');
-		lists[2]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
+		assert.strictEqual(lists[1]!.input.after_changed_seq, 9, 'not past the push');
+		lists[1]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 		await settle();
 		assert.ok(state.catching_up.error);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-		lists[3]!.answer({ threads: [thread(12), thread(11)], has_more: true });
+		assert.strictEqual(lists[2]!.input.after_changed_seq, 9, 'nor past a failed read');
+		lists[2]!.answer({ threads: [thread(10), thread(11)], has_more: true });
 		await settle();
-		lists[4]!.answer({ threads: [thread(10), thread(9)], has_more: true });
+		assert.strictEqual(lists[3]!.input.after_changed_seq, 11);
+		lists[3]!.answer({ threads: [thread(12)], has_more: false });
 		await settle();
 		assert.isNull(state.catching_up.error);
 		assert.deepEqual(changed(state), [12, 11, 10]);
-		// the next stops at what that one read
-		const again = state.catch_up();
-		lists[5]!.answer({ threads: [thread(12), thread(11)], has_more: true });
-		await again;
-		assert.strictEqual(lists.length, 6);
+		void state.catch_up();
+		assert.strictEqual(lists[4]!.input.after_changed_seq, 12);
 	});
 
 	test('its authors are named, the waiting ones among them', async () => {
@@ -789,13 +933,11 @@ describe('CordForumThreadsState catching up', () => {
 	});
 
 	test('a page that goes no further ends it', async () => {
-		const { state, lists } = await open_live([thread(1)], false);
+		const { state, lists } = await open_live([thread(5)], false);
 		const caught = state.catch_up();
-		lists[1]!.answer({ threads: [thread(9), thread(8)], has_more: true });
-		await settle();
-		lists[2]!.answer({ threads: [thread(9), thread(8)], has_more: true });
+		lists[1]!.answer({ threads: [thread(4)], has_more: true });
 		await caught;
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(lists.length, 2);
 	});
 
 	test('coming back into view reads; a load under the same subscription doesn’t', async () => {

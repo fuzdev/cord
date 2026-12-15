@@ -25,7 +25,7 @@ import {
 	CORD_CHAT_EDIT_EMPTY_MESSAGE,
 	CORD_CHAT_EDIT_GONE_MESSAGE,
 	CORD_CHAT_EDIT_TOO_LONG_MESSAGE,
-	CORD_CHAT_EDIT_UNKNOWN_MESSAGE,
+	CORD_EDIT_UNKNOWN_MESSAGE,
 	CORD_SOCKET_LOST_REASON
 } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
@@ -356,10 +356,7 @@ describe('CordChatState editing', () => {
 		updates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 		const settled = await sent.settled;
 		assert.ok(!settled.ok);
-		assert.deepEqual(
-			[settled.status, settled.message],
-			['unknown', CORD_CHAT_EDIT_UNKNOWN_MESSAGE]
-		);
+		assert.deepEqual([settled.status, settled.message], ['unknown', CORD_EDIT_UNKNOWN_MESSAGE]);
 	});
 
 	test('a blank save, one over the cap, and one for no open edit are refused, sending nothing', async () => {

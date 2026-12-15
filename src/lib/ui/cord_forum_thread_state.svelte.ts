@@ -19,10 +19,12 @@
  * show yet goes to the tree's `waiting`, however it came: a push (`receive`,
  * a `cord_forum_event`) or a catch-up. `waiting_count` says how many
  * `show_waiting` would put in place, and it puts them there, answering
- * which, in reading order. One whose parent isn't held yet isn't counted,
+ * which, in reading order. One deleted before it was shown isn't counted,
+ * and isn't answered, though it goes in its place with the rest, so a reply
+ * to it has its parent. One whose parent isn't held yet isn't counted,
  * and makes the thread short (below), so it's read for. A post already
- * shown takes its newer copy where it is. A push that comes while the thread
- * loads joins it as it's first shown.
+ * shown takes its newer copy where it is: an edit, a delete. A push that
+ * comes while the thread loads joins it as it's first shown.
  *
  * **What this tab writes shows at once**, by its answer, its push, or a
  * catch-up, whichever comes first: a post is this tab's own when the
@@ -33,10 +35,14 @@
  * unknown is told (`on_own_landed`), so the form still holding it can let it
  * go.
  *
- * **Catching up** (`CordCatchUp`) reads every page after the newest `seq` a
- * page held, so it reads past whatever a push missed: on a new subscription
- * to the cord (`set_subscribed`), as the page comes back into view
- * (`set_visible`), and when the thread is short. A forum's `seq` counts the
+ * **Catching up** (`CordCatchUp`) reads every post that changed since the
+ * thread's first page was read (`cord_forum_post_change_list`, from that
+ * page's `last_change`, never a later page's, which is past changes to the
+ * pages before it), and the thread with them, so it reads past whatever a
+ * push missed, a write, an edit, a delete, a lock or a pin alike: on a new
+ * subscription to the cord (`set_subscribed`), as the page comes back into
+ * view (`set_visible`), and when the thread is short. Only a whole read
+ * moves where the next one starts. A forum's `seq` counts the
  * whole space's posts, so a gap says nothing here; the thread is whole when
  * the posts held, waiting ones included, are as many as its newest copy
  * counts (`reply_count` and the opening one). Pushes can be late as well as
@@ -54,8 +60,24 @@
  * outcome is unknown, sent again unchanged, repeats it, and the server
  * answers the reply it first wrote; once one lands, the next starts fresh.
  *
- * What a page says is unread isn't kept here: it goes to `on_page`, which the
- * thread's page gives the root's `CordForumReadState`.
+ * **Editing, deleting, pinning, and locking.** One post at a time is open
+ * for editing (`editing`; `start_edit`, `cancel_edit`), one of the
+ * signed-in actor's own that stands; whether its thread's lock lets them is
+ * the page's to say, by their role. `save_edit` answers as `reply` does,
+ * refusing with words a blank post, one over `CORD_FORUM_POST_MAX`, a title
+ * the server would refuse, and a post gone, and closing the edit, sending
+ * nothing, for words unchanged. It isn't optimistic: the post keeps its
+ * words until the server answers, then takes the copy answered and the edit
+ * closes; a failure keeps it open with words. An opening post's edit carries
+ * the thread's title. `delete_post` deletes a post, the caller's own or, for
+ * an owner or steward, another's (the server judges), and `update_thread`
+ * pins, unpins, locks, or unlocks the thread, each merging what the server
+ * answers, each on a slot whose failure the page words (`post_delete`,
+ * `thread_update`). An edit open on a post that's deleted closes.
+ *
+ * What a page says is unread isn't kept here: it goes to `on_page`, and a
+ * catch-up's to `on_changes`, which the thread's page gives the root's
+ * `CordForumReadState`.
  *
  * `fetch`, `receive`, and the `set_*` methods read nothing trackably, so a
  * component may call them from an `$effect`.
@@ -66,19 +88,33 @@
 import { untrack } from 'svelte';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { AsyncSlot } from '@fuzdev/fuz_app/ui/async_slot.svelte.ts';
+import { KeyedAsyncSlot } from '@fuzdev/fuz_app/ui/keyed_async_slot.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { Result } from '@fuzdev/fuz_util/result.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
 	CORD_FORUM_POST_LIST_LIMIT_MAX,
+	CORD_FORUM_POST_MAX,
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	type CordForumEventParams,
+	type CordForumPostChangeListOutput,
+	type CordForumPostDeleteOutput,
 	type CordForumPostJson,
 	type CordForumPostListOutput,
-	type CordForumThreadJson
+	type CordForumThreadJson,
+	type CordForumThreadUpdateOutput
 } from '../cord_action_specs.ts';
-import { is_cord_space_gone, rpc_error_reason, to_cord_forum_send_failure } from './cord_errors.ts';
+import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_text.ts';
+import {
+	CORD_FORUM_EDIT_EMPTY_MESSAGE,
+	CORD_FORUM_EDIT_GONE_MESSAGE,
+	CORD_FORUM_EDIT_TOO_LONG_MESSAGE,
+	is_cord_space_gone,
+	rpc_error_reason,
+	to_cord_edit_failure,
+	to_cord_forum_send_failure
+} from './cord_errors.ts';
 import {
 	CordCatchUp,
 	default_cord_catch_up_timers,
@@ -94,8 +130,17 @@ import {
 	cord_forum_tree_take,
 	type CordForumTree
 } from './cord_forum_tree.ts';
-import { CordForumNonces, to_cord_forum_post_body } from './cord_forum_sends.ts';
-import type { CordTextFailure, CordTextRefusal } from './cord_text_draft.svelte.ts';
+import {
+	CordForumNonces,
+	to_cord_forum_post_body,
+	to_cord_forum_thread_title
+} from './cord_forum_sends.ts';
+import type {
+	CordTextFailure,
+	CordTextRefusal,
+	CordTextSent,
+	CordTextSettled
+} from './cord_text_draft.svelte.ts';
 
 /** How a reply settled: the post, or a failure with words. */
 export type CordForumReplySettled = Result<{ post: CordForumPostJson }, CordTextFailure>;
@@ -143,6 +188,8 @@ export interface CordForumThreadStateOptions {
 	 * it shows, for which of its posts are unread.
 	 */
 	on_page?: (page: CordForumPostListOutput, after_seq: number) => void;
+	/** Called with each page of changes a catch-up reads, before any of it shows. */
+	on_changes?: (page: CordForumPostChangeListOutput) => void;
 	/**
 	 * Called when a reply that had settled as failed or unknown turns out to
 	 * have landed, with the text it carried, so a form still holding it lets it
@@ -161,6 +208,7 @@ export class CordForumThreadState {
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #on_space_gone: (() => void) | null;
 	readonly #on_page: ((page: CordForumPostListOutput, after_seq: number) => void) | null;
+	readonly #on_changes: ((page: CordForumPostChangeListOutput) => void) | null;
 	readonly #on_own_landed: ((post: CordForumPostJson, text: string) => void) | null;
 	readonly #nonces: CordForumNonces;
 	readonly #page_size: number;
@@ -169,8 +217,12 @@ export class CordForumThreadState {
 
 	/** The thread's load, every page of it. */
 	readonly list: AsyncSlot = new AsyncSlot();
-	/** A read of what was written since the thread loaded; a failure stays until one succeeds. */
+	/** A read of what changed since the thread loaded; a failure stays until one succeeds. */
 	readonly catching_up: AsyncSlot;
+	/** Each post's delete, by its id. */
+	readonly post_delete: KeyedAsyncSlot<Uuid, CordForumPostDeleteOutput> = new KeyedAsyncSlot();
+	/** A pin, an unpin, a lock, or an unlock of the thread. */
+	readonly thread_update: AsyncSlot<CordForumThreadUpdateOutput> = new AsyncSlot();
 
 	readonly cord_id: Uuid;
 	readonly space_id: Uuid;
@@ -183,10 +235,14 @@ export class CordForumThreadState {
 	loaded = $state.raw(false);
 	/** Whether the space holds no thread with the id, or the one it held is gone. */
 	not_found = $state.raw(false);
-	/** How many posts `show_waiting` would put in place. */
+	/** How many posts `show_waiting` would put in place, less any deleted before they're shown. */
 	readonly waiting_count: number = $derived(
-		this.loaded ? cord_forum_tree_insertable(this.tree).length : 0
+		this.loaded
+			? cord_forum_tree_insertable(this.tree).filter((post) => post.deleted_at === null).length
+			: 0
 	);
+	/** The id of the post open for editing, `null` with none. */
+	editing: Uuid | null = $state.raw(null);
 
 	/** Who wrote the posts held, the waiting ones included, `null` for a purged account. */
 	readonly author_ids: ReadonlySet<Uuid | null> = $derived(
@@ -197,6 +253,8 @@ export class CordForumThreadState {
 	#early_thread: CordForumThreadJson | null = null;
 	/** This tab's replies not yet landed, by nonce, each with what to do once found written. */
 	readonly #sends: Map<string, (post: CordForumPostJson) => void> = new Map();
+	/** The change number read through: the first page's, then each whole catch-up's. */
+	#last_change = 0;
 	/** The `activity_seq` of the thread as last read to its end: a count short at it stays short. */
 	#read_at_activity = 0;
 	#grace_timer: unknown = null;
@@ -215,6 +273,7 @@ export class CordForumThreadState {
 		this.#get_self_actor_id = options.get_self_actor_id ?? (() => null);
 		this.#on_space_gone = options.on_space_gone ?? null;
 		this.#on_page = options.on_page ?? null;
+		this.#on_changes = options.on_changes ?? null;
 		this.#on_own_landed = options.on_own_landed ?? null;
 		this.#nonces = new CordForumNonces(options.create_nonce);
 		this.#page_size = options.page_size ?? CORD_FORUM_POST_LIST_LIMIT_MAX;
@@ -244,6 +303,7 @@ export class CordForumThreadState {
 			let tree = CORD_FORUM_TREE_EMPTY;
 			let thread: CordForumThreadJson;
 			let has_more: boolean;
+			let last_change: number | null = null;
 			do {
 				const after_seq = tree.loaded_through_seq;
 				const page = await this.#api.cord_forum_post_list(
@@ -258,12 +318,15 @@ export class CordForumThreadState {
 				);
 				if (signal.aborted) return;
 				this.#on_page?.(page, after_seq);
+				// a later page's is past changes to the pages before it
+				last_change ??= page.last_change;
 				tree = cord_forum_tree_add_page(tree, page.posts);
 				thread = page.thread;
 				// a page that held nothing can't move the cursor, so it ends the read
 				has_more = page.has_more && page.posts.length > 0;
 			} while (has_more);
 			this.#read_at_activity = thread.activity_seq;
+			this.#last_change = last_change;
 			// nothing moves by joining as the thread is first shown, so what was
 			// pushed meanwhile does; what was already shown stays
 			const held = this.tree;
@@ -306,15 +369,16 @@ export class CordForumThreadState {
 	/**
 	 * Put every waiting post that has its place into the tree.
 	 *
-	 * @returns the ids put in place, in reading order: each post followed by
-	 * everything below it
+	 * @returns the ids put in place that stand, in reading order: each post
+	 * followed by everything below it; one deleted before it was shown is put
+	 * in place but not answered
 	 */
 	show_waiting(): ReadonlyArray<Uuid> {
 		return untrack(() => {
 			if (!this.loaded) return [];
 			const { tree, ids } = cord_forum_tree_release(this.tree);
 			this.tree = tree;
-			return ids;
+			return ids.filter((id) => tree.posts.get(id)?.deleted_at === null);
 		});
 	}
 
@@ -333,8 +397,8 @@ export class CordForumThreadState {
 	}
 
 	/**
-	 * Read what was written since the thread loaded: every page after the
-	 * newest `seq` a page held. Does nothing before the thread has loaded, and
+	 * Read every post that changed since the change number read through, with
+	 * the thread (the module doc). Does nothing before the thread has loaded, and
 	 * asked while a read is on its way, reads once more after it.
 	 *
 	 * @returns resolves once no read is running; never rejects
@@ -394,12 +458,150 @@ export class CordForumThreadState {
 		return { ok: true, settled, keep: true };
 	}
 
+	/**
+	 * Open the post `post_id` for editing, closing any other: one of the
+	 * signed-in actor's own, shown and standing. Untracked.
+	 *
+	 * @returns whether it opened
+	 */
+	start_edit(post_id: Uuid): boolean {
+		return untrack(() => {
+			const post = this.tree.posts.get(post_id);
+			const self = this.#get_self_actor_id();
+			if (!post || post.deleted_at !== null || self === null || post.author_id !== self) {
+				return false;
+			}
+			this.editing = post_id;
+			return true;
+		});
+	}
+
+	/** Close the edit open, if any; one on its way still lands. Untracked. */
+	cancel_edit(): void {
+		untrack(() => {
+			this.editing = null;
+		});
+	}
+
+	/**
+	 * Save `text` as the new words of the post open for editing, and `title`,
+	 * for an opening post, as the thread's (the module doc).
+	 *
+	 * @returns at once, whether it took them, and how it will settle
+	 */
+	save_edit(text: string, title?: string): CordTextSent {
+		return untrack((): CordTextSent => {
+			const post_id = this.editing;
+			const post = post_id === null ? undefined : this.tree.posts.get(post_id);
+			if (!post_id || !post || post.deleted_at !== null) {
+				return { ok: false, message: CORD_FORUM_EDIT_GONE_MESSAGE };
+			}
+			const trimmed = cord_text_trim(text);
+			if (cord_text_is_blank(trimmed)) return { ok: false, message: CORD_FORUM_EDIT_EMPTY_MESSAGE };
+			if (cord_text_length(trimmed) > CORD_FORUM_POST_MAX) {
+				return { ok: false, message: CORD_FORUM_EDIT_TOO_LONG_MESSAGE };
+			}
+			const checked = to_cord_forum_post_body(text);
+			if (!checked.ok) return checked;
+			// only an opening post carries the thread's title
+			let checked_title: string | undefined;
+			if (title !== undefined && post.parent_id === null) {
+				const titled = to_cord_forum_thread_title(title);
+				if (!titled.ok) return titled;
+				checked_title = titled.title;
+			}
+			const { body } = checked;
+			const title_changed = checked_title !== undefined && checked_title !== this.thread?.title;
+			if (body === post.body && !title_changed) {
+				this.editing = null;
+				return { ok: true, settled: Promise.resolve({ ok: true }) };
+			}
+			const { cord_id, space_id } = this;
+			const settled = this.#api
+				.cord_forum_post_update({
+					cord_id,
+					space_id,
+					post_id,
+					body,
+					...(title_changed && { title: checked_title })
+				})
+				.then(
+					(output): CordTextSettled => {
+						if (!this.#disposed) {
+							this.#merge(output.thread, output.post);
+							if (this.editing === post_id) this.editing = null;
+						}
+						return { ok: true };
+					},
+					(error: unknown): CordTextSettled => {
+						this.#check_refusal(error, false);
+						return { ok: false, ...to_cord_edit_failure(error) };
+					}
+				);
+			return { ok: true, settled };
+		});
+	}
+
+	/**
+	 * Delete the post `post_id`, one shown, merging the tombstone the server
+	 * answers. The server judges whether it's the caller's to delete; a
+	 * refusal is on `post_delete`. Reads nothing trackably.
+	 *
+	 * @returns whether it was deleted
+	 */
+	async delete_post(post_id: Uuid): Promise<boolean> {
+		const target = untrack(() => {
+			const post = this.tree.posts.get(post_id);
+			if (!post || post.deleted_at !== null) return null;
+			return { cord_id: this.cord_id, space_id: this.space_id, post_id };
+		});
+		if (!target) return false;
+		const output = await this.post_delete.run(post_id, (signal) =>
+			this.#api.cord_forum_post_delete(target, { signal })
+		);
+		if (!output) {
+			this.#check_refusal(this.post_delete.get(post_id)?.error_data, false);
+			return false;
+		}
+		if (!this.#disposed) this.#merge(output.thread, output.post);
+		return true;
+	}
+
+	/**
+	 * Pin or unpin, lock or unlock the thread, merging what the server
+	 * answers. A refusal is on `thread_update`. Reads nothing trackably.
+	 *
+	 * @returns whether the server answered
+	 */
+	async update_thread(flags: { pinned?: boolean; locked?: boolean }): Promise<boolean> {
+		const { cord_id, space_id, thread_id } = this;
+		const output = await this.thread_update.run((signal) =>
+			this.#api.cord_forum_thread_update({ cord_id, space_id, thread_id, ...flags }, { signal })
+		);
+		if (!output) {
+			this.#check_refusal(this.thread_update.error_data, false);
+			return false;
+		}
+		if (!this.#disposed) this.#merge(output.thread, null);
+		return true;
+	}
+
 	/** Abort what's loading, stop the timers, and take nothing more: the page closed. */
 	dispose(): void {
 		this.#disposed = true;
 		this.list.reset();
+		this.post_delete.reset();
+		this.thread_update.reset();
 		this.#catch_up.reset();
 		this.#clear_grace();
+	}
+
+	/** Take a write's answer: the thread as it left it, and the post it changed, if any. */
+	#merge(thread: CordForumThreadJson, post: CordForumPostJson | null): void {
+		if (!this.loaded) return;
+		this.thread = to_newer_cord_forum_thread(this.thread, thread);
+		this.#check_gone();
+		if (post) this.#take([post], false);
 	}
 
 	/** Take posts in: this tab's own shown at once, any other new one waiting (the module doc). */
@@ -408,6 +610,10 @@ export class CordForumThreadState {
 		const is_own = (post: CordForumPostJson): boolean =>
 			self !== null && post.author_id === self && this.#sends.has(post.nonce);
 		this.tree = cord_forum_tree_take(this.tree, posts, { from_page, shows: is_own });
+		// an edit open on a post deleted closes
+		if (this.editing !== null && this.tree.posts.get(this.editing)?.deleted_at !== null) {
+			this.editing = null;
+		}
 		for (const post of posts) {
 			if (!is_own(post)) continue;
 			const land = this.#sends.get(post.nonce);
@@ -417,36 +623,35 @@ export class CordForumThreadState {
 		this.#check_short();
 	}
 
-	/** Read every page after the newest `seq` a page held. */
+	/** Read every post that changed since the change number read through, with the thread. */
 	async #read_new(signal: AbortSignal): Promise<void> {
 		const { cord_id, space_id, thread_id } = this;
-		let has_more: boolean;
+		let after_changed_seq = this.#last_change;
 		let activity_seq: number;
+		let last_change: number;
 		// mid-read the thread counts posts its next pages hold
 		this.#reading = true;
 		try {
-			do {
-				const after_seq = this.tree.loaded_through_seq;
-				const page = await this.#api.cord_forum_post_list(
-					{
-						cord_id,
-						space_id,
-						thread_id,
-						after_seq,
-						limit: this.#page_size
-					},
+			for (;;) {
+				const page = await this.#api.cord_forum_post_change_list(
+					{ cord_id, space_id, thread_id, after_changed_seq, limit: this.#page_size },
 					{ signal }
 				);
 				if (signal.aborted) return;
-				this.#on_page?.(page, after_seq);
+				this.#on_changes?.(page);
 				this.thread = to_newer_cord_forum_thread(this.thread, page.thread);
-				this.#take(page.posts, true);
+				this.#take(page.posts, false);
 				activity_seq = page.thread.activity_seq;
-				has_more = page.has_more && page.posts.length > 0;
-			} while (has_more);
+				last_change = page.last_change;
+				const last = page.posts.at(-1);
+				// a page that went no further would be read for good
+				if (!page.has_more || !last || last.changed_seq <= after_changed_seq) break;
+				after_changed_seq = last.changed_seq;
+			}
 		} finally {
 			this.#reading = false;
 		}
+		this.#last_change = Math.max(this.#last_change, last_change);
 		this.#read_at_activity = Math.max(this.#read_at_activity, activity_seq);
 		this.#check_short();
 	}

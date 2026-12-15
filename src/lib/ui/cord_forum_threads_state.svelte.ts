@@ -20,22 +20,29 @@
  * thread new to the list, and the order new activity gives, wait:
  * `changed` names the threads `apply_order` would add or move, none when
  * it would change nothing, and `apply_order` puts the list in order. Of
- * those, `changed_new` names the brand new ones: not shown yet, and started
- * since the list's first page was read, by the space's `seq`, which numbers
- * threads and replies alike. Whatever the page answered last is at or past
+ * those, `changed_active` names the ones with something new: started, or
+ * replied to, since they were put where they stand (for one not shown, since
+ * the list's first page was read); a thread only a pin or an unpin moved, or
+ * one that moves as another passes it, has nothing new. Of those,
+ * `changed_new` names the brand new ones: not shown yet, and started since
+ * the list's first page was read, by the space's `seq`, which numbers
+ * threads and replies alike. The first page's newest activity is at or past
  * every thread there was, so an old one bumped up from below the pages
- * loaded isn't new, and a new one is however many replies it has. A
- * thread further down than the list has loaded isn't among them; a later
- * page brings it. Until the first page has loaded nothing is shown, so what
- * was pushed meanwhile takes its place with it.
+ * loaded isn't new, and a new one is however many replies it has. When a
+ * first page of the activity order holds only pinned threads, with more past
+ * it, that isn't so of an unpinned one further down, so the first page is
+ * read with the most active unpinned thread beside it. A thread further
+ * down than the list has loaded isn't among them; a later page brings it.
+ * Until the first page has loaded nothing is shown, so what was pushed
+ * meanwhile takes its place with it.
  *
  * **Catching up** (`CordCatchUp`): on a new subscription to the cord
  * (`set_subscribed`) and as the page comes back into view (`set_visible`),
- * the state reads the activity order from the top, whichever order is
- * shown, since a reply changes a row of either. The pinned threads come
- * first there, so it stops at the first page holding an unpinned thread no
- * more active than everything it had read through before: every thread past
- * that one has had nothing new.
+ * the state reads the threads that changed since the first page was read
+ * (`cord_forum_thread_change_list`, from that page's `last_change`, never a
+ * later page's, which is past changes to the pages before it), whichever
+ * order is shown, taking each as a push: a reply, an edit, a delete, a lock,
+ * a pin. Only a whole read moves where the next one starts.
  *
  * Changing the order forgets the threads loaded, and an answer for the order
  * before is dropped, as is any that comes once the page has closed
@@ -82,6 +89,7 @@ import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
 	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
 	type CordForumEventParams,
+	type CordForumThreadChangeListOutput,
 	type CordForumThreadJson,
 	type CordForumThreadListInput,
 	type CordForumThreadListOutput,
@@ -136,8 +144,8 @@ export interface CordForumThreadsStateOptions {
 	 * is told.
 	 */
 	on_space_gone?: () => void;
-	/** Called with each page read, for what's unread in its threads. */
-	on_page?: (page: CordForumThreadListOutput) => void;
+	/** Called with each page read, a catch-up's among them, for what's unread in its threads. */
+	on_page?: (page: CordForumThreadListOutput | CordForumThreadChangeListOutput) => void;
 	/** What a failed catch-up's retry waits on; the global timers by default. */
 	timers?: CordCatchUpTimers;
 }
@@ -150,7 +158,8 @@ export class CordForumThreadsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #on_space_gone: (() => void) | null;
-	readonly #on_page: ((page: CordForumThreadListOutput) => void) | null;
+	readonly #on_page:
+		((page: CordForumThreadListOutput | CordForumThreadChangeListOutput) => void) | null;
 	readonly #nonces: CordForumNonces;
 	readonly #catch_up: CordCatchUp;
 
@@ -158,7 +167,7 @@ export class CordForumThreadsState {
 	readonly list: AsyncSlot = new AsyncSlot();
 	/** A later page's load. */
 	readonly more: AsyncSlot = new AsyncSlot();
-	/** A read of the activity since the list loaded; a failure stays until one succeeds. */
+	/** A read of the threads that changed since the list loaded; a failure stays until one succeeds. */
 	readonly catching_up: AsyncSlot;
 
 	readonly cord_id: Uuid;
@@ -198,13 +207,28 @@ export class CordForumThreadsState {
 		this.loaded ? to_cord_forum_threads_changed(this.#shown, this.#ordered) : []
 	);
 
-	/** The newest `seq` the first page held: a thread past it was started since. */
-	#first_page_seq = $state.raw(0);
-	/** The ones of `changed` that are brand new to the reader; the rest have new replies (the module doc). */
+	/**
+	 * The newest activity there was as the first page was read: a thread
+	 * whose `seq` is past it was started since (the module doc).
+	 */
+	#started_through = $state.raw(0);
+	/** The `activity_seq` each thread shown had as it was put where it stands, by id. */
+	#placed: ReadonlyMap<Uuid, number> = $state.raw(new Map());
+	/** The ones of `changed` with something new to the reader; the rest only move (the module doc). */
+	readonly changed_active: ReadonlySet<Uuid> = $derived(
+		new Set(
+			this.changed.filter((id) => {
+				const thread = this.#known.get(id);
+				if (!thread) return false;
+				return thread.activity_seq > (this.#placed.get(id) ?? this.#started_through);
+			})
+		)
+	);
+	/** The ones of `changed` that are brand new to the reader (the module doc). */
 	readonly changed_new: ReadonlySet<Uuid> = $derived(
 		new Set(
 			this.changed.filter(
-				(id) => !this.#shown.includes(id) && (this.#known.get(id)?.seq ?? 0) > this.#first_page_seq
+				(id) => !this.#shown.includes(id) && (this.#known.get(id)?.seq ?? 0) > this.#started_through
 			)
 		)
 	);
@@ -215,11 +239,11 @@ export class CordForumThreadsState {
 	);
 
 	/**
-	 * The activity the state has read through: every thread last active at or
-	 * before it has had nothing new since it was read. Only a read moves it,
-	 * never a push, which can arrive with an earlier one missed.
+	 * The change number the state has read through: the first page's, then
+	 * each whole catch-up's. Only a read moves it, never a push, which can
+	 * arrive with an earlier one missed.
 	 */
-	#read_through = 0;
+	#last_change = 0;
 	/** The copies pushed while the first page is on its way, which it may predate. */
 	#pushed_since_fetch: Array<CordForumThreadJson> = [];
 	/** This tab's starts, by nonce, each with what settles it. */
@@ -238,7 +262,7 @@ export class CordForumThreadsState {
 		this.#on_page = options.on_page ?? null;
 		this.#nonces = new CordForumNonces(options.create_nonce);
 		this.#catch_up = new CordCatchUp({
-			read: (signal) => this.#read_activity(signal),
+			read: (signal) => this.#read_changes(signal),
 			is_ready: () => this.loaded && !this.#disposed,
 			stops: is_cord_space_gone,
 			on_stopped: (error) => this.#check_gone(error),
@@ -262,6 +286,8 @@ export class CordForumThreadsState {
 		await this.list.run(async (signal) => {
 			const page = await this.#api.cord_forum_thread_list({ cord_id, space_id, order }, { signal });
 			if (signal.aborted) return;
+			const started_through = await this.#read_started_through(order, page, signal);
+			if (signal.aborted) return;
 			this.#on_page?.(page);
 			const before = this.#known;
 			// what it holds, less anything it has dropped since it was last read
@@ -271,14 +297,18 @@ export class CordForumThreadsState {
 			this.#learn(page.threads.flatMap((t) => before.get(t.id) ?? []));
 			this.#pushed_since_fetch = [];
 			this.#end_at(page.threads, page.has_more);
-			this.#shown = to_cord_forum_threads_in_order(
-				this.#known,
-				page.threads.map((t) => t.id),
-				page.has_more ? this.#cursor : null,
-				order
+			this.#shown = [];
+			this.#placed = new Map();
+			this.#show(
+				to_cord_forum_threads_in_order(
+					this.#known,
+					page.threads.map((t) => t.id),
+					page.has_more ? this.#cursor : null,
+					order
+				)
 			);
-			this.#first_page_seq = Math.max(0, ...page.threads.map((t) => t.activity_seq));
-			this.#read_to(page.threads);
+			this.#started_through = started_through;
+			this.#last_change = page.last_change;
 			this.#space_gone = false;
 			this.loaded = true;
 			this.#catch_up.covered(since);
@@ -302,7 +332,7 @@ export class CordForumThreadsState {
 			this.#on_page?.(page);
 			this.#learn(page.threads);
 			this.#end_at(page.threads, page.has_more);
-			this.#shown = [...new Set([...this.#shown, ...page.threads.map((t) => t.id)])];
+			this.#show([...new Set([...this.#shown, ...page.threads.map((t) => t.id)])]);
 		});
 		this.#check_gone(this.more.error_data);
 	}
@@ -337,7 +367,7 @@ export class CordForumThreadsState {
 	apply_order(): ReadonlyArray<Uuid> {
 		return untrack(() => {
 			const { changed } = this;
-			if (changed.length) this.#shown = this.#ordered;
+			if (changed.length) this.#show(this.#ordered, changed);
 			return changed;
 		});
 	}
@@ -357,8 +387,9 @@ export class CordForumThreadsState {
 	}
 
 	/**
-	 * Read the activity since the list was last read, taking it as `receive`
-	 * takes a push. Does nothing before the list has loaded.
+	 * Read the threads that changed since the change number read through,
+	 * taking each as `receive` takes a push (the module doc). Does nothing
+	 * before the list has loaded.
 	 *
 	 * @returns resolves once no read is running; never rejects
 	 */
@@ -441,8 +472,9 @@ export class CordForumThreadsState {
 		this.#catch_up.reset();
 		this.#known = to_gone(this.#known);
 		this.#shown = [];
+		this.#placed = new Map();
 		this.#cursor = null;
-		this.#first_page_seq = 0;
+		this.#started_through = 0;
 		this.#pushed_since_fetch = [];
 		this.has_more = false;
 		this.loaded = false;
@@ -466,46 +498,64 @@ export class CordForumThreadsState {
 	}
 
 	/**
-	 * A read from the top answered `page` first: nothing it left out has more
-	 * activity than the most it holds, but what a later page of it answers.
+	 * Show `ids`, in that order: each not shown before, and each of `moved`,
+	 * taken as put where it stands at its activity now.
 	 */
-	#read_to(page: ReadonlyArray<CordForumThreadJson>): void {
-		for (const thread of page) {
-			if (thread.activity_seq > this.#read_through) this.#read_through = thread.activity_seq;
+	#show(ids: ReadonlyArray<Uuid>, moved: ReadonlyArray<Uuid> = []): void {
+		const placed = new Map(this.#placed);
+		const before = new Set(this.#shown);
+		for (const id of [...ids.filter((id) => !before.has(id)), ...moved]) {
+			const thread = this.#known.get(id);
+			if (thread) placed.set(id, thread.activity_seq);
 		}
+		this.#shown = ids;
+		this.#placed = placed;
 	}
 
-	/** Read the activity order from the top down to what was read through before (the module doc). */
-	async #read_activity(signal: AbortSignal): Promise<void> {
+	/**
+	 * The newest activity there was as `page`, a first page, was read: its
+	 * own newest, unless it's an activity order's first page of only pinned
+	 * threads with more past it, when the most active unpinned thread, read
+	 * now, may be newer (the module doc).
+	 */
+	async #read_started_through(
+		order: CordForumThreadOrder,
+		page: CordForumThreadListOutput,
+		signal: AbortSignal
+	): Promise<number> {
+		const newest = Math.max(0, ...page.threads.map((t) => t.activity_seq));
+		if (order !== 'activity' || !page.has_more || page.threads.some((t) => !t.pinned)) {
+			return newest;
+		}
 		const { cord_id, space_id } = this;
-		const read_through = this.#read_through;
-		let first: ReadonlyArray<CordForumThreadJson> | null = null;
-		let cursor: CordForumThreadPlace | null = null;
+		// past every pinned thread: the unpinned ones, the most active first
+		const below = await this.#api.cord_forum_thread_list(
+			{ cord_id, space_id, order, before_pinned: true, before_activity_seq: 0, limit: 1 },
+			{ signal }
+		);
+		return Math.max(newest, ...below.threads.map((t) => t.activity_seq));
+	}
+
+	/** Read every thread that changed since the change number read through, as pushes are taken. */
+	async #read_changes(signal: AbortSignal): Promise<void> {
+		const { cord_id, space_id } = this;
+		let after_changed_seq = this.#last_change;
 		for (;;) {
-			const page: CordForumThreadListOutput = await this.#api.cord_forum_thread_list(
-				{
-					cord_id,
-					space_id,
-					order: 'activity',
-					...(cursor && to_activity_cursor(cursor)),
-					limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX
-				},
+			const page = await this.#api.cord_forum_thread_change_list(
+				{ cord_id, space_id, after_changed_seq, limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX },
 				{ signal }
 			);
 			if (signal.aborted) return;
 			this.#on_page?.(page);
-			first ??= page.threads;
 			this.#learn(page.threads);
 			const last = page.threads.at(-1);
-			if (!page.has_more || !last) break;
-			// the pinned ones come first whatever their activity, so only an
-			// unpinned one says where the rest stand
-			if (page.threads.some((t) => !t.pinned && t.activity_seq <= read_through)) break;
 			// a page that went no further would be read for good
-			if (cursor && compare_cord_forum_threads('activity', cursor, last) >= 0) break;
-			cursor = last;
+			if (!page.has_more || !last || last.changed_seq <= after_changed_seq) {
+				this.#last_change = Math.max(this.#last_change, page.last_change);
+				return;
+			}
+			after_changed_seq = last.changed_seq;
 		}
-		this.#read_to(first);
 	}
 
 	/** List a thread this tab started where it goes, when it isn't shown yet. */
@@ -520,7 +570,7 @@ export class CordForumThreadsState {
 			return !!row && compare_cord_forum_threads(this.order, thread, row) < 0;
 		});
 		const index = before === -1 ? shown.length : before;
-		this.#shown = [...shown.slice(0, index), thread.id, ...shown.slice(index)];
+		this.#show([...shown.slice(0, index), thread.id, ...shown.slice(index)]);
 	}
 
 	/** End the catching up and say once that the space isn't there for the reader, when `error` says so. */

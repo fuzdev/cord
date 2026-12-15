@@ -362,6 +362,17 @@ describe('CordForumReadState, pages', () => {
 		assert.strictEqual(read.thread_unread(BOARD, T2), '1');
 		assert.strictEqual(read.thread_unread(BOARD, T3), '1', 'one not on the page stays');
 	});
+
+	test('a page of changes says of its own posts alone, never what lies between them', async () => {
+		const { read } = await loaded([space_json(9, [thread_json(T1, [2, 3, 5])])]);
+		read.learn_changed_posts(PORCH, BOARD, post_page(T1, [3, 11], [11], 11));
+		// 3 was read elsewhere, 11 is new, and 2 and 5 aren't named
+		assert.deepEqual(read.thread(BOARD, T1)?.seqs, [2, 5, 11]);
+		// a deleted one, named read, never comes back
+		read.learn_changed_posts(PORCH, BOARD, post_page(T1, [5], [], 11));
+		push(read, 5, T1);
+		assert.deepEqual(read.thread(BOARD, T1)?.seqs, [2, 11]);
+	});
 });
 
 describe('CordForumReadState, marking', () => {

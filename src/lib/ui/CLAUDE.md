@@ -56,7 +56,9 @@ Built by the page that shows it:
   deleting, reacting, the merge rules, catching up, gaps, marking read
 - `cord_attachment_uploads.svelte.ts` — a chat form's files and their nonce
 - `cord_forum_threads_state.svelte.ts`, `cord_forum_thread_state.svelte.ts` —
-  an open forum's thread list, and an open thread
+  an open forum's thread list, and an open thread: paging, replying,
+  editing, deleting, pinning and locking, the merge rules, catching up by
+  change number
 - `cord_forum_reading.svelte.ts` — which of an open thread's posts are unread,
   and reading them as they're seen
 - `cord_join_state.svelte.ts` — an invite link and a newcomer's way in
@@ -64,6 +66,8 @@ Built by the page that shows it:
 Shared under them: `cord_catch_up.svelte.ts` (when a view reads what it could
 have missed), `cord_text_draft.svelte.ts` (a form's draft, and the shape a
 send answers in), `cord_marks.svelte.ts` (what's marked until it's seen).
+Beside them, `cord_message_focus.svelte.ts` holds where focus goes as an
+edit closes or a confirmed delete lands, for chat's log and a forum thread.
 
 ## The pure modules
 
@@ -93,7 +97,9 @@ Rules and words kept apart from the page, so they're tested without one:
   `CordForumBackLink`, with `CordWaitingToast`, `CordMark`,
   `CordForumUnreadButton`, and `CordMarkAllRead`
 - **Shared by the kinds** — `CordMessageLog` (a line's text and chat),
-  `CordMessageForm` (those and a forum's replies), `CordMentionPicker`,
+  `CordMessageForm` (those and a forum's replies and their edits),
+  `CordMessageControls` (a chat message's and a forum post's edit, delete,
+  and remove), `CordMentionPicker`,
   `CordReactionChips`, `CordReactionPalette`, and `CordCatchUpNotice` (chat
   and forums)
 - **The a/v check** — `MediaCheck` and its `Media*` parts, over fuz_ui's
@@ -199,4 +205,6 @@ an input method, and touch. Don't describe it as verified:
 - a forum: the thread list, nested replies and their flat run past the cap,
   the forms and Ctrl+Enter, the waiting toast's announcements and where focus
   goes once it's pressed, the marks, "{n} unread" and the next one's button,
-  and "mark all read"
+  "mark all read", a post's controls and its edit forms, the pin and lock
+  buttons and their words, and the words kept to copy where a thread can't
+  take them

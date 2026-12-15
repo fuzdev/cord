@@ -222,7 +222,7 @@ import {
 	CORD_CHAT_MESSAGE_TOO_LONG_MESSAGE,
 	is_cord_connection_failure,
 	is_cord_space_gone,
-	to_cord_chat_edit_failure,
+	to_cord_edit_failure,
 	to_cord_chat_send_failure
 } from './cord_errors.ts';
 import { CORD_SOCKET_WAIT_TIMEOUT } from './cord_socket.svelte.ts';
@@ -1122,7 +1122,7 @@ export class CordChatState {
 					if (!output) {
 						return thrown === undefined
 							? { ok: false, status: 'failed', message: CORD_CHAT_EDIT_GONE_MESSAGE }
-							: { ok: false, ...to_cord_chat_edit_failure(thrown) };
+							: { ok: false, ...to_cord_edit_failure(thrown) };
 					}
 					if (!this.#disposed) {
 						this.#merge([output.message]);

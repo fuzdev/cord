@@ -6,7 +6,10 @@
 	 * space and the thread, and shows nothing of the thread until every page
 	 * of its posts has loaded. A thread the space doesn't hold shows a quiet
 	 * not-found view with the way back, as the route does for a malformed id,
-	 * and an open one turns into it once its last post is deleted.
+	 * and an open one turns into it once its last post is deleted. What was
+	 * being written there and not posted (a reply, the one at the foot) stays
+	 * in that view, in a read-only field to copy from, since nothing can post
+	 * it now; an edit closes with its post, as chat's does.
 	 *
 	 * The replies are nested lists (`ul` in `li`) by what each answers, in the
 	 * order they were written, rendered through one recursive snippet; each
@@ -49,6 +52,29 @@
 	 * written later, is let go from the form that still holds it, as it would
 	 * have been had the answer come.
 	 *
+	 * **Editing, deleting, pinning, and locking.** Each post that stands
+	 * offers its controls (`CordMessageControls`, as chat's messages do),
+	 * named for it ("edit your post from …", "remove bea's opening post from
+	 * …"): your own `edit` and `delete`, and for an owner or steward `remove`
+	 * on someone else's the tiers allow (`cord_role_can_delete_message`, a
+	 * former member's offered, the server judging). A delete or a remove
+	 * confirms first, and focus left in the post moves to it as its
+	 * tombstone ("deleted", or "removed by an owner or steward") takes the
+	 * controls away (`CordDeleteFocus`), or to the not-found heading when the
+	 * thread went with it. An edit opens in the post's place, prefilled, a
+	 * reply's in a `CordMessageForm` and the opening post's in a
+	 * `CordForumThreadForm` with the thread's title, and closes on save,
+	 * Escape, or cancel, focus going back to its `edit` button
+	 * (`use_cord_edit_focus`). In a locked thread only an owner or steward replies
+	 * or edits, so a member is offered neither, the foot saying why in words
+	 * in the form's place (and keeping what they were writing to copy, an
+	 * open edit's post among it, though not its title), and may still delete
+	 * their own. An edit open as the lock lands stays open behind it, its
+	 * form back on an unlock, and focus that was in a form the lock took
+	 * moves to the words saying why. "locked" and "pinned" show as quiet words
+	 * under the title; an owner or steward pins and unpins, locks and unlocks, by
+	 * the buttons beside them.
+	 *
 	 * **What's unread** (`CordForumReading`, in a build whose root has the
 	 * forum's read state) is marked as a new reply is, and is read as any of
 	 * its `article` comes on the screen, its replies, which its list item
@@ -84,7 +110,15 @@
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
 	import { CordForumReading } from './cord_forum_reading.svelte.ts';
-	import { CORD_FORUM_THREAD_DELETED } from './cord_forum_thread_list.ts';
+	import { cord_role_can_delete_message } from '../cord_roles.ts';
+	import { cord_text_is_blank } from '../cord_text.ts';
+	import { CordDeleteFocus, use_cord_edit_focus } from './cord_message_focus.svelte.ts';
+	import CordMessageControls from './CordMessageControls.svelte';
+	import CordForumThreadForm from './CordForumThreadForm.svelte';
+	import {
+		CORD_FORUM_THREAD_DELETED,
+		to_cord_forum_thread_flags
+	} from './cord_forum_thread_list.ts';
 	import { CordForumThreadState } from './cord_forum_thread_state.svelte.ts';
 	import {
 		CORD_FORUM_INDENT_MAX,
@@ -95,6 +129,7 @@
 	import { to_cord_actor_label, to_cord_isolated, type CordActorName } from './cord_names.ts';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
 	import {
+		CORD_FORUM_REMOVE_REQUEST_ERROR_REASONS,
 		CORD_FORUM_THREAD_NOT_FOUND_MESSAGE,
 		use_format_cord_catch_up_error,
 		use_format_cord_error
@@ -111,6 +146,7 @@
 
 	const format_error = use_format_cord_error();
 	const format_catch_up_error = use_format_cord_catch_up_error();
+	const format_remove_error = use_format_cord_error(CORD_FORUM_REMOVE_REQUEST_ERROR_REASONS);
 
 	const {
 		space,
@@ -163,6 +199,9 @@
 		},
 		on_page: read_state
 			? (page, after_seq) => read_state.learn_posts(cord_id, space_id, after_seq, page)
+			: undefined,
+		on_changes: read_state
+			? (page) => read_state.learn_changed_posts(cord_id, space_id, page)
 			: undefined,
 		on_own_landed: (post, text) => landed_late(post, text)
 	});
@@ -240,12 +279,94 @@
 			minute: '2-digit'
 		});
 
+	/** Whether the signed-in actor wrote `post`. */
+	const is_own = (post: CordForumPostJson): boolean =>
+		post.author_id !== null && post.author_id === cord_page.self_actor_id;
+
+	/** A post as its controls name it: "your post from …", or its author's, an opening post's said so. */
+	const post_label = (post: CordForumPostJson): string => {
+		const what = post.parent_id === null ? 'opening post' : 'post';
+		const whose = is_own(post) ? 'your' : `${to_cord_actor_label(author_of(post))}'s`;
+		return `${whose} ${what} from ${to_short_time(post.created_at)}`;
+	};
+
 	/** "reply to {name}'s post from {time}", or to your own. */
-	const reply_label = (post: CordForumPostJson): string => {
-		const time = to_short_time(post.created_at);
-		return post.author_id !== null && post.author_id === cord_page.self_actor_id
-			? `reply to your post from ${time}`
-			: `reply to ${to_cord_actor_label(author_of(post))}'s post from ${time}`;
+	const reply_label = (post: CordForumPostJson): string => `reply to ${post_label(post)}`;
+
+	/** Whether the viewer is one of the cord's owners or stewards, whom a lock doesn't hold. */
+	const manages = $derived(cord_page.can_manage);
+	/** Whether the viewer may reply here: anyone, unless it's locked. */
+	const can_reply = $derived(!thread_state.thread?.locked || manages);
+
+	/** Whether the viewer may edit `post`: their own, standing, unless a lock holds them. */
+	const can_edit = (post: CordForumPostJson): boolean =>
+		is_own(post) && !post.deleted_at && can_reply;
+
+	/** Whether `post`'s edit shows: open on it, and the lock still lets them. */
+	const editing_shown = (post: CordForumPostJson): boolean =>
+		thread_state.editing === post.id && !!edit_draft && can_edit(post);
+
+	// a lock takes a member's forms away: focus in one moves to the words saying why
+	let locked_el: HTMLElement | undefined = $state.raw();
+	let refocus_locked = false;
+	$effect.pre(() => {
+		if (can_reply) return;
+		const active = document.activeElement;
+		if (active && active !== document.body && active.closest('form')) refocus_locked = true;
+	});
+	$effect(() => {
+		if (!locked_el || !refocus_locked) return;
+		refocus_locked = false;
+		locked_el.focus();
+	});
+
+	/** Whether the viewer may remove someone else's post: the tiers, against its author's role here. */
+	const can_remove = (post: CordForumPostJson): boolean => {
+		const { role } = cord_page;
+		// before the member list loads, every author would read as a former member
+		if (!role || is_own(post) || !cord_page.members_loaded) return false;
+		const author =
+			post.author_id === null ? undefined : cord_page.members_state.get_member(post.author_id);
+		// a former member's role isn't known here: offered, and the server judges
+		return cord_role_can_delete_message(role, author?.role ?? null);
+	};
+
+	/** The words for a post's refused delete, by whether it was a remove. */
+	const delete_error = (post: CordForumPostJson): string =>
+		(is_own(post) ? format_error : format_remove_error)(thread_state.post_delete.error(post.id));
+
+	// an edit's draft, made as it opens, prefilled with the post
+	let edit_draft = $state.raw<CordTextDraft | null>(null);
+	let editor_el: HTMLElement | undefined = $state.raw();
+	const start_edit = (post: CordForumPostJson): void => {
+		if (!thread_state.start_edit(post.id)) return;
+		edit_draft = new CordTextDraft({ keep: true, text: post.body });
+	};
+	// as an edit closes, focus in its form goes back to its edit button
+	use_cord_edit_focus({
+		get_editing: () => thread_state.editing,
+		get_form: () => editor_el,
+		fallback: (post_id) => focus_post(post_id as Uuid, false)
+	});
+
+	// a delete or remove you confirm takes the post's controls with it, and
+	// focus left there moves to its tombstone, or to the heading once the
+	// thread is gone
+	let not_found_el: HTMLElement | undefined = $state.raw();
+	const delete_focus = new CordDeleteFocus({
+		get_state: (post_id) => {
+			const post = thread_state.tree.posts.get(post_id as Uuid);
+			return !post ? 'missing' : post.deleted_at === null ? 'standing' : 'deleted';
+		},
+		get_item: (post_id) => document.getElementById(`post-${post_id}`),
+		focus_after: (post_id) => {
+			const el = document.getElementById(`post-${post_id}`);
+			if (el) el.focus();
+			else not_found_el?.focus();
+		}
+	});
+	const confirm_delete = (post: CordForumPostJson): void => {
+		delete_focus.confirm(post.id, () => thread_state.delete_post(post.id));
 	};
 
 	/** A deleted post's words, by whether its author took it down. */
@@ -386,13 +507,30 @@
 
 	// the form at the foot answers the opening post
 	const foot_draft = new CordTextDraft();
+
+	/** What was being written here and not posted, which a page that can't post it anymore keeps to copy. */
+	const unsent = $derived(
+		[
+			foot_draft.text,
+			replying ? reply_draft.text : '',
+			thread_state.editing ? (edit_draft?.text ?? '') : ''
+		].filter((text) => !cord_text_is_blank(text))
+	);
+
+	/** Turn the thread's `flag` the other way, unless a change is on its way. */
+	const toggle = (flag: 'pinned' | 'locked'): void => {
+		const on = thread_state.thread?.[flag];
+		if (on === undefined || thread_state.thread_update.loading) return;
+		void thread_state.update_thread({ [flag]: !on });
+	};
 </script>
 
 <CordForumBackLink {space} />
 
 {#if thread_state.not_found}
-	<h2>thread not found</h2>
+	<h2 tabindex="-1" bind:this={not_found_el}>thread not found</h2>
 	<p>{CORD_FORUM_THREAD_NOT_FOUND_MESSAGE}</p>
+	{@render kept()}
 {:else if !thread_state.loaded || !thread || !opening}
 	{#if thread_state.list.error}
 		<Alert status="error">
@@ -406,6 +544,39 @@
 	<h2>
 		{#if thread.title}<bdi>{thread.title}</bdi>{:else}{CORD_FORUM_THREAD_DELETED}{/if}
 	</h2>
+	{#if thread.pinned || thread.locked || manages}
+		<div class="row flex-wrap:wrap gap_sm mb_sm">
+			{#if thread.pinned || thread.locked}
+				<span class="flags text_50 font_size_sm">{to_cord_forum_thread_flags(thread)}</span>
+			{/if}
+			{#if manages}
+				<!-- aria-disabled, not disabled, so a change on its way doesn't take focus off it -->
+				<button
+					type="button"
+					class="sized_sm"
+					aria-label="{thread.pinned ? 'unpin' : 'pin'} this thread"
+					aria-disabled={thread_state.thread_update.loading || undefined}
+					onclick={() => toggle('pinned')}
+				>
+					{thread.pinned ? 'unpin' : 'pin'}
+				</button>
+				<button
+					type="button"
+					class="sized_sm"
+					aria-label="{thread.locked ? 'unlock' : 'lock'} this thread"
+					aria-disabled={thread_state.thread_update.loading || undefined}
+					onclick={() => toggle('locked')}
+				>
+					{thread.locked ? 'unlock' : 'lock'}
+				</button>
+			{/if}
+		</div>
+		{#if thread_state.thread_update.error}
+			<p class="color_c_50 font_size_sm" role="alert">
+				Couldn't change the thread: {format_error(thread_state.thread_update.error)}
+			</p>
+		{/if}
+	{/if}
 	{#if reading && read_state}
 		{@const error = read_state.marking_thread.error(thread_id)}
 		<CordMarkAllRead
@@ -437,24 +608,52 @@
 			onpress={show_waiting}
 		/>
 	</div>
-	<CordMessageForm
-		draft={foot_draft}
-		send={(text) => send_reply(opening.id, text)}
-		max={CORD_FORUM_POST_MAX}
-		placeholder="write a reply"
-		label={reply_label(opening)}
-		submit_label="post reply"
-		name="reply"
-		enter_sends={false}
-		rows={4}
-		pending_label="posting…"
-	/>
+	{#if can_reply}
+		{#if thread.locked}
+			<p class="text_50 font_size_sm">
+				This thread is locked: only owners and stewards, you among them, can reply or edit here.
+			</p>
+		{/if}
+		<CordMessageForm
+			draft={foot_draft}
+			send={(text) => send_reply(opening.id, text)}
+			max={CORD_FORUM_POST_MAX}
+			placeholder="write a reply"
+			label={reply_label(opening)}
+			submit_label="post reply"
+			name="reply"
+			enter_sends={false}
+			rows={4}
+			pending_label="posting…"
+		/>
+	{:else}
+		<p class="locked" tabindex="-1" bind:this={locked_el}>
+			This thread is locked, so only the cord's owners and stewards can reply or edit here. You can
+			still delete your own posts.
+		</p>
+		{@render kept()}
+	{/if}
 	<CordCatchUpNotice
 		words={thread_state.catching_up.error
 			? `Couldn't load the newest replies: ${format_catch_up_error(thread_state.catching_up.error)}`
 			: ''}
 	/>
 {/if}
+
+<!-- what was being written here and not posted, kept to copy where it can't be posted now -->
+{#snippet kept()}
+	{#if unsent.length}
+		<section class="kept" aria-label="what you were writing">
+			<p class="text_50 font_size_sm">
+				What you were writing here wasn't posted. It's kept below, to copy before you leave this
+				page.
+			</p>
+			{#each unsent as text, i (i)}
+				<textarea readonly rows="4" aria-label="what you were writing">{text}</textarea>
+			{/each}
+		</section>
+	{/if}
+{/snippet}
 
 <!-- a reply and, nested in its item, its own replies, down to the indent cap -->
 {#snippet reply_item(node: CordForumNode)}
@@ -512,6 +711,37 @@
 		{/if}
 		{#if post.deleted_at}
 			<p class="text_50">{tombstone(post.deleted_by_author)}</p>
+		{:else if editing_shown(post) && edit_draft}
+			<!-- an edit, in the body's place: Ctrl+Enter saves, Escape or cancel closes it -->
+			<div class="editor" bind:this={editor_el}>
+				{#if post.parent_id === null}
+					<CordForumThreadForm
+						send={(title, text) => thread_state.save_edit(text, title)}
+						title={thread_state.thread?.title ?? ''}
+						body={post.body}
+						draft={edit_draft}
+						label="edit your opening post and the thread's title"
+						submit_label="save"
+						pending_label="saving…"
+						oncancel={() => thread_state.cancel_edit()}
+						autofocus
+					/>
+				{:else}
+					<CordMessageForm
+						draft={edit_draft}
+						send={(text) => thread_state.save_edit(text)}
+						max={CORD_FORUM_POST_MAX}
+						placeholder="your post"
+						label="edit your post"
+						submit_label="save"
+						name="edit"
+						oncancel={() => thread_state.cancel_edit()}
+						autofocus
+						enter_sends={false}
+						rows={4}
+					/>
+				{/if}
+			</div>
 		{:else}
 			<p class="body">{post.body}</p>
 		{/if}
@@ -526,21 +756,36 @@
 				{reading.count} unread
 			</button>
 		{/if}
-		{#if is_reply && !post.deleted_at}
-			<button
-				type="button"
-				class="sized_sm plain"
-				aria-label={reply_label(post)}
-				aria-expanded={replying === post.id}
-				aria-disabled={reply_draft.pending || undefined}
-				data-reply-key={post.id}
-				onclick={() => (replying === post.id ? close_reply() : open_reply(post.id))}
-			>
-				reply
-			</button>
+		{#if !post.deleted_at && !editing_shown(post)}
+			<div class="controls row gap_xs">
+				{#if is_reply && can_reply}
+					<button
+						type="button"
+						class="sized_sm plain"
+						aria-label={reply_label(post)}
+						aria-expanded={replying === post.id}
+						aria-disabled={reply_draft.pending || undefined}
+						data-reply-key={post.id}
+						onclick={() => (replying === post.id ? close_reply() : open_reply(post.id))}
+					>
+						reply
+					</button>
+				{/if}
+				<CordMessageControls
+					target={post_label(post)}
+					key={post.id}
+					onedit={can_edit(post) ? () => start_edit(post) : undefined}
+					ondelete={() => confirm_delete(post)}
+					delete_verb={is_own(post) ? 'delete' : can_remove(post) ? 'remove' : null}
+					pending={thread_state.post_delete.loading(post.id)}
+				/>
+			</div>
+			{#if delete_error(post)}
+				<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{delete_error(post)}</p>
+			{/if}
 		{/if}
 	</article>
-	{#if is_reply && replying === post.id}
+	{#if is_reply && can_reply && replying === post.id}
 		<div class="inline-reply" bind:this={inline_el}>
 			<CordMessageForm
 				draft={reply_draft}
@@ -621,5 +866,12 @@
 	}
 	.inline-reply {
 		padding: var(--space_xs) 0 var(--space_sm);
+	}
+	.editor {
+		padding: var(--space_xs) 0 var(--space_sm);
+	}
+	/* room around its focus ring, which a lock that took a form gives it */
+	.locked {
+		outline-offset: var(--space_xs);
 	}
 </style>

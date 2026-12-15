@@ -39,15 +39,17 @@
 	 * steward's view offers `remove` on someone else's the tiers allow
 	 * (`cord_role_can_delete_message`, against the author's role in the member
 	 * list; a former member's role isn't known here, so it's offered and the
-	 * server judges). Each is named for its message ("edit your message from
-	 * …"), so the log doesn't read a row of bare verbs. Deletes confirm first.
-	 * An edit opens a form in the body's place, prefilled, which saves on
-	 * Enter and closes on Escape or cancel, focus going back to its message's
-	 * `edit` button; it isn't optimistic, so the message shows its new text
-	 * once the server has it. A delete or remove confirmed here moves focus
-	 * left in its message, or fallen to the page's body as the confirm closed,
-	 * to the log as the tombstone takes the controls away. A deleted message keeps its place with quiet
-	 * words for whether its author took it down, and an edited one says so.
+	 * server judges), as `CordMessageControls`, which a forum's posts share.
+	 * Each is named for its message ("edit your message from …"), so the log
+	 * doesn't read a row of bare verbs. Deletes confirm first. An edit opens a
+	 * form in the body's place, prefilled, which saves on Enter and closes on
+	 * Escape or cancel, focus going back to its message's `edit` button
+	 * (`use_cord_edit_focus`); it isn't optimistic, so the message shows its new
+	 * text once the server has it. A delete or remove confirmed here moves
+	 * focus left in its message, or fallen to the page's body as the confirm
+	 * closed, to the log as the tombstone takes the controls away
+	 * (`CordDeleteFocus`). A deleted message keeps its place with quiet words
+	 * for whether its author took it down, and an edited one says so.
 	 *
 	 * A message's mentions are the server's (`mentions`, actor ids): an
 	 * `@username` in its body shows as a mention only when one of those is a
@@ -113,7 +115,6 @@
 	 */
 
 	import Alert from '@fuzdev/fuz_ui/Alert.svelte';
-	import ConfirmButton from '@fuzdev/fuz_ui/ConfirmButton.svelte';
 	import { intersect } from '@fuzdev/fuz_ui/intersect.svelte.ts';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
@@ -149,6 +150,8 @@
 		type CordMessageLogMessage
 	} from './CordMessageLog.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
+	import CordMessageControls from './CordMessageControls.svelte';
+	import { CordDeleteFocus, use_cord_edit_focus } from './cord_message_focus.svelte.ts';
 	import CordAttachmentPicker from './CordAttachmentPicker.svelte';
 	import CordMessageAttachments from './CordMessageAttachments.svelte';
 	import {
@@ -465,61 +468,25 @@
 	// as an edit closes, saved or cancelled, focus goes back to its message's
 	// edit button, when it was in the form
 	let editor_el: HTMLElement | undefined = $state.raw();
-	let last_editing: string | null = null;
-	let refocus_edit: string | null = null;
-	$effect.pre(() => {
-		const editing = chat.editing;
-		if (last_editing !== null && editing !== last_editing) {
-			// the form unmounting leaves focus on the page's body
-			const active = document.activeElement;
-			if (!active || active === document.body || editor_el?.contains(active)) {
-				refocus_edit = last_editing;
-			}
-		}
-		last_editing = editing;
-	});
-	$effect(() => {
-		// rerun as the edit changes, once its form is gone
-		const editing = chat.editing;
-		if (refocus_edit === null || editing === refocus_edit) return;
-		const key = refocus_edit;
-		refocus_edit = null;
-		const button = document.querySelector<HTMLElement>(`[data-edit-key="${CSS.escape(key)}"]`);
-		if (button) button.focus();
-		else log?.focus();
+	use_cord_edit_focus({
+		get_editing: () => chat.editing,
+		get_form: () => editor_el,
+		fallback: () => log?.focus()
 	});
 
-	// a delete or remove you confirm takes its message's controls with it, the
-	// confirm's popover included, as the tombstone lands; focus still in the
-	// message, or fallen to the page's body as the popover closed, moves to the
-	// log then, read before the update lands. A delete you didn't confirm here
-	// (a push, another tab's) moves nothing.
-	let deleting: string | null = $state.raw(null);
-	let refocus_from_delete = false;
+	// a delete or remove you confirm takes its message's controls with it, and
+	// focus left there moves to the log
+	const delete_focus = new CordDeleteFocus({
+		get_state: (key) => {
+			const entry = sent_by_key.get(key);
+			return !entry ? 'missing' : entry.message.deleted_at === null ? 'standing' : 'deleted';
+		},
+		get_item: (key) => document.querySelector(`li[data-key="${CSS.escape(key)}"]`),
+		focus_after: () => log?.focus()
+	});
 	const confirm_delete = (key: string): void => {
-		deleting = key;
-		void chat.delete_message(key).then((done) => {
-			if (!done && deleting === key) deleting = null;
-		});
+		delete_focus.confirm(key, () => chat.delete_message(key));
 	};
-	$effect.pre(() => {
-		if (deleting === null) return;
-		const entry = sent_by_key.get(deleting);
-		if (entry && entry.message.deleted_at === null) return;
-		if (entry) {
-			const active = document.activeElement;
-			const item = document.querySelector(`li[data-key="${CSS.escape(deleting)}"]`);
-			if (!active || active === document.body || item?.contains(active)) {
-				refocus_from_delete = true;
-			}
-		}
-		deleting = null;
-	});
-	$effect(() => {
-		if (deleting !== null || !refocus_from_delete) return;
-		refocus_from_delete = false;
-		log?.focus();
-	});
 
 	/** The key of the message whose palette is open, one at a time; `null` with none. */
 	let reacting: string | null = $state.raw(null);
@@ -698,7 +665,6 @@
 {#snippet actions(log_entry: CordMessageLogMessage)}
 	{@const entry = sent_by_key.get(String(log_entry.key))}
 	{#if entry && entry.message.deleted_at === null}
-		{@const time = to_short_time(entry.message.created_at)}
 		<button
 			type="button"
 			class="sized_sm plain"
@@ -710,55 +676,14 @@
 		>
 			react
 		</button>
-		{#if entry.own}
-			<button
-				type="button"
-				class="sized_sm plain"
-				aria-label="edit your message from {time}"
-				data-edit-key={entry.key}
-				onclick={() => start_edit(entry)}
-			>
-				edit
-			</button>
-			<ConfirmButton
-				onconfirm={() => confirm_delete(entry.key)}
-				title="delete your message from {time}"
-				aria-label="delete your message from {time}"
-				class="sized_sm plain"
-				label="delete"
-				pending={chat.message_delete.loading(entry.message.id)}
-			>
-				{#snippet popover_content(_popover, do_confirm)}
-					<button
-						type="button"
-						class="palette_c background-color:var(--paper_100)"
-						onclick={() => do_confirm()}
-					>
-						<span class="py_sm">yes, delete it</span>
-					</button>
-				{/snippet}
-			</ConfirmButton>
-		{:else if can_remove(entry)}
-			{@const name = to_cord_actor_label(actor_name(entry.message.author_id))}
-			<ConfirmButton
-				onconfirm={() => confirm_delete(entry.key)}
-				title="remove {name}'s message from {time}"
-				aria-label="remove {name}'s message from {time}"
-				class="sized_sm plain"
-				label="remove"
-				pending={chat.message_delete.loading(entry.message.id)}
-			>
-				{#snippet popover_content(_popover, do_confirm)}
-					<button
-						type="button"
-						class="palette_c background-color:var(--paper_100)"
-						onclick={() => do_confirm()}
-					>
-						<span class="py_sm">yes, remove it</span>
-					</button>
-				{/snippet}
-			</ConfirmButton>
-		{/if}
+		<CordMessageControls
+			target={message_label(entry)}
+			key={entry.key}
+			onedit={entry.own ? () => start_edit(entry) : undefined}
+			ondelete={() => confirm_delete(entry.key)}
+			delete_verb={entry.own ? 'delete' : can_remove(entry) ? 'remove' : null}
+			pending={chat.message_delete.loading(entry.message.id)}
+		/>
 	{/if}
 {/snippet}
 
