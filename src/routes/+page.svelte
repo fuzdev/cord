@@ -41,8 +41,8 @@
 	<p class="font_size_lg">plug unplug</p>
 	<p>
 		Cord is a self-hosted place for your people: a family, a friend group, a club, a team. Voice,
-		video, and screenshare rooms, live chat, and forums, with your Bluesky and ActivityPub feeds and
-		the RSS, Atom, and JSON Feed sources you follow, in one instance you run yourself.
+		video, and screenshare rooms, chat, and forums, with your Bluesky and ActivityPub feeds and the
+		RSS, Atom, and JSON Feed sources you follow, in one instance you run yourself.
 	</p>
 	<p>
 		Cord is pre-alpha and not ready to use yet. A line carries voice, video, screenshare, and text;

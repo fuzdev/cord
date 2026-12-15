@@ -14,7 +14,7 @@
 _plug unplug_
 
 Cord is a self-hosted place for your people: a family, a friend group, a
-club, a team. Voice, video, and screenshare rooms, live chat, and forums,
+club, a team. Voice, video, and screenshare rooms, chat, and forums,
 with your Bluesky and ActivityPub feeds and the RSS, Atom, and JSON Feed
 sources you follow, in one instance you run yourself.
 
