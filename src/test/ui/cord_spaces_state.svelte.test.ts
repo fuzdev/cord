@@ -6,6 +6,7 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import {
 	CORD_KIND_MOUNTS_ALL,
+	ERROR_CORD_APPROVAL_FORBIDDEN,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_FORBIDDEN,
 	ERROR_CORD_SPACE_NAME_INVALID,
@@ -470,6 +471,38 @@ describe('CordSpacesState', () => {
 		assert.isFalse(await state.set_restricted(HEARTH, true));
 		await settle();
 		assert.deepEqual(calls, [`list:${PORCH}`, `list:${PORCH}`]);
+	});
+
+	test('set_approval sets a space’s switch, replacing it in the list; refused, it keeps it', async () => {
+		const inputs: Array<unknown> = [];
+		let refusal: ReturnType<typeof rpc_error> | null = null;
+		const state = new CordSpacesState({
+			mounts: CORD_KIND_MOUNTS_ALL,
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_space_list: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
+				cord_space_approval_set: (input: { space_id: string; approval: 'cord' | 'always' }) => {
+					inputs.push(input);
+					if (refusal) return Promise.reject(refusal);
+					return Promise.resolve({
+						space: { ...space(HEARTH, 'hearth'), approval: input.approval, posts_wait: false }
+					});
+				}
+			})
+		});
+		await state.fetch(PORCH);
+		assert.isTrue(await state.set_approval(HEARTH, 'always'));
+		assert.strictEqual(state.get_space(PORCH, HEARTH)?.approval, 'always');
+		refusal = rpc_error(ERROR_CORD_APPROVAL_FORBIDDEN);
+		assert.isFalse(await state.set_approval(HEARTH, 'cord'));
+		assert.strictEqual(state.get_space(PORCH, HEARTH)?.approval, 'always');
+		assert.strictEqual(
+			cord_error_text(state.approval.error(HEARTH)),
+			"Only the cord's owners can change whether posts wait for approval."
+		);
+		assert.deepEqual(inputs, [
+			{ cord_id: PORCH, space_id: HEARTH, approval: 'always' },
+			{ cord_id: PORCH, space_id: HEARTH, approval: 'cord' }
+		]);
 	});
 
 	test('reload loads the cord the state holds again, superseding a load on its way, and leaves another cord alone', async () => {

@@ -125,6 +125,11 @@
 	 * marked, with the same controls, and the message's own `edit` gives way
 	 * to it until it's decided.
 	 *
+	 * Where the caller's posts wait for approval (the space's `posts_wait`),
+	 * its composer and the edit form say so in a quiet line before anything's written
+	 * (`to_cord_posts_wait_note`), following the space live as its list
+	 * reloads.
+	 *
 	 * @module
 	 */
 
@@ -175,6 +180,7 @@
 		type CordMessageLogMessage
 	} from './CordMessageLog.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
+	import { to_cord_posts_wait_note } from './cord_approval.ts';
 	import CordMessageControls from './CordMessageControls.svelte';
 	import { CordDeleteFocus, use_cord_edit_focus } from './cord_message_focus.svelte.ts';
 	import CordAttachmentPicker from './CordAttachmentPicker.svelte';
@@ -303,6 +309,9 @@
 		if (space.restricted) audience_state.ensure(cord_id, space_id);
 	});
 	const audience = $derived(audience_state.parts(space, cord_page.self_actor_id));
+	// where the caller's messages wait for approval, the forms say so,
+	// following the space as its list reloads
+	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
 
 	let now = $state.raw(Date.now());
 	$effect(() => {
@@ -722,6 +731,7 @@
 			if (!draft.pending) uploads.add(files);
 		}}
 		pending_label={uploads.uploading ? 'sending once the files finish uploading…' : 'sending…'}
+		note={posts_wait_note}
 	>
 		{#snippet attachments()}
 			<!-- while a send waits on the files, they can still be taken off; once
@@ -889,6 +899,7 @@
 				oncancel={() => chat.cancel_edit()}
 				autofocus
 				{mention_candidates}
+				note={posts_wait_note}
 			/>
 		</div>
 	{/if}

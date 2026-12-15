@@ -17,7 +17,8 @@
 	 * thread rather than a second. While a send is on its way, cancel and
 	 * Escape do nothing, so its outcome isn't lost. A counter shows near
 	 * `CORD_FORUM_POST_MAX`. An edit opens with the title and the post as they
-	 * stand (`title`, `body`).
+	 * stand (`title`, `body`). A `note` is a quiet line last in the form, both
+	 * fields' description, as `CordMessageForm`'s is.
 	 *
 	 * @module
 	 */
@@ -36,7 +37,8 @@
 		pending_label = 'starting…',
 		oncancel,
 		autofocus = false,
-		draft: given_draft
+		draft: given_draft,
+		note
 	}: {
 		/** Takes a title and a post or refuses them at once. */
 		send: (title: string, body: string) => CordTextSent;
@@ -56,7 +58,12 @@
 		autofocus?: boolean;
 		/** The post's draft, when its page keeps it; one that keeps its text, opening with `body`, by default. */
 		draft?: CordTextDraft;
+		/** A quiet line last in the form, its fields' description; absent, none. */
+		note?: string | null;
 	} = $props();
+
+	const uid = $props.id();
+	const note_id = `${uid}-note`;
 
 	/** How close to `CORD_FORUM_POST_MAX` a post gets before its counter shows. */
 	const COUNTER_SHOWN_WITHIN = 500;
@@ -112,6 +119,7 @@
 			readonly={draft.pending}
 			onkeydown={on_keydown}
 			aria-keyshortcuts="Control+Enter Meta+Enter"
+			aria-describedby={note ? note_id : undefined}
 			{@attach (el) => {
 				if (autofocus) el.focus();
 			}}
@@ -126,7 +134,8 @@
 			bind:this={body_el}
 			readonly={draft.pending}
 			onkeydown={on_keydown}
-			aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+			aria-keyshortcuts="Control+Enter Meta+Enter"
+			aria-describedby={note ? note_id : undefined}></textarea>
 	</label>
 	<div class="row gap_sm">
 		<button type="submit" aria-disabled={draft.pending || undefined}>{submit_label}</button>
@@ -148,5 +157,8 @@
 	</div>
 	{#if draft.refusal}
 		<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{draft.refusal}</p>
+	{/if}
+	{#if note}
+		<p id={note_id} class="text_50 font_size_sm mt_xs mb_0">{note}</p>
 	{/if}
 </form>

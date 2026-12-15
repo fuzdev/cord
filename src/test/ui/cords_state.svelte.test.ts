@@ -3,7 +3,11 @@ import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts'
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 
-import { ERROR_CORD_NAME_INVALID, type CordJson } from '#lib/cord_action_specs.ts';
+import {
+	ERROR_CORD_APPROVAL_FORBIDDEN,
+	ERROR_CORD_NAME_INVALID,
+	type CordJson
+} from '#lib/cord_action_specs.ts';
 import { AdminCordsState, CordState, CordsState } from '#lib/ui/cords_state.svelte.ts';
 import { CORD_SOCKET_LOST_MESSAGE, CORD_SOCKET_LOST_REASON } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
@@ -311,6 +315,141 @@ describe('CordState', () => {
 		assert.isTrue(await state.rename_cord('the stoop'));
 		assert.strictEqual(state.cord?.name, 'the stoop');
 		assert.deepEqual(renamed, []);
+	});
+});
+
+describe('CordState approval and reload', () => {
+	const approving = (approval_required: boolean): CordJson => ({
+		...cord('the porch'),
+		approval_required
+	});
+
+	test('set_approval lands the cord the server answers', async () => {
+		const sent: Array<boolean> = [];
+		const state = new CordState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_get: () => Promise.resolve({ cord: approving(true) }),
+				cord_approval_set: (input: { approval_required: boolean }) => {
+					sent.push(input.approval_required);
+					return Promise.resolve({ cord: approving(input.approval_required) });
+				}
+			})
+		});
+		await state.fetch(cord('x').id);
+		assert.isTrue(await state.set_approval(false));
+		assert.deepEqual(sent, [false]);
+		assert.isFalse(state.cord?.approval_required);
+	});
+
+	test('a refused flip keeps the cord as it was, its error on `approval`', async () => {
+		const state = new CordState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_get: () => Promise.resolve({ cord: approving(true) }),
+				cord_approval_set: () => Promise.reject(rpc_error(ERROR_CORD_APPROVAL_FORBIDDEN))
+			})
+		});
+		await state.fetch(cord('x').id);
+		assert.isFalse(await state.set_approval(false));
+		assert.isTrue(state.cord?.approval_required);
+		assert.strictEqual(
+			cord_error_text(state.approval.error),
+			"Only the cord's owners can change whether posts wait for approval."
+		);
+	});
+
+	test('reload reads the cord again, keeping it shown meanwhile, and a failure changes nothing', async () => {
+		const answers: Array<(v: { cord: CordJson }) => void> = [];
+		let fail = false;
+		const state = new CordState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_get: () =>
+					fail ? Promise.reject(new Error('down')) : new Promise((resolve) => answers.push(resolve))
+			})
+		});
+		const fetched = state.fetch(cord('x').id);
+		answers[0]!({ cord: approving(true) });
+		await fetched;
+		const reloaded = state.reload(cord('x').id);
+		assert.isTrue(state.cord?.approval_required, 'still shown while it reads');
+		answers[1]!({ cord: approving(false) });
+		await reloaded;
+		assert.isFalse(state.cord?.approval_required);
+		fail = true;
+		await state.reload(cord('x').id);
+		assert.isFalse(state.cord?.approval_required);
+		assert.isTrue(state.load.succeeded, 'the load shows no failure');
+	});
+
+	test('reload leaves another cord, and a cord not yet loaded, alone', async () => {
+		let reads = 0;
+		const state = new CordState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_get: () => {
+					reads++;
+					return Promise.resolve({ cord: approving(true) });
+				}
+			})
+		});
+		await state.reload(cord('x').id);
+		assert.strictEqual(reads, 0);
+		await state.fetch(cord('x').id);
+		await state.reload('22222222-2222-4222-8222-222222222222' as CordJson['id']);
+		assert.strictEqual(reads, 1);
+	});
+
+	test('a flip of this tab’s own supersedes a reload that may have read before it', async () => {
+		const answers: Array<(v: { cord: CordJson }) => void> = [];
+		const state = new CordState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_get: () => new Promise((resolve) => answers.push(resolve)),
+				cord_approval_set: () => Promise.resolve({ cord: approving(false) })
+			})
+		});
+		const fetched = state.fetch(cord('x').id);
+		answers[0]!({ cord: approving(true) });
+		await fetched;
+		const reloaded = state.reload(cord('x').id);
+		assert.isTrue(await state.set_approval(false));
+		answers[1]!({ cord: approving(true) });
+		await reloaded;
+		assert.isFalse(state.cord?.approval_required, 'the older read stays out');
+	});
+
+	test('a rename of this tab’s own supersedes a reload that may have read before it', async () => {
+		const answers: Array<(v: { cord: CordJson }) => void> = [];
+		const state = new CordState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_get: () => new Promise((resolve) => answers.push(resolve)),
+				cord_update: (input: { name: string }) => Promise.resolve({ cord: cord(input.name) })
+			})
+		});
+		const fetched = state.fetch(cord('x').id);
+		answers[0]!({ cord: cord('the porch') });
+		await fetched;
+		const reloaded = state.reload(cord('x').id);
+		assert.isTrue(await state.rename_cord('the stoop'));
+		answers[1]!({ cord: cord('the porch') });
+		await reloaded;
+		assert.strictEqual(state.cord?.name, 'the stoop', 'the older read stays out');
+	});
+
+	test('a load of the cord again supersedes a reload that may have read before it', async () => {
+		const answers: Array<(v: { cord: CordJson }) => void> = [];
+		const state = new CordState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_get: () => new Promise((resolve) => answers.push(resolve))
+			})
+		});
+		const fetched = state.fetch(cord('x').id);
+		answers[0]!({ cord: cord('the porch') });
+		await fetched;
+		const reloaded = state.reload(cord('x').id);
+		const fetched_again = state.fetch(cord('x').id);
+		answers[2]!({ cord: cord('the stoop') });
+		await fetched_again;
+		answers[1]!({ cord: cord('the porch') });
+		await reloaded;
+		assert.strictEqual(state.cord?.name, 'the stoop', 'the older read stays out');
 	});
 });
 

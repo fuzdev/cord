@@ -118,12 +118,10 @@
 			rpc: create_presence_rpc(socket),
 			get_cord_ids: () => cords_state.cords.map((c) => c.id),
 			on_ended: (cord_id) => cords_state.remove_cord(cord_id),
-			// a cord's spaces, or who sees them, changed: everything showing
-			// them loads again, so a space closed to you leaves the rail and
-			// its page, live, while the cord's subscription stays
+			// a cord's spaces, or who sees them, changed: its unread counts load
+			// again (a new subscription reads them already, so only a push
+			// does), and the spaces with the listener below
 			on_spaces_changed: ({ cord_id }) => {
-				void spaces_state.reload(cord_id);
-				void audience_state.reload_cord(cord_id);
 				for (const read_state of Object.values(read_states)) read_state.reload(cord_id);
 			}
 		})
@@ -184,6 +182,14 @@
 	// who sees the restricted spaces in view, which the rail names as the
 	// space's page does
 	const audience_state = cord_space_audience_state_context.set(new CordSpaceAudienceState({ api }));
+	// a cord's spaces, or who sees them, changed, or may have while the socket
+	// was down: everything showing them loads again, quietly, so a space
+	// closed to you leaves the rail and its page, live, while the cord's
+	// subscription stays
+	subscriptions.listen_spaces_changed(({ cord_id }) => {
+		void spaces_state.reload(cord_id);
+		void audience_state.reload_cord(cord_id);
+	});
 	const space_tabs = cord_space_tabs_context.set(
 		new CordSpaceTabs({ get_storage: cord_space_tabs_local_storage })
 	);

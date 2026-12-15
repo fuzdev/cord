@@ -2,11 +2,13 @@
 	/**
 	 * A space's settings, for the cord's owners and stewards: who sees it
 	 * (`CordSpaceAudienceForm`, in the section the space page's "change" link
-	 * opens at), its name, and deleting it, with a link back to the space. The
-	 * space page's gear ("manage {space}") opens it. The cord layout mounts it
-	 * only for a loaded cord and the viewer's role in it, but anyone in the
-	 * cord can open its URL, so it guards itself as the cord's settings tab
-	 * does: anyone else sees a quiet line and nothing is fetched for them.
+	 * opens at), whether its posts wait for approval (`CordSpaceApprovalForm`,
+	 * a chat or forum space's), its name, and deleting it, with a link back
+	 * to the space. The space page's gear ("manage {space}") opens it. The
+	 * cord layout mounts it only for a loaded cord and the viewer's role in
+	 * it, but anyone in the cord can open its URL, so it guards itself as the
+	 * cord's settings tab does: anyone else sees a quiet line and nothing is
+	 * fetched for them.
 	 * A space the reader can't see, or that's gone, shows the space page's
 	 * not-found view, by the same rules (the cord's loaded spaces); a space
 	 * deleted here shows a quiet line until the move to the overview lands.
@@ -30,6 +32,8 @@
 	import { to_uuid_param } from '#lib/ui/route_params.ts';
 	import CordNameForm from '#lib/ui/CordNameForm.svelte';
 	import CordSpaceAudienceForm from '#lib/ui/CordSpaceAudienceForm.svelte';
+	import CordSpaceApprovalForm from '#lib/ui/CordSpaceApprovalForm.svelte';
+	import { CORD_APPROVAL_HEADING } from '#lib/ui/cord_approval.ts';
 	import { CORD_SPACE_AUDIENCE_SECTION_ID } from '#lib/ui/cord_space_audience.ts';
 	import { CORD_SPACE_NOT_FOUND_MESSAGE, use_format_cord_error } from '#lib/ui/cord_errors.ts';
 
@@ -108,6 +112,13 @@
 			<CordSpaceAudienceForm {space} />
 		{/key}
 	</section>
+	{#if space.kind !== 'line'}
+		<!-- a line's text is never held, so a line has no switch -->
+		<section>
+			<h3>{CORD_APPROVAL_HEADING}</h3>
+			<CordSpaceApprovalForm {space} />
+		</section>
+	{/if}
 	<section>
 		<h3>rename</h3>
 		{#key space.id}

@@ -18,6 +18,13 @@
 	 * matching would keep it lit on every other tab's page; it takes an
 	 * exact-only `selected` from `page.route.id`.
 	 *
+	 * The cord is read again, quietly, on each `cord_spaces_changed` its
+	 * subscription hears (`CordState.reload`), so a flip of its approval
+	 * switch, or a change of the viewer's role, reaches an open page; and on
+	 * each new subscription to it after the first, as the root reads its
+	 * spaces, their lists, and its members again, since a push may have been
+	 * missed while the socket was down (`listen_spaces_changed`).
+	 *
 	 * The cord's spaces load with the cord, into the root layout's
 	 * `CordSpacesState` (the rail nests them), and the cord's members are lent
 	 * to the root's `CordSpaceAudienceState`, so the rail names who sees a
@@ -42,6 +49,7 @@
 	 */
 
 	import { untrack, type Snippet } from 'svelte';
+	import { deep_equal } from '@fuzdev/fuz_util/deep_equal.ts';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
@@ -124,6 +132,16 @@
 		untrack(() => cords_state.put_cord(current));
 	});
 
+	// another's change to the cord (its approval switch, someone's role)
+	// pushes `cord_spaces_changed`, so the open cord is read again then,
+	// quietly, what's shown standing meanwhile, and on a new subscription,
+	// which may have missed one; the root reloads the spaces, and the members
+	// with them
+	$effect(() => {
+		if (!subscriptions) return;
+		return subscriptions.listen_spaces_changed(({ cord_id }) => void cord_state.reload(cord_id));
+	});
+
 	// the cord's spaces load with it; `refresh` reads nothing trackably and
 	// skips a load already running, as the overview's own refresh may be
 	const spaces_state = cord_spaces_state_context.get();
@@ -176,7 +194,10 @@
 		const last = holds_read_for;
 		holds_read_for = { cord_id: loaded_cord_id, can_manage, spaces };
 		if (last?.cord_id !== loaded_cord_id) return;
-		if (last.can_manage !== can_manage || last.spaces !== spaces) void holds.fetch(loaded_cord_id);
+		// a list read again just as it was changes nothing, so a new
+		// subscription, whose catch-up reads the holds anyway, reads them once
+		if (last.can_manage !== can_manage || !deep_equal(last.spaces, spaces))
+			void holds.fetch(loaded_cord_id);
 	});
 	$effect(() => {
 		if (loaded_cord_id)

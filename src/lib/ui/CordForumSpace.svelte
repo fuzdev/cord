@@ -52,6 +52,11 @@
 	 * `withdraw` or `dismiss` (`CordHeldPost`). Once approved it lists as any
 	 * new thread does, and leaves the section as its written copy arrives.
 	 *
+	 * Where the caller's posts wait for approval (the space's `posts_wait`),
+	 * the form that starts a thread says so in a quiet line before anything's written
+	 * (`to_cord_posts_wait_note`), following the space live as its list
+	 * reloads.
+	 *
 	 * @module
 	 */
 
@@ -101,6 +106,7 @@
 	import CordMark from './CordMark.svelte';
 	import CordWaitingToast from './CordWaitingToast.svelte';
 	import CordForumThreadForm from './CordForumThreadForm.svelte';
+	import { to_cord_posts_wait_note } from './cord_approval.ts';
 
 	const format_error = use_format_cord_error();
 	const format_catch_up_error = use_format_cord_catch_up_error();
@@ -189,6 +195,9 @@
 	});
 	$effect(() => cord_page.ensure_actors(cord_id, threads.author_ids));
 	const audience = $derived(audience_state.parts(space, cord_page.self_actor_id));
+	// where the caller's posts wait for approval, the form says so first,
+	// following the space as its list reloads
+	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
 
 	let now = $state.raw(Date.now());
 	$effect(() => {
@@ -325,6 +334,7 @@
 			send={start_thread}
 			oncancel={threads.threads.length ? close_form : undefined}
 			autofocus={focus_form}
+			note={posts_wait_note}
 		/>
 	</section>
 {:else if threads.loaded}

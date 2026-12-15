@@ -100,6 +100,11 @@
 	 * changed. Once approved, the written copy takes the hold's place as it
 	 * arrives.
 	 *
+	 * Where the caller's posts wait for approval (the space's `posts_wait`),
+	 * its reply and edit forms say so in a quiet line before anything's written
+	 * (`to_cord_posts_wait_note`), following the space live as its list
+	 * reloads.
+	 *
 	 * @module
 	 */
 
@@ -163,6 +168,7 @@
 	import CordMarkAllRead from './CordMarkAllRead.svelte';
 	import CordMark from './CordMark.svelte';
 	import CordMessageForm from './CordMessageForm.svelte';
+	import { to_cord_posts_wait_note } from './cord_approval.ts';
 	import CordWaitingToast from './CordWaitingToast.svelte';
 
 	const format_error = use_format_cord_error();
@@ -323,6 +329,9 @@
 	const manages = $derived(cord_page.can_manage);
 	/** Whether the viewer may reply here: anyone, unless it's locked. */
 	const can_reply = $derived(!thread_state.thread?.locked || manages);
+	// where the caller's posts wait for approval, the forms say so,
+	// following the space as its list reloads
+	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
 
 	/** Your posts waiting in this thread, by where they show. */
 	const held = $derived(
@@ -677,6 +686,7 @@
 			</p>
 		{/if}
 		<CordMessageForm
+			note={posts_wait_note}
 			draft={foot_draft}
 			send={(text) => send_reply(opening.id, text)}
 			max={CORD_FORUM_POST_MAX}
@@ -792,6 +802,7 @@
 			<div class="editor" bind:this={editor_el}>
 				{#if post.parent_id === null}
 					<CordForumThreadForm
+						note={posts_wait_note}
 						send={(title, text) => thread_state.save_edit(text, title)}
 						title={thread_state.thread?.title ?? ''}
 						body={post.body}
@@ -804,6 +815,7 @@
 					/>
 				{:else}
 					<CordMessageForm
+						note={posts_wait_note}
 						draft={edit_draft}
 						send={(text) => thread_state.save_edit(text)}
 						max={CORD_FORUM_POST_MAX}
@@ -877,6 +889,7 @@
 	{#if is_reply && can_reply && replying === post.id}
 		<div class="inline-reply" bind:this={inline_el}>
 			<CordMessageForm
+				note={posts_wait_note}
 				draft={reply_draft}
 				send={(text) =>
 					send_reply(

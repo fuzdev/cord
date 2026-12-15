@@ -82,6 +82,7 @@ Rules and words kept apart from the page, so they're tested without one:
 `cord_reactions.ts`, `cord_attachments.ts`, `cord_online.ts`,
 `cord_space_audience.ts`, `cord_forum_tree.ts`, `cord_forum_thread_list.ts`,
 `cord_holds.ts` (which copy of a held post wins, and where it shows),
+`cord_approval.ts` (the switches' words, and a form's line where posts wait),
 `cord_forum_sends.ts`, `cord_waiting_toast.ts`, `keyboard.ts`,
 `double_click.ts`, `route_params.ts`, `media_device_options.ts`.
 
@@ -104,7 +105,9 @@ Rules and words kept apart from the page, so they're tested without one:
   `CordForumUnreadButton`, and `CordMarkAllRead`
 - **What waits for approval** — `CordHeldPost` (a held post outside a log:
   a forum's, a held edit, the waiting page's) and `CordHoldControls` (its
-  author's and its deciders' controls, chat's log's too)
+  author's and its deciders' controls, chat's log's too); the switches,
+  `CordApprovalForm` (the cord's) and `CordSpaceApprovalForm` (a chat or
+  forum space's)
 - **Shared by the kinds** — `CordMessageLog` (a line's text and chat),
   `CordMessageForm` (those and a forum's replies and their edits),
   `CordMessageControls` (a chat message's and a forum post's edit, delete,
@@ -136,7 +139,13 @@ Rules and words kept apart from the page, so they're tested without one:
   connection, so a view reads again after each new subscription
   (`CordCatchUp`, over `CordSubscriptionsState.subscribed_since`).
 - A space's pushes come through `CordSubscriptionsState.listen`, the open
-  page's, or `listen_all_spaces`, the root's.
+  page's, or `listen_all_spaces`, the root's. `cord_spaces_changed` reaches
+  the root's `on_spaces_changed` (the unread counts), then
+  `listen_spaces_changed`: the root's (the spaces, their audiences, the
+  members) and the cord layout's (the open cord, as a flip of its approval
+  switch pushes it). Each new subscription to a cord after its first reaches
+  `listen_spaces_changed` too, since a push may have been missed while the
+  socket was down; every one of those reads is quiet.
 - A read refused because the space is gone calls `on_space_gone`, which has
   the cord's spaces loaded again, so the page turns into its not-found view.
 - **In a forum nothing others write moves what's being read.** It waits
@@ -197,9 +206,12 @@ once the route's cord has loaded:
 - `/c/[cord_id]` — the overview: your role, the spaces, adding one, your
   roster override
 - `members`; `waiting`, what waits for approval, its tab shown while
-  anything may; for owners and stewards `invites` and `settings`
+  anything may; for owners and stewards `invites` and `settings` (its name,
+  and, in a build with chat or the forum, its approval switch, owners
+  changing it)
 - `s/[space_id]` — a space, by its kind; `s/[space_id]/settings` — who sees
-  it, its name, and deleting it, for owners and stewards
+  it, its approval switch (not a line's), its name, and deleting it, for
+  owners and stewards
 - `s/[space_id]/t/[thread_id]` — a forum's thread
 
 ## Still owed
@@ -220,4 +232,5 @@ an input method, and touch. Don't describe it as verified:
   take them
 - what waits for approval: the marks and their rule, the held posts in the
   log and the forum, their controls and edit forms, the waiting tab's count,
-  and the waiting page
+  the waiting page, the two switches and their words, and the forms' line
+  where posts wait (read as each field's description)

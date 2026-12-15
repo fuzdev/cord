@@ -35,6 +35,12 @@
 	 * `CordAttachmentPicker`. A send that keeps the draft until it lands (a
 	 * message carrying files) shows `pending_label` meanwhile.
 	 *
+	 * A `note` is a quiet line under the form's buttons that the field names
+	 * as its description (`aria-describedby`), read as it's focused rather
+	 * than announced: where what's sent waits for approval, it says so. It
+	 * sits last, so one that comes or goes while the form is open moves
+	 * nothing above it, the field and what's typed included.
+	 *
 	 * @module
 	 */
 
@@ -69,7 +75,8 @@
 		attachments,
 		pending_label = 'saving…',
 		enter_sends = true,
-		rows = 2
+		rows = 2,
+		note
 	}: {
 		draft: CordTextDraft;
 		/** Takes the text or refuses it at once (`CordTextSent`). */
@@ -109,6 +116,8 @@
 		enter_sends?: boolean;
 		/** The field's height in lines. */
 		rows?: number;
+		/** A quiet line under the buttons, the field's description; absent, none. */
+		note?: string | null;
 	} = $props();
 
 	/** Whether a drag over the form carries files. */
@@ -150,6 +159,7 @@
 
 	const uid = $props.id();
 	const listbox_id = `${uid}-mentions`;
+	const note_id = `${uid}-note`;
 	const to_option_id = (index: number): string => `${uid}-mention-${index}`;
 
 	/** How close to `max` a draft gets before its counter shows, in code points. */
@@ -298,6 +308,7 @@
 		{rows}
 		aria-keyshortcuts={enter_sends ? undefined : 'Control+Enter Meta+Enter'}
 		aria-label={label}
+		aria-describedby={note ? note_id : undefined}
 		{placeholder}
 		bind:value={draft.text}
 		bind:this={field_el}
@@ -348,6 +359,9 @@
 	</div>
 	{#if draft.refusal}
 		<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{draft.refusal}</p>
+	{/if}
+	{#if note}
+		<p id={note_id} class="text_50 font_size_sm mt_xs mb_0">{note}</p>
 	{/if}
 </form>
 

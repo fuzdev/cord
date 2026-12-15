@@ -47,6 +47,8 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	is_cord_known_space,
 	type CordKnownSpace,
+	type CordSpaceApproval,
+	type CordSpaceApprovalSetOutput,
 	type CordSpaceCreateOutput,
 	type CordSpaceJson,
 	type CordSpaceDeleteOutput,
@@ -79,6 +81,8 @@ export class CordSpacesState {
 	readonly restrict: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot();
 	/** Deletions, by space id. */
 	readonly delete: KeyedAsyncSlot<Uuid, CordSpaceDeleteOutput> = new KeyedAsyncSlot();
+	/** Changes to a space's approval switch, its cord's owners', by space id. */
+	readonly approval: KeyedAsyncSlot<Uuid, CordSpaceApprovalSetOutput> = new KeyedAsyncSlot();
 
 	/** The cord whose spaces the state is for, or `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);
@@ -116,6 +120,7 @@ export class CordSpacesState {
 				this.rename.reset();
 				this.restrict.reset();
 				this.delete.reset();
+				this.approval.reset();
 			}
 			this.cord_id = cord_id;
 		});
@@ -209,6 +214,7 @@ export class CordSpacesState {
 		this.rename.reset();
 		this.restrict.reset();
 		this.delete.reset();
+		this.approval.reset();
 		this.cord_id = null;
 		this.loaded_cord_id = null;
 		this.spaces = [];
@@ -322,6 +328,29 @@ export class CordSpacesState {
 		if (this.cord_id !== cord_id) return false;
 		if (result === undefined) {
 			const reason = rpc_error_reason(this.restrict.get(space_id)?.error_data);
+			if (reason === ERROR_CORD_SPACE_NOT_FOUND) void this.fetch(cord_id);
+			return false;
+		}
+		this.#replace(result.space);
+		if (this.list.loading) void this.fetch(cord_id);
+		return true;
+	}
+
+	/**
+	 * Set the space `space_id`'s approval switch: `cord`, following the
+	 * cord's, or `always`. The cord's owners' alone.
+	 *
+	 * @returns whether the change succeeded (the error is on `approval`)
+	 */
+	async set_approval(space_id: Uuid, approval: CordSpaceApproval): Promise<boolean> {
+		const cord_id = this.cord_id;
+		if (!cord_id) return false;
+		const result = await this.approval.run(space_id, () =>
+			this.#api.cord_space_approval_set({ cord_id, space_id, approval })
+		);
+		if (this.cord_id !== cord_id) return false;
+		if (result === undefined) {
+			const reason = rpc_error_reason(this.approval.get(space_id)?.error_data);
 			if (reason === ERROR_CORD_SPACE_NOT_FOUND) void this.fetch(cord_id);
 			return false;
 		}

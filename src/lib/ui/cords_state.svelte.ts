@@ -25,6 +25,7 @@ import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type {
 	CordAdminJson,
+	CordApprovalSetOutput,
 	CordCreateOutput,
 	CordJson,
 	CordUpdateOutput
@@ -127,13 +128,28 @@ export interface CordStateOptions extends CordsStateOptions {
 	on_renamed?: (cord: CordJson) => void;
 }
 
-/** One cord, as its pages show it, and renaming it. */
+/**
+ * One cord, as its pages show it, renaming it, and turning its approval on
+ * or off.
+ *
+ * **Kept fresh.** Another tab's or person's change to the cord (its
+ * approval switch, the viewer's role) reaches an open page through `reload`,
+ * which the cord layout calls on each `cord_spaces_changed`, and on each new
+ * subscription after the first, which may have missed one: a quiet read
+ * again that keeps the cord shown meanwhile and shows no failure, the cord
+ * shown standing. A write of this tab's own answered meanwhile supersedes a
+ * reload on its way, which may have read the cord before it.
+ */
 export class CordState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #on_renamed: ((cord: CordJson) => void) | undefined;
 
 	readonly load: AsyncSlot = new AsyncSlot();
 	readonly rename: AsyncSlot<CordUpdateOutput> = new AsyncSlot();
+	/** Turning the cord's approval on or off, its owners'. */
+	readonly approval: AsyncSlot<CordApprovalSetOutput> = new AsyncSlot();
+	/** A quiet read again of the cord shown (`reload`); nothing shows its failure. */
+	readonly reloading: AsyncSlot = new AsyncSlot();
 
 	/** The cord the last fetch asked for, or `null` before the first. */
 	cord_id: Uuid | null = $state.raw(null);
@@ -153,7 +169,11 @@ export class CordState {
 	async fetch(cord_id: Uuid): Promise<void> {
 		// untracked: an effect calling this must not depend on the `cord_id` it writes
 		untrack(() => {
-			if (this.cord_id !== cord_id) this.rename.reset();
+			if (this.cord_id !== cord_id) {
+				this.rename.reset();
+				this.approval.reset();
+			}
+			this.reloading.abort();
 			this.cord_id = cord_id;
 			this.cord = null;
 		});
@@ -182,8 +202,43 @@ export class CordState {
 			return output;
 		});
 		if (result === undefined) return false;
+		this.reloading.abort();
 		this.cord = result.cord;
 		return true;
+	}
+
+	/**
+	 * Turn the loaded cord's approval on or off, as one of its owners.
+	 *
+	 * @returns whether the change succeeded (the error is on `approval`)
+	 */
+	async set_approval(approval_required: boolean): Promise<boolean> {
+		const cord = this.cord;
+		if (!cord) return false;
+		const result = await this.approval.run(() =>
+			this.#api.cord_approval_set({ cord_id: cord.id, approval_required })
+		);
+		if (result === undefined || this.cord?.id !== cord.id) return false;
+		this.reloading.abort();
+		this.cord = result.cord;
+		return true;
+	}
+
+	/**
+	 * Read the cord `cord_id` again quietly, when it's the one shown: the
+	 * cord stays shown while the read is on its way, and a failure changes
+	 * nothing. A load on its way, or no cord shown, leaves it to the load.
+	 * A newer reload supersedes an older one. Reads nothing trackably, so an
+	 * `$effect` or a push's handler may call it.
+	 */
+	async reload(cord_id: Uuid): Promise<void> {
+		const shown = untrack(() => this.cord?.id === cord_id && !this.load.loading);
+		if (!shown) return;
+		await this.reloading.run(async (signal) => {
+			const { cord } = await this.#api.cord_get({ cord_id }, { signal });
+			if (signal.aborted || this.cord?.id !== cord_id) return;
+			this.cord = cord;
+		});
 	}
 }
 

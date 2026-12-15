@@ -537,6 +537,74 @@ describe('CordSubscriptionsState', () => {
 		assert.deepEqual(rail.cord_ids, [PORCH]);
 		assert.strictEqual(rpc.calls.length, sent, 'nothing more sent');
 	});
+
+	test('cord_spaces_changed reaches its listeners after `on_spaces_changed`, one throwing or not', async () => {
+		const heard: Array<string> = [];
+		const subscriptions = new CordSubscriptionsState({
+			rpc: new FakePresenceRpc(),
+			get_cord_ids: () => [PORCH],
+			on_spaces_changed: () => {
+				heard.push('root');
+				throw Error('the root failed');
+			},
+			timers: new FakeTimers()
+		});
+		subscriptions.sync();
+		await settle();
+		const stop_first = subscriptions.listen_spaces_changed(({ cord_id }) =>
+			heard.push(`first ${cord_id}`)
+		);
+		subscriptions.listen_spaces_changed(() => heard.push('second'));
+		subscriptions.receive_spaces_changed({ cord_id: MILL });
+		assert.deepEqual(heard, [], 'a cord the tab doesn’t hear is ignored');
+		subscriptions.receive_spaces_changed({ cord_id: PORCH });
+		assert.deepEqual(heard.splice(0), ['root', `first ${PORCH}`, 'second']);
+		stop_first();
+		subscriptions.receive_spaces_changed({ cord_id: PORCH });
+		assert.deepEqual(heard, ['root', 'second']);
+	});
+
+	test('a new subscription after a cord’s first reaches the listeners as what it may have missed, never `on_spaces_changed`', async () => {
+		const heard: Array<string> = [];
+		const rpc = new FakePresenceRpc();
+		rpc.connection = null;
+		const rail = { cord_ids: [PORCH, BARN] };
+		const subscriptions = new CordSubscriptionsState({
+			rpc,
+			get_cord_ids: () => rail.cord_ids,
+			on_spaces_changed: ({ cord_id }) => heard.push(`root ${cord_id}`),
+			timers: new FakeTimers()
+		});
+		subscriptions.listen_spaces_changed(({ cord_id }) => heard.push(cord_id));
+		const connect = async (): Promise<void> => {
+			rpc.connection = {};
+			subscriptions.client.sync_connection();
+			await settle();
+		};
+		subscriptions.sync();
+		await connect();
+		assert.isNotNull(subscriptions.subscribed_since(PORCH));
+		assert.deepEqual(heard, [], 'a first subscription tells no one');
+
+		// the socket drops and comes back: each cord's new subscription is told
+		rpc.connection = null;
+		subscriptions.client.sync_connection();
+		await settle();
+		assert.isNull(subscriptions.subscribed_since(PORCH));
+		assert.deepEqual(heard, [], 'nor does losing one');
+		await connect();
+		assert.deepEqual(heard.splice(0).sort(), [BARN, PORCH].sort());
+
+		// a cord the rail lets go of and gains again starts over
+		rail.cord_ids = [PORCH];
+		subscriptions.sync();
+		await settle();
+		rail.cord_ids = [PORCH, BARN];
+		subscriptions.sync();
+		await settle();
+		assert.isNotNull(subscriptions.subscribed_since(BARN));
+		assert.deepEqual(heard, [], 'watched again, but its first since the rail gained it');
+	});
 });
 
 describe('over the socket', () => {

@@ -67,10 +67,23 @@
  * is dropped.
  *
  * `receive_spaces_changed` hands every `cord_spaces_changed` to
- * `on_spaces_changed` (the root's, which loads the cord's spaces, unread
- * counts, and space lists again). A change to who sees a space never ends
- * the cord's subscription: the server keeps the watch and filters what it
- * pushes, and only `presence_watch_ended` takes a cord out of the rail.
+ * `on_spaces_changed` (the root's, which loads the cord's unread counts
+ * again), then to those listening for it (`listen_spaces_changed`: the
+ * root's, which loads the cord's spaces and space lists again, and the cord
+ * layout's, which reads the open cord again, since a flip of its approval
+ * switch pushes it too). A change to who sees a space never ends the cord's
+ * subscription: the server keeps the watch and filters what it pushes, and
+ * only `presence_watch_ended` takes a cord out of the rail.
+ *
+ * **What a socket that was down missed.** A push sent while the socket was
+ * down is lost, so each new subscription to a cord after its first one
+ * (a watch answered on a new connection) is handed to the
+ * `listen_spaces_changed` listeners too, as though the cord's spaces had
+ * changed, since they may have. `on_spaces_changed` isn't told: what it
+ * reads, the unread counts, is read again on each new subscription already.
+ * A cord's first subscription tells no one, since whatever shows the cord
+ * reads it as it opens, and one the rail let go of and gained again starts
+ * over.
  *
  * Every method reads nothing trackably but `sync`, which the state's own
  * effect calls, and the reads `subscribed`, `subscribed_since`, `online`, and
@@ -114,7 +127,11 @@ export interface CordSubscriptionsStateOptions {
 	get_cord_ids: () => ReadonlyArray<Uuid>;
 	/** Called with a cord the server took this account out of (`presence_watch_ended`). */
 	on_ended?: (cord_id: Uuid) => void;
-	/** Called with every cord whose spaces, or who sees them, changed (`cord_spaces_changed`). */
+	/**
+	 * Called with every cord whose spaces, or who sees them, changed
+	 * (`cord_spaces_changed`), as pushed, before the `listen_spaces_changed`
+	 * listeners; never for a new subscription.
+	 */
 	on_spaces_changed?: (params: CordSpacesChangedParams) => void;
 	/** Defaults to the global `setTimeout` and `clearTimeout`. */
 	timers?: CordSubscriptionsTimers;
@@ -169,6 +186,9 @@ export class CordSubscriptionsState {
 
 	/** The rail's cords as last synced. */
 	#wanted: ReadonlySet<Uuid> = new Set();
+	readonly #spaces_changed_listeners: Set<(params: CordSpacesChangedParams) => void> = new Set();
+	/** The cords watched at least once since the rail gained them, so a watch again is a new subscription. */
+	readonly #watched_before: Set<Uuid> = new Set();
 	readonly #listeners: { readonly [M in CordSpaceEventMethod]: CordSpaceEventListeners<M> } = {
 		cord_chat_event: { all: new Set(), by_space: new Map() },
 		cord_chat_reaction_event: { all: new Set(), by_space: new Map() },
@@ -188,7 +208,10 @@ export class CordSubscriptionsState {
 			set_timeout: options.timers?.set_timeout,
 			clear_timeout: options.timers?.clear_timeout
 		});
-		this.client.add_listener({ watch_ended: (set) => this.#watch_ended(set) });
+		this.client.add_listener({
+			watched: (set) => this.#watched(set),
+			watch_ended: (set) => this.#watch_ended(set)
+		});
 		// follows the rail; on the server the compiler makes this a no-op, and
 		// the root layout's state lives as long as the page
 		$effect.root(() => {
@@ -284,16 +307,27 @@ export class CordSubscriptionsState {
 	}
 
 	/**
-	 * Hand a cord's `cord_spaces_changed` to `on_spaces_changed`, for a cord
-	 * the tab hears; it never touches the cord's subscription.
+	 * Hand a cord's `cord_spaces_changed` to `on_spaces_changed`, then to its
+	 * listeners, for a cord the tab hears; it never touches the cord's
+	 * subscription. One that throws keeps no other from hearing.
 	 */
 	receive_spaces_changed(params: CordSpacesChangedParams): void {
 		if (!this.hears(params.cord_id)) return;
-		try {
-			this.#on_spaces_changed?.(params);
-		} catch (error) {
-			this.#log?.error('[cord_subscriptions] spaces changed handler failed:', error);
-		}
+		this.#spaces_changed([this.#on_spaces_changed, ...this.#spaces_changed_listeners], params);
+	}
+
+	/**
+	 * Hear every `cord_spaces_changed` for a cord the tab hears, after
+	 * `on_spaces_changed`, and every new subscription to a cord after its
+	 * first, which may have missed one while the socket was down.
+	 *
+	 * @returns a function that stops listening
+	 */
+	listen_spaces_changed(listener: (params: CordSpacesChangedParams) => void): () => void {
+		this.#spaces_changed_listeners.add(listener);
+		return () => {
+			this.#spaces_changed_listeners.delete(listener);
+		};
 	}
 
 	/**
@@ -342,8 +376,37 @@ export class CordSubscriptionsState {
 		};
 	}
 
+	/** Hand `params` to each of `handlers`, one that throws keeping no other from hearing. */
+	#spaces_changed(
+		handlers: Iterable<((params: CordSpacesChangedParams) => void) | null>,
+		params: CordSpacesChangedParams
+	): void {
+		for (const handler of handlers) {
+			try {
+				handler?.(params);
+			} catch (error) {
+				this.#log?.error('[cord_subscriptions] spaces changed handler failed:', error);
+			}
+		}
+	}
+
+	/**
+	 * A watch answer admitted a cord's set: after its first, a new
+	 * subscription, which reaches the `listen_spaces_changed` listeners as
+	 * what it may have missed.
+	 */
+	#watched(set: PresenceSetState): void {
+		const cord_id = set.set_id as Uuid;
+		if (!this.#watched_before.has(cord_id)) {
+			this.#watched_before.add(cord_id);
+			return;
+		}
+		this.#spaces_changed([...this.#spaces_changed_listeners], { cord_id });
+	}
+
 	/** Stop wanting the cord's set, and drop it once nothing of it is owed the server. */
 	#let_go(cord_id: Uuid): void {
+		this.#watched_before.delete(cord_id);
 		const set = this.client.sets.get(cord_id);
 		if (!set) return;
 		// a cord the rail gains again meanwhile is wanted again, and stays
@@ -356,6 +419,7 @@ export class CordSubscriptionsState {
 	 */
 	#watch_ended(set: PresenceSetState): void {
 		const cord_id = set.set_id as Uuid;
+		this.#watched_before.delete(cord_id);
 		void set.release();
 		try {
 			this.#on_ended?.(cord_id);
