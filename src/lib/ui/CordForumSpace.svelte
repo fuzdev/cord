@@ -40,7 +40,8 @@
 	 *
 	 * In a build whose root has the forum's read state (`CordForumReadState`),
 	 * a row says how many of its thread's posts are unread, the opening one
-	 * among them, and "mark all read" (`CordMarkAllRead`) marks the whole forum,
+	 * among them, as "· @3 unread", bold, while any of them mentions you
+	 * ("3 unread, 1 mentioning you" to a screen reader), and "mark all read" (`CordMarkAllRead`) marks the whole forum,
 	 * the threads not listed yet included.
 	 *
 	 * Where approval is asked, a thread of yours that waits has no place in
@@ -51,6 +52,9 @@
 	 * you see it and how long it's kept, with `edit` (its title and post) and
 	 * `withdraw` or `dismiss` (`CordHeldPost`). Once approved it lists as any
 	 * new thread does, and leaves the section as its written copy arrives.
+	 *
+	 * The form's post offers the members who see the space as an `@username`
+	 * is typed (`CordSpaceMentions`), its title none.
 	 *
 	 * Where the caller's posts wait for approval (the space's `posts_wait`),
 	 * the form that starts a thread says so in a quiet line before anything's written
@@ -81,6 +85,8 @@
 	import { cord_spaces_state_context } from './cord_spaces_state.svelte.ts';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
 	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
+	import { to_cord_forum_unread_words } from './cord_forum_unread.svelte.ts';
+	import { CordSpaceMentions } from './cord_mentions.ts';
 	import { cord_holds_state_context } from './cord_holds_state.svelte.ts';
 	import {
 		to_cord_forum_held_threads,
@@ -195,6 +201,16 @@
 	});
 	$effect(() => cord_page.ensure_actors(cord_id, threads.author_ids));
 	const audience = $derived(audience_state.parts(space, cord_page.self_actor_id));
+	// whom the form offers to mention: who sees a restricted space bounds who
+	// a mention can reach
+	$effect(() => {
+		if (space.restricted) audience_state.ensure(cord_id, space_id);
+	});
+	const mentions = new CordSpaceMentions({
+		cord_page,
+		audience: audience_state,
+		get_space: () => space
+	});
 	// where the caller's posts wait for approval, the form says so first,
 	// following the space as its list reloads
 	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
@@ -335,6 +351,7 @@
 			oncancel={threads.threads.length ? close_form : undefined}
 			autofocus={focus_form}
 			note={posts_wait_note}
+			mention_candidates={(query) => mentions.candidates(query)}
 		/>
 	</section>
 {:else if threads.loaded}
@@ -416,7 +433,15 @@
 						<time datetime={thread.activity_at}>
 							{format_relative_time(thread.activity_at, now)}
 						</time>
-						{#if unread}<span class="text_80">· {unread} unread</span>{/if}
+						{#if unread}
+							{@const mentioned = read_state?.thread_mentions(space_id, thread.id) ?? 0}
+							<span class="text_80">
+								·
+								<span class:bold={mentioned > 0} aria-hidden="true">
+									{mentioned ? '@' : ''}{unread} unread
+								</span><span class="sr_only">{to_cord_forum_unread_words(unread, mentioned)}</span>
+							</span>
+						{/if}
 					</span>
 				</div>
 			</li>

@@ -2,7 +2,7 @@
 	/**
 	 * The members a message form offers for the `@username` being typed: a
 	 * listbox above the field, and a status that says how many there are.
-	 * `CordMessageForm` owns the field, the keys, and which option is active
+	 * `CordTextField` owns the field, the keys, and which option is active
 	 * (named on the field by `aria-activedescendant`), so focus never leaves
 	 * the field: a press on an option keeps it there, hovering one makes it
 	 * active, and a click picks it.

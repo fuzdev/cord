@@ -94,7 +94,9 @@ import {
  * asked for, show their own at once, catch up on what was written while the
  * connection was down, and take an edit, a pin, and a thread's last delete as
  * they come, as the reader's `CordForumReadState` counts it
- * unread, marks it, and finds what another of its tabs read. Each test starts from a fresh
+ * unread, marks it, and finds what another of its tabs read, and counts what
+ * mentions the reader as edits turn it either way, a drop between corrected by
+ * the load after it. Each test starts from a fresh
  * keeper and no cords (`_testing_reset`).
  */
 
@@ -1491,6 +1493,115 @@ describe("the forum's client states over a socket", () => {
 			const late = await reply(fixture, fixture, cord.id, board, swap.post.id);
 			await tab.until(() => threads_unread() === '1', 'one posted since');
 			assert.deepEqual(read.thread(board, swap.thread.id)?.seqs, [late.seq]);
+		} finally {
+			read.reset();
+			await close_all(sockets);
+		}
+	});
+
+	test('a reader counts the unread posts that mention them, as edits turn them, a drop between', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = (await create_space(fixture, cord.id, 'forum', 'the board')) as Uuid;
+		const where = { cord_id: cord.id, space_id: board };
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+
+		let handlers: Record<string, { receive?: (event: unknown) => unknown } | undefined> = {};
+		const tab = new SocketTab(
+			{
+				receive: (method, params) => void handlers[method]?.receive?.({ data: { input: params } }),
+				sync_connection: () => subscriptions.client.sync_connection()
+			},
+			{ wait_ms: SETTLE_MS }
+		);
+		const subscriptions: CordSubscriptionsState = new CordSubscriptionsState({
+			rpc: create_presence_rpc(tab),
+			get_cord_ids: () => [cord.id]
+		});
+		handlers = create_cord_subscription_handlers(subscriptions) as typeof handlers;
+		const api = Object.fromEntries(
+			[
+				'cord_forum_unread_list',
+				'cord_forum_read_set',
+				'cord_forum_read_through',
+				'cord_forum_thread_read_through'
+			].map((method) => [method, (input: unknown) => tab.request(method, input)])
+		) as unknown as ThrowingApi<FrontendActionsApi>;
+		const read = new CordForumReadState({
+			api,
+			get_cord_ids: () => [cord.id],
+			get_subscribed: () => subscriptions.subscribed,
+			visibility: { visible: true },
+			get_self_actor_id: () => ada.actor.id
+		});
+		subscriptions.listen_all_spaces('cord_forum_event', (params) =>
+			read.receive_forum_event(params)
+		);
+		const mentioned = (): boolean => read.space_unread(board)?.mentions ?? false;
+		/** The owner edits `post_id`'s body. */
+		const edit = async (post_id: string, body: string): Promise<void> => {
+			expect_output(
+				await call(fixture, fixture, 'cord_forum_post_update', { ...where, post_id, body }),
+				CordForumPostUpdateWritten
+			);
+		};
+
+		const sockets = [await open_session_ws(ws_target, ada, { admitted: true })];
+		try {
+			tab.connect(sockets[0]!);
+			subscriptions.sync();
+			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscription');
+			read.sync();
+			const { thread, post } = expect_output(
+				await call(fixture, fixture, 'cord_forum_thread_create', {
+					...where,
+					title: 'the rota',
+					body: 'who takes the watering?',
+					nonce: crypto.randomUUID()
+				}),
+				CordForumThreadCreateWritten
+			);
+			const named = expect_output(
+				await call(fixture, fixture, 'cord_forum_post_create', {
+					...where,
+					parent_id: post.id,
+					body: '@ada could you?',
+					nonce: crypto.randomUUID()
+				}),
+				CordForumPostCreateWritten
+			).post;
+			await tab.until(() => read.thread_unread(board, thread.id) === '2', 'both posts');
+			await tab.until(mentioned, 'the mention');
+			assert.strictEqual(read.space_unread(board)?.words, '1 unread thread, 1 mentioning you');
+			assert.strictEqual(read.thread_mentions(board, thread.id), 1);
+
+			// an edit drops the name, another adds it to the opening post
+			await edit(named.id, 'could someone?');
+			await tab.until(() => !mentioned(), 'the edit dropping it');
+			await edit(post.id, 'who takes the watering, @ADA?');
+			await tab.until(mentioned, 'the edit adding it');
+			assert.isTrue(read.thread(board, thread.id)?.mentions_you(post.seq));
+
+			// edited both ways while the connection is down, heard by no push
+			await tab.drop();
+			await edit(post.id, 'who takes the watering?');
+			await edit(named.id, '@ada, could you after all?');
+			sockets.push(await open_session_ws(ws_target, ada, { admitted: true }));
+			tab.connect(sockets[1]!);
+			await tab.until(() => subscriptions.subscribed_since(cord.id) !== null, 'the subscription');
+			read.sync();
+			await tab.until(
+				() => read.thread(board, thread.id)?.mentions_you(named.seq) === true,
+				'the reply naming her again'
+			);
+			assert.isFalse(read.thread(board, thread.id)?.mentions_you(post.seq));
+			assert.strictEqual(read.thread_mentions(board, thread.id), 1);
+
+			// read, it counts no more
+			read.mark_seen(board, thread.id, [named.seq]);
+			assert.isFalse(mentioned());
+			assert.strictEqual(read.thread_unread(board, thread.id), '1');
 		} finally {
 			read.reset();
 			await close_all(sockets);

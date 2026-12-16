@@ -20,6 +20,11 @@
  * and `count` leaves it out: the toast counts it, and `next_unread` couldn't
  * go there.
  *
+ * **Mentions.** Of the unread posts shown, those the read state holds as
+ * mentioning the reader (`mention_ids`, `mention_count`) are a second way
+ * through the thread: `next_mention` goes to the next of them by the rule
+ * `next_unread` goes by. They drop as they're read, however that happens.
+ *
  * @module
  */
 
@@ -60,6 +65,14 @@ export class CordForumReading {
 	readonly unread_ids: ReadonlySet<Uuid> = $derived.by(
 		() => new Set(this.#thread()?.seqs.flatMap((seq) => this.#shown.get(seq) ?? []))
 	);
+	/** The posts shown that are unread and mention the reader. */
+	readonly mention_ids: ReadonlySet<Uuid> = $derived.by(() => {
+		const thread = this.#thread();
+		if (!thread?.mention_count) return new Set();
+		return new Set(
+			thread.seqs.flatMap((seq) => (thread.mentions_you(seq) ? (this.#shown.get(seq) ?? []) : []))
+		);
+	});
 
 	constructor(options: CordForumReadingOptions) {
 		this.#options = options;
@@ -68,6 +81,11 @@ export class CordForumReading {
 	/** How many of the posts shown are unread. Reactive. */
 	get count(): number {
 		return this.unread_ids.size;
+	}
+
+	/** How many of the posts shown are unread and mention the reader. Reactive. */
+	get mention_count(): number {
+		return this.mention_ids.size;
 	}
 
 	/** Whether marking the thread read is on its way. Reactive. */
@@ -122,12 +140,15 @@ export class CordForumReading {
 	 * all. `null` when none is unread. Untracked.
 	 */
 	next_unread(is_ahead: (post_id: Uuid) => boolean): Uuid | null {
-		return untrack(() => {
-			const unread = cord_forum_tree_reading_order(this.#options.get_tree()).filter((id) =>
-				this.unread_ids.has(id)
-			);
-			return unread.find(is_ahead) ?? unread[0] ?? null;
-		});
+		return untrack(() => this.#next(this.unread_ids, is_ahead));
+	}
+
+	/**
+	 * The unread post mentioning the reader to go to, by `next_unread`'s rule
+	 * over those alone. `null` when none is. Untracked.
+	 */
+	next_mention(is_ahead: (post_id: Uuid) => boolean): Uuid | null {
+		return untrack(() => this.#next(this.mention_ids, is_ahead));
 	}
 
 	/**
@@ -161,6 +182,13 @@ export class CordForumReading {
 		if (!untrack(() => read_state.marking_thread.loading(thread_id))) {
 			read_state.marking_thread.delete(thread_id);
 		}
+	}
+
+	#next(ids: ReadonlySet<Uuid>, is_ahead: (post_id: Uuid) => boolean): Uuid | null {
+		const order = cord_forum_tree_reading_order(this.#options.get_tree()).filter((id) =>
+			ids.has(id)
+		);
+		return order.find(is_ahead) ?? order[0] ?? null;
 	}
 
 	#thread() {

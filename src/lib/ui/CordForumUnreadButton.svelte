@@ -1,55 +1,91 @@
 <script lang="ts">
 	/**
-	 * A thread's "{n} unread", which goes to the next unread post. It stays in
-	 * the bottom corner of the view as the thread scrolls, over the content on
-	 * the side away from where a post's words start, beside the place of the
-	 * page's `CordWaitingToast`, or a row above it where the two wouldn't fit.
-	 * Nothing moves as its number drops and it goes. Focus on it as it goes
-	 * moves to its place. The number isn't announced as it drops, which would
-	 * talk over what's being read.
+	 * A thread's "{n} unread", which goes to the next unread post, and above
+	 * it, while any of those mention the reader, "@{n}", which goes to the next
+	 * of them. They stay in the bottom corner of the view as the thread
+	 * scrolls, over the content on the side away from where a post's words
+	 * start, beside the place of the page's `CordWaitingToast`, or a row above
+	 * it where the two wouldn't fit.
+	 *
+	 * **The pair.** Each sits on a row of its own, its end against the corner,
+	 * "{n} unread" the lower: so neither's number changing width, nor "@{n}"
+	 * coming or going, moves the other, and "{n} unread", which is there
+	 * whenever "@{n}" is, never moves at all. "@{n}" is named in words ("1
+	 * unread mentioning you, go to the next"), and goes before "{n} unread" in
+	 * the tab order, as it's read top to bottom. Nothing moves as a number
+	 * drops and its button goes. Focus on a button as it goes moves to their
+	 * place. The numbers aren't announced as they drop, which would talk over
+	 * what's being read.
 	 *
 	 * The page gives it a layer over the posts to stick in, rendered ahead of
-	 * them, so a keyboard meets it before them and not after.
+	 * them, so a keyboard meets it before them and not after, and hides the
+	 * layer while a form or the post's own button has focus.
 	 *
-	 * It's one of two ways to the next unread post: the one it goes to offers
-	 * the same, since going back up to this by keyboard would pass everything
+	 * Each is one of two ways to its next post: the one it goes to offers the
+	 * same, since going back up to this by keyboard would pass everything
 	 * between (`CordForumThread`).
 	 *
 	 * @module
 	 */
 
+	import { to_cord_forum_mention_button_label } from './cord_forum_unread.svelte.ts';
+
 	const {
 		count,
-		onpress
+		mentions = 0,
+		onpress,
+		onmention
 	}: {
 		/** How many are unread; nothing shows for none. */
 		count: number;
+		/** How many of those mention the reader; "@{n}" shows for any. */
+		mentions?: number;
 		onpress: () => void;
+		onmention?: () => void;
 	} = $props();
+
+	const mention_shown = $derived(count > 0 && mentions > 0 && !!onmention);
 
 	let place_el: HTMLElement | undefined = $state.raw();
 	let button_el: HTMLElement | undefined = $state.raw();
+	let mention_el: HTMLElement | undefined = $state.raw();
 
-	// read before the button goes, which would drop its focus to the page
+	// read before a button goes, which would drop its focus to the page
 	$effect.pre(() => {
-		if (!count && button_el && button_el === document.activeElement) {
-			place_el?.focus({ preventScroll: true });
-		}
+		const active = document.activeElement;
+		const going =
+			(!count && !!button_el && button_el === active) ||
+			(!mention_shown && !!mention_el && mention_el === active);
+		if (going) place_el?.focus({ preventScroll: true });
 	});
 </script>
 
 <div class="place sized_sm" bind:this={place_el} tabindex="-1">
-	{#if count}
+	{#if mention_shown}
 		<button
 			type="button"
-			class="unread"
-			bind:this={button_el}
-			aria-label="{count} unread, go to the next"
-			onclick={onpress}
+			class="unread bold"
+			bind:this={mention_el}
+			aria-label={to_cord_forum_mention_button_label(mentions)}
+			onclick={onmention}
 		>
-			{count} unread
+			@{mentions}
 		</button>
 	{/if}
+	<!-- the toast's height, its button centred in it as the toast's is -->
+	<div class="low">
+		{#if count}
+			<button
+				type="button"
+				class="unread"
+				bind:this={button_el}
+				aria-label="{count} unread, go to the next"
+				onclick={onpress}
+			>
+				{count} unread
+			</button>
+		{/if}
+	</div>
 </div>
 
 <style>
@@ -59,11 +95,18 @@
 		/* over the content, under the shell's sidebar and its toggle */
 		z-index: 1;
 		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
+		align-items: flex-end;
+		gap: var(--space_xs);
+		pointer-events: none;
+		outline: none;
+	}
+	.low {
+		display: flex;
 		justify-content: flex-end;
 		align-items: center;
 		height: var(--input_height);
-		pointer-events: none;
-		outline: none;
 	}
 	/* too narrow for the toast beside it */
 	@media (max-width: 24rem) {

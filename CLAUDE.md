@@ -179,7 +179,10 @@ The rules someone editing elsewhere would break.
   § Pushes, `ui/cord_chat_state.svelte.ts`, `ui/cord_forum_tree.ts`). A
   held post's higher `revision` wins, alone, since every change to it moves
   that number; an approved one gives way once its kind's written copy
-  arrives, or a read no longer lists it (`ui/cord_holds.ts`).
+  arrives, or a read no longer lists it (`ui/cord_holds.ts`). Whether an
+  unread forum post mentions the reader goes by change number too, the later
+  of two equal ones winning, and the unread list, which answers none, counts
+  as the newest heard before it was asked (`ui/cord_forum_unread.svelte.ts`).
 
 ### The kinds
 

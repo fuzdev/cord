@@ -46,6 +46,7 @@ const THREAD = '33333333-3333-4333-8333-333333333333' as Uuid;
 const OTHER_THREAD = '55555555-5555-4555-8555-555555555555' as Uuid;
 const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
 const BEA = '66666666-6666-4666-8666-666666666666' as Uuid;
+const CYD = '77777777-7777-4777-8777-777777777777' as Uuid;
 
 /** The thread every state here is for. */
 const IDS = { cord_id: PORCH, space_id: GARDEN, thread_id: THREAD };
@@ -1098,11 +1099,11 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 		assert.strictEqual(lists.length, 3);
 	});
 
-	test('its authors are named, the waiting ones among them', async () => {
+	test('its authors are named, the waiting ones among them, and whom they mention', async () => {
 		const { state, push } = await open_live([post(1, null, 0)]);
 		push(post(2, 1, 1, by_bea), thread_at(1, 2));
-		push(post(3, 1, 1, { author_id: null }), thread_at(2, 3));
-		assert.deepEqual([...state.author_ids], [ADA, BEA, null]);
+		push(post(3, 1, 1, { author_id: null, mentions: [CYD] }), thread_at(2, 3));
+		assert.deepEqual([...state.named_actor_ids], [ADA, BEA, null, CYD]);
 	});
 
 	test('a catch-up of several pages isn’t taken for short between them', async () => {

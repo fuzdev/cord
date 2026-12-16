@@ -1,7 +1,7 @@
 /**
  * The mention picker's rules, apart from the page: where the caret is
  * writing an `@username`, the members to offer for it, and the text once one
- * is picked. `CordMessageForm` drives them, and `CordMentionPicker` shows
+ * is picked. `CordTextField` drives them, and `CordMentionPicker` shows
  * the choices.
  *
  * - **Where it opens**: the caret ends a run of username characters, none or

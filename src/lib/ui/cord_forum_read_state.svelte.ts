@@ -3,7 +3,8 @@
  * the rail: per thread, the `seq`s of the posts unread, as sets
  * (`CordForumThreadUnread`, `cord_forum_unread.svelte.ts`, which has the
  * rules they merge by). The rail counts a forum's threads with something
- * unread, a thread's row and page its posts.
+ * unread, a thread's row and page its posts, and each says how many of those
+ * mention the reader.
  *
  * One `CordForumReadState` lives in the root layout's context in a build that
  * mounts the forum, beside `CordSubscriptionsState`, and the rail reads it as
@@ -41,6 +42,17 @@
  * since a late one can be under a newer one. So what's posted meanwhile,
  * heard or not, stays unread.
  *
+ * **Mentions.** Whether an unread post mentions the reader comes with each
+ * source, merged by change number (`cord_forum_unread.svelte.ts`): a page's
+ * and a push's posts by their `mentions` naming the reader's actor, each
+ * post's `changed_seq` its number; a list of threads by what its `unread`
+ * names, its `last_change` its number; and the unread list likewise, its
+ * number the newest any source had shown of its forum before it was asked
+ * (`CordForumReadSpace.change_heard`), since it answers none. A post of the
+ * reader's own is never unread, so its mentions are never asked. The rail
+ * counts a forum's threads that have an unread post mentioning the reader;
+ * a mention past what a capped answer names isn't counted until more is read.
+ *
  * Nothing is pushed between a reader's own tabs: another tab's reading shows
  * here on the next load, as the page comes back into view.
  *
@@ -65,6 +77,7 @@ import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type {
 	CordForumEventParams,
+	CordForumPostJson,
 	CordForumPostChangeListOutput,
 	CordForumPostListOutput,
 	CordForumThreadChangeListOutput,
@@ -77,6 +90,12 @@ import { CordForumMarkSender, type CordForumThreadPath } from './cord_forum_mark
 import { CordForumThreadUnread, format_cord_forum_unread } from './cord_forum_unread.svelte.ts';
 import type { CordSpaceReadState, CordSpaceUnread } from './cord_space_read_states.ts';
 import { CordUnreadLoader, type CordUnreadSources } from './cord_unread_loader.svelte.ts';
+
+/** An unread list's answer, and the newest change heard in each forum before it was asked. */
+interface CordForumUnreadLoad {
+	output: CordForumUnreadListOutput;
+	heard: ReadonlyMap<Uuid, number>;
+}
 
 /**
  * How few of a capped answer's threads or posts are left, as this tab reads
@@ -107,6 +126,11 @@ class CordForumReadSpace {
 	known_through = 0;
 	/** The `seq`s pushed past `known_through`, one before them not heard. */
 	readonly #heard: Set<number> = new Set();
+	/**
+	 * The newest change number any source has shown committed here, which an
+	 * unread list asked after it is at least as new as.
+	 */
+	change_heard = 0;
 
 	constructor(cord_id: Uuid, space_id: Uuid) {
 		this.cord_id = cord_id;
@@ -118,6 +142,18 @@ class CordForumReadSpace {
 		let count = 0;
 		for (const thread of this.threads.values()) if (thread.has_unread) count++;
 		return count;
+	}
+
+	/** How many threads have an unread post that mentions the reader. Reactive. */
+	get mention_threads(): number {
+		let count = 0;
+		for (const thread of this.threads.values()) if (thread.mention_count > 0) count++;
+		return count;
+	}
+
+	/** A source showed the change numbered `changed_seq` committed. */
+	hear_change(changed_seq: number): void {
+		if (changed_seq > this.change_heard) this.change_heard = changed_seq;
 	}
 
 	/** The thread `thread_id`, held from now on if it wasn't. */
@@ -160,7 +196,7 @@ export class CordForumReadState implements CordSpaceReadState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #visibility: CordUnreadSources['visibility'];
-	readonly #loader: CordUnreadLoader<CordForumUnreadListOutput, CordForumEventParams>;
+	readonly #loader: CordUnreadLoader<CordForumUnreadLoad, CordForumEventParams>;
 	readonly #sender: CordForumMarkSender;
 
 	readonly #spaces: SvelteMap<Uuid, CordForumReadSpace> = new SvelteMap();
@@ -177,8 +213,8 @@ export class CordForumReadState implements CordSpaceReadState {
 		this.#loader = new CordUnreadLoader({
 			...options,
 			name: 'cord_forum_read',
-			load: (cord_id) => options.api.cord_forum_unread_list({ cord_id }),
-			apply: (cord_id, output, heard) => this.#apply(cord_id, output, heard),
+			load: (cord_id) => this.#load(cord_id),
+			apply: (cord_id, loaded, heard) => this.#apply(cord_id, loaded, heard),
 			on_dropped: (cord_ids) => this.#drop((space) => cord_ids.has(space.cord_id))
 		});
 		this.#sender = new CordForumMarkSender({
@@ -206,10 +242,13 @@ export class CordForumReadState implements CordSpaceReadState {
 		if (!space || !this.space_has_unread(space_id)) return null;
 		const threads = space.unread_threads;
 		const count = format_cord_forum_unread(threads, space.has_more);
+		const mentioned = space.mention_threads;
 		return {
 			count,
-			mentions: false,
-			words: `${count} unread ${count === '1' ? 'thread' : 'threads'}`
+			mentions: mentioned > 0,
+			words:
+				`${count} unread ${count === '1' ? 'thread' : 'threads'}` +
+				(mentioned ? `, ${format_cord_forum_unread(mentioned, false)} mentioning you` : '')
 		};
 	}
 
@@ -221,8 +260,11 @@ export class CordForumReadState implements CordSpaceReadState {
 		return false;
 	}
 
-	/** A forum's posts mention no one yet. */
-	cord_has_mention(_cord_id: Uuid): boolean {
+	/** Whether anything left to read in a forum of `cord_id` mentions the reader. */
+	cord_has_mention(cord_id: Uuid): boolean {
+		for (const space of this.#spaces.values()) {
+			if (space.cord_id === cord_id && space.loaded && space.mention_threads > 0) return true;
+		}
 		return false;
 	}
 
@@ -236,6 +278,11 @@ export class CordForumReadState implements CordSpaceReadState {
 		const thread = this.thread(space_id, thread_id);
 		if (!thread?.has_unread) return null;
 		return format_cord_forum_unread(thread.count, thread.has_more);
+	}
+
+	/** How many of the thread's unread posts mention the reader, as its row shows it. Reactive. */
+	thread_mentions(space_id: Uuid, thread_id: Uuid): number {
+		return this.thread(space_id, thread_id)?.mention_count ?? 0;
 	}
 
 	/**
@@ -286,11 +333,15 @@ export class CordForumReadState implements CordSpaceReadState {
 	): void {
 		untrack(() => {
 			const space = this.#space(cord_id, space_id);
+			space.hear_change(page.last_change);
 			const unread = new Map(page.unread.map((t) => [t.thread_id, t]));
 			for (const { id, activity_seq } of page.threads) {
 				const named = unread.get(id);
-				// what's unread is read after the page, so it covers the page's activity
-				if (named || space.threads.has(id)) learn_thread(space, id, named, activity_seq);
+				// what's unread is read after the page, so it covers the page's
+				// activity, and its mentions are as new as the page
+				if (named || space.threads.has(id)) {
+					learn_thread(space, id, named, activity_seq, page.last_change);
+				}
 			}
 		});
 	}
@@ -305,15 +356,17 @@ export class CordForumReadState implements CordSpaceReadState {
 		cord_id: Uuid,
 		space_id: Uuid,
 		after_seq: number,
-		{ thread, posts, has_more, unread }: CordForumPostListOutput
+		{ thread, posts, has_more, unread, last_change }: CordForumPostListOutput
 	): void {
 		untrack(() => {
 			// the page and the thread's activity are of one moment, so the last
 			// page reaches the thread's newest post
 			const through_seq = has_more ? (posts.at(-1)?.seq ?? after_seq) : thread.activity_seq;
-			this.#space(cord_id, space_id)
-				.thread(thread.id)
-				.learn({ after_seq, through_seq, seqs: unread, has_more: has_more ? null : false });
+			const space = this.#space(cord_id, space_id);
+			space.hear_change(last_change);
+			const held = space.thread(thread.id);
+			held.learn({ after_seq, through_seq, seqs: unread, has_more: has_more ? null : false });
+			this.#mention_posts(held, posts);
 		});
 	}
 
@@ -325,15 +378,18 @@ export class CordForumReadState implements CordSpaceReadState {
 	learn_changed_posts(
 		cord_id: Uuid,
 		space_id: Uuid,
-		{ thread, posts, unread }: CordForumPostChangeListOutput
+		{ thread, posts, unread, last_change }: CordForumPostChangeListOutput
 	): void {
 		untrack(() => {
 			const named = new Set(unread);
-			const held = this.#space(cord_id, space_id).thread(thread.id);
+			const space = this.#space(cord_id, space_id);
+			space.hear_change(last_change);
+			const held = space.thread(thread.id);
 			for (const { seq } of posts) {
 				if (named.has(seq)) held.add(seq);
 				else held.remove(seq);
 			}
+			this.#mention_posts(held, posts);
 		});
 	}
 
@@ -404,6 +460,29 @@ export class CordForumReadState implements CordSpaceReadState {
 		});
 	}
 
+	/**
+	 * Ask for a cord's unread list, noting for each of its forums held the
+	 * newest change heard before it, which the answer is at least as new as.
+	 */
+	async #load(cord_id: Uuid): Promise<CordForumUnreadLoad> {
+		const heard: Map<Uuid, number> = new Map();
+		for (const space of this.#spaces.values()) {
+			if (space.cord_id === cord_id) heard.set(space.space_id, space.change_heard);
+		}
+		const output = await this.#api.cord_forum_unread_list({ cord_id });
+		return { output, heard };
+	}
+
+	/** Take what each of `posts`, copies as of their own `changed_seq`, says of mentioning the reader. */
+	#mention_posts(held: CordForumThreadUnread, posts: ReadonlyArray<CordForumPostJson>): void {
+		const self = this.#get_self_actor_id();
+		if (self === null) return;
+		for (const post of posts) {
+			if (post.deleted_at !== null || post.author_id === self) continue;
+			held.mention(post.seq, post.mentions.includes(self), post.changed_seq);
+		}
+	}
+
 	/** The forum `space_id`, held from now on if it wasn't. */
 	#space(cord_id: Uuid, space_id: Uuid): CordForumReadSpace {
 		let space = this.#spaces.get(space_id);
@@ -425,29 +504,33 @@ export class CordForumReadState implements CordSpaceReadState {
 	 */
 	#apply(
 		cord_id: Uuid,
-		output: CordForumUnreadListOutput,
+		{ output, heard: change_heard }: CordForumUnreadLoad,
 		heard: ReadonlyArray<CordForumEventParams>
 	): boolean {
 		const answered = new Set(output.spaces.map((s) => s.space_id));
 		// one only a page has told of may be newer than the answer
 		this.#drop((s) => s.cord_id === cord_id && s.loaded && !answered.has(s.space_id));
-		for (const unread of output.spaces) this.#learn_space(cord_id, unread);
+		for (const unread of output.spaces) {
+			this.#learn_space(cord_id, unread, change_heard.get(unread.space_id) ?? 0);
+		}
 		for (const params of heard) this.#take(params);
 		return false;
 	}
 
+	/** @param as_of - the newest change heard in the forum before the answer was asked */
 	#learn_space(
 		cord_id: Uuid,
-		{ space_id, last_seq, threads, has_more }: CordForumUnreadJson
+		{ space_id, last_seq, threads, has_more }: CordForumUnreadJson,
+		as_of: number
 	): void {
 		const space = this.#space(cord_id, space_id);
 		const named = new Set(threads.map((t) => t.thread_id));
-		for (const unread of threads) learn_thread(space, unread.thread_id, unread, last_seq);
+		for (const unread of threads) learn_thread(space, unread.thread_id, unread, last_seq, as_of);
 		space.has_more = has_more;
 		// a capped answer says nothing of the threads it leaves out
 		if (!has_more) {
 			for (const thread_id of space.threads.keys()) {
-				if (!named.has(thread_id)) learn_thread(space, thread_id, undefined, last_seq);
+				if (!named.has(thread_id)) learn_thread(space, thread_id, undefined, last_seq, as_of);
 			}
 			space.complete_through = Math.max(space.complete_through, last_seq);
 		}
@@ -464,6 +547,7 @@ export class CordForumReadState implements CordSpaceReadState {
 	#take({ cord_id, space_id, thread, post }: CordForumEventParams): boolean {
 		const space = this.#spaces.get(space_id);
 		if (!space || space.cord_id !== cord_id) return false;
+		space.hear_change(thread.changed_seq);
 		// nothing is left to read in a thread with no post left, whichever of its
 		// deletes were missed
 		if (thread.live_count === 0) space.threads.get(thread.id)?.read_through(thread.activity_seq);
@@ -473,11 +557,17 @@ export class CordForumReadState implements CordSpaceReadState {
 		// post never edited is taken as new
 		const is_new = space.loaded ? seq > space.known_through : post.revision === 0;
 		space.hear(seq);
+		const self = this.#get_self_actor_id();
 		if (post.deleted_at !== null) {
 			space.thread(thread_id).remove(seq);
-		} else if (is_new) {
-			const self = this.#get_self_actor_id();
-			if (self === null || post.author_id !== self) space.thread(thread_id).add(seq);
+		} else if (self === null || post.author_id !== self) {
+			if (is_new) space.thread(thread_id).add(seq);
+			// an edit can add or drop a mention, of a post held or still to be;
+			// one at or under what's complete is read, so has no thread to tell
+			const held =
+				space.threads.get(thread_id) ??
+				(seq > space.complete_through ? space.thread(thread_id) : undefined);
+			if (self !== null) held?.mention(seq, post.mentions.includes(self), post.changed_seq);
 		}
 		return space.loaded;
 	}
@@ -504,14 +594,16 @@ const learn_thread = (
 	space: CordForumReadSpace,
 	thread_id: Uuid,
 	unread: CordForumThreadUnreadJson | undefined,
-	through_seq: number
+	through_seq: number,
+	as_of: number
 ): void => {
-	const { seqs = [], has_more = false } = unread ?? {};
+	const { seqs = [], has_more = false, mentions = [] } = unread ?? {};
 	space.thread(thread_id).learn({
 		after_seq: 0,
 		through_seq: has_more ? (seqs.at(-1) ?? 0) : through_seq,
 		seqs,
-		has_more
+		has_more,
+		mentions: { seqs: mentions, as_of }
 	});
 };
 

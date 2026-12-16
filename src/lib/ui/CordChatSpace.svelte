@@ -51,17 +51,13 @@
 	 * (`CordDeleteFocus`). A deleted message keeps its place with quiet words
 	 * for whether its author took it down, and an edited one says so.
 	 *
-	 * A message's mentions are the server's (`mentions`, actor ids): an
-	 * `@username` in its body shows as a mention only when one of those is a
-	 * member here with that username, so a name it didn't reach (a stranger's,
-	 * or a member who has since gone) stays plain; one mentioning you is marked
-	 * beside it (`CordMessageLog`'s `mentions_you`). Both forms, the send and
-	 * an edit, offer the members who see the space as an `@username` is typed
-	 * (`CordMessageForm`'s `mention_candidates`), once the member list loads:
-	 * every member for an open space, and for a restricted one, once its list
-	 * loads, the members on it and the cord's owners and stewards, since a
-	 * mention reaches only someone who sees the space. The list loads again
-	 * as the cord's spaces change (`cord_spaces_changed`).
+	 * A message's mentions show as a forum post's do (`CordSpaceMentions`,
+	 * `cord_mentions.ts`): an `@username` marked only where it reached a
+	 * member, and one mentioning you marked beside it (`CordMessageLog`'s
+	 * `mentions_you`). Both forms, the send and an edit, offer the members who
+	 * see the space as an `@username` is typed (`CordMessageForm`'s
+	 * `mention_candidates`). A restricted space's list loads again as the
+	 * cord's spaces change (`cord_spaces_changed`).
 	 *
 	 * The note above the log says who can read back through the messages:
 	 * the space's audience (`CordSpaceAudienceState.phrase`), and the
@@ -162,7 +158,6 @@
 	import CordHoldControls from './CordHoldControls.svelte';
 	import CordHeldPost from './CordHeldPost.svelte';
 	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
-	import { cord_space_member_sees } from './cord_space_audience.ts';
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
 	import {
 		CordChatState,
@@ -189,8 +184,7 @@
 		CordAttachmentUploads,
 		create_cord_attachment_xhr_transport
 	} from './cord_attachment_uploads.svelte.ts';
-	import { to_cord_message_log_segments } from './cord_message_log.ts';
-	import { to_cord_mention_candidates, type CordMentionCandidate } from './cord_mention_picker.ts';
+	import { CordSpaceMentions } from './cord_mentions.ts';
 	import {
 		CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
 		CORD_CHAT_EDIT_GONE_MESSAGE,
@@ -324,36 +318,13 @@
 
 	const author_name = (author_id: Uuid | null): string => actor_name(author_id).text;
 
-	/** The lowercased usernames of the members `mentions` names. */
-	const mentioned_usernames = (mentions: ReadonlyArray<Uuid>): ReadonlySet<string> =>
-		new Set(
-			mentions.flatMap((actor_id) => {
-				const member = cord_page.members_state.get_member(actor_id);
-				return member ? [member.username.toLowerCase()] : [];
-			})
-		);
-
-	/**
-	 * The members to offer for an `@` being typed: none until the member list
-	 * loads, and never yourself.
-	 */
-	const mention_candidates = (query: string): Array<CordMentionCandidate> => {
-		if (!cord_page.members_loaded) return [];
-		let members = cord_page.members_state.members;
-		if (space.restricted) {
-			const list = audience_state.get(space_id);
-			if (!list) {
-				// a load that failed is asked again as the picker is, outside
-				// the read that asked
-				queueMicrotask(() => audience_state.ensure(cord_id, space_id));
-				return [];
-			}
-			const listed = new Set(list.actor_ids);
-			members = members.filter((m) => cord_space_member_sees(m, true, listed));
-		}
-		const self = cord_page.members_state.get_member(cord_page.self_actor_id);
-		return to_cord_mention_candidates(members, query, self?.username ?? null);
-	};
+	// what its messages mention, and whom its forms offer
+	const mentions = new CordSpaceMentions({
+		cord_page,
+		audience: audience_state,
+		get_space: () => space
+	});
+	const mention_candidates = (query: string) => mentions.candidates(query);
 
 	/** The words for a message's refused reactions, the first refused in the palette's order. */
 	const reaction_error = (message_id: Uuid): string | null => {
@@ -383,17 +354,13 @@
 						name: entry.own ? 'you' : author_name(entry.message?.author_id ?? null),
 						body: entry.body,
 						segments:
-							entry.message && entry.message.deleted_at === null && cord_page.members_loaded
-								? to_cord_message_log_segments(
-										entry.body,
-										mentioned_usernames(entry.message.mentions)
-									)
+							entry.message && entry.message.deleted_at === null
+								? mentions.segments(entry.body, entry.message.mentions)
 								: null,
 						mentions_you:
 							!!entry.message &&
 							entry.message.deleted_at === null &&
-							cord_page.self_actor_id !== null &&
-							entry.message.mentions.includes(cord_page.self_actor_id),
+							mentions.mentions_you(entry.message.mentions),
 						status: entry.status,
 						error: entry.error,
 						created_at: entry.message?.created_at ?? null,

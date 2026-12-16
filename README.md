@@ -140,7 +140,11 @@ database.
   wrote. A post is unread
   until it's been on your screen: the rail counts the threads with something
   unread, each thread says how many of its posts are, and a button in it goes
-  to the next one; a forum or a thread can also be marked all read
+  to the next one; a forum or a thread can also be marked all read. An
+  `@username` in a post mentions a member as it does in chat, typing an `@`
+  offers the members who see the forum, and a post mentioning you is marked.
+  While one is unread, so are the forum's count in the rail and the thread's
+  in the list, and a second button in the thread goes to it
 - who's online: each member chooses whether the members of their cords
   can see when they have Cord open, off until they turn it on, and can
   choose differently for any cord; the rail lists who's online in the cord

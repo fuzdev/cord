@@ -17,16 +17,11 @@
 	 * focuses the field as it mounts, the caret at its end.
 	 *
 	 * With `mention_candidates`, typing an `@username` where a mention can
-	 * start offers the matching members (`cord_mention_picker.ts`'s rules, in a
-	 * `CordMentionPicker`): Up and Down choose, Enter or Tab picks, writing
-	 * `@username ` in the run's place, and Escape closes the list, leaving the
-	 * form open; the list closes when there's nothing to offer, so Enter then
-	 * sends as ever, and when the field loses focus. While the list is out of
-	 * view (its field scrolled out of the log), it takes no keys and the field
-	 * names no option. Picking replaces the text by
-	 * `setRangeText` and fires an `input`, as typing does, so the draft and
-	 * its refusal follow; the browser's undo doesn't take the pick back. No key
-	 * acts while an input method holds it (`is_key_composing`).
+	 * start offers the matching members (`CordTextField`, the field
+	 * `CordForumThreadForm` writes its post in too): while the list is open
+	 * Enter picks and Escape closes the list, leaving the form open, and once
+	 * it's closed Enter does as above. No key acts while an input method holds
+	 * it (`is_key_composing`).
 	 *
 	 * With `onfiles`, files dropped onto the form or pasted into its field go
 	 * there (a paste of files alone; one with text pastes the text), and the
@@ -44,19 +39,13 @@
 	 * @module
 	 */
 
-	import { untrack, type Snippet } from 'svelte';
-	import type { Attachment } from 'svelte/attachments';
+	import type { Snippet } from 'svelte';
 
 	import { cord_text_length, cord_text_trim } from '../cord_text.ts';
 	import type { CordTextDraft, CordTextSent } from './cord_text_draft.svelte.ts';
-	import {
-		cord_mention_insert,
-		to_cord_mention_query,
-		type CordMentionCandidate,
-		type CordMentionQuery
-	} from './cord_mention_picker.ts';
-	import { is_key_composing, is_key_send } from './keyboard.ts';
-	import CordMentionPicker from './CordMentionPicker.svelte';
+	import type { CordMentionCandidate } from './cord_mention_picker.ts';
+	import { is_key_send } from './keyboard.ts';
+	import CordTextField from './CordTextField.svelte';
 
 	const {
 		draft,
@@ -158,9 +147,7 @@
 	};
 
 	const uid = $props.id();
-	const listbox_id = `${uid}-mentions`;
 	const note_id = `${uid}-note`;
-	const to_option_id = (index: number): string => `${uid}-mention-${index}`;
 
 	/** How close to `max` a draft gets before its counter shows, in code points. */
 	const COUNTER_SHOWN_WITHIN = 200;
@@ -172,94 +159,8 @@
 		if (draft.submit(send)) onsent?.();
 	};
 
-	let field_el: HTMLTextAreaElement | undefined = $state.raw();
-	let focused = $state.raw(false);
-	// the mention the caret is writing, read from the field as it changes
-	let mention: CordMentionQuery | null = $state.raw(null);
-	// the `@` whose list Escape closed, kept closed until the caret leaves it
-	let dismissed: number | null = $state.raw(null);
-	let active_index = $state.raw(0);
-
-	const candidates: ReadonlyArray<CordMentionCandidate> = $derived.by(() =>
-		mention && mention_candidates ? mention_candidates(mention.query) : []
-	);
-	const picking: boolean = $derived.by(
-		() => focused && mention !== null && mention.start !== dismissed && candidates.length > 0
-	);
-	// whether the open list is in view: out of it while its field is, and then
-	// it takes no keys and the field names no option
-	let list_shown = $state.raw(true);
-	const offering = $derived(picking && list_shown);
-	$effect.pre(() => {
-		if (!picking) list_shown = true;
-	});
-	// the options can shrink under the active index
-	const active = $derived(Math.min(active_index, candidates.length - 1));
-
-	/** Read the mention at the caret, as the text or the caret changes. */
-	const read_mention = (): void => {
-		if (!mention_candidates || !field_el) return;
-		const { value, selectionStart, selectionEnd } = field_el;
-		const next =
-			selectionStart === selectionEnd ? to_cord_mention_query(value, selectionStart) : null;
-		if (next?.start !== mention?.start || next?.query !== mention?.query) active_index = 0;
-		if (next?.start !== dismissed) dismissed = null;
-		mention = next;
-	};
-
-	// the draft changes without an input event as a send clears it or a failure
-	// gives it back, so the mention is read again then, after the field has it
-	$effect(() => {
-		if (field_el?.value === draft.text) untrack(read_mention);
-	});
-
-	const pick = (index: number): void => {
-		const candidate = candidates[index];
-		if (!field_el || !mention || !candidate) return;
-		const insert = cord_mention_insert(field_el.value, mention, candidate.username);
-		field_el.setRangeText(insert.replacement, insert.start, insert.end, 'end');
-		field_el.setSelectionRange(insert.caret, insert.caret);
-		// as typing does: the bind takes the text, the refusal clears, the list closes
-		field_el.dispatchEvent(new Event('input', { bubbles: true }));
-	};
-
-	/** Handle a key for the open list; whether it took it. */
-	const picker_keydown = (e: KeyboardEvent): boolean => {
-		if (!offering || e.ctrlKey || e.metaKey || e.altKey) return false;
-		const count = candidates.length;
-		switch (e.key) {
-			case 'ArrowDown':
-				if (e.shiftKey) return false;
-				active_index = (active + 1) % count;
-				break;
-			case 'ArrowUp':
-				if (e.shiftKey) return false;
-				active_index = (active - 1 + count) % count;
-				break;
-			case 'Enter':
-				if (e.shiftKey) return false;
-				pick(active);
-				break;
-			case 'Tab':
-				// Shift+Tab leaves the field, which closes the list
-				if (e.shiftKey) return false;
-				pick(active);
-				break;
-			case 'Escape':
-				// the list only; a second Escape reaches the form
-				dismissed = mention?.start ?? null;
-				e.stopPropagation();
-				break;
-			default:
-				return false;
-		}
-		e.preventDefault();
-		return true;
-	};
-
+	/** The form's keys, for whatever the picker doesn't take. */
 	const on_keydown = (e: KeyboardEvent): void => {
-		if (is_key_composing(e)) return;
-		if (picker_keydown(e)) return;
 		if (e.key === 'Escape' && oncancel) {
 			e.preventDefault();
 			oncancel();
@@ -268,27 +169,6 @@
 		if (!is_key_send(e, enter_sends)) return;
 		e.preventDefault();
 		submit();
-	};
-
-	// the caret moves without a key the form sees (a click, a drag, the
-	// platform's own moves), so the mention is read as the selection changes
-	const follow_selection: Attachment<HTMLTextAreaElement> = (el) => {
-		if (!mention_candidates) return;
-		const listener = (): void => {
-			if (document.activeElement === el) read_mention();
-		};
-		el.addEventListener('selectionchange', listener);
-		document.addEventListener('selectionchange', listener);
-		return () => {
-			el.removeEventListener('selectionchange', listener);
-			document.removeEventListener('selectionchange', listener);
-		};
-	};
-
-	const focus_at_end: Attachment<HTMLTextAreaElement> = (el) => {
-		if (!autofocus) return;
-		el.focus();
-		el.setSelectionRange(el.value.length, el.value.length);
 	};
 </script>
 
@@ -303,43 +183,19 @@
 		submit();
 	}}
 >
-	<textarea
+	<CordTextField
+		bind:value={draft.text}
 		{name}
 		{rows}
-		aria-keyshortcuts={enter_sends ? undefined : 'Control+Enter Meta+Enter'}
-		aria-label={label}
-		aria-describedby={note ? note_id : undefined}
+		{label}
 		{placeholder}
-		bind:value={draft.text}
-		bind:this={field_el}
+		describedby={note ? note_id : undefined}
+		keyshortcuts={enter_sends ? undefined : 'Control+Enter Meta+Enter'}
+		{autofocus}
+		{mention_candidates}
 		onkeydown={on_keydown}
-		oninput={read_mention}
 		onpaste={on_paste}
-		onkeyup={read_mention}
-		onclick={read_mention}
-		onfocus={() => {
-			focused = true;
-			read_mention();
-		}}
-		onblur={() => (focused = false)}
-		aria-autocomplete={mention_candidates ? 'list' : undefined}
-		aria-controls={offering ? listbox_id : undefined}
-		aria-activedescendant={offering ? to_option_id(active) : undefined}
-		{@attach follow_selection}
-		{@attach focus_at_end}></textarea>
-	{#if mention_candidates}
-		<CordMentionPicker
-			id={listbox_id}
-			{to_option_id}
-			{candidates}
-			{active}
-			open={picking}
-			anchor={field_el}
-			onpick={pick}
-			onactive={(index) => (active_index = index)}
-			onshown={(shown) => (list_shown = shown)}
-		/>
-	{/if}
+	/>
 	{#if attachments}{@render attachments()}{/if}
 	<div class="row gap_sm">
 		<button type="submit" disabled={!can_send} aria-disabled={draft.pending || undefined}>

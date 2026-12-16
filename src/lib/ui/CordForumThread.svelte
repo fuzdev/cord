@@ -75,17 +75,30 @@
 	 * under the title; an owner or steward pins and unpins, locks and unlocks, by
 	 * the buttons beside them.
 	 *
+	 * **Mentions.** A post's body marks the members it reached
+	 * (`CordSpaceMentions`, `CordMentionText`, as chat's log does), and one
+	 * that mentions you has a rule down its side and says "mentions you" to a
+	 * screen reader. The rule is drawn over the tint a `CordMark` lays behind
+	 * the post, which would hide a border, and inside its focus ring. Every
+	 * body field, the foot's reply, an inline reply, a reply's edit, and the
+	 * opening post's (`CordForumThreadForm`), offers the members who see the
+	 * space as an `@username` is typed; the title offers none. The member list
+	 * is asked for whoever the posts mention, as for their authors.
+	 *
 	 * **What's unread** (`CordForumReading`, in a build whose root has the
 	 * forum's read state) is marked as a new reply is, and is read as any of
 	 * its `article` comes on the screen, its replies, which its list item
 	 * holds too, saying nothing of it. The thread opens at its top, whatever is
 	 * unread. `CordForumUnreadButton` counts what's left of the posts shown and
 	 * goes to the next one below what's on the screen, then from the top again;
-	 * the post it goes to takes focus and offers the next one itself, in a
-	 * button seen once focus reaches it. The count hides while that one shows,
-	 * or while an inline reply is being written, so it's never over what has
-	 * focus. "mark all read" (`CordMarkAllRead`)
-	 * marks the posts shown, and nothing that waits behind the toast.
+	 * while any of them mentions you, its "@{n}" does the same over those alone.
+	 * The post either goes to takes focus and offers the next one itself, in a
+	 * button seen once focus reaches it: one reached by "@{n}" offers the next
+	 * mention while there is one, else, as one reached by "{n} unread" does,
+	 * the next unread. The two hide while that one shows, or while an inline
+	 * reply is being written, so they're never over what has focus. "mark all
+	 * read" (`CordMarkAllRead`) marks the posts shown, and nothing that waits
+	 * behind the toast.
 	 *
 	 * **What waits for approval** (from the cord's `CordHoldsState`, your own
 	 * alone): a reply of yours that waits shows in place under the post it
@@ -128,7 +141,11 @@
 	import { cord_page_visibility_context } from './cord_page_visibility.svelte.ts';
 	import { cord_subscriptions_state_context } from './cord_subscriptions_state.svelte.ts';
 	import { cord_forum_read_state_context } from './cord_forum_read_state.svelte.ts';
+	import { cord_space_audience_state_context } from './cord_space_audience_state.svelte.ts';
+	import { CordSpaceMentions } from './cord_mentions.ts';
+	import CordMentionText from './CordMentionText.svelte';
 	import { CordForumReading } from './cord_forum_reading.svelte.ts';
+	import { to_cord_forum_mention_button_label } from './cord_forum_unread.svelte.ts';
 	import { cord_role_can_delete_message } from '../cord_roles.ts';
 	import { cord_text_is_blank } from '../cord_text.ts';
 	import { CordDeleteFocus, use_cord_edit_focus } from './cord_message_focus.svelte.ts';
@@ -202,6 +219,7 @@
 	// none in a build without the forum's read state
 	const read_state = cord_forum_read_state_context.get_maybe();
 	const get_sidebar = sidebar_state_context.get_maybe();
+	const audience_state = cord_space_audience_state_context.get();
 	// what waits for approval, in a build that holds posts
 	const holds = cord_holds_state_context.get_maybe();
 
@@ -283,7 +301,21 @@
 	$effect(() => {
 		void cord_page.fetch_members(cord_id);
 	});
-	$effect(() => cord_page.ensure_actors(cord_id, thread_state.author_ids));
+	$effect(() => cord_page.ensure_actors(cord_id, thread_state.named_actor_ids));
+	// what its posts mention, and whom its forms offer: who sees a restricted
+	// space bounds who a mention can reach
+	$effect(() => {
+		if (space.restricted) audience_state.ensure(cord_id, space_id);
+	});
+	const mentions = new CordSpaceMentions({
+		cord_page,
+		audience: audience_state,
+		get_space: () => space
+	});
+	const mention_candidates = (query: string) => mentions.candidates(query);
+	/** Whether `post` stands and mentions you. */
+	const mentions_you = (post: CordForumPostJson): boolean =>
+		!post.deleted_at && mentions.mentions_you(post.mentions);
 
 	let now = $state.raw(Date.now());
 	$effect(() => {
@@ -553,23 +585,35 @@
 		if (ids[0]) focus_post(ids[0]);
 	};
 
-	/** The post "{n} unread" last went to, which offers the next. */
-	let landed_on: Uuid | null = $state.raw(null);
+	/** The post "{n} unread" or "@{n}" last went to, which offers the next, and which went. */
+	let landed_on = $state.raw<{ post_id: Uuid; by: 'unread' | 'mention' } | null>(null);
 	let next_el: HTMLElement | undefined = $state.raw();
+	/** What the post landed on offers: the next mention while one is left, if it came by one, else the next unread. */
+	const next_by = $derived(
+		landed_on?.by === 'mention' && reading?.mention_count
+			? 'mention'
+			: reading?.count
+				? 'unread'
+				: null
+	);
 
-	/** Go to the next unread post below the view, else to the first. */
-	const go_to_unread = (): void => {
-		const next = reading?.next_unread((post_id) => {
-			const el = document.getElementById(`post-${post_id}`);
-			return !!el && el.getBoundingClientRect().top > 0;
-		});
+	/** Whether a post is below the top of the view, so not yet come to. */
+	const is_ahead = (post_id: Uuid): boolean => {
+		const el = document.getElementById(`post-${post_id}`);
+		return !!el && el.getBoundingClientRect().top > 0;
+	};
+
+	/** Go to the next unread post below the view, else to the first, or the same over those that mention you. */
+	const go_to_next = (by: 'unread' | 'mention'): void => {
+		const next =
+			by === 'mention' ? reading?.next_mention(is_ahead) : reading?.next_unread(is_ahead);
 		if (!next) return;
-		landed_on = next;
+		landed_on = { post_id: next, by };
 		focus_post(next);
 	};
 	// its button goes with the last unread post: focus on it stays on its post
 	$effect.pre(() => {
-		if (!reading?.count && next_el && next_el === document.activeElement) {
+		if (!next_by && next_el && next_el === document.activeElement) {
 			next_el.closest('article')?.focus({ preventScroll: true });
 		}
 	});
@@ -661,7 +705,12 @@
 	<div class="posts">
 		{#if reading}
 			<div class="unread-layer">
-				<CordForumUnreadButton count={reading.count} onpress={go_to_unread} />
+				<CordForumUnreadButton
+					count={reading.count}
+					mentions={reading.mention_count}
+					onpress={() => go_to_next('unread')}
+					onmention={() => go_to_next('mention')}
+				/>
 			</div>
 		{/if}
 		{@render post_view(opening, false, null)}
@@ -687,6 +736,7 @@
 		{/if}
 		<CordMessageForm
 			note={posts_wait_note}
+			{mention_candidates}
 			draft={foot_draft}
 			send={(text) => send_reply(opening.id, text)}
 			max={CORD_FORUM_POST_MAX}
@@ -765,6 +815,7 @@
 	<article
 		id="post-{post.id}"
 		class="post"
+		class:mentions-you={mentions_you(post)}
 		tabindex="-1"
 		{@attach intersect(() =>
 			reading?.is_unread(post)
@@ -776,6 +827,7 @@
 				: null
 		)}
 	>
+		{#if mentions_you(post)}<span class="sr_only">mentions you:</span>{/if}
 		<div class="row gap_xs text_50 font_size_sm">
 			<strong class="ellipsis text_70">
 				{#if author.name}<bdi>{author.text}</bdi>{:else}{author.text}{/if}
@@ -803,6 +855,7 @@
 				{#if post.parent_id === null}
 					<CordForumThreadForm
 						note={posts_wait_note}
+						{mention_candidates}
 						send={(title, text) => thread_state.save_edit(text, title)}
 						title={thread_state.thread?.title ?? ''}
 						body={post.body}
@@ -816,6 +869,7 @@
 				{:else}
 					<CordMessageForm
 						note={posts_wait_note}
+						{mention_candidates}
 						draft={edit_draft}
 						send={(text) => thread_state.save_edit(text)}
 						max={CORD_FORUM_POST_MAX}
@@ -831,7 +885,10 @@
 				{/if}
 			</div>
 		{:else}
-			<p class="body">{post.body}</p>
+			{@const segments = mentions.segments(post.body, post.mentions)}
+			<p class="body">
+				{#if segments}<CordMentionText {segments} />{:else}{post.body}{/if}
+			</p>
 			{@const held_edit = held.edits.get(post.id)}
 			{#if held_edit && !post.deleted_at}
 				<CordHeldPost
@@ -846,15 +903,18 @@
 				/>
 			{/if}
 		{/if}
-		{#if landed_on === post.id && reading?.count}
+		{#if landed_on?.post_id === post.id && reading && next_by}
+			{@const by = next_by}
 			<button
 				type="button"
 				class="next sized_sm"
 				bind:this={next_el}
-				aria-label="{reading.count} unread, go to the next"
-				onclick={go_to_unread}
+				aria-label={by === 'mention'
+					? to_cord_forum_mention_button_label(reading.mention_count)
+					: `${reading.count} unread, go to the next`}
+				onclick={() => go_to_next(by)}
 			>
-				{reading.count} unread
+				{by === 'mention' ? `@${reading.mention_count}` : `${reading.count} unread`}
 			</button>
 		{/if}
 		{#if !post.deleted_at && !editing_shown(post)}
@@ -890,6 +950,7 @@
 		<div class="inline-reply" bind:this={inline_el}>
 			<CordMessageForm
 				note={posts_wait_note}
+				{mention_candidates}
 				draft={reply_draft}
 				send={(text) =>
 					send_reply(
@@ -951,6 +1012,19 @@
 		outline-offset: var(--space_xs);
 		/* room above its focus ring when it's brought to the top of the view */
 		scroll-margin-top: var(--space_md);
+	}
+	/* a post that mentions you: a rule down its side, a shape, drawn over the
+	   mark's tint, which a border would sit under, and inside the focus ring */
+	.post.mentions-you {
+		padding-left: calc(var(--border_width_3) + var(--space_xs));
+	}
+	.post.mentions-you::after {
+		content: '';
+		position: absolute;
+		inset-block: 0;
+		left: 0;
+		border-left: var(--border_width_3) solid var(--ink_50);
+		pointer-events: none;
 	}
 	/* in its post's corner, over nothing until focus reaches it */
 	.next {

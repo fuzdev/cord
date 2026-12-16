@@ -3,7 +3,9 @@ import { assert, describe, test } from 'vitest';
 import { CORD_FORUM_UNREAD_SEQS_MAX } from '#lib/cord_action_specs.ts';
 import {
 	CordForumThreadUnread,
-	format_cord_forum_unread
+	format_cord_forum_unread,
+	to_cord_forum_mention_button_label,
+	to_cord_forum_unread_words
 } from '#lib/ui/cord_forum_unread.svelte.ts';
 
 /** A thread whose whole answer, through `through_seq`, named `seqs`. */
@@ -118,5 +120,112 @@ describe('CordForumThreadUnread', () => {
 		assert.isFalse(thread.is_settled(4));
 		thread.remove(8);
 		assert.isFalse(thread.is_settled(7), 'it still keeps 8 from coming back');
+	});
+});
+
+describe('the words for what is unread and mentions you', () => {
+	test("a thread's count, and how many mention you while any do", () => {
+		assert.strictEqual(to_cord_forum_unread_words('3', 0), '3 unread');
+		assert.strictEqual(to_cord_forum_unread_words('3', 1), '3 unread, 1 mentioning you');
+		assert.strictEqual(
+			to_cord_forum_mention_button_label(2),
+			'2 unread mentioning you, go to the next'
+		);
+	});
+});
+
+describe('CordForumThreadUnread, mentions', () => {
+	test('the newer news wins, either way, and the later of two as new', () => {
+		const thread = answered([2, 5], 5);
+		thread.mention(5, true, 7);
+		assert.isTrue(thread.mentions_you(5));
+		assert.strictEqual(thread.mention_count, 1);
+		// an older copy arriving late changes nothing
+		thread.mention(5, false, 6);
+		assert.isTrue(thread.mentions_you(5));
+		// an edit that drops the name
+		thread.mention(5, false, 9);
+		assert.isFalse(thread.mentions_you(5));
+		assert.strictEqual(thread.mention_count, 0);
+		// as new as what's held: the later is taken
+		thread.mention(5, true, 9);
+		assert.isTrue(thread.mentions_you(5));
+		assert.isFalse(thread.mentions_you(2));
+	});
+
+	test('an answer names which of its posts mention the reader, as of its number', () => {
+		const thread = new CordForumThreadUnread(0);
+		thread.learn({
+			after_seq: 0,
+			through_seq: 5,
+			seqs: [2, 5],
+			has_more: false,
+			mentions: { seqs: [5], as_of: 8 }
+		});
+		assert.deepEqual([thread.mentions_you(2), thread.mentions_you(5)], [false, true]);
+		// a page's copy from before it doesn't undo it
+		thread.mention(5, false, 6);
+		assert.isTrue(thread.mentions_you(5));
+		// a later answer as new as what's held does
+		thread.learn({
+			after_seq: 0,
+			through_seq: 5,
+			seqs: [2, 5],
+			has_more: false,
+			mentions: { seqs: [2], as_of: 8 }
+		});
+		assert.deepEqual([thread.mentions_you(2), thread.mentions_you(5)], [true, false]);
+	});
+
+	test('what is told of a post not yet held waits for it, and an older copy then loses', () => {
+		const thread = answered([2], 5);
+		// pushed: an edit of an unread post past what's known, mentioning the reader
+		thread.mention(7, true, 12);
+		assert.isFalse(thread.mentions_you(7));
+		assert.strictEqual(thread.mention_count, 0);
+		thread.add(7);
+		thread.mention(7, false, 9);
+		assert.isTrue(thread.mentions_you(7));
+		assert.strictEqual(thread.mention_count, 1);
+		assert.isFalse(thread.is_settled(5));
+	});
+
+	test('a post read takes its mention with it, and nothing is kept of one known read', () => {
+		const thread = answered([2, 5], 5);
+		thread.mention(5, true, 7);
+		assert.isTrue(thread.remove(5));
+		assert.strictEqual(thread.mention_count, 0);
+		assert.isFalse(thread.mentions_you(5));
+		thread.mention(5, true, 9);
+		thread.mention(3, true, 9);
+		assert.strictEqual(thread.mention_count, 0);
+		thread.mention(2, true, 7);
+		thread.read_through(5);
+		assert.strictEqual(thread.mention_count, 0);
+	});
+
+	test("what is told of a post not held goes once it's known read", () => {
+		const thread = answered([], 5);
+		thread.mention(7, true, 9);
+		assert.isFalse(thread.is_settled(5));
+		thread.learn({ after_seq: 0, through_seq: 8, seqs: [], has_more: false });
+		assert.isTrue(thread.is_settled(8));
+		thread.add(7);
+		assert.isFalse(thread.is_unread(7));
+	});
+});
+
+describe('CordForumThreadUnread, what is told of a post not held', () => {
+	test('keeps the newer of two, and of two as new the later, for when it is held', () => {
+		const thread = new CordForumThreadUnread(0);
+		thread.mention(4, false, 10);
+		thread.mention(4, true, 9);
+		thread.mention(5, true, 9);
+		thread.mention(5, false, 9);
+		thread.add(4);
+		thread.add(5);
+		assert.isFalse(thread.mentions_you(4), 'an older copy told after a newer');
+		assert.isFalse(thread.mentions_you(5), 'the later of two as new');
+		assert.strictEqual(thread.mention_count, 0);
 	});
 });

@@ -262,9 +262,17 @@ export class CordForumThreadState {
 	/** The id of the post open for editing, `null` with none. */
 	editing: Uuid | null = $state.raw(null);
 
-	/** Who wrote the posts held, the waiting ones included, `null` for a purged account. */
-	readonly author_ids: ReadonlySet<Uuid | null> = $derived(
-		new Set([...this.tree.posts.values(), ...this.tree.waiting.values()].map((p) => p.author_id))
+	/**
+	 * Who wrote the posts held, the waiting ones included, `null` for a purged
+	 * account, and whom they mention: everyone the page names.
+	 */
+	readonly named_actor_ids: ReadonlySet<Uuid | null> = $derived(
+		new Set(
+			[...this.tree.posts.values(), ...this.tree.waiting.values()].flatMap((p) => [
+				p.author_id,
+				...p.mentions
+			])
+		)
 	);
 
 	/** The newest copy pushed while the thread loads, which its pages may predate. */

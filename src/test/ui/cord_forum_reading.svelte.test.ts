@@ -35,8 +35,11 @@ const post = (seq: number, parent: number | null, depth: number): CordForumPostJ
 /** The thread's posts: 4 answers 2, so reading order is 1, 2, 4, 3, 5. */
 const POSTS = [post(1, null, 0), post(2, 1, 1), post(3, 1, 1), post(4, 2, 2), post(5, 1, 1)];
 
-/** An open thread holding `POSTS`, those in `unread` unread, on a visible page. */
-const create = (unread: Array<number> = [1, 2, 3, 4, 5]) => {
+/**
+ * An open thread holding `POSTS`, those in `unread` unread, those in
+ * `mentioning` naming the reader, on a visible page.
+ */
+const create = (unread: Array<number> = [1, 2, 3, 4, 5], mentioning: Array<number> = []) => {
 	const timers = new FakeTimers();
 	const through: Array<{ input: ThroughInput; answer: () => void; fail: () => void }> = [];
 	const read_state = new CordForumReadState({
@@ -62,7 +65,7 @@ const create = (unread: Array<number> = [1, 2, 3, 4, 5]) => {
 	const page = { tree: cord_forum_tree_add_page(CORD_FORUM_TREE_EMPTY, POSTS) };
 	read_state.learn_posts(PORCH, BOARD, 0, {
 		thread,
-		posts: POSTS,
+		posts: POSTS.map((p) => (mentioning.includes(p.seq) ? { ...p, mentions: [ME] } : p)),
 		has_more: false,
 		unread,
 		last_change: 5
@@ -175,6 +178,47 @@ describe('CordForumReading, the next unread', () => {
 			reading.next_unread(() => false),
 			id(2)
 		);
+	});
+});
+
+describe('CordForumReading, the next mention', () => {
+	test('counts the unread posts shown that mention the reader, and drops as they are read', () => {
+		const { reading } = create([2, 3, 4], [1, 3, 4]);
+		// 1 mentions the reader but is read
+		assert.strictEqual(reading.mention_count, 2);
+		reading.set_in_view(POSTS[3]!, true);
+		assert.strictEqual(reading.mention_count, 1);
+		assert.strictEqual(reading.count, 2);
+	});
+
+	test('goes by the next unread rule over the posts that mention the reader alone', () => {
+		const { reading } = create([2, 3, 4, 5], [3, 4, 5]);
+		assert.strictEqual(
+			reading.next_mention(() => true),
+			id(4),
+			'4 answers 2, so comes before 3'
+		);
+		const past = new Set([id(1), id(2), id(4)]);
+		assert.strictEqual(
+			reading.next_mention((p) => !past.has(p)),
+			id(3)
+		);
+		assert.strictEqual(
+			reading.next_mention(() => false),
+			id(4),
+			'then from the top'
+		);
+		// the next unread goes to 2, which mentions no one
+		assert.strictEqual(
+			reading.next_unread(() => true),
+			id(2)
+		);
+	});
+
+	test('none, with none mentioning the reader', () => {
+		const { reading } = create([2, 3]);
+		assert.strictEqual(reading.mention_count, 0);
+		assert.isNull(reading.next_mention(() => true));
 	});
 });
 

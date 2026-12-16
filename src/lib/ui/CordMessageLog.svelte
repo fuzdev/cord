@@ -1,4 +1,6 @@
 <script lang="ts" module>
+	import type { CordMentionSegment } from './cord_mentions.ts';
+
 	/**
 	 * Where a message in a log stands: this tab's own `pending` on its way,
 	 * then `sent`, `failed` (refused, so it never went through), or `unknown`
@@ -6,13 +8,6 @@
 	 * else is `sent`.
 	 */
 	export type CordMessageLogStatus = 'pending' | 'sent' | 'failed' | 'unknown';
-
-	/** A run of a message's body: plain text, or a mention shown as one. */
-	export interface CordMessageLogSegment {
-		text: string;
-		/** Whether the run is an `@username` that names someone it mentions. */
-		mention: boolean;
-	}
 
 	/** A message in a `CordMessageLog`, named and in words, ready to show. */
 	export interface CordMessageLogMessage {
@@ -32,7 +27,7 @@
 		 * `body` split into runs, its mentions marked; absent, the body shows
 		 * as one plain run. The runs' texts join to `body`.
 		 */
-		segments?: ReadonlyArray<CordMessageLogSegment> | null;
+		segments?: ReadonlyArray<CordMentionSegment> | null;
 		/**
 		 * Whether it mentions the reader, shown by a rule beside it and said in
 		 * words.
@@ -118,10 +113,8 @@
 	 * A chat space's messages change after they're written: an edited one shows
 	 * a quiet "edited" after its time, titled with the edit's, and a deleted one
 	 * keeps its place, its name, and its time, its body replaced by quiet words
-	 * (`tombstone`). A body's mentions (`segments`) show in bold on a faint
-	 * background, each in its own bidi isolate, so the mark isn't colour alone
-	 * and a name written left to right keeps its place in a body written right
-	 * to left; a message that mentions the reader (`mentions_you`) has a rule
+	 * (`tombstone`). A body's mentions (`segments`) show as
+	 * `CordMentionText` marks them; a message that mentions the reader (`mentions_you`) has a rule
 	 * down its left side, and says "mentions you" to a screen reader.
 	 * `actions` renders on a message's first line, after its time, shown
 	 * while the message is hovered or holds focus (always, where nothing
@@ -144,6 +137,7 @@
 	import { format_relative_time } from '@fuzdev/fuz_app/ui/ui_format.ts';
 
 	import { cord_message_log_prepended, to_cord_message_log_kept_key } from './cord_message_log.ts';
+	import CordMentionText from './CordMentionText.svelte';
 
 	const {
 		entries,
@@ -385,11 +379,8 @@
 			{:else if entry.tombstone}
 				<span class="message text_50 font_size_sm">{entry.tombstone}</span>
 			{:else if entry.segments && entry.body !== ''}
-				<!-- one line, so no white space joins the runs -->
 				<span class="message" dir="auto" id={entry.body_id ?? undefined}>
-					{#each entry.segments as segment, i (i)}
-						{#if segment.mention}<bdi class="mention">{segment.text}</bdi>{:else}{segment.text}{/if}
-					{/each}
+					<CordMentionText segments={entry.segments} />
 				</span>
 			{:else if entry.body !== ''}
 				<span class="message" dir="auto" id={entry.body_id ?? undefined}>{entry.body}</span>
@@ -465,12 +456,6 @@
 		.actions {
 			opacity: 1;
 		}
-	}
-	/* a mention, by weight and a faint ground rather than colour alone */
-	.mention {
-		font-weight: bold;
-		background-color: var(--ink_10);
-		border-radius: var(--border_radius_xs);
 	}
 	/* a message that mentions the reader: a rule down its left side, a shape */
 	.mentions-you {

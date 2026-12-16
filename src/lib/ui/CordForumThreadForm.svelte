@@ -6,7 +6,11 @@
 	 * `CordMessageForm`, keeping that form's keys for a forum: Enter in the
 	 * post is a new line, Ctrl+Enter (Cmd+Enter on a Mac) sends from either
 	 * field, and Enter in the title moves to the post. No key acts while an
-	 * input method holds it (`is_key_composing`).
+	 * input method holds it (`is_key_composing`). The post is written in a
+	 * `CordTextField`, as `CordMessageForm`'s body is, so with
+	 * `mention_candidates` it offers members as an `@username` is typed, Enter
+	 * picking while the list is open and Escape closing the list before the
+	 * form. The title offers none: a title mentions no one.
 	 *
 	 * The post is a `CordTextDraft` that keeps its text until the send settles
 	 * (`keep`), and `send` answers at once (`CordForumThreadsState.start_thread`,
@@ -27,7 +31,9 @@
 	import { CORD_FORUM_POST_MAX } from '../cord_action_specs.ts';
 	import { cord_text_length, cord_text_trim } from '../cord_text.ts';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
+	import type { CordMentionCandidate } from './cord_mention_picker.ts';
 	import { is_key_composing, is_key_send } from './keyboard.ts';
+	import CordTextField from './CordTextField.svelte';
 
 	const {
 		send,
@@ -40,7 +46,8 @@
 		autofocus = false,
 		draft: given_draft,
 		note,
-		ontitle
+		ontitle,
+		mention_candidates
 	}: {
 		/** Takes a title and a post or refuses them at once. */
 		send: (title: string, body: string) => CordTextSent;
@@ -64,10 +71,13 @@
 		note?: string | null;
 		/** Hears the title as it's typed, for a page that keeps it as it keeps `draft`. */
 		ontitle?: (title: string) => void;
+		/** The members the post offers for what's typed after an `@`; absent, none. */
+		mention_candidates?: (query: string) => ReadonlyArray<CordMentionCandidate>;
 	} = $props();
 
 	const uid = $props.id();
 	const note_id = `${uid}-note`;
+	const body_id = `${uid}-body`;
 
 	/** How close to `CORD_FORUM_POST_MAX` a post gets before its counter shows. */
 	const COUNTER_SHOWN_WITHIN = 500;
@@ -130,18 +140,22 @@
 			}}
 		/>
 	</label>
-	<label>
-		<div class="title">post</div>
-		<textarea
+	<!-- labelled by `for`, since the picker beside the field would join a wrapping label's name -->
+	<div class="body">
+		<label for={body_id}><div class="title">post</div></label>
+		<CordTextField
+			id={body_id}
 			name="body"
-			rows="6"
+			rows={6}
 			bind:value={draft.text}
-			bind:this={body_el}
+			bind:field={body_el}
 			readonly={draft.pending}
 			onkeydown={on_keydown}
-			aria-keyshortcuts="Control+Enter Meta+Enter"
-			aria-describedby={note ? note_id : undefined}></textarea>
-	</label>
+			keyshortcuts="Control+Enter Meta+Enter"
+			describedby={note ? note_id : undefined}
+			{mention_candidates}
+		/>
+	</div>
 	<div class="row gap_sm">
 		<button type="submit" aria-disabled={draft.pending || undefined}>{submit_label}</button>
 		{#if oncancel && !draft.pending}
@@ -167,3 +181,16 @@
 		<p id={note_id} class="text_50 font_size_sm mt_xs mb_0">{note}</p>
 	{/if}
 </form>
+
+<style>
+	/* the label sits on its field as the title's does inside its own, and the
+	   box keeps the room below that the field's own margin would give only
+	   while the picker follows it */
+	.body {
+		margin-bottom: var(--flow_margin, var(--space_lg));
+	}
+	.body > label,
+	.body > :global(textarea) {
+		margin-bottom: 0;
+	}
+</style>

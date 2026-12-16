@@ -83,8 +83,9 @@ const create_read_state = () => {
 const thread_json = (
 	id: Uuid,
 	seqs: Array<number>,
-	has_more = false
-): CordForumThreadUnreadJson => ({ thread_id: id, seqs, has_more, mentions: [] });
+	has_more = false,
+	mentions: Array<number> = []
+): CordForumThreadUnreadJson => ({ thread_id: id, seqs, has_more, mentions });
 
 const space_json = (
 	last_seq: number,
@@ -118,7 +119,13 @@ const push = (
 	read.receive_forum_event({
 		cord_id: PORCH,
 		space_id,
-		thread: create_forum_thread(seq, { id, space_id, ...thread }),
+		// a thread's change number is never below its post's, as the server stamps both
+		thread: create_forum_thread(seq, {
+			id,
+			space_id,
+			changed_seq: Math.max(seq, overrides.changed_seq ?? seq + (overrides.revision ?? 0)),
+			...thread
+		}),
 		post: create_forum_post(seq, 1, 1, { thread_id: id, space_id, author_id: MAL, ...overrides })
 	});
 
@@ -375,6 +382,138 @@ describe('CordForumReadState, pages', () => {
 	});
 });
 
+/** Whether the post numbered `seq` of `thread` is held as unread and mentioning the reader. */
+const mentions_me = (read: CordForumReadState, thread: Uuid, seq: number): boolean =>
+	read.thread(BOARD, thread)?.mentions_you(seq) ?? false;
+
+/** A post's copy, by `MAL`, mentioning the reader or not, as of the change `changed_seq`. */
+const naming = (me: boolean, changed_seq: number): Partial<CordForumPostJson> => ({
+	mentions: me ? [ME] : [],
+	changed_seq,
+	revision: 1
+});
+
+describe('CordForumReadState, mentions', () => {
+	test('the rail and the row say how many mention the reader, and drop as they are read', async () => {
+		const { read } = await loaded([
+			space_json(9, [
+				thread_json(T1, [2, 3], false, [3]),
+				thread_json(T2, [9]),
+				thread_json(T3, [4, 5], false, [4, 5])
+			])
+		]);
+		assert.deepEqual(read.space_unread(BOARD), {
+			count: '3',
+			mentions: true,
+			words: '3 unread threads, 2 mentioning you'
+		});
+		assert.isTrue(read.cord_has_mention(PORCH));
+		assert.isFalse(read.cord_has_mention(BARN));
+		assert.strictEqual(read.thread_mentions(BOARD, T1), 1);
+		assert.strictEqual(read.thread_mentions(BOARD, T3), 2);
+		assert.strictEqual(read.thread_mentions(BOARD, T2), 0);
+		read.mark_seen(BOARD, T3, [4]);
+		assert.strictEqual(read.thread_mentions(BOARD, T3), 1);
+		read.mark_seen(BOARD, T3, [5]);
+		read.mark_seen(BOARD, T1, [3]);
+		assert.isFalse(read.space_unread(BOARD)?.mentions);
+		assert.strictEqual(read.space_unread(BOARD)?.words, '2 unread threads');
+		assert.isFalse(read.cord_has_mention(PORCH));
+	});
+
+	test('a new post pushed mentions the reader by its actor, an edit both ways, an older copy never', async () => {
+		const { read } = await loaded([space_json(5, [])]);
+		push(read, 6, T1, { mentions: [MAL, ME], changed_seq: 6 });
+		push(read, 7, T1, { mentions: [MAL], changed_seq: 7 });
+		assert.isTrue(mentions_me(read, T1, 6));
+		assert.isFalse(mentions_me(read, T1, 7));
+		// edits, the newer arriving first
+		push(read, 6, T1, naming(false, 9));
+		push(read, 7, T1, naming(true, 10));
+		push(read, 6, T1, naming(true, 8));
+		assert.isFalse(mentions_me(read, T1, 6));
+		assert.isTrue(mentions_me(read, T1, 7));
+		assert.strictEqual(read.thread_mentions(BOARD, T1), 1);
+		// the reader's own never counts, nor a deleted one
+		push(read, 8, T1, { author_id: ME, mentions: [ME], changed_seq: 11 });
+		push(read, 7, T1, { ...DELETED, changed_seq: 12 });
+		assert.strictEqual(read.thread_mentions(BOARD, T1), 0);
+	});
+
+	test('an edit pushed before a page holds its post outlives the older page', async () => {
+		const { read } = await loaded([]);
+		// the forum isn't loaded, and its thread not held: the edit is all
+		// that's known of post 4
+		read.learn_posts(PORCH, BOARD, 0, post_page(T1, [1], [], 1));
+		push(read, 4, T2, naming(true, 9));
+		assert.isNull(read.thread_unread(BOARD, T2));
+		const page = post_page(T2, [2, 4], [4], 4);
+		read.learn_posts(PORCH, BOARD, 0, page);
+		assert.isTrue(mentions_me(read, T2, 4));
+	});
+
+	test('a page names its unread posts that mention the reader, as of each post', async () => {
+		const { read } = await loaded([space_json(9, [thread_json(T1, [2, 3], false, [3])])]);
+		const page = post_page(T1, [1, 2, 3], [2, 3], 9);
+		page.posts[1] = { ...page.posts[1]!, mentions: [ME], changed_seq: 12 };
+		page.posts[2] = { ...page.posts[2]!, mentions: [ME] };
+		read.learn_posts(PORCH, BOARD, 0, page);
+		// 2 was edited to name the reader since the list was read
+		assert.isTrue(mentions_me(read, T1, 2));
+		assert.isTrue(mentions_me(read, T1, 3));
+		const changes = post_page(T1, [3], [3], 13);
+		changes.posts[0] = { ...changes.posts[0]!, changed_seq: 13 };
+		read.learn_changed_posts(PORCH, BOARD, changes);
+		assert.isFalse(mentions_me(read, T1, 3));
+	});
+
+	test('a page of threads names its mentions as of its last change', async () => {
+		const { read } = await loaded([space_json(9, [])]);
+		push(read, 10, T1, { mentions: [ME], changed_seq: 10 });
+		const threads_page = (last_change: number, mentions: Array<number>) => ({
+			threads: [create_forum_thread(1, { id: T1, activity_seq: 10 })],
+			unread: [thread_json(T1, [10], false, mentions)],
+			has_more: false,
+			last_change
+		});
+		// read before the push's change, it's older
+		read.learn_threads(PORCH, BOARD, threads_page(9, []));
+		assert.isTrue(mentions_me(read, T1, 10));
+		// read after an edit whose push hasn't come, it's newer
+		read.learn_threads(PORCH, BOARD, threads_page(12, []));
+		assert.isFalse(mentions_me(read, T1, 10));
+		push(read, 10, T1, naming(true, 11));
+		assert.isFalse(mentions_me(read, T1, 10), 'the late push is older');
+	});
+
+	test('the unread list, after a drop, corrects what an edit missed while it was down', async () => {
+		const { read, inputs, answer } = await loaded([space_json(5, [])]);
+		push(read, 6, T1, { mentions: [ME], changed_seq: 6 });
+		assert.isTrue(read.space_unread(BOARD)?.mentions);
+		// the edit that drops the name is written while no push can come
+		inputs.subscribed = new Map([[PORCH, 2]]);
+		read.sync();
+		await answer([space_json(6, [thread_json(T1, [6])])]);
+		assert.isFalse(mentions_me(read, T1, 6));
+		assert.isFalse(read.space_unread(BOARD)?.mentions);
+		assert.isFalse(read.cord_has_mention(PORCH));
+	});
+
+	test('a push heard during a load wins over the answer only when newer than what was heard before it', async () => {
+		const { read, answer } = await loaded([space_json(5, [])]);
+		push(read, 6, T1, { mentions: [ME], changed_seq: 6 });
+		push(read, 7, T1, { changed_seq: 7 });
+		read.reload(PORCH);
+		// heard during the load: an edit of 7 naming the reader, and a late
+		// copy of 6 older than what was heard before it was asked
+		push(read, 7, T1, naming(true, 9));
+		push(read, 6, T1, naming(false, 5));
+		await answer([space_json(7, [thread_json(T1, [6, 7], false, [6])])]);
+		assert.isTrue(mentions_me(read, T1, 6));
+		assert.isTrue(mentions_me(read, T1, 7));
+	});
+});
+
 describe('CordForumReadState, marking', () => {
 	test('what is seen counts at once and goes once, unread ones alone', async () => {
 		const { read, of, timers } = await loaded([space_json(9, [thread_json(T1, [2, 3])])]);
@@ -517,11 +656,21 @@ const create_random = (seed: number): (() => number) => {
 
 /**
  * A forum on a server, by the server's own rules stated plainly: who wrote
- * each post, and what's deleted and read. Its lists are capped low, so a
- * short run meets the caps.
+ * each post, whether it mentions the reader, and what's deleted and read, and
+ * the change number each write took. Its lists are capped low, so a short run
+ * meets the caps.
  */
 class ModelForum {
-	readonly posts: Array<{ seq: number; thread: Uuid; own: boolean; deleted: boolean }> = [];
+	readonly posts: Array<{
+		seq: number;
+		thread: Uuid;
+		own: boolean;
+		deleted: boolean;
+		mentions_me: boolean;
+		changed_seq: number;
+	}> = [];
+	/** The newest change number given out. */
+	last_change = 0;
 	readonly read: Set<number> = new Set();
 	readonly threads_max: number;
 	readonly seqs_max: number;
@@ -551,8 +700,13 @@ class ModelForum {
 	}
 
 	thread_unread(thread: Uuid): CordForumThreadUnreadJson {
-		const seqs = this.unread(thread);
-		return thread_json(thread, seqs.slice(0, this.seqs_max), seqs.length > this.seqs_max);
+		const seqs = this.unread(thread).slice(0, this.seqs_max);
+		return thread_json(
+			thread,
+			seqs,
+			this.unread(thread).length > this.seqs_max,
+			seqs.filter((seq) => this.posts[seq - 1]!.mentions_me)
+		);
 	}
 
 	unread_list(): CordForumUnreadListOutput {
@@ -615,12 +769,20 @@ describe('CordForumReadState against a model', () => {
 		let token = 1;
 
 		const tell = (seq: number, revision: number): void => {
-			const { thread, own, deleted } = forum.posts[seq - 1]!;
+			const p = forum.posts[seq - 1]!;
+			p.changed_seq = ++forum.last_change;
+			const { thread, own, deleted, mentions_me, changed_seq } = p;
 			const standing = forum.posts.filter((p) => p.thread === thread && !p.deleted).length;
 			pushes.push({
 				seq,
-				post: { author_id: own ? ME : MAL, revision, ...(deleted && DELETED) },
-				thread: { activity_seq: forum.activity_seq(thread), live_count: standing }
+				post: {
+					author_id: own ? ME : MAL,
+					revision,
+					changed_seq,
+					mentions: mentions_me && !deleted ? [ME] : [],
+					...(deleted && DELETED)
+				},
+				thread: { activity_seq: forum.activity_seq(thread), live_count: standing, changed_seq }
 			});
 		};
 		const deliver = ({ seq, post, thread }: (typeof pushes)[number]): void =>
@@ -639,11 +801,15 @@ describe('CordForumReadState against a model', () => {
 		const steps: Array<() => void> = [
 			() => {
 				const seq = forum.last_seq + 1;
+				const own = random() < 0.2;
 				forum.posts.push({
 					seq,
 					thread: threads[int(threads.length)]!,
-					own: random() < 0.2,
-					deleted: false
+					own,
+					deleted: false,
+					// no post mentions its own author
+					mentions_me: !own && random() < 0.5,
+					changed_seq: 0
 				});
 				tell(seq, 0);
 			},
@@ -651,12 +817,15 @@ describe('CordForumReadState against a model', () => {
 				const p = forum.posts[int(forum.posts.length)];
 				if (!p) return;
 				p.deleted = true;
+				p.mentions_me = false;
 				tell(p.seq, 1);
 			},
-			// an edit, of a post read or not
+			// an edit, of a post read or not, adding or dropping a mention or neither
 			() => {
 				const p = forum.posts[int(forum.posts.length)];
-				if (p && !p.deleted) tell(p.seq, 1);
+				if (!p || p.deleted) return;
+				if (!p.own) p.mentions_me = random() < 0.5;
+				tell(p.seq, 1);
 			},
 			// any order, some of them twice
 			() => {
@@ -712,6 +881,17 @@ describe('CordForumReadState against a model', () => {
 					forum.activity_seq(thread),
 					rest.length > seqs.length
 				);
+				page.last_change = forum.last_change;
+				page.posts = page.posts.map((post) => {
+					const p = forum.posts[post.seq - 1]!;
+					return {
+						...post,
+						author_id: p.own ? ME : MAL,
+						changed_seq: p.changed_seq,
+						mentions: p.mentions_me ? [ME] : [],
+						...(p.deleted && DELETED)
+					};
+				});
 				pages.push(() => read.learn_posts(PORCH, BOARD, after, page));
 			},
 			// a page of threads
@@ -723,7 +903,7 @@ describe('CordForumReadState against a model', () => {
 					),
 					unread: page.map((t) => forum.thread_unread(t)).filter((t) => t.seqs.length),
 					has_more: false,
-					last_change: 0
+					last_change: forum.last_change
 				};
 				pages.push(() => read.learn_threads(PORCH, BOARD, output));
 			},
@@ -756,12 +936,36 @@ describe('CordForumReadState against a model', () => {
 			}
 		}
 
+		/**
+		 * Every unread post held says what the forum does of mentioning the
+		 * reader: once every push has come, before the last load asked here,
+		 * since a stale flag mustn't wait on one (loads asked during the run
+		 * are answered first).
+		 */
+		const assert_mentions = (when: string): void => {
+			for (const t of threads) {
+				const thread = read.thread(BOARD, t);
+				for (const seq of thread?.seqs ?? []) {
+					if (forum.read.has(seq)) continue;
+					assert.strictEqual(
+						thread!.mentions_you(seq),
+						forum.posts[seq - 1]!.mentions_me,
+						`seed ${seed}, ${when}: whether ${seq} mentions the reader`
+					);
+				}
+			}
+		};
+
 		// everything arrives, and a last load is taken
 		inputs.visibility.visible = true;
 		read.sync();
 		for (const last of [false, true]) {
-			for (const pushed of pushes.splice(0)) deliver(pushed);
-			for (const page of pages.splice(0)) page();
+			// what's left on its way, in any order
+			const left: Array<() => void> = [
+				...pushes.splice(0).map((pushed) => () => deliver(pushed)),
+				...pages.splice(0)
+			];
+			while (left.length) take(left)!();
 			if (last) read.reload(PORCH);
 			for (let quiet = 0; quiet < 3;) {
 				for (const answer of answered.splice(0)) arrive(answer);
@@ -771,6 +975,7 @@ describe('CordForumReadState against a model', () => {
 				timers.advance(60_000);
 				quiet = waiting.length ? 0 : quiet + 1;
 			}
+			assert_mentions(last ? 'after a last load' : 'once every push came');
 		}
 
 		const { threads: list, has_more } = forum.unread_list().spaces[0]!;
@@ -787,6 +992,14 @@ describe('CordForumReadState against a model', () => {
 			has_more ? '100+' : String(list.length),
 			`seed ${seed}: the rail`
 		);
+		// a capped list leaves out threads that may still mention the reader
+		if (!has_more) {
+			assert.strictEqual(
+				read.space_unread(BOARD)?.mentions ?? false,
+				list.some((t) => t.mentions.length > 0),
+				`seed ${seed}: the rail's mention`
+			);
+		}
 		const listed = new Set(list.map((t) => t.thread_id));
 		for (const t of held) {
 			// one a capped list leaves out may have been read elsewhere since
@@ -804,5 +1017,54 @@ describe('CordForumReadState against a model', () => {
 
 	test('in any order of pushes, loads, pages, marks, and reconnects, the two agree', async () => {
 		for (let seed = 1; seed <= 500; seed++) await run(seed);
+	});
+});
+
+describe('CordForumReadState, what the unread list is as of', () => {
+	/** A page of thread `T1` holding post 6, unread and mentioning the reader, as of the change 8. */
+	const page_naming_me = (): CordForumPostListOutput => {
+		const page = post_page(T1, [6], [6], 8);
+		page.posts[0] = { ...page.posts[0]!, mentions: [ME], changed_seq: 8 };
+		return page;
+	};
+
+	test("a page's last change is heard, so a list asked after it corrects an edit missed while down", async () => {
+		const { read, inputs, answer } = await loaded([space_json(5, [])]);
+		read.learn_posts(PORCH, BOARD, 0, page_naming_me());
+		assert.isTrue(mentions_me(read, T1, 6));
+		// the edit that drops the name is written while no push can come
+		inputs.subscribed = new Map([[PORCH, 2]]);
+		read.sync();
+		await answer([space_json(6, [thread_json(T1, [6])])]);
+		assert.isFalse(mentions_me(read, T1, 6));
+		assert.isFalse(read.cord_has_mention(PORCH));
+	});
+
+	test("a page of changes' last change is heard as well", async () => {
+		const { read, inputs, answer } = await loaded([space_json(5, [])]);
+		read.learn_changed_posts(PORCH, BOARD, { ...page_naming_me(), has_more: false });
+		assert.isTrue(mentions_me(read, T1, 6));
+		inputs.subscribed = new Map([[PORCH, 2]]);
+		read.sync();
+		await answer([space_json(6, [thread_json(T1, [6])])]);
+		assert.isFalse(mentions_me(read, T1, 6));
+	});
+
+	test('the list is as of what was heard before it was asked, not before it answered', async () => {
+		const { read, answer } = await loaded([space_json(5, [])]);
+		read.reload(PORCH);
+		// a page read after an edit named the reader lands while the list,
+		// read before that edit, is on its way
+		read.learn_posts(PORCH, BOARD, 0, page_naming_me());
+		await answer([space_json(6, [thread_json(T1, [6])])]);
+		assert.isTrue(mentions_me(read, T1, 6));
+	});
+
+	test('a forum not loaded yet shows no mention in the rail, whatever its pages say', async () => {
+		const { read } = await loaded([]);
+		read.learn_posts(PORCH, BOARD, 0, page_naming_me());
+		assert.isTrue(mentions_me(read, T1, 6));
+		assert.isNull(read.space_unread(BOARD));
+		assert.isFalse(read.cord_has_mention(PORCH));
 	});
 });

@@ -81,6 +81,8 @@ and as a held post is decided, withdrawn, or dismissed.
 Rules and words kept apart from the page, so they're tested without one:
 `cord_errors.ts` (every refusal in words), `cord_names.ts`,
 `cord_line_wire.ts`, `cord_message_log.ts`, `cord_mention_picker.ts`,
+`cord_mentions.ts` (a body's mentions in runs, and a space's members to
+offer, for chat and the forum alike),
 `cord_reactions.ts`, `cord_attachments.ts`, `cord_online.ts`,
 `cord_space_audience.ts`, `cord_forum_tree.ts`, `cord_forum_thread_list.ts`,
 `cord_holds.ts` (which copy of a held post wins, where it shows, and the
@@ -113,8 +115,10 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
   forum space's)
 - **Shared by the kinds** — `CordMessageLog` (a line's text and chat),
   `CordMessageForm` (those and a forum's replies and their edits),
+  `CordTextField` (the field of that form and of `CordForumThreadForm`, with
+  `CordMentionPicker`), `CordMentionText` (a body's mentions marked),
   `CordMessageControls` (a chat message's and a forum post's edit, delete,
-  and remove), `CordMentionPicker`,
+  and remove),
   `CordReactionChips`, `CordReactionPalette`, and `CordCatchUpNotice` (chat
   and forums)
 - **The a/v check** — `MediaCheck` and its `Media*` parts, over fuz_ui's
@@ -231,6 +235,9 @@ an input method, and touch. Don't describe it as verified:
 - a forum: the thread list, nested replies and their flat run past the cap,
   the forms and Ctrl+Enter, the waiting toast's announcements and where focus
   goes once it's pressed, the marks, "{n} unread" and the next one's button,
+  "@{n}" above it and what its next button offers, a post's mention marks
+  and the rule beside one mentioning you, the row's and the rail's "@" words,
+  the picker in every body field, the thread form's post among them,
   "mark all read", a post's controls and its edit forms, the pin and lock
   buttons and their words, and the words kept to copy where a thread can't
   take them
