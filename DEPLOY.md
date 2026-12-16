@@ -140,12 +140,13 @@ signup invites.
 - **Migrations run when `cordd` starts**, and a rollback swaps the release
   back without undoing them. A release that declares fewer migrations than
   the database has applied refuses to start (`binary-older-than-db`), so a
-  rollback past a migration doesn't boot. Never force one past two of
+  rollback past a migration doesn't boot. Never force one past three of
   them: `cord_steward_role_rename`, whose rows an older release can't
-  read, and `cord_space_member_schema`, before which a release shows a
-  restricted space to everyone in its cord. Forced past
-  `cord_chat_attachment_schema`, an older release shows a message of files
-  alone as an empty one and serves none of its files; nothing it writes
+  read; `cord_space_member_schema`, before which a release shows a
+  restricted space to everyone in its cord; and `cord_hold_schema`, before
+  which a release knows no approval and publishes every post at once.
+  Forced past `cord_chat_attachment_schema`, an older release shows a message
+  of files alone as an empty one and serves none of its files; nothing it writes
   leaks one, since a newer release serves a file only for a live message.
   Rolled forward again, the attachment sweep's next pass drops what those
   deleted messages left, and erases their files once past its grace.
