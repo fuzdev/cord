@@ -11,7 +11,10 @@
 //! or comes to see a forum starts with nothing unread; a number the thread
 //! holds no post under is ignored; marking a thread or a forum read stops at
 //! the number named and at the newest written, only moves forward, and drops
-//! what it covers; the caps say when there's more; every refusal is masked in
+//! what it covers; the caps say when there's more; the unread posts that
+//! mention the reader are named among them, a subset gone once read, never a
+//! deleted one, an edit's new mention counted only on an unread post, and one
+//! past the cap not until more is read; every refusal is masked in
 //! order; a deleted space keeps what was read in it and a purge takes the
 //! reader's. On PostgreSQL only, two reads of one thread by one reader run one
 //! at a time, so neither leaves a row behind; a read and a purge of its reader
@@ -819,6 +822,177 @@ async fn scenario_the_caps_say_more(world: &World) {
         let last = wide.last().expect("a thread");
         world.read_set(&board, reader, last, &[last.seq]).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_mentions_the_reader_is_named_among_the_unread() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_unread_mentions_follow_the_unread(&world).await;
+    scenario_unread_mentions_stop_at_the_cap(&world).await;
+}
+
+/// Reply `body` to `thread`'s opening post as `author`: its `seq` and id.
+async fn reply_saying(
+    world: &World,
+    board: &Board,
+    thread: &Thread,
+    author: Uuid,
+    body: &str,
+) -> (i64, Uuid) {
+    let post = world
+        .ok(
+            author,
+            "cord_forum_post_create",
+            board.params(
+                json!({ "parent_id": thread.opening, "body": body, "nonce": Uuid::new_v4() }),
+            ),
+        )
+        .await["post"]
+        .clone();
+    (post["seq"].as_i64().expect("a seq"), id_of(&post))
+}
+
+/// What `actor` has left to read in `thread`, and which of it mentions them,
+/// by the unread list and the thread list, which must agree: `(seqs,
+/// mentions)`, `mentions` checked a subset of `seqs`.
+async fn unread_mentions(
+    world: &World,
+    board: &Board,
+    actor: Uuid,
+    thread: &Thread,
+) -> (Vec<i64>, Vec<i64>) {
+    let in_threads = |threads: &Value| -> Option<Value> {
+        threads
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|entry| entry["thread_id"] == json!(thread.id))
+            .cloned()
+    };
+    let entry = world.unread_entry(board, actor).await.expect("the space");
+    let listed = in_threads(&entry["threads"]);
+    for order in ["activity", "new"] {
+        let threads = world
+            .ok(
+                actor,
+                "cord_forum_thread_list",
+                board.params(json!({ "order": order })),
+            )
+            .await;
+        assert_eq!(in_threads(&threads["unread"]), listed, "the {order} list");
+    }
+    let Some(listed) = listed else {
+        return (Vec::new(), Vec::new());
+    };
+    let (seqs, mentions) = (seqs_of(&listed["seqs"]), seqs_of(&listed["mentions"]));
+    assert!(
+        mentions.iter().all(|seq| seqs.contains(seq)),
+        "{mentions:?} within {seqs:?}"
+    );
+    assert!(mentions.is_sorted(), "{mentions:?}");
+    (seqs, mentions)
+}
+
+/// The unread posts that mention the reader are named among the unread, a
+/// subset of them: gone once read, never a deleted one's or the reader's
+/// own, and an edit's new mention counts only while its post is unread.
+async fn scenario_unread_mentions_follow_the_unread(world: &World) {
+    let board = world.board("pinged").await;
+    let (reader, owner) = (board.member, board.owner);
+    let thread = world.thread(&board, owner).await;
+    let other = seed_actor(&world.pool, "pinged_other").await;
+    add_member(&world.pool, board.cord, other, CordRole::Member).await;
+    // a post naming someone else is unread, and no mention of the reader
+    let (elsewhere, _) = reply_saying(world, &board, &thread, owner, "@pinged_other look").await;
+    let (named, _) = reply_saying(world, &board, &thread, owner, "@pinged_member look").await;
+    let (plain, plain_id) = reply_saying(world, &board, &thread, owner, "nothing here").await;
+    let (again, again_id) =
+        reply_saying(world, &board, &thread, owner, "@PINGED_MEMBER again").await;
+    // the reader's own post names the owner, and is never their unread
+    reply_saying(world, &board, &thread, reader, "@pinged_owner yes").await;
+    let all = vec![thread.seq, elsewhere, named, plain, again];
+    assert_eq!(
+        unread_mentions(world, &board, reader, &thread).await,
+        (all, vec![named, again])
+    );
+    // to the owner, only the reader's reply is unread, and it names them
+    let (owners, mentioning) = unread_mentions(world, &board, owner, &thread).await;
+    assert_eq!((owners.len(), &mentioning), (1, &owners));
+
+    // read, it's no longer named
+    world.read_set(&board, reader, &thread, &[named]).await;
+    assert_eq!(
+        unread_mentions(world, &board, reader, &thread).await,
+        (vec![thread.seq, elsewhere, plain, again], vec![again])
+    );
+    // deleted, it's neither unread nor a mention
+    world
+        .ok(
+            owner,
+            "cord_forum_post_delete",
+            board.params(json!({ "post_id": again_id })),
+        )
+        .await;
+    assert_eq!(
+        unread_mentions(world, &board, reader, &thread).await,
+        (vec![thread.seq, elsewhere, plain], vec![])
+    );
+    // an edit's new mention counts on an unread post, not on a read one
+    let edit =
+        |post: Uuid| board.params(json!({ "post_id": post, "body": "now @pinged_member too" }));
+    world
+        .ok(owner, "cord_forum_post_update", edit(plain_id))
+        .await;
+    assert_eq!(
+        unread_mentions(world, &board, reader, &thread).await,
+        (vec![thread.seq, elsewhere, plain], vec![plain])
+    );
+    world
+        .read_set(&board, reader, &thread, &[thread.seq, elsewhere])
+        .await;
+    world
+        .ok(owner, "cord_forum_post_update", edit(thread.opening))
+        .await;
+    assert_eq!(
+        unread_mentions(world, &board, reader, &thread).await,
+        (vec![plain], vec![plain])
+    );
+    world.read_set(&board, reader, &thread, &[plain]).await;
+    assert_eq!(
+        unread_mentions(world, &board, reader, &thread).await,
+        (vec![], vec![])
+    );
+}
+
+/// A mention past the thread's cap of unread numbers isn't named until more
+/// is read; one at the cap's last place is.
+async fn scenario_unread_mentions_stop_at_the_cap(world: &World) {
+    let seqs_max = i64::try_from(CORD_FORUM_UNREAD_SEQS_MAX).expect("a cap");
+    let board = world.board("pinged_long").await;
+    let reader = board.member;
+    let long = fill(&world.pool, &board, board.owner, 1, seqs_max + 1).await;
+    let long = &long[0];
+    // the posts at the cap's last place and just past it mention the reader
+    world
+        .pool
+        .get()
+        .await
+        .expect("pool.get")
+        .execute(
+            "INSERT INTO cord_forum_mention (post_id, actor_id)
+             SELECT p.id, $2 FROM cord_forum_post p
+             WHERE p.thread_id = $1 AND p.seq >= $3",
+            &[&long.id, &reader, &seqs_max],
+        )
+        .await
+        .expect("mention the reader");
+    let (seqs, mentions) = unread_mentions(world, &board, reader, long).await;
+    assert_eq!(seqs.len(), CORD_FORUM_UNREAD_SEQS_MAX);
+    assert_eq!(mentions, [seqs_max]);
+    world.read_set(&board, reader, long, &[1]).await;
+    let (_, mentions) = unread_mentions(world, &board, reader, long).await;
+    assert_eq!(mentions, [seqs_max, seqs_max + 1]);
 }
 
 /// Outside the cord is the cord's mask; a space that isn't a live forum space

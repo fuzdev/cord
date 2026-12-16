@@ -130,6 +130,16 @@
 //! pushes `cord_forum_event` as they do, the written post carrying the hold's
 //! nonce.
 //!
+//! **Mentions.** Every post a verb or a push answers carries its `mentions`,
+//! the actors its body's `@username`s reached among the members who see the
+//! space, resolved as it's written or edited, never from its title, sorted,
+//! and empty once it's deleted ([`crate::cord_forum_queries`] §Mentions). An
+//! edit whose words reach a different set is a change, written and pushed;
+//! one that waits for approval is decided by its words alone, and a held post
+//! mentions no one until approval writes it. What's unread in a thread names,
+//! beside its posts' `seq`s, those whose posts mention the caller
+//! (`mentions`), in the unread list and both thread lists.
+//!
 //! **What's unread** to a caller is every post another actor wrote that they
 //! haven't read and nobody deleted, a thread's opening post among them
 //! ([`crate::cord_forum_read_queries`]). It's private to them: no verb shows
@@ -641,6 +651,7 @@ fn to_cord_forum_post_json(post: &CordForumPostRow) -> Value {
         "revision": post.revision,
         "deleted_by_author": post.deleted_by_author,
         "changed_seq": post.changed_seq,
+        "mentions": post.mentions,
     })
 }
 
@@ -709,6 +720,7 @@ fn to_cord_forum_thread_unread_json(unread: &CordForumThreadUnread) -> Value {
         "thread_id": unread.thread_id,
         "seqs": unread.seqs,
         "has_more": unread.has_more,
+        "mentions": unread.mentions,
     })
 }
 
@@ -2311,6 +2323,7 @@ mod tests {
                     thread_id: Uuid::from_u128(2),
                     seqs: vec![3, 8],
                     has_more: true,
+                    mentions: vec![8],
                 }],
                 has_more: false,
             }),
@@ -2321,6 +2334,7 @@ mod tests {
                     "thread_id": Uuid::from_u128(2),
                     "seqs": [3, 8],
                     "has_more": true,
+                    "mentions": [8],
                 }],
                 "has_more": false,
             })
@@ -2436,6 +2450,7 @@ mod tests {
             deleted_by_author: None,
             title: None,
             changed_seq: 10,
+            mentions: vec![Uuid::from_u128(11), Uuid::from_u128(12)],
         };
         assert_eq!(
             to_cord_forum_post_json(&post),
@@ -2455,6 +2470,7 @@ mod tests {
                 "revision": 0,
                 "deleted_by_author": null,
                 "changed_seq": 10,
+                "mentions": [Uuid::from_u128(11), Uuid::from_u128(12)],
             })
         );
         // the push carries each as its list answers it

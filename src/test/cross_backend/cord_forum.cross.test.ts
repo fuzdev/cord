@@ -71,7 +71,9 @@ import {
  * parent and the thread's activity and count moved; threads list by
  * activity and newest first, paging; a nonce's repeat answers what it first
  * wrote, and one used for the other shape is refused with no reason; the
- * title and body refusals carry their reasons; a member's token reads, and
+ * title and body refusals carry their reasons; a post's body mentions the
+ * members it names, an edit reads them afresh, a delete takes them, and each
+ * reader's unread names the posts that mention them; a member's token reads, and
  * marks what's read, but can't write; what one of a reader's tabs reads, the
  * other finds read, and marking everything leaves what's posted since; a
  * member who joins starts with nothing unread; anyone outside the cord gets `cord_not_found`, a member
@@ -203,6 +205,72 @@ describe('cord forum', () => {
 			spaces.map((s) => [s.id, s.kind]),
 			[[board, 'forum']]
 		);
+	});
+
+	test("a post mentions the members its body's @usernames name, and each reader's unread names theirs", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const where = { cord_id: cord.id, space_id: board };
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+
+		// the title never mentions, nor the author's own name, nor a name no
+		// member has
+		const { thread, post } = expect_output(
+			await call(fixture, ada, 'cord_forum_thread_create', {
+				...where,
+				title: 'for @bea',
+				body: '@Bea and @ada, not @nobody, nor mail bea@example.com',
+				nonce: 'named'
+			}),
+			CordForumThreadCreateWritten
+		);
+		assert.deepEqual(post.mentions, [bea.actor.id]);
+		const plain = await reply(fixture, ada, cord.id, board, post.id);
+		assert.deepEqual(plain.mentions, []);
+		const listed = expect_output(
+			await call(fixture, bea, 'cord_forum_post_list', { ...where, thread_id: thread.id }),
+			CordForumPostListOutput
+		);
+		assert.deepEqual(listed.posts, [post, plain]);
+		const unread = async (caller: Caller) => {
+			const { spaces } = expect_output(
+				await call(fixture, caller, 'cord_forum_unread_list', { cord_id: cord.id }),
+				CordForumUnreadListOutput
+			);
+			const { unread: in_list } = expect_output(
+				await call(fixture, caller, 'cord_forum_thread_list', { ...where, order: 'activity' }),
+				CordForumThreadListOutput
+			);
+			assert.deepEqual(in_list, spaces[0]!.threads);
+			return in_list;
+		};
+		assert.deepEqual(await unread(bea), [
+			{ thread_id: thread.id, seqs: [post.seq, plain.seq], has_more: false, mentions: [post.seq] }
+		]);
+
+		// an edit reads its mentions afresh, and a delete takes them
+		const edited = expect_output(
+			await call(fixture, ada, 'cord_forum_post_update', {
+				...where,
+				post_id: plain.id,
+				body: 'and @BEA here'
+			}),
+			CordForumPostUpdateWritten
+		).post;
+		assert.deepEqual(edited.mentions, [bea.actor.id]);
+		const deleted = expect_output(
+			await call(fixture, ada, 'cord_forum_post_delete', { ...where, post_id: post.id }),
+			CordForumPostDeleteOutput
+		).post;
+		assert.deepEqual(deleted.mentions, []);
+		assert.deepEqual(await unread(bea), [
+			{ thread_id: thread.id, seqs: [plain.seq], has_more: false, mentions: [plain.seq] }
+		]);
+		assert.deepEqual(await unread(ada), []);
 	});
 
 	test('threads list by activity, pins first, and newest first, each paging', async () => {
@@ -430,7 +498,12 @@ describe('cord forum', () => {
 			const second = await reply(fixture, fixture, cord.id, board, first.id);
 			// their own is never unread
 			const own = await reply(fixture, ada, cord.id, board, second.id);
-			const entry = (seqs: Array<number>) => ({ thread_id: thread.id, seqs, has_more: false });
+			const entry = (seqs: Array<number>) => ({
+				thread_id: thread.id,
+				seqs,
+				has_more: false,
+				mentions: []
+			});
 			for (const socket of [tab, other]) {
 				assert.deepEqual(await unread(socket), [
 					{

@@ -1088,13 +1088,14 @@ describe('the output shapes', () => {
 				nonce: 'n-1',
 				revision: 1,
 				deleted_by_author: false,
-				changed_seq: 4
+				changed_seq: 4,
+				mentions: [id]
 			},
 			nullable: ['parent_id', 'author_id', 'edited_at', 'deleted_at', 'deleted_by_author']
 		},
 		{
 			schema: CordForumThreadUnreadJson,
-			value: { thread_id: id, seqs: [3, 8], has_more: true },
+			value: { thread_id: id, seqs: [3, 8], has_more: true, mentions: [8] },
 			nullable: none
 		},
 		{
@@ -1102,7 +1103,7 @@ describe('the output shapes', () => {
 			value: {
 				space_id: id,
 				last_seq: 0,
-				threads: [{ thread_id: id, seqs: [1], has_more: false }],
+				threads: [{ thread_id: id, seqs: [1], has_more: false, mentions: [] }],
 				has_more: false
 			},
 			nullable: none
@@ -1284,7 +1285,8 @@ describe('the output shapes', () => {
 			nonce: 'n',
 			revision: 0,
 			deleted_by_author: null,
-			changed_seq: 1
+			changed_seq: 1,
+			mentions: [] as Array<string>
 		};
 		assert.ok(is(CordForumPostJson, post));
 		for (const bad of [
@@ -1292,10 +1294,15 @@ describe('the output shapes', () => {
 			{ seq: 0 },
 			{ revision: -1 },
 			{ changed_seq: 0 },
-			{ nonce: 'a b' }
+			{ nonce: 'a b' },
+			{ mentions: ['ada'] }
 		]) {
 			assert.ok(!is(CordForumPostJson, { ...post, ...bad }), JSON.stringify(bad));
 		}
+		// at most the cap's worth of mentioned actors, as a chat message's
+		const mentioned = Array.from({ length: CORD_MENTION_MAX + 1 }, () => id);
+		assert.ok(is(CordForumPostJson, { ...post, mentions: mentioned.slice(1) }));
+		assert.ok(!is(CordForumPostJson, { ...post, mentions: mentioned }));
 		// the push carries the thread and the post whole, as the lists answer
 		// them, and no post when the change was to the thread alone
 		const forum_event = { cord_id: id, space_id: id, thread, post };

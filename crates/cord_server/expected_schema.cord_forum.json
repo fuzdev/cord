@@ -1,4 +1,8 @@
 {
+  "cord_forum_mention": [
+    "actor_id",
+    "post_id"
+  ],
   "cord_forum_post": [
     "author_id",
     "body",

@@ -372,8 +372,9 @@ export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
 export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
 
 /**
- * The most actors one message mentions; past it, the names written later
- * in its body mention no one. The twin of the server's constant.
+ * The most actors one chat message or forum post mentions; past it, the
+ * names written later in its body mention no one. The twin of the server's
+ * constant.
  */
 export const CORD_MENTION_MAX = 20;
 
@@ -1708,7 +1709,10 @@ export type CordForumThreadJson = Infer<typeof CordForumThreadJson>;
  * `null` while it stands. `changed_seq` is the number of its newest change,
  * from the count its thread's comes from, so of two copies the higher is the
  * newer. `nonce` is its author's client's key for it, shown to everyone,
- * opaque.
+ * opaque. `mentions`, as a chat message's (`CordChatMessageJson`), is read from
+ * the body alone, never the title: the actors its `@username`s reached when it
+ * was written or last edited, sorted, at most `CORD_MENTION_MAX`, empty once
+ * it's deleted.
  */
 export const CordForumPostJson = object({
 	id: Uuid,
@@ -1725,7 +1729,8 @@ export const CordForumPostJson = object({
 	nonce: CordNonce,
 	revision: pipe(number, safe_integer, min_value(0)),
 	deleted_by_author: nullable(boolean),
-	changed_seq: pipe(number, safe_integer, min_value(1))
+	changed_seq: pipe(number, safe_integer, min_value(1)),
+	mentions: pipe(array(Uuid), max_length(CORD_MENTION_MAX))
 });
 export type CordForumPostJson = Infer<typeof CordForumPostJson>;
 
@@ -1841,6 +1846,8 @@ const CordForumLastChange = pipe(number, safe_integer, min_value(0));
  * posts another actor wrote that they haven't read and nobody deleted, its
  * opening post among them, the lowest first (`seqs`, at least one, at most
  * `CORD_FORUM_UNREAD_SEQS_MAX`). `has_more` says more lie past the last one.
+ * `mentions` is those of `seqs` whose posts mention the caller, the lowest
+ * first; a mention past the last of `seqs` isn't named until more is read.
  */
 export const CordForumThreadUnreadJson = object({
 	thread_id: Uuid,
@@ -1849,7 +1856,11 @@ export const CordForumThreadUnreadJson = object({
 		min_length(1),
 		max_length(CORD_FORUM_UNREAD_SEQS_MAX)
 	),
-	has_more: boolean
+	has_more: boolean,
+	mentions: pipe(
+		array(pipe(number, safe_integer, min_value(1))),
+		max_length(CORD_FORUM_UNREAD_SEQS_MAX)
+	)
 });
 export type CordForumThreadUnreadJson = Infer<typeof CordForumThreadUnreadJson>;
 
@@ -2995,7 +3006,7 @@ export const cord_forum_thread_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered as `written`, and once written they're pushed to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's thread waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a thread answers that thread and post, or the thread still waiting, writing and pushing nothing; one whose thread wasn't approved is refused, and so is one used for a reply. A cookie session only, since it speaks in its author's name."
+		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered as `written`, the opening post's body's `@username`s that name members who see the space as its `mentions`, and once written they're pushed to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's thread waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a thread answers that thread and post, or the thread still waiting, writing and pushing nothing; one whose thread wasn't approved is refused, and so is one used for a reply. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_thread_list_action_spec = {
@@ -3008,7 +3019,7 @@ export const cord_forum_thread_list_action_spec = {
 	output: CordForumThreadListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` what the caller has left to read in the page's threads, and \`last_change\` the number to read later changes from, the first page's when reading several. A thread whose every post is deleted isn't listed. Members who see the space.`
+	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` what the caller has left to read in the page's threads and which of it mentions them, and \`last_change\` the number to read later changes from, the first page's when reading several. A thread whose every post is deleted isn't listed. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_create_action_spec = {
@@ -3022,7 +3033,7 @@ export const cord_forum_post_create_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Reply to a post in a forum space, below it in its thread. Any member who sees the space; in a locked thread, owners and stewards alone. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered as `written`, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's reply waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a reply answers that reply, or the reply still waiting, writing and pushing nothing; one whose reply wasn't approved is refused, and so is one used for a thread. A cookie session only, since it speaks in its author's name."
+		"Reply to a post in a forum space, below it in its thread. Any member who sees the space; in a locked thread, owners and stewards alone. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered as `written`, with its body's `@username`s that name members who see the space as its `mentions`, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's reply waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a reply answers that reply, or the reply still waiting, writing and pushing nothing; one whose reply wasn't approved is refused, and so is one used for a thread. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_list_action_spec = {
@@ -3049,7 +3060,7 @@ export const cord_forum_post_update_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Edit a forum post: its author only, never a deleted one, and in a locked thread only while its author is an owner or steward. `title` is for a thread's opening post, whose title it is; left out, the title stays. What it replaces is kept on the server, and the post's `revision` goes up; the post and its thread are answered as `written` and pushed as `cord_forum_event`. Where approval is asked, a member's edit waits instead, answered as `waiting`, the post standing as it is; another edit replaces the words waiting, and an edit written drops them. An edit that changes nothing, its title unchanged or the one it has, writes nothing, and withdraws any edit of the post held, waiting or refused. A cookie session only, since it speaks in its author's name."
+		"Edit a forum post: its author only, never a deleted one, and in a locked thread only while its author is an owner or steward. `title` is for a thread's opening post, whose title it is; left out, the title stays. What it replaces is kept on the server, and the post's `revision` goes up; its `mentions` are read afresh from the new body; the post and its thread are answered as `written` and pushed as `cord_forum_event`. Where approval is asked, a member's edit waits instead, answered as `waiting`, the post standing as it is; another edit replaces the words waiting, and an edit written drops them. An edit that changes nothing writes nothing, and withdraws any edit of the post held, waiting or refused: written, the body it already has, its title unchanged or the one it has, reaching the same mentions; where it waits, the words alone. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_delete_action_spec = {
@@ -3063,7 +3074,7 @@ export const cord_forum_post_delete_action_spec = {
 	async: true,
 	rate_limit: 'mutation',
 	description:
-		"Delete a forum post: its author, in a locked thread too, or an owner or steward whose role may remove its author's (its role now, or a former member's last role; any owner or steward once its author's account is purged). Its text, an opening post's title, and every earlier version of them are gone; it keeps its place, with the replies below it, as an empty post saying whether its author deleted it, answered with its thread and pushed as `cord_forum_event`; an edit of it waiting for approval goes with it. A thread whose every post is deleted is gone from the lists. One already deleted changes nothing for anyone who may delete it. An owner's or steward's delete of another's post is audited, without its text. A cookie session only."
+		"Delete a forum post: its author, in a locked thread too, or an owner or steward whose role may remove its author's (its role now, or a former member's last role; any owner or steward once its author's account is purged). Its text, an opening post's title, every earlier version of them, and its mentions are gone; it keeps its place, with the replies below it, as an empty post saying whether its author deleted it, answered with its thread and pushed as `cord_forum_event`; an edit of it waiting for approval goes with it. A thread whose every post is deleted is gone from the lists. One already deleted changes nothing for anyone who may delete it. An owner's or steward's delete of another's post is audited, without its text. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_thread_update_action_spec = {
@@ -3090,7 +3101,7 @@ export const cord_forum_thread_change_list_action_spec = {
 	output: CordForumThreadChangeListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A page of a forum space's threads that changed after \`after_changed_seq\`, in the order they last changed: started, replied to, pinned, locked, or with a post edited or deleted. One whose every post is deleted is among them, with a \`live_count\` of 0. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` what the caller has left to read in the page's threads. Members who see the space.`
+	description: `A page of a forum space's threads that changed after \`after_changed_seq\`, in the order they last changed: started, replied to, pinned, locked, or with a post edited or deleted. One whose every post is deleted is among them, with a \`live_count\` of 0. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` what the caller has left to read in the page's threads and which of it mentions them. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_change_list_action_spec = {
@@ -3159,7 +3170,7 @@ export const cord_forum_unread_list_action_spec = {
 	output: CordForumUnreadListOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `What the caller has left to read in each of a cord's forum spaces they see: the newest \`seq\`, and the threads with something unread, the most recently active first, up to ${CORD_FORUM_UNREAD_THREADS_MAX}, each with the \`seq\`s of its unread posts, up to ${CORD_FORUM_UNREAD_SEQS_MAX}. Members only.`
+	description: `What the caller has left to read in each of a cord's forum spaces they see: the newest \`seq\`, and the threads with something unread, the most recently active first, up to ${CORD_FORUM_UNREAD_THREADS_MAX}, each with the \`seq\`s of its unread posts, up to ${CORD_FORUM_UNREAD_SEQS_MAX}, and which of those mention the caller. Members only.`
 } satisfies RequestResponseActionSpec;
 
 /**

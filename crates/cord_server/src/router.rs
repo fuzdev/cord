@@ -594,10 +594,11 @@ mod tests {
                             "cord_forum_thread_read",
                             "cord_forum_post_read",
                             "cord_forum_revision",
+                            "cord_forum_mention",
                         ] {
                             assert!(expected.contains_key(table), "{table}");
                         }
-                        expected_len += 6;
+                        expected_len += 7;
                     } else {
                         assert!(!expected.contains_key("cord_forum_space"));
                     }

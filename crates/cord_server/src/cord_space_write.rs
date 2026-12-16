@@ -7,7 +7,7 @@
 //!    writer's role.
 //! 2. What the write locks that must come before the counter, if anything: a
 //!    create's files, a body's mentioned accounts
-//!    (`crate::cord_chat_queries` §Locks), a delete's author's account
+//!    ([`crate::cord_mention_queries`] §Locks), a delete's author's account
 //!    ([`query_cord_space_write_author_lock`]).
 //! 3. The counter, in the mode of what the write does, then the writer checked
 //!    again against the space's audience, which this step answers

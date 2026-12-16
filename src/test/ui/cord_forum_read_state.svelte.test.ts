@@ -84,7 +84,7 @@ const thread_json = (
 	id: Uuid,
 	seqs: Array<number>,
 	has_more = false
-): CordForumThreadUnreadJson => ({ thread_id: id, seqs, has_more });
+): CordForumThreadUnreadJson => ({ thread_id: id, seqs, has_more, mentions: [] });
 
 const space_json = (
 	last_seq: number,

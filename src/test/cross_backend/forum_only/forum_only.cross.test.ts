@@ -43,7 +43,7 @@ import {
  * mounted (`CORD_TESTING_KINDS`), as a forum site's binary would mount it.
  * The forum's verbs work, a thread and its replies at depth read back in
  * both orders; a member who joins starts read through it, with no chat to
- * read through, and reads what comes after; a line's and chat's verbs answer exactly as a method no
+ * read through, and reads what comes after, a reply naming them a mention; a line's and chat's verbs answer exactly as a method no
  * server mounts does, over HTTP and over `/api/ws`; chat's file routes
  * aren't there, answering as an unrouted path; space create refuses a line
  * and a chat as kinds it doesn't know, and makes a forum; a subscription to
@@ -154,13 +154,32 @@ describe('a forum-only build', () => {
 		]);
 		const { thread, post } = await start('after');
 		assert.deepEqual((await unread())[0]!.threads, [
-			{ thread_id: thread.id, seqs: [post.seq], has_more: false }
+			{ thread_id: thread.id, seqs: [post.seq], has_more: false, mentions: [] }
+		]);
+		// a reply naming her mentions her, stored in the forum's own table
+		const { post: named } = expect_output(
+			await call(fixture, fixture, 'cord_forum_post_create', {
+				...where,
+				parent_id: post.id,
+				body: '@ada, this one',
+				nonce: crypto.randomUUID()
+			}),
+			CordForumPostCreateWritten
+		);
+		assert.deepEqual(named.mentions, [ada.actor.id]);
+		assert.deepEqual((await unread())[0]!.threads, [
+			{
+				thread_id: thread.id,
+				seqs: [post.seq, named.seq],
+				has_more: false,
+				mentions: [named.seq]
+			}
 		]);
 		expect_output(
 			await call(fixture, ada, 'cord_forum_read_set', {
 				...where,
 				thread_id: thread.id,
-				seqs: [post.seq]
+				seqs: [post.seq, named.seq]
 			}),
 			CordForumReadSetOutput
 		);

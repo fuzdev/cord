@@ -80,8 +80,8 @@ use crate::cord_chat_queries::{
     CORD_CHAT_REVISION_COLUMNS, CORD_CHAT_SPACE_COLUMNS,
 };
 use crate::cord_forum_queries::{
-    CORD_FORUM_POST_COLUMNS, CORD_FORUM_REVISION_COLUMNS, CORD_FORUM_SPACE_COLUMNS,
-    CORD_FORUM_THREAD_COLUMNS,
+    CORD_FORUM_MENTION_COLUMNS, CORD_FORUM_POST_COLUMNS, CORD_FORUM_REVISION_COLUMNS,
+    CORD_FORUM_SPACE_COLUMNS, CORD_FORUM_THREAD_COLUMNS,
 };
 use crate::cord_forum_read_queries::{
     CORD_FORUM_POST_READ_COLUMNS, CORD_FORUM_THREAD_READ_COLUMNS,
@@ -1018,6 +1018,33 @@ CREATE TABLE cord_forum_revision (
 );
 ";
 
+/// `cord_forum_mention`: who each post mentions, one row per post and
+/// mentioned actor ([`crate::cord_forum_queries`] §Mentions), the shape of
+/// [`CORD_CHAT_MENTION_SCHEMA`]'s.
+///
+/// - Written with the post from its body's `@username`s (never its title),
+///   resolved against the cord's live members who see the space then, and
+///   rewritten by an edit; a delete drops the post's rows. A post written
+///   before it has none, and shows plain.
+/// - No `space_id` or `seq`, unlike chat's: the forum's reads look a post's
+///   rows up by the post, its own or one unread to a reader, by the primary
+///   key, never as a count over a space. The rows go with the post (and so
+///   with its thread and its space's cell) and with the mentioned actor (a
+///   purge), whose key is indexed for that cascade.
+///
+/// A binary from before it writes and reads no mentions in a forum, so one
+/// forced past it loses nothing stored, but what's written meanwhile mentions
+/// no one, and the rows of a post it edits or deletes meanwhile stay as they
+/// were: an edit's old mentions, or a deleted post's.
+const CORD_FORUM_MENTION_SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS cord_forum_mention (
+    post_id UUID NOT NULL REFERENCES cord_forum_post(id) ON DELETE CASCADE,
+    actor_id UUID NOT NULL REFERENCES actor(id) ON DELETE CASCADE,
+    PRIMARY KEY (post_id, actor_id)
+);
+CREATE INDEX IF NOT EXISTS cord_forum_mention_actor_idx ON cord_forum_mention (actor_id);
+";
+
 const FORUM_MIGRATIONS: &[Migration] = &[
     Migration {
         name: "cord_forum_space_schema",
@@ -1039,6 +1066,10 @@ const FORUM_MIGRATIONS: &[Migration] = &[
         name: "cord_forum_change_schema",
         sql: CORD_FORUM_CHANGE_SCHEMA,
     },
+    Migration {
+        name: "cord_forum_mention_schema",
+        sql: CORD_FORUM_MENTION_SCHEMA,
+    },
 ];
 
 /// The forum kind's tables ([`crate::cord_forum_queries`],
@@ -1059,6 +1090,7 @@ pub const CORD_FORUM_COLUMN_PROJECTIONS: ColumnProjections = ColumnProjections {
         ("cord_forum_revision", &CORD_FORUM_REVISION_COLUMNS),
         ("cord_forum_thread_read", &CORD_FORUM_THREAD_READ_COLUMNS),
         ("cord_forum_post_read", &CORD_FORUM_POST_READ_COLUMNS),
+        ("cord_forum_mention", &CORD_FORUM_MENTION_COLUMNS),
     ],
     exempt: &[],
 };

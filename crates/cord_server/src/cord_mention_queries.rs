@@ -11,7 +11,17 @@
 //! name is the person who wrote it. Past [`CORD_MENTION_MAX`] actors, in the
 //! body's order, the later names reach no one. Where the resolved actors are
 //! stored is the kind's (chat's `cord_chat_mention`,
-//! `crate::cord_chat_queries` §Mentions).
+//! `crate::cord_chat_queries` §Mentions, and the forum's
+//! `cord_forum_mention`, `crate::cord_forum_queries` §Mentions).
+//!
+//! **Narrowed to the audience.** The resolution reads who may see the space
+//! before the write's counter, and a change to who sees it that commits while
+//! the write waits there is seen only once the write holds the counter
+//! ([`crate::cord_space_write`] §The re-check). So the resolve answers a
+//! [`CordMentionsResolved`], whose one way out,
+//! [`CordMentionsResolved::within`], keeps only the actors the audience read
+//! under the counter reaches: no kind stores a mention of someone the space
+//! closed to meanwhile.
 //!
 //! **Locks.** The resolution reads the cord's live members among the names
 //! with no lock, then locks the accounts of the first [`CORD_MENTION_MAX`]
@@ -26,6 +36,7 @@ use fuz_cell::CellError;
 use uuid::Uuid;
 
 use crate::cord_member_queries::live_cord_grant_sql;
+use crate::cord_sets::CordPushAudience;
 use crate::cord_space_queries::cord_space_visible_sql;
 use crate::cord_text::cord_text_mention_usernames;
 use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
@@ -35,13 +46,35 @@ use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
 /// `cord_action_specs.ts`.
 pub const CORD_MENTION_MAX: usize = 20;
 
+/// Whom a body mentions, as resolved before the write's counter: the actors
+/// are given up only narrowed to the audience read under it (module doc
+/// §Narrowed to the audience).
+#[derive(Debug, Default)]
+#[must_use = "a write narrows its mentions to the audience it reads under the counter"]
+pub struct CordMentionsResolved {
+    /// Sorted.
+    actors: Vec<Uuid>,
+}
+
+impl CordMentionsResolved {
+    /// The mentioned actors `audience` reaches, sorted: what a write stores
+    /// and answers. `audience` is the one read under the write's counter.
+    #[must_use]
+    pub fn within(self, audience: &CordPushAudience) -> Vec<Uuid> {
+        let mut actors = self.actors;
+        actors.retain(|id| audience.reaches(*id));
+        actors
+    }
+}
+
 /// Read whom `body` mentions in the space `space_id` of the cord
 /// `cord_id` now, locking their accounts.
 ///
 /// As written by an actor of the account `author_account_id` (module doc):
 /// every live actor in the cord of each account named who may see the space,
 /// but none of the author's own account, the first [`CORD_MENTION_MAX`] in
-/// the body's order, answered sorted.
+/// the body's order, answered sorted, to be narrowed to the audience the
+/// write reads under its counter ([`CordMentionsResolved::within`]).
 ///
 /// Three statements: the cord's live members among the names, read with no
 /// lock; then the accounts of the first [`CORD_MENTION_MAX`] of them, and
@@ -58,7 +91,7 @@ pub(crate) async fn query_cord_mention_resolve<C: GenericClient + ?Sized>(
     space_id: Uuid,
     author_account_id: Uuid,
     body: &str,
-) -> Result<Vec<Uuid>, CellError> {
+) -> Result<CordMentionsResolved, CellError> {
     let mut usernames: Vec<String> = Vec::new();
     for username in cord_text_mention_usernames(body) {
         if !usernames.contains(&username) {
@@ -66,7 +99,7 @@ pub(crate) async fn query_cord_mention_resolve<C: GenericClient + ?Sized>(
         }
     }
     if usernames.is_empty() {
-        return Ok(Vec::new());
+        return Ok(CordMentionsResolved::default());
     }
     // only the space's viewers: a name reaches no one who can't read it
     let sql = live_cord_grant_sql(
@@ -112,7 +145,7 @@ pub(crate) async fn query_cord_mention_resolve<C: GenericClient + ?Sized>(
         }
     }
     if chosen.is_empty() {
-        return Ok(Vec::new());
+        return Ok(CordMentionsResolved::default());
     }
     client
         .query(
@@ -142,7 +175,7 @@ pub(crate) async fn query_cord_mention_resolve<C: GenericClient + ?Sized>(
             ],
         )
         .await?;
-    let mut mentions: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
-    mentions.sort_unstable();
-    Ok(mentions)
+    let mut actors: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    actors.sort_unstable();
+    Ok(CordMentionsResolved { actors })
 }

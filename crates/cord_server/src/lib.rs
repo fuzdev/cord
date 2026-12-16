@@ -108,7 +108,8 @@
 //!    link); then the link's redemptions and the spine invites those reserve
 //!    ([`invite::redemption_queries`]).
 //! 7. **The facts a write's files name**, `FOR KEY SHARE` in hash order
-//!    ([`cord_attachments`]), then the accounts its body mentions, or a
+//!    ([`cord_attachments`]), then the accounts its body mentions (a chat
+//!    message's create and edit, a forum's thread, reply, and edit), or a
 //!    deleted message's or post's author's, `FOR KEY SHARE`
 //!    ([`cord_mention_queries`], [`cord_space_write`]).
 //! 8. **The space's row**, `FOR NO KEY UPDATE`: a visibility change, and a
@@ -122,7 +123,9 @@
 //!     forum's writes lock no post or thread row after the counter, which
 //!     each holds alone (a hold's row is the one they take, below): they
 //!     write the post's, then its thread's ([`cord_forum_queries`]), a
-//!     reply's foreign key key-sharing its parent's (below).
+//!     reply's foreign key key-sharing its parent's (below). A create and an
+//!     edit write a post's mention rows after its own row, and a delete drops
+//!     them before it.
 //!
 //!     **A held post's row**, after the message's, and before a forum's post
 //!     and thread rows ([`cord_hold_queries`]): a write that waits inserts it,
@@ -153,8 +156,10 @@
 //! An account `FOR KEY SHARE` may also come late: a chat edit takes the
 //! accounts of the actors its message's mention rows name, and a chat delete
 //! those and the reacting actors', under the message's row
-//! ([`cord_chat_queries`] §Locks); opening a chat or forum space takes the
-//! members it lets in under the counter; and a foreign
+//! ([`cord_chat_queries`] §Locks); a forum's edit and delete take those its
+//! post's mention rows name under the counter, before they take a change
+//! number ([`cord_forum_queries`] §Locks); opening a chat or forum space takes
+//! the members it lets in under the counter; and a foreign
 //! key takes one wherever a row names an account or an actor. It closes no
 //! cycle, since that mode meets only a purge's `FOR UPDATE`, a purge takes its
 //! accounts before anything it writes, and it never writes a cord's row, a

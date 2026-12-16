@@ -57,6 +57,27 @@
 //! it. An edit that changes nothing, a delete of a deleted post, and a flag
 //! already as asked take no number and write nothing.
 //!
+//! **Mentions.** A post's body may name members by `@username`, as a chat
+//! message's may; its title never mentions anyone. The server resolves them
+//! ([`crate::cord_mention_queries`]) as the post is written, by chat's rules:
+//! each name reaches every live actor of its account in the cord who sees the
+//! space, never the author's own account, an unknown name or a former
+//! member's no one, nothing a body names refuses it, and past
+//! [`crate::cord_mention_queries::CORD_MENTION_MAX`] actors the later names
+//! reach no one. What's resolved is stored as `cord_forum_mention` rows and
+//! answered with the post as its `mentions` (sorted actor ids) by every read
+//! and push that answers a post, a list's in one more read for its page
+//! (§The lists). The body stays plain text. An edit resolves its new body afresh
+//! and replaces the rows; written, an edit whose words and resolved mentions
+//! both match the post's changes nothing, while the same words reaching a
+//! different set (a member who has joined, or one mentioned who has gone,
+//! since) is a change; where it waits, the words alone decide (§Approval). A
+//! delete drops the rows, so a tombstone mentions no one, and a purge of a
+//! mentioned actor takes theirs. A repeat of a nonce answers the post with its
+//! mentions as stored. What's unread to a reader names those of its posts
+//! that mention them ([`crate::cord_forum_read_queries`] §Mentions). A post
+//! written before mentions were kept has none, and shows plain.
+//!
 //! **A thread with no post left.** `live_count` counts the thread's posts not
 //! deleted. At `0` the thread is gone: the lists leave it out, and a read of
 //! it, a reply to it, or a flag on it is [`CordForumError::ThreadNotFound`].
@@ -79,7 +100,15 @@
 //! Two more read what changed past a change number, in that order: a space's
 //! threads, and one thread's posts, where a reply may come before a parent that
 //! changed after it. Beside its page, each list answers what of it its reader
-//! has left to read ([`crate::cord_forum_read_queries`]).
+//! has left to read ([`crate::cord_forum_read_queries`]). A page's posts'
+//! mentions are read in one more statement after it, as chat's are, not joined
+//! into the page, which would repeat each post's words once per actor it
+//! mentions. An edit or a delete that commits between the two can only make a
+//! post's mentions newer than its words, and its change number is past the
+//! page's `last_change`, so a reader going on from there, or hearing its push,
+//! takes the newer copy, the higher `changed_seq`, in place of the page's. A
+//! purge between them only drops a purged actor's mention, as a later read
+//! would.
 //!
 //! **Who sees a forum space.** Every read and write goes through the gate
 //! ([`crate::cord_space_gate`], with [`CordSpaceKind::Forum`]): anyone
@@ -121,7 +150,9 @@
 //! number, so it's in no list, no change list, and nobody's unread. A create
 //! repeating its nonce finds the written post first, then the hold: waiting,
 //! it answers it again; closed any other way, it's
-//! [`CordForumError::NotApproved`]. A delete, a pin or a lock, and a
+//! [`CordForumError::NotApproved`]. A held post mentions no one: its body's
+//! names are resolved only as approval writes it, against the cord as it then
+//! stands. A delete, a pin or a lock, and a
 //! read mark never wait. A delete drops the post's held edit, and so does an
 //! edit written rather than held (approval turned off meanwhile, or its author
 //! now exempt), so approving the older words later never writes over newer
@@ -142,9 +173,16 @@
 //! [`CordCountedKind::Forum`]), and the writer checked again against the
 //! space's audience.
 //!
-//! A thread create, a reply, and an edit ask approval there
-//! ([`crate::cord_space_write`] §Approval); a delete and a thread update take
-//! the counter without asking.
+//! A thread create, a reply, and an edit lock the accounts their body
+//! mentions between the gate and the counter, as chat's create and edit do
+//! (`crate::cord_chat_queries` §Locks, [`crate::cord_mention_queries`]
+//! §Locks): a purge of a mentioned member that holds the account first is
+//! waited out there, the write holding nothing it writes, and the resolve then
+//! finds them gone; one that comes after waits at the account for the write to
+//! commit, its cascade then taking the new rows. They keep only the
+//! mentions the audience read under the counter reaches, and ask approval
+//! there ([`crate::cord_space_write`] §Approval); a delete and a thread update
+//! take the counter without asking.
 //!
 //! From there to its commit it's the space's only writer, so it reads the
 //! nonce, the post, and the thread (whether it's locked, whether a post is
@@ -169,6 +207,33 @@
 //! - a write that only reads a thread's opening post, for its author and its
 //!   title, takes no lock on it, and may name an author a purge nulls as it
 //!   commits. A null author wins every merge, so a reader settles on it.
+//!
+//! A post's mention rows are written by the writes that hold the counter,
+//! and deleted by a purge's cascade too, for its actors' rows. A create's and
+//! an edit's inserts key-share the post's row, which they hold, and the
+//! mentioned actors, whose accounts they hold. An edit replaces the post's
+//! rows and a delete drops them, and either could deadlock with a purge of a
+//! mentioned account without a lock first: one name mentions every live actor
+//! of its account, so a post holds several rows of that account, which the
+//! drop takes in key order and the purge's cascade actor by actor, in an order
+//! of its own. So each, under the counter, reads the accounts of the actors
+//! the post's rows name and locks them `FOR KEY SHARE` in id order before it
+//! takes its change number, the edit once it knows it will write, after
+//! dropping the post's held edit, the delete before it writes anything; as a
+//! chat edit and delete do under their message's row. Under the counter the
+//! rows only shrink (every write to them holds it; a purge only deletes), so
+//! the set read is the set replaced or dropped.
+//!
+//! A purge of one of those accounts can't be the writer's, held since the
+//! first step, nor the post's author's, which this post can't mention (no post
+//! mentions its author's account); for an edit those are one account. One
+//! that holds the account first is waited out while the write holds the
+//! counter, which no purge takes, the writer's and the author's accounts,
+//! which that purge doesn't write, and, for an edit, the held edit it dropped
+//! or, approving, took, whose one actor is its author (an approval holds its
+//! decider's account too, from its first step). One that comes after waits at
+//! the account until the write commits, its cascade then finding the rows
+//! replaced or gone. `FOR KEY SHARE` meets only a purge, so no edge is added.
 //!
 //! The audience read under the counter is also who the write's push may
 //! reach, answered only beside what was written
@@ -198,6 +263,7 @@ use crate::cord_hold_queries::{
     query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
+use crate::cord_mention_queries::query_cord_mention_resolve;
 use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
 use crate::cord_sets::CordPushAudience;
 use crate::cord_space_counter_queries::CordCountedKind;
@@ -284,6 +350,10 @@ pub const CORD_FORUM_POST_COLUMNS: [&str; 17] = [
 pub const CORD_FORUM_REVISION_COLUMNS: [&str; 5] =
     ["post_id", "revision", "title", "body", "created_at"];
 
+/// `cord_forum_mention`'s columns: who each post mentions (module doc
+/// §Mentions).
+pub const CORD_FORUM_MENTION_COLUMNS: [&str; 2] = ["post_id", "actor_id"];
+
 /// A thread, as read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordForumThreadRow {
@@ -346,6 +416,9 @@ pub struct CordForumPostRow {
     pub title: Option<String>,
     /// The number of the last write to it: its create, an edit, its delete.
     pub changed_seq: i64,
+    /// The actors its body mentions, sorted, from `cord_forum_mention`
+    /// (module doc §Mentions); empty once deleted. Not a column.
+    pub mentions: Vec<Uuid>,
 }
 
 /// Why a post body was refused.
@@ -574,7 +647,66 @@ fn decode_post_row_at(row: &Row, base: usize) -> CordForumPostRow {
         deleted_by_author: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "deleted_by_author")),
         title: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "title")),
         changed_seq: row.get(base + col!(CORD_FORUM_POST_COLUMNS, "changed_seq")),
+        mentions: Vec::new(),
     }
+}
+
+/// Fill each of `posts`' `mentions` from `cord_forum_mention`, in one read,
+/// leaving a deleted post's empty (module doc §Mentions).
+async fn query_cord_forum_mentions_fill<C: GenericClient + ?Sized>(
+    client: &C,
+    posts: &mut [CordForumPostRow],
+) -> Result<(), CellError> {
+    let post_ids: Vec<Uuid> = posts
+        .iter()
+        .filter(|post| post.deleted_at.is_none())
+        .map(|post| post.id)
+        .collect();
+    if post_ids.is_empty() {
+        return Ok(());
+    }
+    let rows = client
+        .query(
+            "SELECT post_id, actor_id FROM cord_forum_mention
+             WHERE post_id = ANY($1)
+             ORDER BY post_id, actor_id",
+            &[&post_ids],
+        )
+        .await?;
+    for row in rows {
+        let post_id: Uuid = row.get(0);
+        if let Some(post) = posts
+            .iter_mut()
+            .find(|post| post.id == post_id && post.deleted_at.is_none())
+        {
+            post.mentions.push(row.get(1));
+        }
+    }
+    Ok(())
+}
+
+/// Write the post `post_id`'s mention rows, one per actor of `mentions`, in
+/// place of any it has (module doc §Mentions).
+async fn query_cord_forum_mention_write<C: GenericClient + ?Sized>(
+    client: &C,
+    post_id: Uuid,
+    mentions: &[Uuid],
+) -> Result<(), CellError> {
+    client
+        .execute(
+            "DELETE FROM cord_forum_mention WHERE post_id = $1",
+            &[&post_id],
+        )
+        .await?;
+    for actor_id in mentions {
+        client
+            .execute(
+                "INSERT INTO cord_forum_mention (post_id, actor_id) VALUES ($1, $2)",
+                &[&post_id, actor_id],
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 /// What a thread create writes: its author and place, its title, and its
@@ -712,24 +844,41 @@ async fn lock_cord_forum_write<C: GenericClient + ?Sized>(
 }
 
 /// A write to a forum space that may wait for approval, past its steps
-/// (module doc §Locks): its counter held and approval asked, and its writer's
-/// role as the gate read it.
+/// (module doc §Locks): its counter held and approval asked, its writer's
+/// role as the gate read it, and whom its body mentions.
 struct CordForumRoute {
     route: CordSpaceRoute<CordSpaceNumbering>,
     role: CordRole,
+    /// The actors the body mentions, resolved before the counter and narrowed
+    /// to the audience read under it (module doc §Mentions), sorted.
+    mentions: Vec<Uuid>,
 }
 
 /// The steps a thread create, a reply, and an edit take before their own
-/// (module doc §Locks), approval asked under the counter (module doc
-/// §Approval).
+/// (module doc §Locks): the gate, the accounts `body` mentions, then the
+/// counter, approval asked under it (module doc §Approval).
 async fn route_cord_forum_write<C: GenericClient + ?Sized>(
     client: &C,
     writer: &CordSpaceWriter,
+    body: &str,
 ) -> Result<CordForumRoute, CordForumError> {
     let gated = query_cord_space_write_gate(client, writer, CordCountedKind::Forum).await?;
     let role = gated.role();
+    let resolved = query_cord_mention_resolve(
+        client,
+        writer.cord_id,
+        writer.space_id,
+        writer.account_id,
+        body,
+    )
+    .await?;
     let route = query_cord_space_write_route_to_number(client, gated).await?;
-    Ok(CordForumRoute { route, role })
+    let mentions = resolved.within(route.audience());
+    Ok(CordForumRoute {
+        route,
+        role,
+        mentions,
+    })
 }
 
 /// The numbers a new post takes: its own and its change's.
@@ -789,11 +938,15 @@ async fn query_cord_forum_post_by_nonce<C: GenericClient + ?Sized>(
          WHERE p.space_id = $1 AND p.author_id = $2 AND p.nonce = $3",
         post_columns("p"),
     );
-    Ok(client
+    let Some(row) = client
         .query_opt(&sql, &[&writer.space_id, &writer.actor_id, &nonce])
         .await?
-        .as_ref()
-        .map(decode_post_row))
+    else {
+        return Ok(None);
+    };
+    let mut post = decode_post_row(&row);
+    query_cord_forum_mentions_fill(client, std::slice::from_mut(&mut post)).await?;
+    Ok(Some(post))
 }
 
 /// The post `post_id` of the forum space `space_id`, unlocked.
@@ -927,7 +1080,9 @@ async fn thread_create<C: GenericClient + ?Sized>(
         body,
         nonce,
     } = *draft;
-    let CordForumRoute { route, .. } = route_cord_forum_write(client, &writer).await?;
+    let CordForumRoute {
+        route, mentions, ..
+    } = route_cord_forum_write(client, &writer, body).await?;
     let numbering = if let Some(taking) = approving {
         route.approved(client, &writer, taking).await?
     } else {
@@ -1007,7 +1162,9 @@ async fn thread_create<C: GenericClient + ?Sized>(
             ],
         )
         .await?;
-    let post = decode_post_row(&row);
+    let mut post = decode_post_row(&row);
+    query_cord_forum_mention_write(client, post.id, &mentions).await?;
+    post.mentions = mentions;
     Ok(CordPostSent::Written(CordForumThreadCreated {
         thread,
         post,
@@ -1083,7 +1240,11 @@ async fn reply_create<C: GenericClient + ?Sized>(
         body,
         nonce,
     } = *draft;
-    let CordForumRoute { route, role } = route_cord_forum_write(client, &writer).await?;
+    let CordForumRoute {
+        route,
+        role,
+        mentions,
+    } = route_cord_forum_write(client, &writer, body).await?;
     if approving.is_none() {
         if let Some(post) = query_cord_forum_post_by_nonce(client, &writer, nonce).await? {
             if post.parent_id.is_none() {
@@ -1155,7 +1316,9 @@ async fn reply_create<C: GenericClient + ?Sized>(
             ],
         )
         .await?;
-    let post = decode_post_row(&row);
+    let mut post = decode_post_row(&row);
+    query_cord_forum_mention_write(client, post.id, &mentions).await?;
+    post.mentions = mentions;
     // `NOW()` is the transaction's, the post's `created_at` too
     let thread = query_cord_forum_thread_touch(
         client,
@@ -1184,9 +1347,11 @@ async fn reply_create<C: GenericClient + ?Sized>(
 ///
 /// Both are validated ([`validate_cord_forum_post_body`],
 /// [`validate_cord_forum_thread_title`]). What they replace is kept as a
-/// revision, the post's `revision` bumped and `edited_at` stamped, and its
-/// held edit dropped. An edit that changes neither writes nothing, held or
-/// written, and still drops the held edit.
+/// revision, the post's `revision` bumped and `edited_at` stamped, its
+/// mentions resolved afresh from `body` and replaced, and its held edit
+/// dropped. Written, an edit that changes neither and reaches the same
+/// mentions writes nothing; held, one that changes neither holds nothing
+/// (module doc §Mentions). Either still drops the held edit.
 ///
 /// # Errors
 ///
@@ -1216,8 +1381,13 @@ async fn post_update<C: GenericClient + ?Sized>(
     approving: Option<&CordHoldTaking>,
 ) -> Result<CordPostSent<CordForumPostChanged>, CordForumError> {
     let CordForumPostTarget { writer, post_id } = *target;
-    let CordForumRoute { route, role } = route_cord_forum_write(client, &writer).await?;
-    let post = query_cord_forum_post_get(client, writer.space_id, post_id).await?;
+    let CordForumRoute {
+        route,
+        role,
+        mentions,
+    } = route_cord_forum_write(client, &writer, body).await?;
+    let mut post = query_cord_forum_post_get(client, writer.space_id, post_id).await?;
+    query_cord_forum_mentions_fill(client, std::slice::from_mut(&mut post)).await?;
     if post.deleted_at.is_some() {
         return Err(CordForumError::PostNotFound);
     }
@@ -1231,12 +1401,15 @@ async fn post_update<C: GenericClient + ?Sized>(
     }
     // an opening post keeps the title it has when none is given, a reply none
     let new_title = title.or(post.title.as_deref());
-    let unchanged = post.body == body && post.title.as_deref() == new_title;
+    // held, the words alone decide; written, the same words reaching a
+    // different set of members is a change (module doc §Mentions)
+    let words_unchanged = post.body == body && post.title.as_deref() == new_title;
+    let unchanged = words_unchanged && post.mentions == mentions;
     let numbering = match (approving, route) {
         (Some(taking), route) => route.approved(client, &writer, taking).await?,
         (None, CordSpaceRoute::Write(numbering)) => numbering,
         (None, CordSpaceRoute::Hold(holding)) => {
-            if unchanged {
+            if words_unchanged {
                 // back to what's written: nothing is left to approve, so an
                 // edit of it waiting or refused is withdrawn
                 let dropped_holds = query_cord_hold_edit_drop(client, post.id).await?;
@@ -1280,6 +1453,8 @@ async fn post_update<C: GenericClient + ?Sized>(
             dropped_holds,
         }));
     }
+    // the rows it replaces, their accounts held first (module doc §Locks)
+    query_cord_forum_mentioned_accounts_lock(client, post.id).await?;
     let changed_seq = query_cord_forum_next_change(client, &numbering).await?;
     client
         .execute(
@@ -1298,9 +1473,12 @@ async fn post_update<C: GenericClient + ?Sized>(
     let row = client
         .query_one(&sql, &[&post.id, &new_title, &body, &changed_seq])
         .await?;
+    let mut edited = decode_post_row(&row);
+    query_cord_forum_mention_write(client, edited.id, &mentions).await?;
+    edited.mentions = mentions;
     Ok(CordPostSent::Written(CordForumPostChanged {
         thread: query_cord_forum_thread_touch(client, post.thread_id, changed_seq, "", &[]).await?,
-        post: decode_post_row(&row),
+        post: edited,
         written: Some(numbering.audience),
         dropped_holds,
     }))
@@ -1579,7 +1757,7 @@ pub async fn query_cord_forum_post_opens_thread<C: GenericClient + ?Sized>(
 ///
 /// Its author may delete it; so may an owner or steward, by the tiers
 /// `query_cord_may_moderate` weighs, as a chat delete does. Its body, its
-/// title, and its revisions are erased, `revision` bumped, `deleted_at`,
+/// title, its revisions, and its mentions are erased, `revision` bumped, `deleted_at`,
 /// `deleted_by`, and `deleted_by_author` stamped, and its thread's `live_count`
 /// lowered; nothing else of the thread moves. A post already deleted changes
 /// nothing, for anyone who may delete it; anyone else is refused as for a live
@@ -1610,12 +1788,21 @@ pub async fn query_cord_forum_post_delete<C: GenericClient + ?Sized>(
             dropped_holds: Vec::new(),
         });
     }
+    // its mentions go with its words, their accounts held before anything is
+    // written (module doc §Locks)
+    query_cord_forum_mentioned_accounts_lock(client, post.id).await?;
     let changed_seq = query_cord_forum_next_change(client, &numbering).await?;
     // an edit of it held goes with its words (module doc §Approval)
     let dropped_holds = query_cord_hold_edit_drop(client, post.id).await?;
     client
         .execute(
             "DELETE FROM cord_forum_revision WHERE post_id = $1",
+            &[&post.id],
+        )
+        .await?;
+    client
+        .execute(
+            "DELETE FROM cord_forum_mention WHERE post_id = $1",
             &[&post.id],
         )
         .await?;
@@ -1647,6 +1834,34 @@ pub async fn query_cord_forum_post_delete<C: GenericClient + ?Sized>(
         written: Some(numbering.audience),
         dropped_holds,
     })
+}
+
+/// Lock, `FOR KEY SHARE` in id order, the accounts of every actor the post
+/// `post_id` mentions: an edit's and a delete's step under the counter,
+/// before it replaces or drops the rows (module doc §Locks).
+async fn query_cord_forum_mentioned_accounts_lock<C: GenericClient + ?Sized>(
+    client: &C,
+    post_id: Uuid,
+) -> Result<(), CellError> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT a.account_id FROM cord_forum_mention m
+             JOIN actor a ON a.id = m.actor_id
+             WHERE m.post_id = $1",
+            &[&post_id],
+        )
+        .await?;
+    let account_ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    if account_ids.is_empty() {
+        return Ok(());
+    }
+    client
+        .query(
+            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+            &[&account_ids],
+        )
+        .await?;
+    Ok(())
 }
 
 /// Pin, unpin, lock, or unlock the thread `flags` names, as an owner or
@@ -1996,7 +2211,8 @@ struct CordForumPostsRead {
 /// One statement, so the thread's counts, its activity, and the change number
 /// are of the same snapshot as its posts. A thread with no post past the
 /// cursor reads as one row with the post's columns null, as no such thread
-/// does with the thread's.
+/// does with the thread's. The posts' mentions are read in one more statement
+/// (module doc §The lists).
 async fn query_cord_forum_thread_posts<C: GenericClient + ?Sized>(
     client: &C,
     read: &CordForumPostsRead,
@@ -2053,6 +2269,7 @@ async fn query_cord_forum_thread_posts<C: GenericClient + ?Sized>(
         posts.push(post);
     }
     unread.sort_unstable();
+    query_cord_forum_mentions_fill(client, &mut posts).await?;
     Ok(CordForumPosts {
         thread,
         posts,

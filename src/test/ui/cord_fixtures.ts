@@ -166,6 +166,7 @@ export const create_forum_post = (
 	revision: 0,
 	deleted_by_author: null,
 	changed_seq: seq + (overrides.revision ?? 0),
+	mentions: [],
 	...overrides
 });
 

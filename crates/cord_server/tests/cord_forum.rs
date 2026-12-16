@@ -24,7 +24,12 @@
 //! and still deletes. Every write that changes something takes the space's
 //! next change number and stamps what it touched, one that changes nothing
 //! takes none, and a reader who starts from a page and reads on by change ends
-//! with what a fresh read answers, whatever was written meanwhile. And the
+//! with what a fresh read answers, whatever was written meanwhile. A post's
+//! body mentions the live members who see the space that it names, never its
+//! title, its author's account, a stranger, or past the cap, answered by every
+//! write, repeat, and list; an edit resolves them afresh, the same words
+//! reaching someone new a change; a delete drops them and a purge takes the
+//! purged member's. And the
 //! tables' own constraints hold a post
 //! in its thread and space, one opening post per thread, and cascade a
 //! thread's tree, on whichever engine runs them. On PostgreSQL only, two
@@ -36,7 +41,12 @@
 //! write neither shows it nor counts its number; and a write and a purge of
 //! its author wait each other out at the author's account, a delete and a
 //! purge of the post's author there too, and a reply and a purge of its
-//! parent's author at the parent's row.
+//! parent's author at the parent's row; a post mentioning a member and a purge
+//! of that member wait each other out at their account, and so do a delete of
+//! the post and the purge, and an edit dropping a name that mentions two actors
+//! of one account, never at a mention row; and a write mentioning a
+//! member taken off the space while it waits at the counter mentions only
+//! who the audience read there reaches.
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
@@ -69,6 +79,7 @@ use cord_server::cord_forum_queries::{
     query_cord_forum_post_delete, query_cord_forum_post_update, query_cord_forum_reply_create,
     query_cord_forum_thread_create, query_cord_forum_thread_update,
 };
+use cord_server::cord_mention_queries::CORD_MENTION_MAX;
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_counter_queries::{
     CordCountedKind, query_cord_space_counter_audience_lock, query_cord_space_counter_delete,
@@ -1262,7 +1273,7 @@ async fn scenario_the_change_lists(world: &World, cord: Uuid, owner: Uuid, membe
             with_params(space.clone(), json!({ "after_changed_seq": known })),
         )
         .await;
-    let left = |thread: &Value, seqs: Value| json!({ "thread_id": thread["thread"]["id"], "seqs": seqs, "has_more": false });
+    let left = |thread: &Value, seqs: Value| json!({ "thread_id": thread["thread"]["id"], "seqs": seqs, "has_more": false, "mentions": [] });
     assert_eq!(
         changed["unread"],
         json!([left(&two, json!([2])), left(&one, json!([1, 5]))])
@@ -2340,6 +2351,479 @@ async fn scenario_a_purge_keeps_the_posts(world: &World, cord: Uuid, owner: Uuid
     assert_eq!(threads[0]["reply_count"], 2);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forum_posts_mention_members() {
+    let db = full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    let pool = &world.pool;
+
+    let owner = seed_actor(pool, "fm_owner").await;
+    let member = seed_actor(pool, "fm_ada").await;
+    let cord = create_cord(pool, "the forum mentions", owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+
+    scenario_post_mentions_are_stored_and_answered(&world, cord, owner, member).await;
+    scenario_post_mentions_leave_out_the_author_and_strangers(&world, cord, owner, member).await;
+    scenario_post_mentions_are_capped(&world, cord, owner).await;
+    scenario_an_edit_resolves_the_post_mentions_afresh(&world, cord, owner, member).await;
+    scenario_a_post_delete_drops_its_mentions(&world, cord, owner, member).await;
+    scenario_a_purge_takes_its_post_mentions(&world, cord, owner).await;
+    scenario_a_restricted_board_mentions_its_viewers(&world, cord, owner, member).await;
+}
+
+/// Start a thread titled `title` with the opening `body` in `space` as
+/// `actor` under `nonce`: the whole answer.
+async fn thread_saying(
+    world: &World,
+    actor: Uuid,
+    (cord, space): (Uuid, Uuid),
+    title: &str,
+    body: &str,
+    nonce: &str,
+) -> Value {
+    assert_rpc_ok(
+        world
+            .call(
+                actor,
+                "cord_forum_thread_create",
+                json!({ "cord_id": cord, "space_id": space, "title": title, "body": body, "nonce": nonce }),
+            )
+            .await,
+    )
+}
+
+/// Reply `body` to `parent` in `space` as `actor` under `nonce`: the post.
+async fn reply_saying(
+    world: &World,
+    actor: Uuid,
+    (cord, space): (Uuid, Uuid),
+    parent: &Value,
+    body: &str,
+    nonce: &str,
+) -> Value {
+    assert_rpc_ok(
+        world
+            .call(
+                actor,
+                "cord_forum_post_create",
+                json!({ "cord_id": cord, "space_id": space, "parent_id": parent["id"], "body": body, "nonce": nonce }),
+            )
+            .await,
+    )["post"]
+        .clone()
+}
+
+/// The actor ids of a post's `mentions`.
+fn mentions(post: &Value) -> Vec<Uuid> {
+    serde_json::from_value(post["mentions"].clone()).expect("mentions")
+}
+
+/// `ids`, sorted, as the server answers mentions.
+fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
+    ids.sort_unstable();
+    ids
+}
+
+/// The actors `post`'s mention rows name, sorted.
+async fn mention_rows(pool: &Pool, post: &Value) -> Vec<Uuid> {
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query(
+            "SELECT actor_id FROM cord_forum_mention WHERE post_id = $1 ORDER BY actor_id",
+            &[&uuid_of(post)],
+        )
+        .await
+        .expect("read the mentions")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A post's body's `@username`s, matched without regard to case, are
+/// answered as the members' actor ids, sorted, by the thread create, a reply,
+/// a repeat of either's nonce, both post lists, and stored as rows; a title's
+/// names, and a body naming no one, mention no one.
+async fn scenario_post_mentions_are_stored_and_answered(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let board = world.space(owner, cord, "forum", "the notices").await;
+    let at = (cord, board);
+    let started = thread_saying(world, owner, at, "@fm_ada", "@FM_Ada look, @fm_ada", "t").await;
+    assert_eq!(mentions(&started["post"]), [member]);
+    assert_eq!(mention_rows(&world.pool, &started["post"]).await, [member]);
+    let repeat = thread_saying(world, owner, at, "whatever", "whatever", "t").await;
+    assert_eq!(repeat["post"], started["post"]);
+    let reply = reply_saying(world, member, at, &started["post"], "thanks @fm_owner", "r").await;
+    assert_eq!(mentions(&reply), [owner]);
+    let repeat = reply_saying(world, member, at, &started["post"], "whatever", "r").await;
+    assert_eq!(repeat, reply);
+    // the title alone names someone: no one is mentioned
+    let titled = thread_saying(world, owner, at, "for @fm_ada", "nobody here", "t2").await;
+    assert_eq!(titled["post"]["mentions"], json!([]));
+    assert!(mention_rows(&world.pool, &titled["post"]).await.is_empty());
+    let glued = reply_saying(
+        world,
+        owner,
+        at,
+        &titled["post"],
+        "mail fm_ada@example.com or x@fm_ada",
+        "g",
+    )
+    .await;
+    assert_eq!(glued["mentions"], json!([]));
+    let listed = world
+        .posts(member, cord, board, &started["thread"], json!({}))
+        .await;
+    assert_eq!(listed["posts"], json!([started["post"], reply]));
+    let changed = assert_rpc_ok(
+        world
+            .call(
+                member,
+                "cord_forum_post_change_list",
+                json!({ "cord_id": cord, "space_id": board, "thread_id": started["thread"]["id"], "after_changed_seq": 0 }),
+            )
+            .await,
+    );
+    assert_eq!(changed["posts"], json!([started["post"], reply]));
+}
+
+/// The author's own name, any actor of the author's account, a stranger's, a
+/// former member's, and a name no account has mention no one, and never
+/// refuse the post.
+async fn scenario_post_mentions_leave_out_the_author_and_strangers(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let board = world.space(owner, cord, "forum", "the porch board").await;
+    seed_actor(pool, "fm_stranger").await;
+    let former = seed_actor(pool, "fm_former").await;
+    add_member(pool, cord, former, CordRole::Member).await;
+    assert_rpc_ok(
+        world
+            .call(former, "cord_leave", json!({ "cord_id": cord }))
+            .await,
+    );
+    let started = thread_saying(
+        world,
+        owner,
+        (cord, board),
+        "who",
+        "@fm_owner @fm_stranger @fm_former @fm_nobody @fm_ada",
+        "who",
+    )
+    .await;
+    assert_eq!(mentions(&started["post"]), [member]);
+    let (account, author) = fuz_testing::seed_account_actor(pool, "fm_self").await;
+    let alt = fuz_testing::seed_extra_actor(pool, account, "fm self alt").await;
+    add_member(pool, cord, author, CordRole::Member).await;
+    add_member(pool, cord, alt, CordRole::Member).await;
+    let writer = CordSpaceWriter {
+        cord_id: cord,
+        space_id: board,
+        actor_id: author,
+        account_id: account,
+    };
+    let own = in_tx!(pool, |tx| write_reply_saying(
+        &tx,
+        writer,
+        uuid_of(&started["post"]),
+        "@fm_self hi me, and @fm_ada"
+    ))
+    .expect("the reply commits");
+    assert_eq!(own.post.mentions, [member]);
+}
+
+/// Reply `body` to `parent` as `author`, in `client`'s transaction.
+async fn write_reply_saying<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    author: CordSpaceWriter,
+    parent: Uuid,
+    body: &str,
+) -> Result<cord_server::cord_forum_queries::CordForumReplyCreated, CordForumError> {
+    query_cord_forum_reply_create(
+        client,
+        &CordForumReplyDraft {
+            writer: author,
+            parent_id: parent,
+            body,
+            nonce: &Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .map(|sent| {
+        sent.written()
+            .expect("the forum's suites write with approval off")
+    })
+}
+
+/// Past `CORD_MENTION_MAX` actors, the names written later mention no one;
+/// the post still goes. A page of posts mentioning several answers each post
+/// once.
+async fn scenario_post_mentions_are_capped(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let board = world.space(owner, cord, "forum", "the crowd board").await;
+    let mut crowd = Vec::new();
+    for i in 0..=CORD_MENTION_MAX {
+        let actor = seed_actor(pool, &format!("fm_crowd{i:02}")).await;
+        add_member(pool, cord, actor, CordRole::Member).await;
+        crowd.push(actor);
+    }
+    // written last to first, so the cap keeps the last ones named first
+    let body: Vec<String> = (0..=CORD_MENTION_MAX)
+        .rev()
+        .map(|i| format!("@fm_crowd{i:02}"))
+        .collect();
+    let started = thread_saying(world, owner, (cord, board), "all", &body.join(" "), "all").await;
+    assert_eq!(mentions(&started["post"]), sorted(crowd[1..].to_vec()));
+    assert_eq!(
+        mention_rows(pool, &started["post"]).await.len(),
+        CORD_MENTION_MAX
+    );
+    // a page answers each post once, with all it mentions, and counts posts,
+    // never rows, to tell there's more
+    let reply = reply_saying(
+        world,
+        owner,
+        (cord, board),
+        &started["post"],
+        "@fm_crowd02 and @fm_crowd01",
+        "two",
+    )
+    .await;
+    assert_eq!(mentions(&reply), sorted(crowd[1..3].to_vec()));
+    let first = world
+        .posts(
+            owner,
+            cord,
+            board,
+            &started["thread"],
+            json!({ "limit": 1 }),
+        )
+        .await;
+    assert_eq!(first["posts"], json!([started["post"]]));
+    assert_eq!(first["has_more"], true);
+    let whole = world
+        .posts(
+            owner,
+            cord,
+            board,
+            &started["thread"],
+            json!({ "limit": 2 }),
+        )
+        .await;
+    assert_eq!(whole["posts"], json!([started["post"], reply]));
+    assert_eq!(whole["has_more"], false);
+}
+
+/// An edit resolves its body's mentions afresh, replacing the rows: the same
+/// words reaching the same members change nothing, the same words reaching
+/// someone who joined since are a change, a title alone changes no mention,
+/// and new words add and drop.
+async fn scenario_an_edit_resolves_the_post_mentions_afresh(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let board = world.space(owner, cord, "forum", "the drafts board").await;
+    let words = json!({ "body": "@fm_ada and @fm_late" });
+    let started = thread_saying(
+        world,
+        owner,
+        (cord, board),
+        "draft",
+        "@fm_ada and @fm_late",
+        "d",
+    )
+    .await;
+    let post = &started["post"];
+    assert_eq!(mentions(post), [member]);
+    let same = assert_rpc_ok(world.edit(owner, cord, board, post, words.clone()).await);
+    assert_eq!(
+        same["post"], *post,
+        "the same words and mentions change nothing"
+    );
+    assert_eq!(
+        same["thread"]["changed_seq"],
+        started["thread"]["changed_seq"]
+    );
+    let late = seed_actor(pool, "fm_late").await;
+    add_member(pool, cord, late, CordRole::Member).await;
+    let refreshed = assert_rpc_ok(world.edit(owner, cord, board, post, words.clone()).await);
+    assert_eq!(refreshed["post"]["revision"], 1);
+    assert!(change_of(&refreshed["post"]) > change_of(post));
+    assert_eq!(mentions(&refreshed["post"]), sorted(vec![member, late]));
+    assert_eq!(mention_rows(pool, post).await, sorted(vec![member, late]));
+    let retitled = assert_rpc_ok(
+        world
+            .edit(
+                owner,
+                cord,
+                board,
+                post,
+                json!({ "body": "@fm_ada and @fm_late", "title": "@fm_owner's draft" }),
+            )
+            .await,
+    );
+    assert_eq!(retitled["post"]["revision"], 2);
+    assert_eq!(retitled["post"]["mentions"], refreshed["post"]["mentions"]);
+    let moved = assert_rpc_ok(
+        world
+            .edit(
+                owner,
+                cord,
+                board,
+                post,
+                json!({ "body": "only @fm_late now" }),
+            )
+            .await,
+    );
+    assert_eq!(moved["post"]["revision"], 3);
+    assert_eq!(mentions(&moved["post"]), [late]);
+    assert_eq!(mention_rows(pool, post).await, [late]);
+    let listed = world
+        .posts(owner, cord, board, &started["thread"], json!({}))
+        .await;
+    assert_eq!(listed["posts"][0]["mentions"], json!([late]));
+}
+
+/// A delete drops the post's mention rows, and its tombstone mentions no one,
+/// as it answers, in the list, and in the change list.
+async fn scenario_a_post_delete_drops_its_mentions(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let board = world
+        .space(owner, cord, "forum", "the shredder board")
+        .await;
+    let started = thread_saying(
+        world,
+        owner,
+        (cord, board),
+        "gone",
+        "@fm_ada see this",
+        "gone",
+    )
+    .await;
+    let reply = reply_saying(
+        world,
+        member,
+        (cord, board),
+        &started["post"],
+        "@fm_owner yes",
+        "y",
+    )
+    .await;
+    let deleted = assert_rpc_ok(world.delete(owner, cord, board, &started["post"]).await);
+    assert_eq!(deleted["post"]["mentions"], json!([]));
+    assert!(mention_rows(&world.pool, &started["post"]).await.is_empty());
+    let listed = world
+        .posts(owner, cord, board, &started["thread"], json!({}))
+        .await;
+    assert_eq!(listed["posts"], json!([deleted["post"], reply]));
+    // a moderator's delete of the reply drops its rows too
+    let deleted = assert_rpc_ok(world.delete(owner, cord, board, &reply).await);
+    assert_eq!(deleted["post"]["mentions"], json!([]));
+    assert!(mention_rows(&world.pool, &reply).await.is_empty());
+}
+
+/// A purge of a mentioned member takes their rows; the post stays, mentioning
+/// the rest.
+async fn scenario_a_purge_takes_its_post_mentions(world: &World, cord: Uuid, owner: Uuid) {
+    let pool = &world.pool;
+    let board = world.space(owner, cord, "forum", "the archive board").await;
+    let leaving = seed_actor(pool, "fm_purged").await;
+    let staying = seed_actor(pool, "fm_staying").await;
+    add_member(pool, cord, leaving, CordRole::Member).await;
+    add_member(pool, cord, staying, CordRole::Member).await;
+    let started = thread_saying(
+        world,
+        owner,
+        (cord, board),
+        "both",
+        "@fm_purged @fm_staying",
+        "both",
+    )
+    .await;
+    assert_eq!(mention_rows(pool, &started["post"]).await.len(), 2);
+    Remover::seed(pool)
+        .await
+        .purge(pool, account_of(pool, leaving).await)
+        .await
+        .expect("the purge commits");
+    let listed = world
+        .posts(owner, cord, board, &started["thread"], json!({}))
+        .await;
+    assert_eq!(listed["posts"][0]["mentions"], json!([staying]));
+}
+
+/// In a restricted board a name reaches only who may see it: a listed member
+/// and a steward, never an unlisted member; an edit after someone is listed
+/// reaches them, and one after they're taken off drops them.
+async fn scenario_a_restricted_board_mentions_its_viewers(
+    world: &World,
+    cord: Uuid,
+    owner: Uuid,
+    member: Uuid,
+) {
+    let pool = &world.pool;
+    let steward = seed_actor(pool, "fm_veil_steward").await;
+    let unlisted = seed_actor(pool, "fm_veil_unlisted").await;
+    add_member(pool, cord, steward, CordRole::Steward).await;
+    add_member(pool, cord, unlisted, CordRole::Member).await;
+    let board = world
+        .space_with(
+            owner,
+            cord,
+            "forum",
+            "the back board",
+            json!({ "restricted": true, "actor_ids": [member] }),
+        )
+        .await;
+    let names = "@fm_ada @fm_veil_steward @fm_veil_unlisted";
+    let started = thread_saying(world, owner, (cord, board), "inside", names, "in").await;
+    let post = &started["post"];
+    assert_eq!(mentions(post), sorted(vec![member, steward]));
+    let list = |method: &'static str| async move {
+        assert_rpc_ok(
+            world
+                .call(
+                    owner,
+                    method,
+                    json!({ "cord_id": cord, "space_id": board, "actor_ids": [unlisted] }),
+                )
+                .await,
+        );
+    };
+    list("cord_space_member_add").await;
+    let edited = assert_rpc_ok(
+        world
+            .edit(owner, cord, board, post, json!({ "body": names }))
+            .await,
+    );
+    assert_eq!(
+        mentions(&edited["post"]),
+        sorted(vec![member, steward, unlisted])
+    );
+    list("cord_space_member_remove").await;
+    let edited = assert_rpc_ok(
+        world
+            .edit(owner, cord, board, post, json!({ "body": names }))
+            .await,
+    );
+    assert_eq!(mentions(&edited["post"]), sorted(vec![member, steward]));
+}
+
 /// The tables' own constraints, on whichever engine runs them: a post's
 /// parent must be in its thread and its thread in its space, a thread has one
 /// opening post, a post is at depth 0 exactly when it has no parent (the
@@ -3073,6 +3557,424 @@ async fn scenario_a_purge_of_the_parents_author_waits_out_a_reply(world: &World)
     assert_eq!(posts["posts"][0]["author_id"], Value::Null);
     assert_eq!(posts["posts"][1]["id"], json!(replied.post.id));
     assert_eq!(posts["posts"][1]["author_id"], json!(owner));
+}
+
+/// The races between a post mentioning a member and a purge of that member,
+/// and between a delete of such a post and the purge, on real row locks,
+/// which only PostgreSQL shows waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn a_post_mention_and_a_purge_of_the_mentioned_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_a_post_mention_waits_out_a_purge_of_the_mentioned(&world).await;
+    scenario_a_purge_waits_out_a_post_mention_of_the_purged(&world).await;
+    scenario_a_post_delete_waits_out_a_purge_of_the_mentioned(&world).await;
+    scenario_a_purge_of_the_mentioned_waits_out_a_post_delete(&world).await;
+    scenario_a_post_edit_waits_out_a_purge_of_the_mentioned(&world).await;
+    scenario_a_purge_of_the_mentioned_waits_out_a_post_edit(&world).await;
+}
+
+/// A fresh board, its owner's handle on it, and a member the owner's posts
+/// may name: `(owner, named, named_account)`, `named` the member's username.
+async fn named_on_board(world: &World, prefix: &str) -> (CordSpaceWriter, String, Uuid) {
+    let pool = &world.pool;
+    let (owner_account, owner) =
+        fuz_testing::seed_account_actor(pool, &format!("{prefix}_owner")).await;
+    let named = format!("{prefix}_named");
+    let (account, member) = fuz_testing::seed_account_actor(pool, &named).await;
+    let cord = create_cord(pool, prefix, owner).await.id;
+    add_member(pool, cord, member, CordRole::Member).await;
+    let board = world.space(owner, cord, "forum", "the board").await;
+    (
+        CordSpaceWriter {
+            cord_id: cord,
+            space_id: board,
+            actor_id: owner,
+            account_id: owner_account,
+        },
+        named,
+        account,
+    )
+}
+
+/// How many mention rows the posts of `space` hold.
+async fn space_mention_count(pool: &Pool, space: Uuid) -> i64 {
+    pool.get()
+        .await
+        .expect("pool.get")
+        .query_one(
+            "SELECT count(*) FROM cord_forum_mention m
+             JOIN cord_forum_post p ON p.id = m.post_id
+             WHERE p.space_id = $1",
+            &[&space],
+        )
+        .await
+        .expect("count the mentions")
+        .get(0)
+}
+
+/// Start a thread whose opening post says `body`, in `client`'s transaction.
+async fn write_thread_saying<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    author: CordSpaceWriter,
+    body: &str,
+) -> Result<cord_server::cord_forum_queries::CordForumThreadCreated, CordForumError> {
+    query_cord_forum_thread_create(
+        client,
+        &CordForumThreadDraft {
+            writer: author,
+            title: "named",
+            body,
+            nonce: &Uuid::new_v4().to_string(),
+        },
+    )
+    .await
+    .map(|sent| {
+        sent.written()
+            .expect("the forum's suites write with approval off")
+    })
+}
+
+/// The purge holds the mentioned member's account first: the write waits on
+/// it holding no counter, so another write to the space goes on meanwhile,
+/// then reads them gone and writes its post mentioning no one.
+async fn scenario_a_post_mention_waits_out_a_purge_of_the_mentioned(world: &World) {
+    let pool = &world.pool;
+    let (owner, named, account) = named_on_board(world, "fm_purge_first").await;
+    let remover = Remover::seed(pool).await;
+    held_tx!(pool, purge, purge_pid);
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    let writing = tokio::spawn({
+        let pool = pool.clone();
+        let body = format!("@{named} are you there?");
+        async move { in_tx!(pool, |tx| write_thread_saying(&tx, owner, &body)) }
+    });
+    fuz_testing::until_blocked_by(pool, purge_pid, "the write waits on the mentioned account")
+        .await;
+    let meanwhile = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        world.thread(owner.actor_id, owner.cord_id, owner.space_id, "meanwhile"),
+    )
+    .await
+    .expect("a write meanwhile isn't held at the counter");
+    remover
+        .cascade(&purge, account)
+        .await
+        .expect("the purge's cascade");
+    purge.commit().await.expect("the purge commits");
+    let written = writing
+        .await
+        .expect("the write task")
+        .expect("the write commits");
+    assert!(written.post.mentions.is_empty(), "{written:?}");
+    assert!(written.post.seq > meanwhile["post"]["seq"].as_i64().expect("a seq"));
+    assert_eq!(space_mention_count(pool, owner.space_id).await, 0);
+}
+
+/// The write holds the mentioned member's account first: the purge waits on
+/// it, then commits after it, its cascade taking the new mention row.
+async fn scenario_a_purge_waits_out_a_post_mention_of_the_purged(world: &World) {
+    let pool = &world.pool;
+    let (owner, named, account) = named_on_board(world, "fm_write_first").await;
+    held_tx!(pool, write);
+    let written = write_thread_saying(&write, owner, &format!("@{named} just in time"))
+        .await
+        .expect("the write");
+    assert_eq!(written.post.mentions.len(), 1);
+    purge_second(pool, write, account, "the purge waits on the write").await;
+    assert_eq!(space_mention_count(pool, owner.space_id).await, 0);
+    let listed = world
+        .posts(
+            owner.actor_id,
+            owner.cord_id,
+            owner.space_id,
+            &json!({ "id": written.thread.id }),
+            json!({}),
+        )
+        .await;
+    assert_eq!(listed["posts"][0]["mentions"], json!([]));
+}
+
+/// The purge holds the mentioned member's account and has cascaded,
+/// uncommitted: the owner's delete holds the counter and waits on that
+/// account, never on a mention row, then drops nothing the purge took and
+/// commits.
+async fn scenario_a_post_delete_waits_out_a_purge_of_the_mentioned(world: &World) {
+    let pool = &world.pool;
+    let (owner, named, account) = named_on_board(world, "fm_purge_then_drop").await;
+    let written = in_tx!(pool, |tx| write_thread_saying(
+        &tx,
+        owner,
+        &format!("hey @{named}")
+    ))
+    .expect("the thread");
+    assert_eq!(written.post.mentions.len(), 1);
+    let remover = Remover::seed(pool).await;
+    held_tx!(pool, purge, purge_pid);
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    remover
+        .cascade(&purge, account)
+        .await
+        .expect("the purge's cascade");
+    let post_id = written.post.id;
+    let deleting = tokio::spawn({
+        let pool = pool.clone();
+        async move { in_tx!(pool, |tx| write_delete(&tx, owner, post_id)) }
+    });
+    fuz_testing::until_blocked_by(pool, purge_pid, "the delete waits on the mentioned account")
+        .await;
+    assert_eq!(
+        common::tables_waited_on(pool, purge_pid).await,
+        ["account"],
+        "the delete waits at the mentioned account, not a mention row"
+    );
+    purge.commit().await.expect("the purge commits");
+    let deleted = deleting
+        .await
+        .expect("the delete task")
+        .expect("the delete commits");
+    assert!(deleted.written.is_some());
+    assert!(deleted.post.mentions.is_empty());
+    assert_eq!(space_mention_count(pool, owner.space_id).await, 0);
+}
+
+/// The owner's delete holds the mentioned member's account first: the purge
+/// waits on it, then commits after, finding the rows the delete dropped gone.
+async fn scenario_a_purge_of_the_mentioned_waits_out_a_post_delete(world: &World) {
+    let pool = &world.pool;
+    let (owner, named, account) = named_on_board(world, "fm_drop_then_purge").await;
+    let written = in_tx!(pool, |tx| write_thread_saying(
+        &tx,
+        owner,
+        &format!("hey @{named}")
+    ))
+    .expect("the thread");
+    held_tx!(pool, delete, delete_pid);
+    let deleted = write_delete(&delete, owner, written.post.id)
+        .await
+        .expect("the delete");
+    assert!(deleted.written.is_some());
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    fuz_testing::until_blocked_by(pool, delete_pid, "the purge waits on the delete").await;
+    assert_eq!(
+        common::tables_waited_on(pool, delete_pid).await,
+        ["account"],
+        "the purge waits at the account the delete holds"
+    );
+    delete.commit().await.expect("the delete commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    assert_eq!(space_mention_count(pool, owner.space_id).await, 0);
+}
+
+/// A fresh board, its owner's handle on it, and an account with two actors
+/// in the cord, both of which the owner's thread mentions by its name:
+/// `(owner, account, opening post)`.
+async fn twins_named_on_board(world: &World, prefix: &str) -> (CordSpaceWriter, Uuid, Uuid) {
+    let pool = &world.pool;
+    let (owner, named, account) = named_on_board(world, prefix).await;
+    let second = fuz_testing::seed_extra_actor(pool, account, &format!("{prefix} second")).await;
+    add_member(pool, owner.cord_id, second, CordRole::Member).await;
+    let written = in_tx!(pool, |tx| write_thread_saying(
+        &tx,
+        owner,
+        &format!("hey @{named}, both of you")
+    ))
+    .expect("the thread");
+    assert_eq!(written.post.mentions.len(), 2);
+    (owner, account, written.post.id)
+}
+
+/// The purge holds the twins' account and has cascaded, uncommitted: the
+/// owner's edit, dropping the name, holds the counter and waits on that
+/// account, never on a mention row, whose two the purge takes in an order of
+/// its own, then replaces nothing the purge took and commits.
+async fn scenario_a_post_edit_waits_out_a_purge_of_the_mentioned(world: &World) {
+    let pool = &world.pool;
+    let (owner, account, post_id) = twins_named_on_board(world, "fm_purge_then_edit").await;
+    let remover = Remover::seed(pool).await;
+    held_tx!(pool, purge, purge_pid);
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    remover
+        .cascade(&purge, account)
+        .await
+        .expect("the purge's cascade");
+    let editing = tokio::spawn({
+        let pool = pool.clone();
+        async move { in_tx!(pool, |tx| write_edit(&tx, owner, post_id, "nobody now")) }
+    });
+    fuz_testing::until_blocked_by(pool, purge_pid, "the edit waits on the mentioned account").await;
+    assert_eq!(
+        common::tables_waited_on(pool, purge_pid).await,
+        ["account"],
+        "the edit waits at the mentioned account, not a mention row"
+    );
+    purge.commit().await.expect("the purge commits");
+    let edited = editing
+        .await
+        .expect("the edit task")
+        .expect("the edit commits");
+    assert!(edited.written.is_some());
+    assert!(edited.post.mentions.is_empty());
+    assert_eq!(space_mention_count(pool, owner.space_id).await, 0);
+}
+
+/// The owner's edit holds the twins' account first: the purge waits on it,
+/// then commits after, finding the rows the edit replaced gone.
+async fn scenario_a_purge_of_the_mentioned_waits_out_a_post_edit(world: &World) {
+    let pool = &world.pool;
+    let (owner, account, post_id) = twins_named_on_board(world, "fm_edit_then_purge").await;
+    held_tx!(pool, edit, edit_pid);
+    let edited = write_edit(&edit, owner, post_id, "nobody now")
+        .await
+        .expect("the edit");
+    assert!(edited.written.is_some());
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    fuz_testing::until_blocked_by(pool, edit_pid, "the purge waits on the edit").await;
+    assert_eq!(
+        common::tables_waited_on(pool, edit_pid).await,
+        ["account"],
+        "the purge waits at the account the edit holds"
+    );
+    edit.commit().await.expect("the edit commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    assert_eq!(space_mention_count(pool, owner.space_id).await, 0);
+}
+
+/// A write mentioning a listed member waits at the counter while a change
+/// takes that member off the restricted board: once it commits, the write
+/// goes on, mentioning only who the audience read under the counter reaches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn a_post_mentions_only_the_audience_read_under_the_counter() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    for reply in [false, true] {
+        scenario_a_mention_closed_off_meanwhile_reaches_no_one(&world, reply).await;
+    }
+    scenario_an_edit_mention_closed_off_meanwhile_reaches_no_one(&world).await;
+}
+
+/// A restricted board its owner and two listed members see:
+/// `(owner, cord, board, kept, dropped)`, the members named `{prefix}_kept`
+/// and `{prefix}_dropped`.
+async fn veiled_board(world: &World, prefix: &str) -> (Uuid, Uuid, Uuid, Uuid, Uuid) {
+    let pool = &world.pool;
+    let owner = seed_actor(pool, &format!("{prefix}_owner")).await;
+    let kept = seed_actor(pool, &format!("{prefix}_kept")).await;
+    let dropped = seed_actor(pool, &format!("{prefix}_dropped")).await;
+    let cord = create_cord(pool, prefix, owner).await.id;
+    add_member(pool, cord, kept, CordRole::Member).await;
+    add_member(pool, cord, dropped, CordRole::Member).await;
+    let board = world
+        .space_with(
+            owner,
+            cord,
+            "forum",
+            "a closed board",
+            json!({ "restricted": true, "actor_ids": [kept, dropped] }),
+        )
+        .await;
+    (owner, cord, board, kept, dropped)
+}
+
+/// Take `dropped` off `board`'s list in a transaction left open, holding the
+/// counter as the change does.
+async fn take_off(
+    change: &deadpool_postgres::Transaction<'_>,
+    owner: Uuid,
+    (cord, board): (Uuid, Uuid),
+    dropped: Uuid,
+) {
+    let locked = query_cord_space_lock_for_visibility(
+        change,
+        cord,
+        board,
+        owner,
+        &[dropped],
+        CordKindMounts::ALL,
+    )
+    .await
+    .expect("the change's locks");
+    query_cord_space_counter_audience_lock(change, CordCountedKind::Forum, board)
+        .await
+        .expect("the audience lock");
+    query_cord_space_members_remove(change, &locked, &[dropped])
+        .await
+        .expect("off the list");
+}
+
+async fn scenario_a_mention_closed_off_meanwhile_reaches_no_one(world: &World, reply: bool) {
+    let pool = &world.pool;
+    let prefix = if reply {
+        "fm_veil_reply"
+    } else {
+        "fm_veil_thread"
+    };
+    let (owner, cord, board, kept, dropped) = veiled_board(world, prefix).await;
+    let thread = world.thread(owner, cord, board, "inside").await;
+    let body = format!("@{prefix}_kept @{prefix}_dropped");
+    held_tx!(pool, change);
+    take_off(&change, owner, (cord, board), dropped).await;
+    let (method, params) = if reply {
+        (
+            "cord_forum_post_create",
+            json!({ "cord_id": cord, "space_id": board, "parent_id": thread["post"]["id"], "body": body, "nonce": "late" }),
+        )
+    } else {
+        (
+            "cord_forum_thread_create",
+            json!({ "cord_id": cord, "space_id": board, "title": "late", "body": body, "nonce": "late" }),
+        )
+    };
+    let writing = world.spawn_call(owner, method, params);
+    let written = assert_rpc_ok(
+        commit_once_waited_on(pool, change, writing, "the write waits at the counter").await,
+    );
+    assert_eq!(written["post"]["mentions"], json!([kept]));
+    assert_eq!(mention_rows(pool, &written["post"]).await, [kept]);
+}
+
+async fn scenario_an_edit_mention_closed_off_meanwhile_reaches_no_one(world: &World) {
+    let pool = &world.pool;
+    let prefix = "fm_veil_edit";
+    let (owner, cord, board, kept, dropped) = veiled_board(world, prefix).await;
+    let thread = world.thread(owner, cord, board, "inside").await;
+    held_tx!(pool, change);
+    take_off(&change, owner, (cord, board), dropped).await;
+    let writing = world.spawn_call(
+        owner,
+        "cord_forum_post_update",
+        json!({ "cord_id": cord, "space_id": board, "post_id": thread["post"]["id"], "body": format!("@{prefix}_kept @{prefix}_dropped") }),
+    );
+    let edited = assert_rpc_ok(
+        commit_once_waited_on(pool, change, writing, "the edit waits at the counter").await,
+    );
+    assert_eq!(edited["post"]["mentions"], json!([kept]));
+    assert_eq!(mention_rows(pool, &thread["post"]).await, [kept]);
 }
 
 /// An edit of `post_id` to `body`, in `client`'s transaction.

@@ -22,6 +22,20 @@
 //! else's. A new thread is unread until its opening post is read, like any
 //! reply.
 //!
+//! **Mentions.** What's unread in a thread names, beside its posts' numbers,
+//! those whose posts mention the reader (`cord_forum_mention`,
+//! [`crate::cord_forum_queries`] §Mentions): a subset of them, read in the
+//! same statement, so a mention counts only while its post is unread by the
+//! one definition. A deleted post is never unread, and keeps no rows. A post
+//! by another actor of the reader's account is unread to them, "own" being
+//! the actor's, but mentions none of them, since no post mentions its
+//! author's account. A mention an edit adds to a post the reader has read doesn't
+//! count, as the post is read. The numbers stop at
+//! [`CORD_FORUM_UNREAD_SEQS_MAX`] and the threads at
+//! [`CORD_FORUM_UNREAD_THREADS_MAX`], and a mention past either isn't named
+//! until the reader reads what comes before it: accepted, since a reader
+//! that far behind is shown there's more.
+//!
 //! **Compaction.** A read set leaves its marker as high as it goes: just
 //! below the thread's first unread post, or at its newest when none is
 //! unread, with the rows it covers dropped. So the rows kept grow with what's
@@ -160,6 +174,9 @@ pub struct CordForumThreadUnread {
     pub seqs: Vec<i64>,
     /// Whether more of the thread is unread past the last one.
     pub has_more: bool,
+    /// Those of `seqs` whose posts mention the reader, the lowest first
+    /// (module doc §Mentions).
+    pub mentions: Vec<i64>,
 }
 
 /// What a reader has left to read in one forum space.
@@ -386,9 +403,13 @@ pub(crate) async fn query_cord_forum_threads_unread<C: GenericClient + ?Sized>(
     // one row past the cap tells whether there's more
     let limit = one_past(CORD_FORUM_UNREAD_SEQS_MAX);
     let sql = format!(
-        "SELECT t.id, u.seq FROM cord_forum_thread t
+        "SELECT t.id, u.seq, u.mentioned FROM cord_forum_thread t
          JOIN LATERAL (
-             SELECT p.seq FROM cord_forum_post p
+             SELECT p.seq, (
+                 SELECT m.actor_id FROM cord_forum_mention m
+                 WHERE m.post_id = p.id AND m.actor_id = $1
+             ) IS NOT NULL AS mentioned
+             FROM cord_forum_post p
              WHERE p.thread_id = t.id AND {unread}
              ORDER BY p.seq
              LIMIT $3
@@ -397,23 +418,32 @@ pub(crate) async fn query_cord_forum_threads_unread<C: GenericClient + ?Sized>(
          ORDER BY t.id, u.seq",
         unread = cord_forum_unread_sql("$1", "t.space_id", "t.id"),
     );
-    let mut by_thread: HashMap<Uuid, Vec<i64>> = HashMap::new();
+    let mut by_thread: HashMap<Uuid, Vec<(i64, bool)>> = HashMap::new();
     for row in client
         .query(&sql, &[&actor_id, &thread_ids, &limit])
         .await?
     {
-        by_thread.entry(row.get(0)).or_default().push(row.get(1));
+        by_thread
+            .entry(row.get(0))
+            .or_default()
+            .push((row.get(1), row.get(2)));
     }
     Ok(thread_ids
         .iter()
         .filter_map(|thread_id| {
-            let mut seqs = by_thread.remove(thread_id)?;
-            let has_more = seqs.len() > CORD_FORUM_UNREAD_SEQS_MAX;
-            seqs.truncate(CORD_FORUM_UNREAD_SEQS_MAX);
+            let mut posts = by_thread.remove(thread_id)?;
+            let has_more = posts.len() > CORD_FORUM_UNREAD_SEQS_MAX;
+            // a mention past the cap is seen once more is read
+            posts.truncate(CORD_FORUM_UNREAD_SEQS_MAX);
             Some(CordForumThreadUnread {
                 thread_id: *thread_id,
-                seqs,
+                seqs: posts.iter().map(|(seq, _)| *seq).collect(),
                 has_more,
+                mentions: posts
+                    .iter()
+                    .filter(|(_, mentioned)| *mentioned)
+                    .map(|(seq, _)| *seq)
+                    .collect(),
             })
         })
         .collect())

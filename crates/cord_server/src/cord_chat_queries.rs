@@ -266,7 +266,7 @@ use crate::cord_hold_queries::{
     query_cord_hold_edit_drop, query_cord_hold_edit_set, query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
-use crate::cord_mention_queries::query_cord_mention_resolve;
+use crate::cord_mention_queries::{CordMentionsResolved, query_cord_mention_resolve};
 use crate::cord_reactions::CORD_REACTION_EMOJIS;
 use crate::cord_read_marker_queries::query_cord_read_marker_advance;
 use crate::cord_sets::CordPushAudience;
@@ -663,13 +663,6 @@ async fn query_cord_chat_message_parts_fill<C: GenericClient + ?Sized>(
     query_cord_chat_attachments_fill(client, messages).await
 }
 
-/// Keep of `mentions` only the actors `audience` reaches: the mentions were
-/// resolved before the counter, and a change that committed since may have
-/// closed the space to one of them.
-fn retain_audience(mentions: &mut Vec<Uuid>, audience: &CordPushAudience) {
-    mentions.retain(|id| audience.reaches(*id));
-}
-
 /// What a message create writes: its author and place, its text, its nonce,
 /// and its files.
 #[derive(Debug, Clone, Copy)]
@@ -734,10 +727,10 @@ async fn create_message<C: GenericClient + ?Sized>(
             return Err(CordChatError::AttachmentNotHeld);
         }
     }
-    let mut mentions =
+    let resolved =
         query_cord_mention_resolve(client, cord_id, space_id, author_account_id, body).await?;
     let route = query_cord_space_write_route_to_number(client, gated).await?;
-    retain_audience(&mut mentions, route.audience());
+    let mentions = resolved.within(route.audience());
     let numbering = if let Some(taking) = approving {
         route.approved(client, &writer, taking).await?
     } else {
@@ -986,15 +979,15 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
     } = writer;
     let gated = query_cord_space_write_gate(client, &writer, CordCountedKind::Chat).await?;
     let role = gated.role();
-    let mut mentions = match change {
+    let resolved = match change {
         CordChatMessageChange::Edit { body } => {
             query_cord_mention_resolve(client, cord_id, space_id, account_id, body).await?
         }
         CordChatMessageChange::Delete => {
             query_cord_space_write_author_lock(client, &gated, message_id).await?;
-            Vec::new()
+            CordMentionsResolved::default()
         }
-        CordChatMessageChange::React => Vec::new(),
+        CordChatMessageChange::React => CordMentionsResolved::default(),
     };
     let route = match change {
         CordChatMessageChange::Edit { .. } => {
@@ -1008,7 +1001,7 @@ async fn lock_cord_chat_message<C: GenericClient + ?Sized>(
         CordSpaceRoute::Write(audience) => audience,
         CordSpaceRoute::Hold(holding) => holding.audience(),
     };
-    retain_audience(&mut mentions, audience);
+    let mentions = resolved.within(audience);
     let sql = format!(
         "SELECT {} FROM cord_chat_message m
          WHERE m.id = $1 AND m.space_id = $2

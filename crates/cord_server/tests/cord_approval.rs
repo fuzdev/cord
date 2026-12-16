@@ -25,7 +25,9 @@
 //! no post (the hold kept), written below a parent deleted since; a delete or
 //! a written edit dropping a held edit; the author's retitling of a held
 //! thread or opening post's edit, and its refusal elsewhere; the cap across
-//! the kinds, and leaving and a space's delete dropping forum holds.
+//! the kinds, and leaving and a space's delete dropping forum holds; a held
+//! post mentioning no one until its approval resolves its names against the
+//! cord as it then stands, and an edit that waits judged by its words alone.
 //!
 //! What a hold is about (`cord_hold_context_list`): a held chat edit's
 //! message, a held reply's parent and thread, a held edit of a reply and of
@@ -1717,6 +1719,99 @@ async fn a_forum_thread_reply_and_edit_wait_for_a_member_and_are_written_as_them
         [(json!(p.member), "better still".to_owned())]
     );
     let _ = opened;
+}
+
+/// A held thread, reply, and edit mention no one while they wait: their
+/// bodies' names are resolved only as approval writes them, against the cord
+/// as it then stands, a member who joined meanwhile reached and one who left
+/// not. Where an edit waits, its words alone decide: the same words reaching
+/// someone new hold nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_forum_post_mentions_whom_its_approval_finds() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the notices").await;
+    let (thread, opening) = b.opened("the plan", "plan").await;
+    let mention_rows = || async {
+        p.pool()
+            .get()
+            .await
+            .expect("pool.get")
+            .query_one("SELECT count(*) FROM cord_forum_mention", &[])
+            .await
+            .expect("count")
+            .get::<_, i64>(0)
+    };
+    let named = "hey @porch_other and @porch_late";
+    let held_thread = waiting(&assert_rpc_ok(
+        p.d.call(
+            p.member,
+            "cord_forum_thread_create",
+            b.params(json!({ "title": "@porch_steward", "body": named, "nonce": "t" })),
+        )
+        .await,
+    ));
+    let held_reply = waiting(&b.reply(p.member, &opening, named, "r").await);
+    assert_eq!(mention_rows().await, 0, "nothing waiting mentions anyone");
+
+    // meanwhile one named joins and another leaves
+    let late = seed_account_actor(p.pool(), "porch_late").await.1;
+    add_member(p.pool(), p.cord, late, CordRole::Member).await;
+    p.d.ok(p.other, "cord_leave", json!({ "cord_id": p.cord }))
+        .await;
+    assert_rpc_ok(p.approve(p.owner, &held_thread).await);
+    assert_rpc_ok(p.approve(p.owner, &held_reply).await);
+    let thread_repeat = assert_rpc_ok(
+        p.d.call(
+            p.member,
+            "cord_forum_thread_create",
+            b.params(json!({ "title": "@porch_steward", "body": named, "nonce": "t" })),
+        )
+        .await,
+    );
+    // the title never mentions
+    assert_eq!(thread_repeat["post"]["mentions"], json!([late]));
+    let reply_repeat = b.reply(p.member, &opening, named, "r").await;
+    assert_eq!(reply_repeat["post"]["mentions"], json!([late]));
+    assert_eq!(mention_rows().await, 2);
+
+    // a held edit resolves as approval writes it too, a name no member has
+    // reaching no one
+    let member_post = reply_repeat["post"]["id"].clone();
+    let words = "only @porch_steward and @porch_new";
+    let held_edit = waiting(&b.edit(p.member, &member_post, words, None).await);
+    assert_eq!(mention_rows().await, 2, "the post stands as written");
+    assert_rpc_ok(p.approve(p.owner, &held_edit).await);
+    let reply_of = || async {
+        let listed =
+            p.d.ok(
+                p.owner,
+                "cord_forum_post_list",
+                b.params(json!({ "thread_id": thread })),
+            )
+            .await;
+        listed["posts"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|post| post["id"] == member_post)
+            .expect("the reply")
+            .clone()
+    };
+    let edited = reply_of().await;
+    assert_eq!(
+        (&edited["body"], &edited["mentions"]),
+        (&json!(words), &json!([p.steward]))
+    );
+
+    // where an edit waits, the words alone decide: the same words, now
+    // reaching someone who joined since, hold nothing, and the post stands
+    let newcomer = seed_account_actor(p.pool(), "porch_new").await.1;
+    add_member(p.pool(), p.cord, newcomer, CordRole::Member).await;
+    let same = b.edit(p.member, &member_post, words, None).await;
+    assert_eq!(same["outcome"], "written", "{same}");
+    assert_eq!(p.hold_rows().await, 0);
+    assert_eq!(reply_of().await, edited);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

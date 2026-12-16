@@ -82,11 +82,12 @@ before adding a lock, and add the lock's place to it.
   `cord_chat_attachment_sweep.rs` — a message's files, the upload and the
   read (`/api/attachments`, outside the action registry), and erasing bytes
   no message carries
-- `cord_forum_queries.rs`, `cord_forum_actions.rs` — threads and posts; the
-  forum's verbs
+- `cord_forum_queries.rs`, `cord_forum_actions.rs` — threads, posts, and
+  whom they mention; the forum's verbs
 - `cord_forum_read_queries.rs` — what a reader has left to read in a forum:
   the one definition of unread, the marker per thread and the rows past it,
-  and marking posts, a thread, or a forum read
+  which of it mentions the reader, and marking posts, a thread, or a forum
+  read
 
 A verb's inputs, answers, gates, and budget are in its `*_actions.rs` module
 doc and its spec there.
