@@ -45,8 +45,9 @@
 //! body and the mentions both match; a delete and a purge dropping the rows;
 //! the unread list's `mentions` past the marker, capped; in a restricted
 //! space, only its viewers mentioned, an edit following its list; and a write
-//! mentioning a member and a purge of that member each waiting the other out
-//! (PostgreSQL only). Reactions: added and removed, each answering the
+//! mentioning a member and a purge of that member, and an edit dropping a name
+//! that mentions two actors of one account and a purge of that account, each
+//! waiting the other out at the account (PostgreSQL only). Reactions: added and removed, each answering the
 //! message's whole set and a higher `reaction_revision`, listed in the
 //! palette's order with each emoji's actors in the order they reacted; a
 //! repeat changing nothing; anything off the palette refused at params; the
@@ -2755,6 +2756,132 @@ async fn scenario_a_purge_waits_out_a_mention_of_the_purged(world: &World) {
     );
     assert_eq!(listed["messages"][0]["id"], json!(message.id));
     assert_eq!(listed["messages"][0]["mentions"], json!([]));
+}
+
+/// An edit dropping a name that mentions two actors of one account, and a
+/// purge of that account, on real row locks, which only PostgreSQL shows
+/// waiting: the edit locks the account before it replaces the message's rows,
+/// whose two the purge's cascade takes actor by actor in an order of its own,
+/// so the two meet at the account and never midway through the rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
+async fn an_edit_and_a_purge_of_the_mentioned_wait_each_other_out() {
+    let db = postgres_full_chain_db().await;
+    let world = World::new(db.pool().clone());
+    scenario_an_edit_waits_out_a_purge_of_the_mentioned(&world).await;
+    scenario_a_purge_of_the_mentioned_waits_out_an_edit(&world).await;
+}
+
+/// A chat space, its owner as a writer, and the owner's message mentioning
+/// both actors of an account in the cord: `(target, account)`, the target the
+/// owner's edit of the message.
+async fn twins_mentioned(world: &World, prefix: &str) -> (CordChatMessageTarget, Uuid) {
+    let pool = &world.pool;
+    let (owner_account, owner) =
+        fuz_testing::seed_account_actor(pool, &format!("{prefix}_owner")).await;
+    let named = format!("{prefix}_named");
+    let (account, first) = fuz_testing::seed_account_actor(pool, &named).await;
+    let second = fuz_testing::seed_extra_actor(pool, account, &format!("{prefix} second")).await;
+    let cord = create_cord(pool, prefix, owner).await.id;
+    add_member(pool, cord, first, CordRole::Member).await;
+    add_member(pool, cord, second, CordRole::Member).await;
+    let space = world.space(owner, cord, "chat", "the stoop").await;
+    let message = in_tx!(pool, |tx| write_message(
+        &tx,
+        cord,
+        space,
+        owner,
+        owner_account,
+        &format!("hey @{named}, both of you")
+    ))
+    .expect("the message");
+    assert_eq!(message.mentions.len(), 2);
+    let target = CordChatMessageTarget {
+        writer: CordSpaceWriter {
+            cord_id: cord,
+            space_id: space,
+            actor_id: owner,
+            account_id: owner_account,
+        },
+        message_id: message.id,
+    };
+    (target, account)
+}
+
+/// The owner's edit of `target`'s message to a body naming no one, in
+/// `client`'s transaction.
+async fn edit_to_nobody<C: deadpool_postgres::GenericClient + ?Sized>(
+    client: &C,
+    target: CordChatMessageTarget,
+) -> Result<CordChatMessageRow, CordChatError> {
+    let sent = query_cord_chat_message_update(client, &target, "nobody now").await?;
+    let edited = sent
+        .written()
+        .expect("chat's suites write with approval off");
+    assert!(edited.written.is_some(), "the edit changes the message");
+    Ok(edited.message)
+}
+
+/// The purge holds the account and has cascaded, uncommitted: the edit holds
+/// the message's row and waits on that account, never on a mention row, then
+/// replaces nothing the purge took and commits.
+async fn scenario_an_edit_waits_out_a_purge_of_the_mentioned(world: &World) {
+    let pool = &world.pool;
+    let (target, account) = twins_mentioned(world, "purge_then_edit").await;
+    let remover = Remover::seed(pool).await;
+    held_tx!(pool, purge, purge_pid);
+    remover
+        .lock(&purge, account)
+        .await
+        .expect("the purge's locks");
+    remover
+        .cascade(&purge, account)
+        .await
+        .expect("the purge's cascade");
+    let editing = tokio::spawn({
+        let pool = pool.clone();
+        async move { in_tx!(pool, |tx| edit_to_nobody(&tx, target)) }
+    });
+    until_blocked_by(pool, purge_pid, "the edit waits on the mentioned account").await;
+    assert_eq!(
+        tables_waited_on(pool, purge_pid).await,
+        ["account"],
+        "the edit waits at the mentioned account, not a mention row"
+    );
+    purge.commit().await.expect("the purge commits");
+    let edited = editing
+        .await
+        .expect("the edit task")
+        .expect("the edit commits");
+    assert!(edited.mentions.is_empty());
+    assert_eq!(mention_count(pool, target.writer.space_id).await, 0);
+}
+
+/// The edit holds the account first: the purge waits on it, then commits
+/// after, finding the rows the edit replaced gone.
+async fn scenario_a_purge_of_the_mentioned_waits_out_an_edit(world: &World) {
+    let pool = &world.pool;
+    let (target, account) = twins_mentioned(world, "edit_then_purge").await;
+    held_tx!(pool, edit, edit_pid);
+    let edited = edit_to_nobody(&edit, target).await.expect("the edit");
+    assert!(edited.mentions.is_empty());
+    let remover = Remover::seed(pool).await;
+    let purging = tokio::spawn({
+        let pool = pool.clone();
+        async move { remover.purge(&pool, account).await }
+    });
+    until_blocked_by(pool, edit_pid, "the purge waits on the edit").await;
+    assert_eq!(
+        tables_waited_on(pool, edit_pid).await,
+        ["account"],
+        "the purge waits at the account the edit holds"
+    );
+    edit.commit().await.expect("the edit commits");
+    purging
+        .await
+        .expect("the purge task")
+        .expect("the purge commits");
+    assert_eq!(mention_count(pool, target.writer.space_id).await, 0);
 }
 
 /// How many mention rows `space` holds.

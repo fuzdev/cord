@@ -150,18 +150,24 @@
 //! 12. **The cord set's publish fence**, in memory, the last thing remove,
 //!     leave, and ban take in their transaction ([`cord_sets`]).
 //!
-//! An account `FOR KEY SHARE` may also come late: a chat delete takes the
-//! mentioned and reacting actors' under the message's row, opening a chat or
-//! forum space takes the members it lets in under the counter, and a foreign
+//! An account `FOR KEY SHARE` may also come late: a chat edit takes the
+//! accounts of the actors its message's mention rows name, and a chat delete
+//! those and the reacting actors', under the message's row
+//! ([`cord_chat_queries`] §Locks); opening a chat or forum space takes the
+//! members it lets in under the counter; and a foreign
 //! key takes one wherever a row names an account or an actor. It closes no
 //! cycle, since that mode meets only a purge's `FOR UPDATE`, a purge takes its
 //! accounts before anything it writes, and it never writes a cord's row, a
 //! space's, a counter, or a thread's. The messages and posts a purge writes are
 //! its actors' own and ones they deleted: an edit or a delete took the author's
 //! account first, and a chat delete stops before these locks at a message
-//! already deleted, as a forum's writes do before writing a deleted post. A
-//! reply's foreign key to its parent waits out a purge of the parent's author,
-//! or makes it wait, holding nothing a purge takes. A lock of
+//! already deleted, as a forum's writes do before writing a deleted post. The
+//! mention rows a purge deletes are its actors': a write that inserts them
+//! holds their accounts, and an edit or a delete that drops them locks those
+//! accounts first, since one name mentions every actor of its account, and the
+//! drop and a purge's cascade would take that account's rows in orders of
+//! their own. A reply's foreign key to its parent waits out a purge of the
+//! parent's author, or makes it wait, holding nothing a purge takes. A lock of
 //! any stronger mode on an account keeps its place.
 //!
 //! **The approval switches** are read plainly under the counter, by every

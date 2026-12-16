@@ -183,22 +183,34 @@
 //! changes' order.
 //!
 //! An edit locks the accounts its new body names right after the gate, as a
-//! create does, before the counter and the message's row, then replaces the
-//! message's mention rows. The edit may meet a purge of an actor the message
-//! mentioned before: the purge's cascade deletes that actor's rows while the
-//! edit deletes the message's, and whichever reaches a row second waits for
-//! the first to commit. The edit waits on no account by then, and the purge
-//! needs nothing else it holds (an edited message is its live author's, whose
-//! account the edit holds and the purge of another account doesn't write), so
-//! the wait never closes a cycle.
+//! create does, before the counter and the message's row. Then, holding the
+//! message's row, and only once it will write, it locks `FOR KEY SHARE`, in id
+//! order, the accounts of the actors the message's mention rows name, before
+//! it replaces those rows. Without that step it could deadlock with a purge
+//! of a mentioned account: one name mentions every live actor of its account,
+//! so the message holds several rows of that account, which the edit's delete
+//! takes in key order while the purge's cascade takes them actor by actor, in
+//! an order of its own. Under the row lock those rows only shrink (every verb
+//! that writes them holds the row; a purge only deletes), so the set read is
+//! the set replaced. A purge of one of those accounts that holds it first is
+//! waited out while the edit holds the message's row, which that purge doesn't
+//! write (the message is its live author's, whose account the edit holds, and
+//! no message mentions its author's account), nor anything else the edit holds
+//! by then: the message's held edit, dropped or, approving, taken already, is
+//! its author's alone, and an approval holds its decider's account from its
+//! first step. One that comes after waits at the account until the edit
+//! commits, its cascade then finding the rows replaced. Only the mention rows'
+//! accounts: an edit leaves the reactions alone, so a reactor's purge never
+//! meets it. No edge is added: `FOR KEY SHARE` meets only a purge.
 //!
 //! A delete drops rows from two tables a purge's cascade deletes from too, a
-//! message's mentions and its reactions (an actor may be both, and the author
-//! may have reacted), so it never meets a purge there midway. After the gate
-//! it reads the author's account with no lock and locks it `FOR KEY SHARE`,
-//! before the counter: a purge of the author, which writes the message's row,
-//! is waited out holding nothing it needs, or waits at the account. Then,
-//! holding the message's row, it locks `FOR KEY SHARE`, in id order, the
+//! message's mentions and its reactions (an actor may be both, the author may
+//! have reacted, and an account with several actors has a row for each), so it
+//! locks their accounts first and never meets a purge there midway. After the
+//! gate it reads the author's account with no lock and locks it `FOR KEY
+//! SHARE`, before the counter: a purge of the author, which writes the
+//! message's row, is waited out holding nothing it needs, or waits at the
+//! account. Then, holding the message's row, it locks `FOR KEY SHARE`, in id order, the
 //! accounts of every actor with a mention or reaction row on the message,
 //! before it drops either. Under the row lock those rows only shrink (every
 //! verb that writes them holds the row; a purge only deletes), so the set
@@ -1139,6 +1151,8 @@ async fn update_message<C: GenericClient + ?Sized>(
             dropped_holds,
         }));
     }
+    // the rows it replaces, their accounts held first (module doc §Locks)
+    query_cord_chat_mentioned_accounts_lock(client, message.id).await?;
     client
         .execute(
             "INSERT INTO cord_chat_revision (message_id, revision, body) VALUES ($1, $2, $3)",
@@ -1264,11 +1278,42 @@ pub async fn query_cord_chat_message_delete<C: GenericClient + ?Sized>(
     })
 }
 
+/// Lock, `FOR KEY SHARE` in id order, the accounts of every actor the message
+/// `message_id` mentions, whose row the caller holds: an edit's step before
+/// it replaces those rows (module doc §Locks), so a purge of one of those
+/// accounts is waited out, or waits, rather than meeting the edit midway
+/// through the rows of an account with several actors.
+async fn query_cord_chat_mentioned_accounts_lock<C: GenericClient + ?Sized>(
+    client: &C,
+    message_id: Uuid,
+) -> Result<(), CellError> {
+    let rows = client
+        .query(
+            "SELECT DISTINCT a.account_id FROM cord_chat_mention m
+             JOIN actor a ON a.id = m.actor_id
+             WHERE m.message_id = $1",
+            &[&message_id],
+        )
+        .await?;
+    let account_ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
+    if account_ids.is_empty() {
+        return Ok(());
+    }
+    client
+        .query(
+            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
+            &[&account_ids],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Lock, `FOR KEY SHARE` in id order, the accounts of every actor with a
 /// mention or reaction row on `message`, whose row the caller holds: a
 /// delete's step before it drops those rows (module doc §Locks), so a purge
 /// of one of those accounts is waited out, or waits, rather than meeting the
-/// delete midway through the two tables.
+/// delete midway through the two tables, or through the rows one account's
+/// several actors have in either.
 async fn query_cord_chat_message_parts_lock<C: GenericClient + ?Sized>(
     client: &C,
     message: &CordChatMessageRow,
