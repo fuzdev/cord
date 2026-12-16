@@ -10,6 +10,7 @@ import { assert_frontend_specs_registered } from '@fuzdev/fuz_app/testing/cross_
 
 import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.ts';
 import {
+	cord_hold_action_specs,
 	CordListOutput,
 	CordSpaceKind,
 	CordSpaceListOutput,
@@ -28,12 +29,14 @@ import {
 /**
  * A build that leaves the space kinds out, end to end: `testing_cordd` with
  * no kind mounted (`CORD_TESTING_KINDS`), as a consumer's binary would
- * leave one out. Every kind's verbs answer exactly as a method no server
- * mounts does, over HTTP and over `/api/ws`; space create refuses every kind
- * as one it doesn't know; a subscription to a cord and its roster still
- * work, the cords' presence sets being no kind's; the registry is the
- * frontend's specs for no kinds (`to_cord_action_specs`); `_testing_reset` still empties the instance; and
- * `/ready` passes with no kind's tables in the database.
+ * leave one out. Every kind's verbs, and the hold verbs that mount with a
+ * kind that holds posts, answer exactly as a method no server mounts does,
+ * over HTTP and over `/api/ws`; space create refuses every kind as one it
+ * doesn't know; a subscription to a cord and its roster still work, the
+ * cords' presence sets being no kind's; the registry is the frontend's
+ * specs for no kinds (`to_cord_action_specs`); `_testing_reset` still
+ * empties the instance; and `/ready` passes with no kind's tables in the
+ * database.
  */
 
 const handle = inject_backend_handle();
@@ -41,12 +44,17 @@ const handle = inject_backend_handle();
 /** What this backend mounts (`CORD_NO_KINDS_TESTING_KINDS`), as the frontend names it. */
 const MOUNTS: CordKindMounts = { line: false, chat: false, forum: false };
 
-/** Each kind's own requests, which a server mounts only with the kind. */
-const unmounted_methods = CordSpaceKind.def.flatMap((kind) =>
-	cord_kind_action_specs[kind]
-		.filter((spec): spec is RequestResponseActionSpec => spec.kind === 'request_response')
-		.map((spec) => spec.method)
-);
+/**
+ * Each kind's own requests, which a server mounts only with the kind, and the
+ * hold verbs, `cord_hold_context_list` among them, which mount only with a
+ * kind that holds posts.
+ */
+const unmounted_methods = [
+	...CordSpaceKind.def.flatMap((kind) => cord_kind_action_specs[kind]),
+	...cord_hold_action_specs
+]
+	.filter((spec): spec is RequestResponseActionSpec => spec.kind === 'request_response')
+	.map((spec) => spec.method);
 
 describe('a build with no space kinds', () => {
 	test("every kind's verbs answer as a method no server mounts", async () => {

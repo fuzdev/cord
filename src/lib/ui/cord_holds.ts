@@ -45,7 +45,14 @@
  * threads in a section of their own (`to_cord_forum_held_threads`) and in a
  * thread its replies under their parents and its edits beside their posts
  * (`to_cord_forum_thread_holds`). The queue groups them by space
- * (`to_cord_hold_groups`).
+ * (`to_cord_hold_groups`), in sections (`to_cord_hold_sections`): what waits,
+ * others' then the viewer's own, then what wasn't approved.
+ *
+ * **What it's about.** The queue shows a hold beside what it's about
+ * (`CordHoldContextJson`): a held edit's words as they stand, then the words
+ * it would put in their place, the title in both when it changes one
+ * (`cord_hold_edit_changes_title`); a held reply's parent, quoted short
+ * (`to_cord_hold_quote`).
  *
  * @module
  */
@@ -57,9 +64,65 @@ import {
 	CORD_FORUM_POST_MAX,
 	CORD_HOLD_REFUSED_KEEP_SECONDS,
 	type CordHoldJson,
+	type CordHoldReplacesJson,
 	type CordHoldState,
 	type CordKnownSpace
 } from '../cord_action_specs.ts';
+
+/** The label over a held edit's post as it stands, on the queue page. */
+export const CORD_HOLD_AS_IT_STANDS = 'as it stands';
+
+/** The label over the words a held edit would put in their place, on the queue page. */
+export const CORD_HOLD_WITH_THE_EDIT = 'with the edit';
+
+/** What shows for a held edit's words, or the words it replaces, when they're none beside files. */
+export const CORD_HOLD_NO_WORDS = 'no words, only files';
+
+/** What a held reply answers when its parent is deleted, on the queue page. */
+export const CORD_HOLD_ANSWERS_DELETED = 'answering a deleted post';
+
+/** The queue page's section of what wasn't approved. */
+export const CORD_HOLDS_NOT_APPROVED_HEADING = 'Not approved';
+
+/** The quiet line for a hold whose context didn't load, beside its "try again". */
+export const CORD_HOLD_CONTEXT_FAILED = "Couldn't load what this is about.";
+
+/** How much of a held reply's parent the queue quotes, in code points. */
+export const CORD_HOLD_QUOTE_LENGTH_MAX = 280;
+
+/** How many lines of a held reply's parent the queue quotes. */
+export const CORD_HOLD_QUOTE_LINES_MAX = 4;
+
+/**
+ * `body` kept short to quote beside a held reply: its first
+ * `CORD_HOLD_QUOTE_LINES_MAX` lines and `CORD_HOLD_QUOTE_LENGTH_MAX` code
+ * points, cut at a space where one is near the end, with "…" where anything
+ * was cut. Never the whole of a long post.
+ */
+export const to_cord_hold_quote = (body: string): string => {
+	const lines = body.split('\n');
+	let quote = lines.slice(0, CORD_HOLD_QUOTE_LINES_MAX).join('\n');
+	let cut = lines.length > CORD_HOLD_QUOTE_LINES_MAX;
+	const chars = Array.from(quote);
+	if (chars.length > CORD_HOLD_QUOTE_LENGTH_MAX) {
+		quote = chars.slice(0, CORD_HOLD_QUOTE_LENGTH_MAX).join('');
+		// a word cut in two reads worse than one left out, unless that leaves little
+		const space = quote.search(/\s\S*$/);
+		if (space > CORD_HOLD_QUOTE_LENGTH_MAX / 2) quote = quote.slice(0, space);
+		cut = true;
+	}
+	quote = quote.trimEnd();
+	return cut ? `${quote}…` : quote;
+};
+
+/**
+ * Whether a held edit changes its post's title, so the queue shows the title
+ * as it stands and as it would be: it names one other than the post's.
+ */
+export const cord_hold_edit_changes_title = (
+	hold: CordHoldJson,
+	replaces: CordHoldReplacesJson
+): boolean => hold.title !== null && hold.title !== replaces.title;
 
 /** A waiting post's mark, beside its words. */
 export const CORD_HOLD_WAITING_MARK = 'waiting for approval';
@@ -199,7 +262,12 @@ export const cord_hold_entry_open = (entry: CordHoldEntry): boolean =>
 	entry.dropped_as_of_read === null &&
 	(entry.hold.state === 'waiting' || entry.hold.state === 'refused');
 
-/** Holds oldest first, as the server lists them. */
+/**
+ * Holds oldest first, as the server lists them.
+ *
+ * `created_at` reaches the client only to the second, so holds made within
+ * one second are ordered by id, not by when they were made.
+ */
 export const compare_cord_holds = (a: CordHoldJson, b: CordHoldJson): number =>
 	a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1;
 
@@ -299,6 +367,55 @@ export const to_cord_hold_groups = (
 	});
 };
 
+/** The queue page's sections, each grouped by space (`to_cord_hold_sections`). */
+export interface CordHoldSections {
+	/** Others' posts that wait, for a decider. */
+	others: Array<CordHoldGroup>;
+	/** The viewer's own that wait. */
+	own: Array<CordHoldGroup>;
+	/**
+	 * What wasn't approved: a decider's of others' posts, then the viewer's
+	 * own, in each space.
+	 */
+	not_approved: Array<CordHoldGroup>;
+}
+
+/**
+ * The queue page's sections of `holds` (the ones it may show), for the actor
+ * `self`, a decider when `deciding`, in `spaces`' order: what waits first,
+ * others' and then their own, and below it what wasn't approved, others' and
+ * their own together by space. A decider sees others'; everyone sees their
+ * own.
+ */
+export const to_cord_hold_sections = (
+	holds: ReadonlyArray<CordHoldJson>,
+	self: Uuid | null,
+	deciding: boolean,
+	spaces: ReadonlyArray<CordKnownSpace>
+): CordHoldSections => {
+	const own = (h: CordHoldJson): boolean => h.author_id === self;
+	const shown = holds.filter((h) => own(h) || deciding);
+	const refused = to_cord_hold_groups(
+		shown.filter((h) => h.state === 'refused'),
+		spaces
+	);
+	for (const group of refused) {
+		// others' first, then the viewer's own, each oldest first
+		group.holds.sort((a, b) => Number(own(a)) - Number(own(b)) || compare_cord_holds(a, b));
+	}
+	return {
+		others: to_cord_hold_groups(
+			shown.filter((h) => h.state === 'waiting' && !own(h)),
+			spaces
+		),
+		own: to_cord_hold_groups(
+			shown.filter((h) => h.state === 'waiting' && own(h)),
+			spaces
+		),
+		not_approved: refused
+	};
+};
+
 /**
  * What a hold is, in a few words, by its space's kind: "a message", "an edit
  * of a message", "a new thread", "a reply", "an edit of a post", "an edit of
@@ -366,14 +483,19 @@ export interface CordHoldEditRules {
 /**
  * A held post's edit rules, by its space's kind and what the hold says: a
  * held thread's title, or a held edit's of an opening post. A view that
- * knows more (the post a held edit is of) widens them.
+ * knows more widens them: `replaces`, the post a held edit is of, whose
+ * files a chat edit keeps, so its words may be blank beside them.
  */
 export const to_cord_hold_edit_rules = (
 	hold: CordHoldJson,
-	kind: CordKnownSpace['kind']
+	kind: CordKnownSpace['kind'],
+	replaces?: CordHoldReplacesJson | null
 ): CordHoldEditRules =>
 	kind === 'chat'
-		? { max: CORD_CHAT_MESSAGE_MAX, allow_blank: hold.attachments.length > 0 }
+		? {
+				max: CORD_CHAT_MESSAGE_MAX,
+				allow_blank: hold.attachments.length > 0 || (replaces?.attachment_count ?? 0) > 0
+			}
 		: hold.title === null
 			? { max: CORD_FORUM_POST_MAX, allow_blank: false }
 			: { max: CORD_FORUM_POST_MAX, allow_blank: false, title: hold.title };

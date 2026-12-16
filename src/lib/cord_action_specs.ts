@@ -353,6 +353,12 @@ export const to_cord_held_attachment_path = (
 export const CORD_HOLD_PER_AUTHOR_MAX = 20;
 
 /**
+ * The most holds one `cord_hold_context_list` names; the twin of the
+ * server's constant. A reader with more asks in batches.
+ */
+export const CORD_HOLD_CONTEXT_IDS_MAX = 50;
+
+/**
  * How long a refused post keeps its words and files for its author, in
  * seconds from the refusal (30 days), before they're erased; the twin of the
  * server's constant.
@@ -2327,6 +2333,68 @@ export type CordHoldListInput = Infer<typeof CordHoldListInput>;
 export const CordHoldListOutput = object({ holds: array(CordHoldJson) });
 export type CordHoldListOutput = Infer<typeof CordHoldListOutput>;
 
+export const CordHoldContextListInput = object({
+	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord to read.' }),
+	hold_ids: meta(pipe(array(Uuid), min_length(1), max_length(CORD_HOLD_CONTEXT_IDS_MAX)), {
+		id_access: { kind: 'bound', to: 'cord_id' },
+		description: `The held posts to read what's about, 1 to ${CORD_HOLD_CONTEXT_IDS_MAX}, each read once.`
+	}),
+	acting: ActingActor
+});
+export type CordHoldContextListInput = Infer<typeof CordHoldContextListInput>;
+
+/**
+ * The words a held edit would replace: its post's own, which can't change
+ * while the edit waits, since a written edit or a delete of the post drops
+ * it. `title` is an opening post's, `null` for any other; `attachment_count`
+ * the files a chat message carries, which the edit keeps, so with any its
+ * words may be blank (`0` in a forum).
+ */
+export const CordHoldReplacesJson = object({
+	title: nullable(string),
+	body: string,
+	attachment_count: pipe(number, safe_integer, min_value(0))
+});
+export type CordHoldReplacesJson = Infer<typeof CordHoldReplacesJson>;
+
+/**
+ * The post a held reply answers, as it stands: anyone who may can edit or
+ * delete it while the reply waits. A deleted one's `body` is empty;
+ * `author_id` is `null` once its author is purged.
+ */
+export const CordHoldAnswersJson = object({
+	post_id: Uuid,
+	author_id: nullable(Uuid),
+	body: string,
+	deleted: boolean
+});
+export type CordHoldAnswersJson = Infer<typeof CordHoldAnswersJson>;
+
+/**
+ * What a decision on a held post needs from the written posts, read apart
+ * from the hold so no list or push carries it: `thread_title`, a held forum
+ * reply's or edit's thread's (`null` once its opening post is deleted, for a
+ * held thread, and in chat); `replaces`, a held edit's
+ * (`CordHoldReplacesJson`), `null` for a new post; `answers`, a held reply's
+ * (`CordHoldAnswersJson`), `null` otherwise.
+ */
+export const CordHoldContextJson = object({
+	hold_id: Uuid,
+	thread_title: nullable(string),
+	replaces: nullable(CordHoldReplacesJson),
+	answers: nullable(CordHoldAnswersJson)
+});
+export type CordHoldContextJson = Infer<typeof CordHoldContextJson>;
+
+/**
+ * One context for each hold named that the caller may read and that's about
+ * something written, oldest hold first: a new chat message and a held thread
+ * are about nothing written yet, and are left out, as a hold the caller
+ * can't read is.
+ */
+export const CordHoldContextListOutput = object({ contexts: array(CordHoldContextJson) });
+export type CordHoldContextListOutput = Infer<typeof CordHoldContextListOutput>;
+
 const cord_hold_ids = {
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The post's cord." }),
 	space_id: meta(Uuid, {
@@ -3271,6 +3339,19 @@ export const cord_hold_update_action_spec = {
 		"Change the words of a post of your own that waits, or of one refused, which sends it again to wait, under `CORD_HOLD_PER_AUTHOR_MAX`; by its kind's rules, a change of its words bumping its `revision`, and the same words waiting changing nothing. A held edit changed back to its post's own words, its title included, is withdrawn instead, answered and pushed as withdrawn. Its author only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
+export const cord_hold_context_list_action_spec = {
+	method: 'cord_hold_context_list',
+	kind: 'request_response',
+	initiator: 'frontend',
+	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
+	side_effects: false,
+	input: CordHoldContextListInput,
+	output: CordHoldContextListOutput,
+	async: true,
+	rate_limit: 'account',
+	description: `What a decision on each of up to ${CORD_HOLD_CONTEXT_IDS_MAX} held posts needs from what's written: the words a held edit would replace, the post a held reply answers, and the thread a forum post is in. For whoever may read the hold, its author and the cord's owners and stewards; a hold the caller can't read, or that's gone, is left out, as one about nothing written is. Members only. A cookie session only.`
+} satisfies RequestResponseActionSpec;
+
 /**
  * A post held for approval held, changed, or decided: pushed to its author's
  * sockets and the cord's owners' and stewards', subscribed to the cord, once
@@ -3329,7 +3410,8 @@ export const cord_hold_action_specs: Array<ActionSpecUnion> = [
 	cord_hold_approve_action_spec,
 	cord_hold_refuse_action_spec,
 	cord_hold_withdraw_action_spec,
-	cord_hold_update_action_spec
+	cord_hold_update_action_spec,
+	cord_hold_context_list_action_spec
 ];
 
 /** The notification what waits pushes, which mounts with the hold verbs. */

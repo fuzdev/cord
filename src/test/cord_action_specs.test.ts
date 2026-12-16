@@ -38,6 +38,9 @@ import {
 	CordInviteCreateOutput,
 	CordInviteJson,
 	CordHoldJson,
+	CordHoldContextJson,
+	CordHoldContextListInput,
+	CORD_HOLD_CONTEXT_IDS_MAX,
 	CordForumPostCreateOutput,
 	CordForumPostUpdateOutput,
 	CordForumThreadCreateOutput,
@@ -370,7 +373,8 @@ describe('cord action specs', () => {
 			'cord_hold_approve',
 			'cord_hold_refuse',
 			'cord_hold_withdraw',
-			'cord_hold_update'
+			'cord_hold_update',
+			'cord_hold_context_list'
 		]);
 		for (const spec of all_cord_domain_action_specs) {
 			const session_only = session_methods.has(spec.method);
@@ -410,6 +414,7 @@ describe('cord action specs', () => {
 			'cord_forum_post_change_list',
 			'cord_forum_unread_list',
 			'cord_hold_list',
+			'cord_hold_context_list',
 			'cord_create',
 			'cord_invite_create',
 			'cord_invite_revoke',
@@ -1908,6 +1913,50 @@ describe('the forum inputs', () => {
 				undefined,
 				JSON.stringify(input)
 			);
+		}
+	});
+});
+
+describe('CordHoldContextListInput', () => {
+	const cord_id = '11111111-1111-4111-8111-111111111111';
+	const hold = '22222222-2222-4222-8222-222222222222';
+
+	// the server's `a_context_list_names_one_to_its_bound_of_holds_once_each`
+	test('names one to its bound of holds, a repeat allowed, as the server keeps each once', () => {
+		assert.ok(is(CordHoldContextListInput, { cord_id, hold_ids: [hold, hold] }));
+		const longest = Array.from({ length: CORD_HOLD_CONTEXT_IDS_MAX }, () => crypto.randomUUID());
+		assert.ok(is(CordHoldContextListInput, { cord_id, hold_ids: longest }));
+		for (const hold_ids of [[], [...longest, hold], null, ['nope'], hold]) {
+			const input = { cord_id, hold_ids };
+			const parsed = parse(CordHoldContextListInput, input);
+			assert.ok(!parsed.ok, JSON.stringify(hold_ids)?.slice(0, 80));
+			// reasonless, as the server's refusals are
+			assert.strictEqual(
+				resolve_issues_invalid_reason(CordHoldContextListInput, parsed.issues, input),
+				undefined
+			);
+		}
+		assert.ok(!is(CordHoldContextListInput, { cord_id, hold_ids: [hold], space_id: hold }));
+	});
+
+	test("a context's parts are each present or null", () => {
+		const none = { hold_id: hold, thread_title: null, replaces: null, answers: null };
+		assert.ok(is(CordHoldContextJson, none));
+		assert.ok(
+			is(CordHoldContextJson, {
+				...none,
+				thread_title: 't',
+				replaces: { title: null, body: 'b', attachment_count: 2 },
+				answers: { post_id: hold, author_id: null, body: '', deleted: true }
+			})
+		);
+		for (const bad of [
+			{ replaces: { title: null, body: 'b' } },
+			{ replaces: { title: null, body: 'b', attachment_count: -1 } },
+			{ answers: { post_id: hold, author_id: null, body: '' } },
+			{ thread_title: undefined }
+		]) {
+			assert.ok(!is(CordHoldContextJson, { ...none, ...bad }), JSON.stringify(bad));
 		}
 	});
 });

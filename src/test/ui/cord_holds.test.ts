@@ -1,6 +1,7 @@
 import { assert, describe, test } from 'vitest';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
+import { cord_text_length } from '#lib/cord_text.ts';
 import {
 	CORD_CHAT_MESSAGE_MAX,
 	CORD_FORUM_POST_MAX,
@@ -8,8 +9,11 @@ import {
 	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
 import {
+	CORD_HOLD_QUOTE_LENGTH_MAX,
+	CORD_HOLD_QUOTE_LINES_MAX,
 	CORD_HOLD_REFUSED_NOTE,
 	compare_cord_holds,
+	cord_hold_edit_changes_title,
 	cord_hold_entry_open,
 	cord_hold_entry_shows,
 	cord_hold_is_written_by,
@@ -20,6 +24,8 @@ import {
 	to_cord_hold_groups,
 	to_cord_hold_mark,
 	to_cord_hold_noun,
+	to_cord_hold_quote,
+	to_cord_hold_sections,
 	to_cord_hold_target,
 	to_cord_hold_what,
 	to_cord_holds_known,
@@ -345,6 +351,43 @@ describe('where holds show', () => {
 		);
 		assert.isBelow(compare_cord_holds(earlier, later), 0);
 	});
+
+	test("the queue's sections: what waits, others' then your own, then what wasn't approved", () => {
+		const porch = create_space(SPACE, { kind: 'chat', name: 'porch' });
+		const garden = create_space(OTHER_SPACE, { kind: 'forum', name: 'garden' });
+		const bea_waiting = create_chat_hold(1, { author_id: BEA });
+		const own_waiting = create_chat_hold(2);
+		const bea_refused = create_chat_hold(3, {
+			author_id: BEA,
+			state: 'refused',
+			created_at: '2026-01-03T00:00:00Z'
+		});
+		const own_refused = create_chat_hold(4, {
+			state: 'refused',
+			created_at: '2026-01-02T00:00:00Z'
+		});
+		const garden_refused = create_chat_hold(5, {
+			author_id: BEA,
+			space_id: OTHER_SPACE,
+			state: 'refused'
+		});
+		const all = [own_refused, bea_refused, garden_refused, own_waiting, bea_waiting];
+		const names = (groups: ReturnType<typeof to_cord_hold_sections>['others']) =>
+			groups.map((g) => [g.space.name, g.holds.map((h) => h.body)]);
+		// a decider: others' waiting, their own, then every one declined, others' first in a space
+		const deciding = to_cord_hold_sections(all, AUTHOR, true, [porch, garden]);
+		assert.deepEqual(names(deciding.others), [['porch', ['m1']]]);
+		assert.deepEqual(names(deciding.own), [['porch', ['m2']]]);
+		assert.deepEqual(names(deciding.not_approved), [
+			['porch', ['m3', 'm4']],
+			['garden', ['m5']]
+		]);
+		// anyone else: their own alone, what waits above what wasn't approved
+		const member = to_cord_hold_sections(all, AUTHOR, false, [porch, garden]);
+		assert.deepEqual(names(member.others), []);
+		assert.deepEqual(names(member.own), [['porch', ['m2']]]);
+		assert.deepEqual(names(member.not_approved), [['porch', ['m4']]]);
+	});
 });
 
 describe('words', () => {
@@ -408,5 +451,41 @@ describe('words', () => {
 		});
 		const reply = create_forum_hold(3, id(1), THREAD);
 		assert.isUndefined(to_cord_hold_edit_rules(reply, 'forum').title);
+	});
+
+	test("a held edit of a message with files may be blank, once what it's about says so", () => {
+		const edit = create_chat_hold(1, { act: 'edit', nonce: null, edits_id: id(7) });
+		const replaces = (attachment_count: number) => ({ title: null, body: '', attachment_count });
+		assert.isFalse(to_cord_hold_edit_rules(edit, 'chat').allow_blank);
+		assert.isFalse(to_cord_hold_edit_rules(edit, 'chat', null).allow_blank);
+		assert.isFalse(to_cord_hold_edit_rules(edit, 'chat', replaces(0)).allow_blank);
+		assert.isTrue(to_cord_hold_edit_rules(edit, 'chat', replaces(2)).allow_blank);
+	});
+
+	test("an edit's title shows when it changes the post's", () => {
+		const edit = create_forum_hold(1, id(1), THREAD, { act: 'edit', parent_id: null });
+		const replaces = { title: 'old', body: 'b', attachment_count: 0 };
+		assert.isFalse(cord_hold_edit_changes_title(edit, replaces), 'no title: the post keeps its');
+		assert.isFalse(cord_hold_edit_changes_title({ ...edit, title: 'old' }, replaces));
+		assert.isTrue(cord_hold_edit_changes_title({ ...edit, title: 'new' }, replaces));
+	});
+
+	test('a quote is kept short, never the whole of a long post', () => {
+		assert.strictEqual(to_cord_hold_quote('short and sweet'), 'short and sweet');
+		const lines = Array.from({ length: CORD_HOLD_QUOTE_LINES_MAX + 2 }, (_, i) => `line ${i}`);
+		assert.strictEqual(
+			to_cord_hold_quote(lines.join('\n')),
+			`${lines.slice(0, CORD_HOLD_QUOTE_LINES_MAX).join('\n')}…`
+		);
+		const long = 'word '.repeat(CORD_HOLD_QUOTE_LENGTH_MAX);
+		const quote = to_cord_hold_quote(long);
+		assert.ok(quote.endsWith('word…'), quote.slice(-20));
+		assert.isAtMost(cord_text_length(quote), CORD_HOLD_QUOTE_LENGTH_MAX + 1);
+		// one long word is cut where it must be
+		const unbroken = 'x'.repeat(CORD_HOLD_QUOTE_LENGTH_MAX * 2);
+		assert.strictEqual(to_cord_hold_quote(unbroken), `${'x'.repeat(CORD_HOLD_QUOTE_LENGTH_MAX)}…`);
+		// code points, not code units
+		const emoji = '🌱'.repeat(CORD_HOLD_QUOTE_LENGTH_MAX);
+		assert.strictEqual(to_cord_hold_quote(emoji), emoji);
 	});
 });

@@ -249,9 +249,9 @@ use crate::cord_chat_attachment_queries::{
     query_cord_chat_attachments_insert,
 };
 use crate::cord_hold_queries::{
-    CordHoldAct, CordHoldDraft, CordHoldEdits, CordHoldError, CordHoldRow, CordHoldTaking,
-    CordPostHeld, CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop,
-    query_cord_hold_edit_set, query_cord_hold_insert,
+    CordHoldAct, CordHoldContext, CordHoldDraft, CordHoldEdits, CordHoldError, CordHoldReplaces,
+    CordHoldRow, CordHoldTaking, CordPostHeld, CordPostSent, query_cord_hold_by_nonce,
+    query_cord_hold_edit_drop, query_cord_hold_edit_set, query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
 use crate::cord_mention_queries::query_cord_mention_resolve;
@@ -1544,4 +1544,55 @@ pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
         .collect();
     unread.sort_by_key(|u| space_ids.iter().position(|id| *id == u.space_id));
     Ok(unread)
+}
+
+/// What each of `holds`, chat holds a reader may read, is about
+/// ([`crate::cord_hold_queries`] §What a hold is about), in their order.
+///
+/// A held edit's message as it stands: its body, and how many files it
+/// carries, which the edit keeps. One read for the whole batch, each message
+/// checked against its hold's space; a new message is about nothing written,
+/// and answers an empty context. A plain read.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_chat_hold_contexts<C: GenericClient + ?Sized>(
+    client: &C,
+    holds: &[&CordHoldRow],
+) -> Result<Vec<CordHoldContext>, CellError> {
+    let message_ids: Vec<Uuid> = holds.iter().filter_map(|hold| hold.edits_id).collect();
+    let rows = if message_ids.is_empty() {
+        Vec::new()
+    } else {
+        client
+            .query(
+                "SELECT m.id, m.space_id, m.body,
+                        (SELECT count(*) FROM cord_chat_attachment a WHERE a.message_id = m.id)
+                 FROM cord_chat_message m
+                 WHERE m.id = ANY($1) AND m.deleted_at IS NULL",
+                &[&message_ids],
+            )
+            .await?
+    };
+    Ok(holds
+        .iter()
+        .map(|hold| {
+            let mut context = CordHoldContext::new(hold.id);
+            // a delete drops its held edit, so the message stands while one waits
+            context.replaces = hold.edits_id.and_then(|message_id| {
+                rows.iter()
+                    .find(|row| {
+                        row.get::<_, Uuid>(0) == message_id
+                            && row.get::<_, Uuid>(1) == hold.space_id
+                    })
+                    .map(|row| CordHoldReplaces {
+                        title: None,
+                        body: row.get(2),
+                        attachment_count: row.get(3),
+                    })
+            });
+            context
+        })
+        .collect())
 }

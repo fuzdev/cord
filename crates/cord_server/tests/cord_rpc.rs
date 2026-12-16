@@ -677,6 +677,12 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "cord_id": id, "space_id": chat, "hold_id": other, "body": 7 }),
             None,
         ),
+        (
+            "cord_hold_context_list",
+            Admits::Actors,
+            json!({ "cord_id": id, "hold_ids": [] }),
+            None,
+        ),
         // the roster setting (`cord_presence_actions.rs`)
         (
             "cord_presence_get",
@@ -1466,6 +1472,12 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({}),
             session_required(),
         ),
+        (
+            "cord_hold_context_list",
+            Caller::AdminToken,
+            json!({}),
+            session_required(),
+        ),
         // what waits: listed for a member, masked outside; a hold the space
         // doesn't hold is no hold
         (
@@ -1478,6 +1490,18 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             "cord_hold_list",
             Caller::Outsider,
             json!({ "cord_id": id }),
+            cord_not_found(),
+        ),
+        (
+            "cord_hold_context_list",
+            Caller::Admin,
+            json!({ "cord_id": id, "hold_ids": [other] }),
+            Expect::Ok(&["contexts"]),
+        ),
+        (
+            "cord_hold_context_list",
+            Caller::Outsider,
+            json!({ "cord_id": id, "hold_ids": [other] }),
             cord_not_found(),
         ),
         (

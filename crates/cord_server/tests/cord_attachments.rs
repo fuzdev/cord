@@ -1957,6 +1957,27 @@ async fn a_held_posts_files_wait_with_it() {
     assert_eq!(status, StatusCode::OK, "{held}");
     let edit_hold = held["result"]["hold"].clone();
     assert_eq!(edit_hold["act"], "edit", "{held}");
+    // what it's about counts the message's files, so the page knows its
+    // words may be blank, for its author and its deciders alike
+    for who in [member, owner] {
+        let (status, read) = w
+            .rpc(
+                who,
+                "cord_hold_context_list",
+                json!({ "cord_id": w.cord, "hold_ids": [edit_hold["id"]] }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        assert_eq!(
+            read["result"]["contexts"],
+            json!([{
+                "hold_id": edit_hold["id"],
+                "thread_title": null,
+                "replaces": { "title": null, "body": "", "attachment_count": 1 },
+                "answers": null,
+            }])
+        );
+    }
     let (status, body) = w
         .rpc(
             owner,
@@ -1982,4 +2003,14 @@ async fn a_held_posts_files_wait_with_it() {
             .expect("count")
             .get(0);
     assert_eq!(rows, 0, "an expired edit leaves no row");
+    // and what an expired post was about is no one's to read
+    let (status, read) = w
+        .rpc(
+            owner,
+            "cord_hold_context_list",
+            json!({ "cord_id": w.cord, "hold_ids": [refused_hold["id"], edit_hold["id"]] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(read["result"]["contexts"], json!([]));
 }

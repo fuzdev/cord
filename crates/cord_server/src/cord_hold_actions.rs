@@ -43,6 +43,20 @@
 //!   post's own words, title included, is withdrawn instead, waiting or
 //!   refused, since nothing is left to approve: it answers the hold
 //!   withdrawn and pushes it (`CordKinds::hold_edit_is_written`).
+//! - `cord_hold_context_list`: any member, of holds they may read, by the
+//!   list's rule. What a decision on each of `hold_ids`, one to
+//!   [`CORD_HOLD_CONTEXT_IDS_MAX`] of the cord's holds, each kept once, needs
+//!   from the written posts ([`crate::cord_hold_queries`] §What a hold is
+//!   about): `{contexts}`, each `{hold_id, thread_title, replaces, answers}`,
+//!   oldest hold first. Read apart from the holds, so no list or push carries
+//!   it. A hold the caller can't read, of another cord, or gone (withdrawn,
+//!   approved, expired, its space deleted, its author out of the cord) is
+//!   left out, as one that's about nothing written is (a new chat message, a
+//!   held thread), and nothing tells those apart. Each kind reads its own,
+//!   one read per table for the whole batch (`CordKinds::hold_contexts`).
+//!   The reads run at READ COMMITTED, each its own snapshot, so a decision
+//!   landing meanwhile may pair a hold read just before it with what it
+//!   wrote; its push says the hold is gone.
 //!
 //! The decisions and the author's own verbs answer `{hold}`, the hold as it
 //! leaves them, at the revision their change made
@@ -70,12 +84,13 @@
 //! `FOR UPDATE` last (after step 10).
 //!
 //! **Credentials.** A cookie session only, every one: the list shows words
-//! nobody else has read yet, which read like the cord live; a decision
+//! nobody else has read yet, which read like the cord live, and the contexts
+//! stand beside them, read by the same rule; a decision
 //! publishes another member's words or keeps them from everyone; and the
 //! author's verbs speak in their name.
 //!
 //! **Budgets.** The writes charge the per-account mutation budget, the list
-//! the per-account one.
+//! and the contexts the per-account one.
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec, action_handler};
@@ -95,16 +110,17 @@ use crate::cord_authz::CordRole;
 use crate::cord_forum_actions::ERROR_CORD_FORUM_THREAD_TITLE_INVALID;
 use crate::cord_forum_queries::validate_cord_forum_thread_title;
 use crate::cord_hold_queries::{
-    CordHoldError, CordHoldRow, CordHoldState, CordHoldTaking, cord_hold_approved,
-    query_cord_hold_close, query_cord_hold_deciders, query_cord_hold_get, query_cord_hold_lock,
-    query_cord_hold_reopen, query_cord_hold_words_set, query_cord_holds_for_reader,
+    CordHoldAnswers, CordHoldContext, CordHoldError, CordHoldReplaces, CordHoldRow, CordHoldState,
+    CordHoldTaking, cord_hold_approved, query_cord_hold_close, query_cord_hold_deciders,
+    query_cord_hold_get, query_cord_hold_lock, query_cord_hold_reopen, query_cord_hold_words_set,
+    query_cord_holds_for_reader,
 };
 use crate::cord_kinds::CordKinds;
 use crate::cord_member_actions::require_member;
 use crate::cord_member_queries::query_cord_member_role;
 use crate::cord_sets::{CordPushAudience, CordSets};
 use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
-use crate::cord_space_queries::{CordSpaceRow, query_cord_space_get};
+use crate::cord_space_queries::{CordSpaceRow, query_cord_space_get, query_cord_spaces_by_id};
 use crate::cord_space_write::CordSpaceWriter;
 
 /// Error reason: no hold the caller may read has that id in the space, or
@@ -125,6 +141,13 @@ pub const ERROR_CORD_HOLD_LIMIT_REACHED: &str = "cord_hold_limit_reached";
 /// Error reason: a create repeats the nonce of a post that wasn't approved:
 /// refused, or withdrawn by its author.
 pub const ERROR_CORD_POST_NOT_APPROVED: &str = "cord_post_not_approved";
+
+/// The most holds one `cord_hold_context_list` names.
+///
+/// Enough for a page of what waits, with room for a cap's worth of one
+/// author's; a reader with more asks in batches. The TS twin is
+/// `CORD_HOLD_CONTEXT_IDS_MAX` in `cord_action_specs.ts`.
+pub const CORD_HOLD_CONTEXT_IDS_MAX: usize = 50;
 
 /// The notification a hold's change pushes to its author and the cord's live
 /// owners and stewards.
@@ -158,6 +181,46 @@ struct CordHoldListInput {
         deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
     )]
     _acting: Option<Uuid>,
+}
+
+/// The input of `cord_hold_context_list`; `hold_ids` is bounded and kept
+/// once each by [`parse_cord_hold_context_list_params`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CordHoldContextListInput {
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
+    cord_id: Uuid,
+    #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid_vec")]
+    hold_ids: Vec<Uuid>,
+    #[serde(
+        default,
+        rename = "acting",
+        deserialize_with = "fuz_http::deserialize_optional_wire_uuid"
+    )]
+    _acting: Option<Uuid>,
+}
+
+/// Decode `cord_hold_context_list`'s params: one to
+/// [`CORD_HOLD_CONTEXT_IDS_MAX`] holds, each kept once, in the order first
+/// named.
+fn parse_cord_hold_context_list_params(
+    params: Value,
+) -> Result<CordHoldContextListInput, JsonrpcError> {
+    let mut input: CordHoldContextListInput = parse_strict_params(params)?;
+    if !(1..=CORD_HOLD_CONTEXT_IDS_MAX).contains(&input.hold_ids.len()) {
+        return Err(invalid_input_params(
+            &format!("'hold_ids' names 1 to {CORD_HOLD_CONTEXT_IDS_MAX} holds"),
+            None,
+        ));
+    }
+    let mut hold_ids: Vec<Uuid> = Vec::with_capacity(input.hold_ids.len());
+    for hold_id in input.hold_ids {
+        if !hold_ids.contains(&hold_id) {
+            hold_ids.push(hold_id);
+        }
+    }
+    input.hold_ids = hold_ids;
+    Ok(input)
 }
 
 #[derive(Debug, Deserialize)]
@@ -313,6 +376,27 @@ pub fn to_cord_hold_json(hold: &CordHoldRow) -> Value {
         "state": hold.state.as_str(),
         "created_at": hold.created_at,
         "updated_at": hold.updated_at,
+    })
+}
+
+/// What a hold is about, as `cord_hold_context_list` answers it:
+/// `CordHoldContextJson` in `cord_action_specs.ts`.
+#[must_use]
+pub fn to_cord_hold_context_json(context: &CordHoldContext) -> Value {
+    json!({
+        "hold_id": context.hold_id,
+        "thread_title": context.thread_title,
+        "replaces": context.replaces.as_ref().map(|replaces: &CordHoldReplaces| json!({
+            "title": replaces.title,
+            "body": replaces.body,
+            "attachment_count": replaces.attachment_count,
+        })),
+        "answers": context.answers.as_ref().map(|answers: &CordHoldAnswers| json!({
+            "post_id": answers.post_id,
+            "author_id": answers.author_id,
+            "body": answers.body,
+            "deleted": answers.deleted,
+        })),
     })
 }
 
@@ -500,12 +584,51 @@ async fn handle_cord_hold_list<C: GenericClient + ?Sized>(
         auth.actor.id,
         role.can_decide_posts(),
         input.space_id,
+        None,
         &kinds.holding_kinds(),
     )
     .await
     .map_err(|e| internal_error_with_source(METHOD, &e))?;
     let holds: Vec<Value> = holds.iter().map(to_cord_hold_json).collect();
     Ok(json!({ "holds": holds }))
+}
+
+async fn handle_cord_hold_context_list<C: GenericClient + ?Sized>(
+    client: &C,
+    auth: &RequestActorContext,
+    input: &CordHoldContextListInput,
+    kinds: &CordKinds,
+) -> Result<Value, JsonrpcError> {
+    const METHOD: &str = "cord_hold_context_list";
+    require_member(auth, input.cord_id)?;
+    let role = query_cord_member_role(client, input.cord_id, auth.actor.id)
+        .await
+        .map_err(|e| internal_error_with_source(METHOD, &e))?
+        .ok_or_else(cord_not_found)?;
+    // the list's own rule, over the holds named: what's left out is unreadable
+    let holds = query_cord_holds_for_reader(
+        client,
+        input.cord_id,
+        auth.actor.id,
+        role.can_decide_posts(),
+        None,
+        Some(&input.hold_ids),
+        &kinds.holding_kinds(),
+    )
+    .await
+    .map_err(|e| internal_error_with_source(METHOD, &e))?;
+    if holds.is_empty() {
+        return Ok(json!({ "contexts": [] }));
+    }
+    let mut space_ids: Vec<Uuid> = holds.iter().map(|hold| hold.space_id).collect();
+    space_ids.sort_unstable();
+    space_ids.dedup();
+    let spaces = query_cord_spaces_by_id(client, input.cord_id, &space_ids, kinds.mounts())
+        .await
+        .map_err(|e| internal_error_with_source(METHOD, &e))?;
+    let contexts = kinds.hold_contexts(client, METHOD, &spaces, &holds).await?;
+    let contexts: Vec<Value> = contexts.iter().map(to_cord_hold_context_json).collect();
+    Ok(json!({ "contexts": contexts }))
 }
 
 /// Whether the caller may read `hold`: its author, or a decider.
@@ -844,6 +967,26 @@ pub(crate) fn cord_hold_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<
         )
         .with_id_access(hold_access)
         .with_rate_limit(RateLimitClass::Mutation),
+        ActionSpec::read_only(
+            "cord_hold_context_list",
+            AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
+            InputShape::Object,
+            hold_handler(kinds, sets, |params, ctx, kinds, _| {
+                Box::pin(async move {
+                    let auth = ctx.auth.require_actor()?;
+                    let input = parse_cord_hold_context_list_params(params)?;
+                    fuz_db::action_db_call!(
+                        ctx,
+                        handle_cord_hold_context_list(auth, &input, &kinds)
+                    )
+                })
+            }),
+        )
+        .with_id_access(&[
+            ("cord_id", IdAccess::Member),
+            ("hold_ids[]", IdAccess::Bound { to: "cord_id" }),
+        ])
+        .with_rate_limit(RateLimitClass::Account),
     ]
 }
 
@@ -934,6 +1077,84 @@ mod tests {
         assert_eq!(
             reason(post_not_approved()),
             Some(json!(ERROR_CORD_POST_NOT_APPROVED))
+        );
+    }
+
+    #[test]
+    fn a_context_list_names_one_to_its_bound_of_holds_once_each() {
+        const CORD: &str = "11111111-1111-4111-8111-111111111111";
+        // the wire's UUIDs are version 4, as the twin's schema reads them
+        let id = |n: usize| format!("22222222-2222-4222-8222-{n:012}");
+        let parsed = parse_cord_hold_context_list_params(
+            json!({ "cord_id": CORD, "hold_ids": [id(1), id(2), id(1)] }),
+        )
+        .expect("parses");
+        assert_eq!(
+            parsed.hold_ids,
+            [id(1), id(2)]
+                .map(|id| id.parse::<Uuid>().expect("a uuid"))
+                .to_vec(),
+            "kept once each, in the order first named"
+        );
+        let longest: Vec<String> = (0..CORD_HOLD_CONTEXT_IDS_MAX).map(id).collect();
+        assert!(
+            parse_cord_hold_context_list_params(json!({ "cord_id": CORD, "hold_ids": longest }))
+                .is_ok()
+        );
+        let too_many: Vec<String> = (0..=CORD_HOLD_CONTEXT_IDS_MAX).map(id).collect();
+        for params in [
+            json!({ "cord_id": CORD, "hold_ids": [] }),
+            json!({ "cord_id": CORD, "hold_ids": too_many }),
+            json!({ "cord_id": CORD, "hold_ids": ["not-a-uuid"] }),
+            json!({ "cord_id": CORD, "hold_ids": id(1) }),
+            json!({ "cord_id": CORD }),
+            json!({ "cord_id": CORD, "hold_ids": [id(1)], "space_id": CORD }),
+        ] {
+            let err = parse_cord_hold_context_list_params(params.clone()).expect_err("refused");
+            assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
+            assert_eq!(err.data, None, "{params}");
+        }
+    }
+
+    #[test]
+    fn a_context_carries_each_part_or_null() {
+        let mut context = CordHoldContext::new(Uuid::from_u128(1));
+        assert!(context.is_empty());
+        assert_eq!(
+            to_cord_hold_context_json(&context),
+            json!({
+                "hold_id": Uuid::from_u128(1),
+                "thread_title": null,
+                "replaces": null,
+                "answers": null,
+            })
+        );
+        context.thread_title = Some("t".to_owned());
+        context.replaces = Some(CordHoldReplaces {
+            title: None,
+            body: "b".to_owned(),
+            attachment_count: 2,
+        });
+        context.answers = Some(CordHoldAnswers {
+            post_id: Uuid::from_u128(2),
+            author_id: None,
+            body: String::new(),
+            deleted: true,
+        });
+        assert!(!context.is_empty());
+        assert_eq!(
+            to_cord_hold_context_json(&context),
+            json!({
+                "hold_id": Uuid::from_u128(1),
+                "thread_title": "t",
+                "replaces": { "title": null, "body": "b", "attachment_count": 2 },
+                "answers": {
+                    "post_id": Uuid::from_u128(2),
+                    "author_id": null,
+                    "body": "",
+                    "deleted": true,
+                },
+            })
         );
     }
 

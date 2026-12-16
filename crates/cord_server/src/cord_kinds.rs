@@ -35,6 +35,11 @@
 //! presence sets are no kind's: they mount whatever the kinds
 //! ([`crate::cord_sets`]), and chat publishes its messages to them, and the
 //! forum its threads and posts.
+//! The hold verbs reach the kind that holds a post through the hooks too:
+//! to write one approved (`CordKinds::write_hold`), to check its author's
+//! new words (`CordKinds::hold_draft_validate`,
+//! `CordKinds::hold_edit_is_written`), and to read what one is about for a
+//! decision (`CordKinds::hold_contexts`), each kind its own tables.
 //! The space verbs read and write through the mounts, so a space
 //! of an unmounted kind reads as no space ([`CordKindMounts`] holds the
 //! rule).
@@ -55,12 +60,14 @@ use uuid::Uuid;
 use crate::cord_chat_actions::{
     CordChat, cord_chat_hold_body_validate, cord_chat_hold_edit_is_written,
 };
+use crate::cord_chat_queries::query_cord_chat_hold_contexts;
 use crate::cord_forum_actions::{
     CordForum, cord_forum_hold_draft_validate, cord_forum_hold_edit_is_written,
     cord_hold_title_refused,
 };
+use crate::cord_forum_queries::query_cord_forum_hold_contexts;
 use crate::cord_hold_actions::{cord_hold_action_specs, hold_not_found};
-use crate::cord_hold_queries::{CordHoldRow, CordHoldTaking};
+use crate::cord_hold_queries::{CordHoldContext, CordHoldRow, CordHoldTaking};
 use crate::cord_lines::{
     CordLines, queue_cord_line_access_ended, queue_cord_line_close, queue_cord_line_evictions,
 };
@@ -71,7 +78,7 @@ use crate::cord_space_counter_queries::{
 };
 use crate::cord_space_queries::{CordKindMounts, CordSpaceKind, CordSpaceRow};
 use crate::cord_space_write::CordSpaceWriter;
-use fuz_http::JsonrpcError;
+use fuz_http::{JsonrpcError, internal_error_with_source};
 
 /// Each mounted kind's state, held by [`crate::app::CordApp`]; a kind left
 /// unmounted is `None`.
@@ -231,6 +238,69 @@ impl CordKinds {
             }
             _ => Err(hold_not_found()),
         }
+    }
+
+    /// What each of `holds`, which a reader may read, is about, by its
+    /// space's kind ([`crate::cord_hold_queries`] §What a hold is about):
+    /// chat reads a held edit's message
+    /// ([`query_cord_chat_hold_contexts`]), and the forum a held edit's post,
+    /// a held reply's parent, and their thread's title
+    /// ([`query_cord_forum_hold_contexts`]), each one read for all of its
+    /// holds, never one a hold. `spaces` are the holds' spaces; a hold of none
+    /// of them, or of a kind not mounted, is left out, as is one about
+    /// nothing written (a new chat message, a held thread). In `holds`'
+    /// order. A plain read.
+    ///
+    /// # Errors
+    ///
+    /// The spine's internal error, as `method`, on a driver failure.
+    pub(crate) async fn hold_contexts<C: GenericClient + ?Sized>(
+        &self,
+        client: &C,
+        method: &str,
+        spaces: &[CordSpaceRow],
+        holds: &[CordHoldRow],
+    ) -> Result<Vec<CordHoldContext>, JsonrpcError> {
+        let of_kind = |kind: CordSpaceKind| -> Vec<&CordHoldRow> {
+            holds
+                .iter()
+                .filter(|hold| {
+                    spaces
+                        .iter()
+                        .any(|space| space.id == hold.space_id && space.kind == kind)
+                })
+                .collect()
+        };
+        let mut contexts = Vec::new();
+        if self.chat.is_some() {
+            let chat = of_kind(CordSpaceKind::Chat);
+            if !chat.is_empty() {
+                contexts.extend(
+                    query_cord_chat_hold_contexts(client, &chat)
+                        .await
+                        .map_err(|e| internal_error_with_source(method, &e))?,
+                );
+            }
+        }
+        if self.forum.is_some() {
+            let forum = of_kind(CordSpaceKind::Forum);
+            if !forum.is_empty() {
+                contexts.extend(
+                    query_cord_forum_hold_contexts(client, &forum)
+                        .await
+                        .map_err(|e| internal_error_with_source(method, &e))?,
+                );
+            }
+        }
+        contexts.retain(|context| !context.is_empty());
+        let order = |context: &CordHoldContext| {
+            holds
+                .iter()
+                .position(|hold| hold.id == context.hold_id)
+                .unwrap_or(usize::MAX)
+        };
+        contexts.sort_by_key(order);
+        Ok(contexts)
     }
 
     /// The kinds mounted here.
@@ -531,6 +601,7 @@ mod tests {
                 "cord_hold_refuse",
                 "cord_hold_withdraw",
                 "cord_hold_update",
+                "cord_hold_context_list",
             ]
         );
         assert_eq!(
@@ -558,6 +629,7 @@ mod tests {
                 "cord_hold_refuse",
                 "cord_hold_withdraw",
                 "cord_hold_update",
+                "cord_hold_context_list",
             ]
         );
         assert!(

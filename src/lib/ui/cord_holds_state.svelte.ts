@@ -68,6 +68,7 @@ import { AsyncSlot } from '@fuzdev/fuz_app/ui/async_slot.svelte.ts';
 import { KeyedAsyncSlot } from '@fuzdev/fuz_app/ui/keyed_async_slot.svelte.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { create_context } from '@fuzdev/fuz_ui/context_helpers.ts';
+import type { Result } from '@fuzdev/fuz_util/result.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
@@ -100,7 +101,7 @@ import {
 	type CordHoldEntry,
 	type CordHoldWrittenPost
 } from './cord_holds.ts';
-import type { CordTextSent, CordTextSettled } from './cord_text_draft.svelte.ts';
+import type { CordTextFailure, CordTextRefusal } from './cord_text_draft.svelte.ts';
 
 /** What `CordHoldsState` needs. */
 export interface CordHoldsStateOptions {
@@ -117,6 +118,18 @@ export interface CordHoldUpdateRules {
 	/** The new title, for a held thread or a held edit of an opening post; absent, it stays as held. */
 	title?: string;
 }
+
+/**
+ * How an update of a hold settled: as `CordTextSettled`, and `gone` when the
+ * hold had gone before it arrived (not found), so its words went nowhere.
+ */
+export type CordHoldUpdateSettled = Result<{ gone?: boolean }, CordTextFailure>;
+
+/** What `update` answers at once, as `CordTextSent`, settling as `CordHoldUpdateSettled`. */
+export type CordHoldUpdateSent = Result<
+	{ settled: Promise<CordHoldUpdateSettled>; keep?: boolean },
+	CordTextRefusal
+>;
 
 /** One cord's holds, kept live, and the verbs on them. See the module doc. */
 export class CordHoldsState {
@@ -364,10 +377,12 @@ export class CordHoldsState {
 	/**
 	 * Change the words of the caller's hold `hold_id`, checked by `rules`:
 	 * answers at once whether it took them, and settles once the server
-	 * answers. Not optimistic: the hold keeps its words until then.
+	 * answers. Not optimistic: the hold keeps its words until then. One gone
+	 * before its update arrived settles `ok`, with nothing left to edit, and
+	 * says so (`gone`), as its words went nowhere.
 	 */
-	update(hold_id: Uuid, text: string, rules: CordHoldUpdateRules): CordTextSent {
-		return untrack((): CordTextSent => {
+	update(hold_id: Uuid, text: string, rules: CordHoldUpdateRules): CordHoldUpdateSent {
+		return untrack((): CordHoldUpdateSent => {
 			const entry = this.entries.get(hold_id);
 			const hold = entry?.hold;
 			const { cord_id } = this;
@@ -403,10 +418,10 @@ export class CordHoldsState {
 					thrown = error;
 					throw error;
 				}
-			}).then((output): CordTextSettled => {
+			}).then((output): CordHoldUpdateSettled => {
 				if (output) return { ok: true };
 				// gone meanwhile: dropped, and there's nothing left to edit
-				if (rpc_error_reason(thrown) === ERROR_CORD_HOLD_NOT_FOUND) return { ok: true };
+				if (rpc_error_reason(thrown) === ERROR_CORD_HOLD_NOT_FOUND) return { ok: true, gone: true };
 				return { ok: false, ...to_cord_edit_failure(thrown) };
 			});
 			return { ok: true, settled };

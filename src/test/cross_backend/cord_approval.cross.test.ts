@@ -36,11 +36,13 @@ import {
 	CordForumPostUpdateOutput,
 	CordForumThreadCreateOutput,
 	CordForumThreadListOutput,
+	CordHoldContextListOutput,
 	CordHoldEventParams,
 	CordHoldListOutput,
 	CordHoldOutput,
 	CordSpaceListOutput,
 	ERROR_CORD_HOLD_CHANGED,
+	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_HOLD_NOT_FOUND,
 	ERROR_CORD_POST_NOT_APPROVED,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
@@ -65,8 +67,11 @@ import { CORD_MEMBER, CORD_OWNER, CORD_STEWARD } from '#lib/cord_roles.ts';
  * viewer. In a forum the same: a member's thread waits and, approved, is
  * pushed as `cord_forum_event` and listed; a reply refused is reopened by its
  * author's change, then approved; an opening post's edit waits beside it,
- * retitled by its author, and approved writes both. Each test starts from a
- * fresh keeper and no cords (`_testing_reset`).
+ * retitled by its author, and approved writes both. What a hold is about
+ * (`cord_hold_context_list`): a decider and the author read a held edit's
+ * words as they stand and a held reply's parent, another member nothing, and
+ * someone outside the cord is masked. Each test starts from a fresh keeper
+ * and no cords (`_testing_reset`).
  */
 
 /** Send `body` to `space_id` as `caller` under `nonce`, answering the outcome. */
@@ -964,5 +969,103 @@ describe('approval in a forum', () => {
 		} finally {
 			await close_all(sockets);
 		}
+	});
+});
+
+describe('what a hold is about', () => {
+	test('a decider reads what a held edit and a held reply are about, another member nothing', async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const table = await create_space(fixture, cord.id, 'chat', 'the table');
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		const bea = await fixture.create_account({ username: 'bea' });
+		const cyd = await fixture.create_account({ username: 'cyd' });
+		const dov = await fixture.create_account({ username: 'dov' });
+		await join_cord(fixture, cord.id, ada);
+		await join_cord(fixture, cord.id, bea);
+		await join_cord(fixture, cord.id, cyd, CORD_STEWARD);
+		const approval = async (approval_required: boolean) =>
+			expect_output(
+				await call(fixture, fixture, 'cord_approval_set', { cord_id: cord.id, approval_required }),
+				CordApprovalSetOutput
+			);
+		await approval(false);
+		const sent = await send(fixture, ada, cord.id, table, 'as written');
+		if (sent.outcome !== 'written') assert.fail('written while approval is off');
+		await approval(true);
+		const edited = expect_output(
+			await call(fixture, ada, 'cord_chat_message_update', {
+				cord_id: cord.id,
+				space_id: table,
+				message_id: sent.message.id,
+				body: 'as it would be'
+			}),
+			CordChatMessageUpdateOutput
+		);
+		if (edited.outcome !== 'waiting') assert.fail('the edit waits');
+		const thread = expect_output(
+			await call(fixture, fixture, 'cord_forum_thread_create', {
+				cord_id: cord.id,
+				space_id: board,
+				title: 'the question',
+				body: 'what do we bring?',
+				nonce: crypto.randomUUID()
+			}),
+			CordForumThreadCreateOutput
+		);
+		if (thread.outcome !== 'written') assert.fail("the owner's thread is written");
+		const replied = expect_output(
+			await call(fixture, ada, 'cord_forum_post_create', {
+				cord_id: cord.id,
+				space_id: board,
+				parent_id: thread.post.id,
+				body: 'bread',
+				nonce: crypto.randomUUID()
+			}),
+			CordForumPostCreateOutput
+		);
+		if (replied.outcome !== 'waiting') assert.fail('the reply waits');
+		const message = await hold(fixture, ada, cord.id, table, 'a new message');
+
+		const read = async (caller: Caller) =>
+			expect_output(
+				await call(fixture, caller, 'cord_hold_context_list', {
+					cord_id: cord.id,
+					hold_ids: [edited.hold.id, replied.hold.id, message.id]
+				}),
+				CordHoldContextListOutput
+			).contexts.toSorted((a, b) => a.hold_id.localeCompare(b.hold_id));
+		const expected = [
+			{
+				hold_id: edited.hold.id,
+				thread_title: null,
+				replaces: { title: null, body: 'as written', attachment_count: 0 },
+				answers: null
+			},
+			{
+				hold_id: replied.hold.id,
+				thread_title: 'the question',
+				replaces: null,
+				answers: {
+					post_id: thread.post.id,
+					author_id: fixture.actor.id,
+					body: 'what do we bring?',
+					deleted: false
+				}
+			}
+		].toSorted((a, b) => a.hold_id.localeCompare(b.hold_id));
+		// a new message is about nothing written, and is left out
+		assert.deepEqual(await read(cyd), expected, 'a steward reads the words an edit replaces');
+		assert.deepEqual(await read(ada), expected, 'its author reads them too');
+		assert.deepEqual(await read(bea), [], "another member reads nothing of someone else's");
+		assert_refused(
+			await call(fixture, dov, 'cord_hold_context_list', {
+				cord_id: cord.id,
+				hold_ids: [edited.hold.id]
+			}),
+			ERROR_CORD_NOT_FOUND,
+			JSONRPC_ERROR_CODES.not_found
+		);
 	});
 });

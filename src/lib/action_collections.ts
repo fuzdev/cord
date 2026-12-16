@@ -117,6 +117,7 @@ export const ActionSpecs: ActionSpecs = {
 	cord_hold_refuse: cord_specs.cord_hold_refuse_action_spec,
 	cord_hold_withdraw: cord_specs.cord_hold_withdraw_action_spec,
 	cord_hold_update: cord_specs.cord_hold_update_action_spec,
+	cord_hold_context_list: cord_specs.cord_hold_context_list_action_spec,
 	cord_chat_event: cord_specs.cord_chat_event_action_spec,
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
 	cord_forum_event: cord_specs.cord_forum_event_action_spec,
@@ -240,6 +241,7 @@ export type ActionSpecs = {
 	readonly cord_hold_refuse: typeof cord_specs.cord_hold_refuse_action_spec;
 	readonly cord_hold_withdraw: typeof cord_specs.cord_hold_withdraw_action_spec;
 	readonly cord_hold_update: typeof cord_specs.cord_hold_update_action_spec;
+	readonly cord_hold_context_list: typeof cord_specs.cord_hold_context_list_action_spec;
 	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
 	readonly cord_forum_event: typeof cord_specs.cord_forum_event_action_spec;
@@ -402,6 +404,7 @@ export interface ActionInputs {
 	cord_hold_refuse: Infer<typeof cord_specs.cord_hold_refuse_action_spec.input>;
 	cord_hold_withdraw: Infer<typeof cord_specs.cord_hold_withdraw_action_spec.input>;
 	cord_hold_update: Infer<typeof cord_specs.cord_hold_update_action_spec.input>;
+	cord_hold_context_list: Infer<typeof cord_specs.cord_hold_context_list_action_spec.input>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
 	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.input>;
@@ -580,6 +583,7 @@ export interface ActionCallInputs {
 	cord_hold_refuse: InferInput<typeof cord_specs.cord_hold_refuse_action_spec.input>;
 	cord_hold_withdraw: InferInput<typeof cord_specs.cord_hold_withdraw_action_spec.input>;
 	cord_hold_update: InferInput<typeof cord_specs.cord_hold_update_action_spec.input>;
+	cord_hold_context_list: InferInput<typeof cord_specs.cord_hold_context_list_action_spec.input>;
 	cord_chat_event: InferInput<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: InferInput<
 		typeof cord_specs.cord_chat_reaction_event_action_spec.input
@@ -742,6 +746,7 @@ export interface ActionOutputs {
 	cord_hold_refuse: Infer<typeof cord_specs.cord_hold_refuse_action_spec.output>;
 	cord_hold_withdraw: Infer<typeof cord_specs.cord_hold_withdraw_action_spec.output>;
 	cord_hold_update: Infer<typeof cord_specs.cord_hold_update_action_spec.output>;
+	cord_hold_context_list: Infer<typeof cord_specs.cord_hold_context_list_action_spec.output>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
 	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.output>;
@@ -1240,6 +1245,11 @@ export interface ActionEventDatas {
 		'cord_hold_update',
 		ActionInputs['cord_hold_update'],
 		ActionOutputs['cord_hold_update']
+	>;
+	cord_hold_context_list: ActionEventRequestResponseData<
+		'cord_hold_context_list',
+		ActionInputs['cord_hold_context_list'],
+		ActionOutputs['cord_hold_context_list']
 	>;
 	cord_chat_event: ActionEventRemoteNotificationData<
 		'cord_chat_event',

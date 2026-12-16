@@ -6,15 +6,33 @@
 	 * from then.
 	 *
 	 * The cord's owners and stewards see every post the cord's members wrote
-	 * that waits, or wasn't approved and is still kept, grouped by space in
-	 * the spaces' order, each with its author, what it is ("a reply", "an edit
-	 * of a post"), where ("in …", the thread's title, read for it,
-	 * `CordHoldThreads`, linking to the thread, or the space), when, and its
-	 * words and files, with approve and decline (`CordHeldPost`). A decision
-	 * that meets words changed since reads them again and says so. Anyone's
-	 * own posts waiting show in their own section, with their author's
-	 * controls, as they do in their spaces. A hold whose space is gone, or
-	 * whose author has left, isn't shown, as the server drops it.
+	 * that waits, grouped by space in the spaces' order, each with its author,
+	 * what it is ("a reply", "an edit of a post"), where ("in …", the thread's
+	 * title, linking to the thread, or the space), when, and its words and
+	 * files, with approve and decline (`CordHeldPost`). Beside each is what it's
+	 * about, read apart from it (`CordHoldContexts`): a held edit's words as
+	 * they stand and as they'd be, a held reply's parent quoted short. A
+	 * decision that meets words changed since reads them again and says so.
+	 * Anyone's own posts waiting show in their own section, with their author's
+	 * controls, as they do in their spaces; a held edit of a message with files
+	 * may be blanked there, as in chat, once what it's about is read. Below
+	 * what waits, "Not approved" holds what was declined and is still kept: a
+	 * decider's of others' posts, approve still on each, and the viewer's own.
+	 * The tab's count stays what waits. A hold whose space is gone, or whose
+	 * author has left, isn't shown, as the server drops it.
+	 *
+	 * What a hold is about is read for what's shown, in one batch, as the page
+	 * opens, as a hold is first heard of, and on each new subscription; a
+	 * kind's push about a post or thread some context shows reads that context
+	 * again, so words taken down don't stay up here.
+	 *
+	 * The page keeps its posts' open edits (`CordHoldEditDrafts`), since a
+	 * post moves between sections as it's declined or sent again: one being
+	 * edited reopens in its new place with what was typed. An edit whose post
+	 * stops waiting before it's saved (approved as it stood, withdrawn
+	 * elsewhere) closes, and what was typed, if changed, title and words, is
+	 * kept below to copy before leaving; one its author withdraws or dismisses
+	 * here goes quietly.
 	 *
 	 * @module
 	 */
@@ -29,11 +47,15 @@
 	import { cord_page_state_context } from '#lib/ui/cord_page_state.svelte.ts';
 	import { cord_spaces_state_context } from '#lib/ui/cord_spaces_state.svelte.ts';
 	import { cord_holds_state_context } from '#lib/ui/cord_holds_state.svelte.ts';
-	import { CordHoldThreads } from '#lib/ui/cord_hold_threads.svelte.ts';
+	import { CordHoldContexts } from '#lib/ui/cord_hold_contexts.svelte.ts';
+	import { CordHoldEditDrafts } from '#lib/ui/cord_hold_edit_drafts.svelte.ts';
+	import { cord_subscriptions_state_context } from '#lib/ui/cord_subscriptions_state.svelte.ts';
 	import {
+		CORD_HOLDS_NOT_APPROVED_HEADING,
+		type CordHoldGroup,
 		to_cord_hold_edit_rules,
-		to_cord_hold_groups,
 		to_cord_hold_noun,
+		to_cord_hold_sections,
 		to_cord_hold_target,
 		to_cord_hold_what,
 		to_cord_holds_known
@@ -62,7 +84,12 @@
 		void cord_page.fetch_members(cord_id);
 	});
 
-	const thread_titles = $derived(cord_id ? new CordHoldThreads({ api, cord_id }) : null);
+	const subscriptions = cord_subscriptions_state_context.get_maybe();
+	const contexts = $derived(cord_id && holds ? new CordHoldContexts({ api, cord_id }) : null);
+	$effect(() => {
+		const current = contexts;
+		return () => current?.dispose();
+	});
 
 	const spaces: ReadonlyArray<CordKnownSpace> = $derived(
 		(cord_id && spaces_state.loaded_spaces(cord_id)) || []
@@ -79,28 +106,52 @@
 			: []
 	);
 	const self = $derived(cord_page.self_actor_id);
-	const own = $derived(
-		to_cord_hold_groups(
-			known.filter((h) => h.author_id === self),
-			spaces
-		)
-	);
-	const others = $derived(
-		cord_page.can_manage
-			? to_cord_hold_groups(
-					known.filter((h) => h.author_id !== self),
-					spaces
-				)
-			: []
+	const sections = $derived(to_cord_hold_sections(known, self, cord_page.can_manage, spaces));
+	/** Every hold the page shows, in its sections. */
+	const shown = $derived(
+		[...sections.others, ...sections.own, ...sections.not_approved].flatMap((g) => g.holds)
 	);
 
-	$effect(
-		() => cord_id && cord_page.ensure_actors(cord_id, new Set(known.map((h) => h.author_id)))
-	);
+	// the open edits, the cord's alone; an edit goes once its hold is no
+	// longer open: approved, withdrawn, or missing from a later read
+	const drafts = $derived(cord_id ? new CordHoldEditDrafts() : null);
 	$effect(() => {
-		for (const hold of known) {
-			if (hold.thread_id) thread_titles?.ensure(hold.space_id, hold.thread_id);
+		if (!loaded || !holds) return;
+		drafts?.keep_only(new Set(holds.open.map((h) => h.id)));
+	});
+
+	// what's shown is read for what it's about, as it's first shown
+	$effect(() => contexts?.ensure(shown));
+	// a new subscription reads it all again, since a push may have been missed
+	$effect(() => {
+		if (cord_id) contexts?.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
+	});
+	// a post or thread some context shows changed: that context is read again
+	$effect(() => {
+		const current = contexts;
+		if (!current || !subscriptions) return;
+		const stops = [
+			subscriptions.listen_all_spaces('cord_chat_event', (params) => {
+				if (params.cord_id === current.cord_id) current.note_post(params.message.id);
+			}),
+			subscriptions.listen_all_spaces('cord_forum_event', (params) => {
+				if (params.cord_id !== current.cord_id) return;
+				current.note_post(params.post?.id ?? null, params.thread);
+			})
+		];
+		return () => {
+			for (const stop of stops) stop();
+		};
+	});
+
+	$effect(() => {
+		if (!cord_id) return;
+		const actors: Array<Uuid | null> = known.map((h) => h.author_id);
+		for (const hold of shown) {
+			const answers = contexts?.context(hold.id)?.answers;
+			if (answers) actors.push(answers.author_id);
 		}
+		cord_page.ensure_actors(cord_id, actors);
 	});
 
 	let now = $state.raw(Date.now());
@@ -159,60 +210,54 @@
 	{:else}
 		<p class="text_50">loading…</p>
 	{/if}
-{:else if !own.length && !others.length}
-	<p class="text_50">Nothing is waiting.</p>
 {:else}
-	{#if others.length}
-		{#each others as group (group.space.id)}
-			<section aria-label="waiting in {to_cord_isolated(group.space.name)}">
-				<h3><a href={space_href(group.space)}><bdi>{group.space.name}</bdi></a></h3>
-				<ul class="unstyled column gap_md">
-					{#each group.holds as hold (hold.id)}
-						{@const rules = to_cord_hold_edit_rules(hold, group.space.kind)}
-						<li>
-							<CordHeldPost
-								{hold}
-								target={target(hold, group.space)}
-								decider
-								max={rules.max}
-								allow_blank={rules.allow_blank}
-							>
-								{#snippet head()}
-									{@render about(hold, group.space)}
-								{/snippet}
-							</CordHeldPost>
-						</li>
-					{/each}
-				</ul>
-			</section>
-		{/each}
+	{#if !sections.others.length && !sections.own.length}
+		<p class="text_50">Nothing is waiting.</p>
 	{/if}
-	{#if own.length}
+	{#each sections.others as group (group.space.id)}
+		<section aria-label="waiting in {to_cord_isolated(group.space.name)}">
+			<h3><a href={space_href(group.space)}><bdi>{group.space.name}</bdi></a></h3>
+			{@render held_list(group)}
+		</section>
+	{/each}
+	{#if sections.own.length}
 		<section aria-labelledby="own-heading">
 			<h3 id="own-heading">Your posts waiting</h3>
-			{#each own as group (group.space.id)}
+			{#each sections.own as group (group.space.id)}
 				<h4><a href={space_href(group.space)}><bdi>{group.space.name}</bdi></a></h4>
-				<ul class="unstyled column gap_md">
-					{#each group.holds as hold (hold.id)}
-						{@const rules = to_cord_hold_edit_rules(hold, group.space.kind)}
-						<li>
-							<CordHeldPost
-								{hold}
-								target={target(hold, group.space)}
-								max={rules.max}
-								allow_blank={rules.allow_blank}
-								title={rules.title}
-							>
-								{#snippet head()}
-									{@render about(hold, group.space)}
-								{/snippet}
-							</CordHeldPost>
-						</li>
-					{/each}
-				</ul>
+				{@render held_list(group)}
 			{/each}
 		</section>
 	{/if}
+	{#if sections.not_approved.length}
+		<section aria-labelledby="not-approved-heading">
+			<h3 id="not-approved-heading">{CORD_HOLDS_NOT_APPROVED_HEADING}</h3>
+			{#each sections.not_approved as group (group.space.id)}
+				<h4><a href={space_href(group.space)}><bdi>{group.space.name}</bdi></a></h4>
+				{@render held_list(group)}
+			{/each}
+		</section>
+	{/if}
+{/if}
+{#if drafts?.unsent.length}
+	<section class="kept" aria-label="what you were writing">
+		<p class="text_50 font_size_sm">
+			An edit you were writing wasn't saved, since its post isn't waiting anymore. What you typed is
+			kept below, to copy before you leave this page.
+		</p>
+		{#each drafts.unsent as unsent, i (i)}
+			{@const of = drafts.unsent.length > 1 ? `, ${i + 1} of ${drafts.unsent.length}` : ''}
+			{#if unsent.title !== null}
+				<input
+					type="text"
+					readonly
+					value={unsent.title}
+					aria-label="the title you were writing{of}"
+				/>
+			{/if}
+			<textarea readonly rows="4" aria-label="what you were writing{of}">{unsent.body}</textarea>
+		{/each}
+	</section>
 {/if}
 {#if holds?.catching_up.error}
 	<p class="text_50 font_size_sm" role="status">
@@ -220,10 +265,40 @@
 	</p>
 {/if}
 
+<!-- a space's held posts: a decider's controls on others', the author's on their own -->
+{#snippet held_list(group: CordHoldGroup)}
+	<ul class="unstyled column gap_md">
+		{#each group.holds as hold (hold.id)}
+			{@const context = contexts?.context(hold.id)}
+			{@const own = hold.author_id === self}
+			{@const rules = to_cord_hold_edit_rules(hold, group.space.kind, context?.replaces)}
+			<li>
+				<CordHeldPost
+					{hold}
+					target={target(hold, group.space)}
+					decider={!own}
+					max={rules.max}
+					allow_blank={rules.allow_blank}
+					title={own ? rules.title : undefined}
+					{context}
+					context_failed={contexts?.failed(hold.id) ?? false}
+					onretry={() => contexts?.retry()}
+					name_of={(actor_id) => cord_page.actor_name(actor_id)}
+					drafts={drafts ?? undefined}
+				>
+					{#snippet head()}
+						{@render about(hold, group.space)}
+					{/snippet}
+				</CordHeldPost>
+			</li>
+		{/each}
+	</ul>
+{/snippet}
+
 <!-- whose a hold is, what it is, where, and when -->
 {#snippet about(hold: CordHoldJson, space: CordKnownSpace)}
 	{@const author = cord_page.actor_name(hold.author_id)}
-	{@const thread_title = hold.thread_id ? thread_titles?.title(hold.thread_id) : undefined}
+	{@const thread_title = hold.thread_id ? contexts?.context(hold.id)?.thread_title : undefined}
 	<div class="text_50 font_size_sm">
 		<strong class="text_70">
 			{#if hold.author_id === self}

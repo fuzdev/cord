@@ -66,7 +66,19 @@
 //! who see its space, which managers always do; to anyone else in the cord a
 //! hold is no hold, as a missing one reads ([`query_cord_holds_for_reader`]).
 //! A hold whose author is no longer a live member of the cord reads as none
-//! too, as does one whose words are erased.
+//! too, as does one whose words are erased. A list names which holds it
+//! reads, or reads them all.
+//!
+//! **What a hold is about.** Beside a hold, read apart from it, is what a
+//! decision on it needs from the written posts ([`CordHoldContext`]): the
+//! words a held edit would replace, the post a held reply answers, and the
+//! thread a forum hold is in. Each kind reads its own
+//! (`CordKinds::hold_contexts`). The words a held edit replaces can't change
+//! while it waits: a written edit of its post, and a delete, drop it (§What
+//! drops a hold), and the author's only other edit of the post changes the
+//! held words instead, so what's read is what approving it replaces for as
+//! long as it waits. The post a reply answers is read as it stands, since
+//! anyone who may can edit or delete it meanwhile.
 //!
 //! **Locks.** A hold's row comes after the space's counter, after a chat edit's
 //! message row, and before a forum's post and thread rows: lib.rs §Lock order,
@@ -241,6 +253,63 @@ impl CordHoldRow {
     pub const fn keeps_words(&self) -> bool {
         matches!(self.state, CordHoldState::Waiting | CordHoldState::Refused)
     }
+}
+
+/// What a decision on a hold needs beside it, read from the written posts
+/// (module doc §What a hold is about): `CordHoldContextJson` in
+/// `cord_action_specs.ts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordHoldContext {
+    pub hold_id: Uuid,
+    /// The title of a held reply's or edit's thread, `None` for a thread
+    /// whose opening post is deleted, for a held thread, and in chat.
+    pub thread_title: Option<String>,
+    /// A held edit's post as it stands, `None` for a create.
+    pub replaces: Option<CordHoldReplaces>,
+    /// The post a held reply answers, `None` for anything else.
+    pub answers: Option<CordHoldAnswers>,
+}
+
+impl CordHoldContext {
+    /// No context for `hold_id` yet.
+    #[must_use]
+    pub const fn new(hold_id: Uuid) -> Self {
+        Self {
+            hold_id,
+            thread_title: None,
+            replaces: None,
+            answers: None,
+        }
+    }
+
+    /// Whether it says nothing, as for a new chat message, which is about
+    /// nothing written.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.thread_title.is_none() && self.replaces.is_none() && self.answers.is_none()
+    }
+}
+
+/// The words a held edit would replace: its post's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordHoldReplaces {
+    /// An opening post's title, `None` for any other post.
+    pub title: Option<String>,
+    pub body: String,
+    /// The files the post carries, which an edit keeps: a chat message's,
+    /// `0` in a forum. With any, the edit's words may be blank.
+    pub attachment_count: i64,
+}
+
+/// The post a held reply answers, as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CordHoldAnswers {
+    pub post_id: Uuid,
+    /// `None` once its author is purged.
+    pub author_id: Option<Uuid>,
+    /// Empty once it's deleted.
+    pub body: String,
+    pub deleted: bool,
 }
 
 /// Why a hold was refused, or a write that would hold.
@@ -910,12 +979,14 @@ pub fn cord_hold_approved(hold: &CordHoldRow) -> CordHoldRow {
 }
 
 /// The holds of the cord `cord_id` that keep their words, waiting or
-/// refused, that the actor `reader_id` may read: every one in a space they
-/// see when `managing` (an owner or steward), else their own.
+/// refused, that the actor `reader_id` may read.
 ///
-/// Holds of authors no longer live members, and of spaces deleted or of a kind
-/// not among `kinds` (the mounted kinds that hold), read as none. Oldest first.
-/// A plain read with no lock.
+/// Every one in a space they see when `managing` (an owner or steward), else
+/// their own; only those of `hold_ids` when it's given. Holds of authors no
+/// longer live members, and of spaces deleted or of a kind not among `kinds`
+/// (the mounted kinds that hold), read as none. Oldest first. A plain read
+/// with no lock: the one rule for who reads a hold, which every read of one
+/// goes through.
 ///
 /// # Errors
 ///
@@ -926,6 +997,7 @@ pub async fn query_cord_holds_for_reader<C: GenericClient + ?Sized>(
     reader_id: Uuid,
     managing: bool,
     space_id: Option<Uuid>,
+    hold_ids: Option<&[Uuid]>,
     kinds: &[&str],
 ) -> Result<Vec<CordHoldRow>, CellError> {
     let author_live = live_cord_grant_sql("1", "rg.scope_id = $3 AND rg.actor_id = h.author_id");
@@ -935,6 +1007,7 @@ pub async fn query_cord_holds_for_reader<C: GenericClient + ?Sized>(
          WHERE h.cord_id = $3 AND (h.closed_as IS NULL OR h.closed_as = 'refused')
            AND ($5 OR h.author_id = $4)
            AND ($6::uuid IS NULL OR h.space_id = $6)
+           AND ($9::uuid[] IS NULL OR h.id = ANY($9))
            AND s.parent_id = $3 AND s.kind = $7 AND s.deleted_at IS NULL
            AND s.data->>'kind' = ANY($8::text[])
            AND {visible}
@@ -955,6 +1028,7 @@ pub async fn query_cord_holds_for_reader<C: GenericClient + ?Sized>(
                 &space_id,
                 &CORD_SPACE_CELL_KIND,
                 &kinds,
+                &hold_ids,
             ],
         )
         .await?;

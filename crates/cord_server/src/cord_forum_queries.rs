@@ -192,9 +192,10 @@ use crate::cord_forum_read_queries::{
     CordForumThreadUnread, cord_forum_unread_sql, query_cord_forum_threads_unread,
 };
 use crate::cord_hold_queries::{
-    CordHoldAct, CordHoldDraft, CordHoldEdits, CordHoldError, CordHoldRow, CordHoldTaking,
-    CordPostHeld, CordPostSent, query_cord_hold_by_nonce, query_cord_hold_edit_drop,
-    query_cord_hold_edit_set, query_cord_hold_insert,
+    CordHoldAct, CordHoldAnswers, CordHoldContext, CordHoldDraft, CordHoldEdits, CordHoldError,
+    CordHoldReplaces, CordHoldRow, CordHoldTaking, CordPostHeld, CordPostSent,
+    query_cord_hold_by_nonce, query_cord_hold_edit_drop, query_cord_hold_edit_set,
+    query_cord_hold_insert,
 };
 use crate::cord_member_queries::query_cord_may_moderate;
 use crate::cord_queries::{CordNameError, validate_name_under_cord_rules};
@@ -1437,6 +1438,119 @@ pub async fn query_cord_forum_post_written_words<C: GenericClient + ?Sized>(
         )
         .await?
         .map(|row| (row.get(0), row.get(1))))
+}
+
+/// What each of `holds`, forum holds a reader may read, is about
+/// ([`crate::cord_hold_queries`] §What a hold is about), in their order.
+///
+/// A held reply's or edit's thread's title, a held edit's post as it stands,
+/// and the post a held reply answers. One read of `cord_forum_post` for the
+/// whole batch, each post checked against its hold's space; a held thread
+/// is about nothing written yet, and answers an empty context. A plain read.
+///
+/// # Errors
+///
+/// [`CellError::Db`] on a driver failure.
+pub async fn query_cord_forum_hold_contexts<C: GenericClient + ?Sized>(
+    client: &C,
+    holds: &[&CordHoldRow],
+) -> Result<Vec<CordHoldContext>, CellError> {
+    /// A post as a context reads it.
+    struct Post {
+        id: Uuid,
+        space_id: Uuid,
+        thread_id: Uuid,
+        opens: bool,
+        author_id: Option<Uuid>,
+        title: Option<String>,
+        body: String,
+        deleted: bool,
+    }
+    let mut post_ids: Vec<Uuid> = Vec::new();
+    let mut thread_ids: Vec<Uuid> = Vec::new();
+    for hold in holds {
+        post_ids.extend(hold.edits_id);
+        if hold.act == CordHoldAct::Create {
+            post_ids.extend(hold.parent_id);
+        }
+        thread_ids.extend(hold.thread_id);
+    }
+    if post_ids.is_empty() && thread_ids.is_empty() {
+        return Ok(holds
+            .iter()
+            .map(|hold| CordHoldContext::new(hold.id))
+            .collect());
+    }
+    let rows = client
+        .query(
+            "SELECT id, space_id, thread_id, parent_id, author_id, title, body,
+                    deleted_at IS NOT NULL
+             FROM cord_forum_post
+             WHERE id = ANY($1) OR (thread_id = ANY($2) AND parent_id IS NULL)",
+            &[&post_ids, &thread_ids],
+        )
+        .await?;
+    let posts: Vec<Post> = rows
+        .iter()
+        .map(|row| Post {
+            id: row.get(0),
+            space_id: row.get(1),
+            thread_id: row.get(2),
+            opens: row.get::<_, Option<Uuid>>(3).is_none(),
+            author_id: row.get(4),
+            title: row.get(5),
+            body: row.get(6),
+            deleted: row.get(7),
+        })
+        .collect();
+    let post_in = |space_id: Uuid, post_id: Uuid| {
+        posts
+            .iter()
+            .find(|post| post.id == post_id && post.space_id == space_id)
+    };
+    Ok(holds
+        .iter()
+        .map(|hold| {
+            let mut context = CordHoldContext::new(hold.id);
+            // a deleted opening post's title is erased: the thread has none left
+            context.thread_title = hold.thread_id.and_then(|thread_id| {
+                posts
+                    .iter()
+                    .find(|post| {
+                        post.opens && post.thread_id == thread_id && post.space_id == hold.space_id
+                    })
+                    .and_then(|post| post.title.clone())
+                    .filter(|title| !title.is_empty())
+            });
+            // a delete drops its held edit, so the post stands while one waits
+            context.replaces = hold
+                .edits_id
+                .and_then(|post_id| post_in(hold.space_id, post_id))
+                .filter(|post| !post.deleted)
+                .map(|post| CordHoldReplaces {
+                    title: post.title.clone(),
+                    body: post.body.clone(),
+                    attachment_count: 0,
+                });
+            context.answers = match hold.act {
+                CordHoldAct::Create => hold
+                    .parent_id
+                    .and_then(|parent_id| post_in(hold.space_id, parent_id))
+                    .map(|post| CordHoldAnswers {
+                        post_id: post.id,
+                        author_id: post.author_id,
+                        body: if post.deleted {
+                            String::new()
+                        } else {
+                            post.body.clone()
+                        },
+                        deleted: post.deleted,
+                    }),
+                CordHoldAct::Edit => None,
+            };
+            context
+        })
+        .collect())
 }
 
 /// Whether the post `post_id` of the forum space `space_id` is its thread's

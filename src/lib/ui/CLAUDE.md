@@ -52,8 +52,10 @@ Built by the page that shows it:
   cord, its members, your role, and the names of who wrote what
 - `cord_holds_state.svelte.ts` — with chat or the forum mounted, the cord
   layout's one `CordHoldsState`: what waits for approval, kept live, which
-  the waiting page and the spaces' views share; `cord_hold_threads.svelte.ts`
-  — the titles of held posts' threads, for the waiting page
+  the waiting page and the spaces' views share; `cord_hold_contexts.svelte.ts`
+  — what the waiting page's holds are about, read in batches apart from them;
+  `cord_hold_edit_drafts.svelte.ts` — the waiting page's open edits, kept as
+  a post moves between its sections
 - `cord_members_state.svelte.ts`, `cord_bans_state.svelte.ts`,
   `cord_former_members_state.svelte.ts`, `cord_invites_state.svelte.ts`
 - `cord_chat_state.svelte.ts` — an open chat space: paging, sending, editing,
@@ -81,10 +83,11 @@ Rules and words kept apart from the page, so they're tested without one:
 `cord_line_wire.ts`, `cord_message_log.ts`, `cord_mention_picker.ts`,
 `cord_reactions.ts`, `cord_attachments.ts`, `cord_online.ts`,
 `cord_space_audience.ts`, `cord_forum_tree.ts`, `cord_forum_thread_list.ts`,
-`cord_holds.ts` (which copy of a held post wins, and where it shows),
-`cord_approval.ts` (the switches' words, and a form's line where posts wait),
-`cord_forum_sends.ts`, `cord_waiting_toast.ts`, `keyboard.ts`,
-`double_click.ts`, `route_params.ts`, `media_device_options.ts`.
+`cord_holds.ts` (which copy of a held post wins, where it shows, and the
+waiting page's sections and quotes), `cord_approval.ts` (the switches'
+words, and a form's line where posts wait), `cord_forum_sends.ts`,
+`cord_waiting_toast.ts`, `keyboard.ts`, `double_click.ts`,
+`route_params.ts`, `media_device_options.ts`.
 
 ## The components
 
@@ -126,7 +129,8 @@ Rules and words kept apart from the page, so they're tested without one:
   its failure a `RequestError`. Word one where it renders, through
   `use_format_cord_error`. The exception is a send that settles in its state
   class (a line text, a chat message, a forum post), with its words set
-  there.
+  there. Another is `CordHoldContexts`, which reads in batches and words any
+  failure the same way, so it keeps no error.
 - A `fetch`, a `reset`, and whatever takes a push read nothing trackably, so
   an `$effect` may call them. A method that does read says so in its doc.
 - A state that outlives its cord drops an answer for a cord it has moved off,

@@ -22,6 +22,7 @@ import {
 	CORD_REACTION_EMOJIS,
 	CordChatAttachmentUploadOutput,
 	CordChatMessageCreateOutput,
+	CordForumPostCreateOutput,
 	CordForumThreadCreateWritten,
 	CordInviteAcceptOutput,
 	CordMemberBanOutput,
@@ -50,9 +51,10 @@ const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Pr
 /**
  * A cord owned by a fresh non-admin, with a member, a banned former member, a
  * line, a chat space with a message of the owner's and one of the member's
- * waiting for approval, a forum space with a thread of the owner's, an
- * unredeemed link, and a file the owner uploaded to the chat space; the owner
- * calls, or with `member_calls`, the member, the waiting post's author.
+ * waiting for approval, a forum space with a thread of the owner's and a
+ * reply of the member's waiting, an unredeemed link, and a file the owner
+ * uploaded to the chat space; the owner calls, or with `member_calls`, the
+ * member, the waiting post's author.
  */
 const seeded_world = async (fixture: Fixture, member_calls: boolean) => {
 	// a new cord's approval is on, so the member's message waits
@@ -133,6 +135,18 @@ const seeded_world = async (fixture: Fixture, member_calls: boolean) => {
 		}),
 		CordForumThreadCreateWritten
 	);
+	// and so does the member's reply to it, which is about the post it answers
+	const held_reply = expect_output(
+		await call(fixture, member, 'cord_forum_post_create', {
+			cord_id: cord.id,
+			space_id: forum.id,
+			parent_id: thread.post.id,
+			body: 'a seeded held reply',
+			nonce: 'a-seeded-held-reply'
+		}),
+		CordForumPostCreateOutput
+	);
+	if (held_reply.outcome !== 'waiting') throw Error('the seeded member’s reply waits');
 	const { invite } = await mint(fixture, fixture, cord.id);
 	const uploaded = await fixture.fresh_transport()(
 		`${CORD_CHAT_ATTACHMENTS_PATH}?${new URLSearchParams({
@@ -162,7 +176,8 @@ const seeded_world = async (fixture: Fixture, member_calls: boolean) => {
 			forum_post_id: thread.post.id,
 			invite_id: invite.id,
 			chat_attachment_hash: file.hash,
-			hold_id: held.hold.id
+			hold_id: held.hold.id,
+			forum_hold_id: held_reply.hold.id
 		}
 	};
 };
@@ -186,6 +201,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		approval: 'always'
 	})),
 	cord_hold_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
+	cord_hold_context_list: seed((r) => ({ cord_id: r.cord_id, hold_ids: [r.forum_hold_id] })),
 	cord_hold_approve: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,

@@ -105,6 +105,7 @@ export const ActionMethod = literals([
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
+	'cord_hold_context_list',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
@@ -226,6 +227,7 @@ export const RequestResponseActionMethod = literals([
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
+	'cord_hold_context_list',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -368,6 +370,7 @@ export const FrontendActionMethod = literals([
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
+	'cord_hold_context_list',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
@@ -496,6 +499,7 @@ export const BackendActionMethod = literals([
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
+	'cord_hold_context_list',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
@@ -615,6 +619,7 @@ export const BackendRequestResponseMethod = literals([
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
+	'cord_hold_context_list',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -1149,6 +1154,12 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_hold_update'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_hold_update'] }, { error: JsonrpcErrorObject }>>;
+	cord_hold_context_list: (
+		input: ActionCallInputs['cord_hold_context_list'],
+		options?: RpcClientCallOptions
+	) => Promise<
+		Result<{ value: ActionOutputs['cord_hold_context_list'] }, { error: JsonrpcErrorObject }>
+	>;
 	presence_watch: (
 		input: ActionCallInputs['presence_watch'],
 		options?: RpcClientCallOptions

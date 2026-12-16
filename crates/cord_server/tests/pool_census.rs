@@ -65,6 +65,10 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
         ),
         ("cord_hold_list", json!({"cord_id": id})),
         (
+            "cord_hold_context_list",
+            json!({"cord_id": id, "hold_ids": [id]}),
+        ),
+        (
             "cord_hold_approve",
             json!({"cord_id": id, "space_id": id, "hold_id": id, "revision": 0}),
         ),

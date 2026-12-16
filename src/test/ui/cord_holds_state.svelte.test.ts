@@ -447,7 +447,9 @@ describe('CordHoldsState', () => {
 		assert.strictEqual(state.get(refused.id)?.state, 'waiting');
 		assert.strictEqual(sent.at(-1)?.title, 'a title');
 		const lost = state.update(expired.id, 'gone', rules);
-		assert.isTrue(lost.ok && (await lost.settled).ok);
+		assert.isTrue(lost.ok);
+		if (lost.ok)
+			assert.deepEqual(await lost.settled, { ok: true, gone: true }, 'its words went nowhere');
 		assert.isUndefined(state.shown.find((h) => h.id === expired.id));
 		assert.deepEqual(state.update(expired.id, 'more', rules), {
 			ok: false,

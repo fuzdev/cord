@@ -524,6 +524,38 @@ pub async fn query_cord_space_get<C: GenericClient + ?Sized>(
     Ok(decode_space_row(&row)?.filter(|space| mounts.is_mounted(space.kind)))
 }
 
+/// The live spaces of the cord `cord_id` among `space_ids`, of a kind in
+/// `mounts`, in no order.
+///
+/// A plain read with no lock; it reads no membership
+/// and no visibility, so the caller has already read what's in them through
+/// a reader's rule (the holds a decision reads beside, for one).
+///
+/// # Errors
+///
+/// [`CellError`] on a driver or decode failure.
+pub async fn query_cord_spaces_by_id<C: GenericClient + ?Sized>(
+    client: &C,
+    cord_id: Uuid,
+    space_ids: &[Uuid],
+    mounts: CordKindMounts,
+) -> Result<Vec<CordSpaceRow>, CellError> {
+    let sql = format!(
+        "SELECT {cols} FROM cell c WHERE c.id = ANY($3) AND {LIVE_SPACES_OF_CORD}",
+        cols = space_columns("c"),
+    );
+    let rows = client
+        .query(&sql, &[&cord_id, &CORD_SPACE_CELL_KIND, &space_ids])
+        .await?;
+    let mut spaces = Vec::with_capacity(rows.len());
+    for row in &rows {
+        if let Some(space) = decode_space_row(row)?.filter(|space| mounts.is_mounted(space.kind)) {
+            spaces.push(space);
+        }
+    }
+    Ok(spaces)
+}
+
 /// Lock the live space `space_id` under the cord `cord_id` until the
 /// transaction ends, returning it; `None` when there's no such space, or
 /// it's of a kind not in `mounts`.

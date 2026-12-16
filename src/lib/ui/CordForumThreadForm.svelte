@@ -17,8 +17,9 @@
 	 * thread rather than a second. While a send is on its way, cancel and
 	 * Escape do nothing, so its outcome isn't lost. A counter shows near
 	 * `CORD_FORUM_POST_MAX`. An edit opens with the title and the post as they
-	 * stand (`title`, `body`). A `note` is a quiet line last in the form, both
-	 * fields' description, as `CordMessageForm`'s is.
+	 * stand (`title`, `body`), or as a page kept them (`draft`, and the title
+	 * it hears through `ontitle`). A `note` is a quiet line last in the form,
+	 * both fields' description, as `CordMessageForm`'s is.
 	 *
 	 * @module
 	 */
@@ -38,7 +39,8 @@
 		oncancel,
 		autofocus = false,
 		draft: given_draft,
-		note
+		note,
+		ontitle
 	}: {
 		/** Takes a title and a post or refuses them at once. */
 		send: (title: string, body: string) => CordTextSent;
@@ -60,6 +62,8 @@
 		draft?: CordTextDraft;
 		/** A quiet line last in the form, its fields' description; absent, none. */
 		note?: string | null;
+		/** Hears the title as it's typed, for a page that keeps it as it keeps `draft`. */
+		ontitle?: (title: string) => void;
 	} = $props();
 
 	const uid = $props.id();
@@ -116,6 +120,7 @@
 			name="title"
 			type="text"
 			bind:value={title}
+			oninput={(e) => ontitle?.(e.currentTarget.value)}
 			readonly={draft.pending}
 			onkeydown={on_keydown}
 			aria-keyshortcuts="Control+Enter Meta+Enter"

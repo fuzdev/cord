@@ -27,6 +27,15 @@
 //! thread or opening post's edit, and its refusal elsewhere; the cap across
 //! the kinds, and leaving and a space's delete dropping forum holds.
 //!
+//! What a hold is about (`cord_hold_context_list`): a held chat edit's
+//! message, a held reply's parent and thread, a held edit of a reply and of
+//! an opening post, a new message and a held thread left out, alike for the
+//! author and the deciders; a deleted parent and an emptied thread as they
+//! stand; and every mask, alone and mixed in one batch: another member's,
+//! another cord's, withdrawn, approved, in a deleted space, of an author
+//! whose account is deleted, and a reader who left. An expired one's is in
+//! `cord_attachments`.
+//!
 //! On PostgreSQL, the races: approval against an edit of what waits and
 //! against its author's leaving, in both orders; against a purge of its
 //! author, the purge first; and holding the counter against the space's
@@ -2151,4 +2160,402 @@ async fn an_opening_post_edit_is_back_only_with_its_title_too() {
         (&json!("waiting"), &json!("a better question"))
     );
     assert_eq!(b.titles().await, ["a question"]);
+}
+
+// -- What a hold is about -----------------------------------------------------
+
+impl Porch {
+    /// Turn the cord's approval on or off, as its owner.
+    async fn approval(&self, on: bool) {
+        self.d
+            .ok(
+                self.owner,
+                "cord_approval_set",
+                json!({ "cord_id": self.cord, "approval_required": on }),
+            )
+            .await;
+    }
+
+    /// What `actor` reads `holds` are about, by hold id.
+    async fn contexts(&self, actor: Uuid, holds: &[&Value]) -> Vec<(String, Value)> {
+        let ids: Vec<&Value> = holds.iter().map(|hold| &hold["id"]).collect();
+        let read = self
+            .d
+            .ok(
+                actor,
+                "cord_hold_context_list",
+                json!({ "cord_id": self.cord, "hold_ids": ids }),
+            )
+            .await;
+        let mut contexts: Vec<(String, Value)> = read["contexts"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|context| {
+                (
+                    context["hold_id"].as_str().expect("an id").to_owned(),
+                    context.clone(),
+                )
+            })
+            .collect();
+        contexts.sort_by(|a, b| a.0.cmp(&b.0));
+        contexts
+    }
+}
+
+/// `holds`' contexts as `expected` lists them, sorted as `Porch::contexts`
+/// answers.
+fn contexts_of(expected: &[(&Value, Value)]) -> Vec<(String, Value)> {
+    let mut contexts: Vec<(String, Value)> = expected
+        .iter()
+        .map(|(hold, rest)| {
+            let id = hold["id"].as_str().expect("an id").to_owned();
+            let mut context =
+                json!({ "hold_id": id, "thread_title": null, "replaces": null, "answers": null });
+            for (key, value) in rest.as_object().expect("an object") {
+                context[key] = value.clone();
+            }
+            (id, context)
+        })
+        .collect();
+    contexts.sort_by(|a, b| a.0.cmp(&b.0));
+    contexts
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_edit_and_reply_read_what_theyre_about_in_each_kind() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+
+    // written while approval is off: a message, a reply, and a thread of the member's
+    let (_, question_post) = b.opened("the question", "question").await;
+    p.approval(false).await;
+    let message = p.send(p.member, "as written", "written").await["message"].clone();
+    let answer = b
+        .reply(p.member, &question_post, "my answer", "answer")
+        .await;
+    assert_eq!(answer["outcome"], "written", "{answer}");
+    let topic = b.thread(p.member, "my topic", "topic").await;
+    assert_eq!(topic["outcome"], "written", "{topic}");
+    p.approval(true).await;
+
+    // then each act waits
+    let chat_edit = waiting(
+        &p.d.ok(
+            p.member,
+            "cord_chat_message_update",
+            json!({ "cord_id": p.cord, "space_id": p.chat, "message_id": message["id"], "body": "changed" }),
+        )
+        .await,
+    );
+    let chat_create = p.hold(p.member, "a new message", "new").await;
+    let reply = waiting(&b.reply(p.member, &question_post, "a reply", "reply").await);
+    let reply_edit = waiting(
+        &b.edit(p.member, &answer["post"]["id"], "my answer, changed", None)
+            .await,
+    );
+    let opening_edit = waiting(
+        &b.edit(
+            p.member,
+            &topic["post"]["id"],
+            "a new body",
+            Some("a new topic"),
+        )
+        .await,
+    );
+    let held_thread = waiting(&b.thread(p.member, "held", "held").await);
+    let all = [
+        &chat_edit,
+        &chat_create,
+        &reply,
+        &reply_edit,
+        &opening_edit,
+        &held_thread,
+    ];
+
+    // a new message and a held thread are about nothing written, and are left out
+    let expected = contexts_of(&[
+        (
+            &chat_edit,
+            json!({ "replaces": { "title": null, "body": "as written", "attachment_count": 0 } }),
+        ),
+        (
+            &reply,
+            json!({
+                "thread_title": "the question",
+                "answers": {
+                    "post_id": question_post,
+                    "author_id": p.owner,
+                    "body": "the question",
+                    "deleted": false,
+                },
+            }),
+        ),
+        (
+            &reply_edit,
+            json!({
+                "thread_title": "the question",
+                "replaces": { "title": null, "body": "my answer", "attachment_count": 0 },
+            }),
+        ),
+        (
+            &opening_edit,
+            json!({
+                "thread_title": "my topic",
+                "replaces": { "title": "my topic", "body": "my topic", "attachment_count": 0 },
+            }),
+        ),
+    ]);
+    // its author and its deciders read it alike
+    for reader in [p.owner, p.steward, p.member] {
+        assert_eq!(p.contexts(reader, &all).await, expected);
+    }
+    // another member reads nothing of someone else's
+    assert_eq!(p.contexts(p.other, &all).await, Vec::new());
+
+    // the post a reply answers is read as it stands: deleted, it says so, and
+    // with the opening post gone the thread has no title, nor any post left
+    b.delete(p.owner, &question_post).await;
+    assert!(
+        !b.titles().await.contains(&"the question".to_owned()),
+        "the thread is gone"
+    );
+    assert_eq!(
+        p.contexts(p.owner, &[&reply]).await,
+        contexts_of(&[(
+            &reply,
+            json!({
+                "answers": {
+                    "post_id": question_post,
+                    "author_id": p.owner,
+                    "body": "",
+                    "deleted": true,
+                },
+            }),
+        )])
+    );
+    // and the held edit of a reply in that thread keeps its words, its title gone
+    assert_eq!(
+        p.contexts(p.owner, &[&reply_edit]).await,
+        contexts_of(&[(
+            &reply_edit,
+            json!({ "replaces": { "title": null, "body": "my answer", "attachment_count": 0 } }),
+        )])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_contexts_leave_out_every_hold_the_reader_may_not_read_alike() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+    let (_, opening) = b.opened("the question", "question").await;
+    let readable = waiting(&b.reply(p.member, &opening, "kept", "kept").await);
+    let withdrawn = waiting(&b.reply(p.member, &opening, "withdrawn", "withdrawn").await);
+    let approved = waiting(&b.reply(p.member, &opening, "approved", "approved").await);
+    let others = waiting(&b.reply(p.other, &opening, "the other's", "other").await);
+    // an author whose account is deleted keeps their grant, but is no member
+    let faded = seed_account_actor(p.pool(), "porch_faded").await.1;
+    add_member(p.pool(), p.cord, faded, CordRole::Member).await;
+    let faded_reply = waiting(&b.reply(faded, &opening, "faded", "faded").await);
+    let doomed_board = Board::new(&p, "the doomed board").await;
+    let (_, doomed_opening) = doomed_board.opened("doomed", "doomed").await;
+    let in_deleted = waiting(
+        &doomed_board
+            .reply(p.member, &doomed_opening, "deleted with it", "deleted")
+            .await,
+    );
+
+    // another cord's hold, which the member also has
+    let elsewhere = create_cord_approving(p.pool(), "elsewhere", p.member)
+        .await
+        .id;
+    let elsewhere_owner = p.member;
+    let far_board =
+        p.d.create_space(
+            elsewhere_owner,
+            json!({ "cord_id": elsewhere, "kind": "forum", "name": "far" }),
+        )
+        .await;
+    let far_thread =
+        p.d.ok(
+            elsewhere_owner,
+            "cord_forum_thread_create",
+            json!({ "cord_id": elsewhere, "space_id": far_board, "title": "far", "body": "far", "nonce": "far" }),
+        )
+        .await;
+    add_member(p.pool(), elsewhere, p.other, CordRole::Member).await;
+    let far = waiting(
+        &p.d.ok(
+            p.other,
+            "cord_forum_post_create",
+            json!({ "cord_id": elsewhere, "space_id": far_board, "parent_id": far_thread["post"]["id"], "body": "far reply", "nonce": "far-reply" }),
+        )
+        .await,
+    );
+
+    assert_rpc_ok(
+        p.d.call(p.member, "cord_hold_withdraw", p.hold_params(&withdrawn))
+            .await,
+    );
+    assert_rpc_ok(p.approve(p.owner, &approved).await);
+    {
+        let mut client = p.pool().get().await.expect("pool.get");
+        let tx = client.transaction().await.expect("a transaction");
+        Remover::seed(p.pool())
+            .await
+            .delete(&tx, account_of(p.pool(), faded).await)
+            .await
+            .expect("the delete applies");
+        tx.commit().await.expect("the delete commits");
+    }
+    p.d.ok(
+        p.owner,
+        "cord_space_delete",
+        json!({ "cord_id": p.cord, "space_id": doomed_board.space }),
+    )
+    .await;
+
+    // a batch of every kind of mask answers only what's readable, as a
+    // batch naming it alone does
+    let batch = [
+        &readable,
+        &withdrawn,
+        &approved,
+        &others,
+        &in_deleted,
+        &far,
+        &faded_reply,
+    ];
+    let answer = |hold: &Value| {
+        contexts_of(&[(
+            hold,
+            json!({
+                "thread_title": "the question",
+                "answers": { "post_id": opening, "author_id": p.owner, "body": "the question", "deleted": false },
+            }),
+        )])
+    };
+    assert_eq!(p.contexts(p.member, &batch).await, answer(&readable));
+    assert_eq!(p.contexts(p.member, &[&readable]).await, answer(&readable));
+    for gone in [
+        &withdrawn,
+        &approved,
+        &others,
+        &in_deleted,
+        &far,
+        &faded_reply,
+    ] {
+        assert_eq!(p.contexts(p.member, &[gone]).await, Vec::new(), "{gone}");
+    }
+    // a decider reads every one of the cord's, and still nothing of another cord's
+    let mut managed = answer(&readable);
+    managed.extend(answer(&others));
+    managed.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(p.contexts(p.owner, &batch).await, managed);
+
+    // outside the cord, the cord itself is masked
+    let outsider = seed_account_actor(p.pool(), "porch_outsider").await.1;
+    let ids = json!({ "cord_id": p.cord, "hold_ids": [readable["id"]] });
+    assert_rpc_err(
+        &p.d.call(outsider, "cord_hold_context_list", ids.clone())
+            .await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_NOT_FOUND,
+    );
+    // and someone who left reads nothing, not even their own
+    p.d.ok(p.other, "cord_leave", json!({ "cord_id": p.cord }))
+        .await;
+    assert_rpc_err(
+        &p.d.call(p.other, "cord_hold_context_list", ids).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_NOT_FOUND,
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_context_pairs_with_its_own_hold_oldest_first() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let b = Board::new(&p, "the board").await;
+    let (_, opening) = b.opened("the question", "question").await;
+
+    // written while approval is off: two messages and a reply of the member's
+    p.approval(false).await;
+    let first = p.send(p.member, "the first", "first").await["message"].clone();
+    let second = p.send(p.member, "the second", "second").await["message"].clone();
+    let answer = b.reply(p.member, &opening, "an answer", "answer").await;
+    assert_eq!(answer["outcome"], "written", "{answer}");
+    p.approval(true).await;
+
+    // on PostgreSQL, the owner's written edit leaves the opening post's row after its replies'
+    let retitled = b
+        .edit(
+            p.owner,
+            &opening,
+            "the question, reworded",
+            Some("the question"),
+        )
+        .await;
+    assert_eq!(retitled["outcome"], "written", "{retitled}");
+
+    let update = |message: &Value, body: &str| json!({ "cord_id": p.cord, "space_id": p.chat, "message_id": message["id"], "body": body });
+    let first_edit = waiting(
+        &p.d.ok(
+            p.member,
+            "cord_chat_message_update",
+            update(&first, "first, changed"),
+        )
+        .await,
+    );
+    let second_edit = waiting(
+        &p.d.ok(
+            p.member,
+            "cord_chat_message_update",
+            update(&second, "second, changed"),
+        )
+        .await,
+    );
+    let to_opening = waiting(&b.reply(p.member, &opening, "to the question", "r1").await);
+    let to_answer = waiting(
+        &b.reply(p.member, &answer["post"]["id"], "to the answer", "r2")
+            .await,
+    );
+
+    // named newest first, answered oldest first, each with its own post
+    let ids = json!([
+        to_answer["id"],
+        to_opening["id"],
+        second_edit["id"],
+        first_edit["id"]
+    ]);
+    let read =
+        p.d.ok(
+            p.owner,
+            "cord_hold_context_list",
+            json!({ "cord_id": p.cord, "hold_ids": ids }),
+        )
+        .await;
+    let answered = |post: &Value, author: Uuid, body: &str| json!({ "post_id": post, "author_id": author, "body": body, "deleted": false });
+    let replaced = |body: &str| json!({ "title": null, "body": body, "attachment_count": 0 });
+    assert_eq!(
+        read["contexts"],
+        json!([
+            { "hold_id": first_edit["id"], "thread_title": null, "replaces": replaced("the first"), "answers": null },
+            { "hold_id": second_edit["id"], "thread_title": null, "replaces": replaced("the second"), "answers": null },
+            {
+                "hold_id": to_opening["id"],
+                "thread_title": "the question",
+                "replaces": null,
+                "answers": answered(&opening, p.owner, "the question, reworded"),
+            },
+            {
+                "hold_id": to_answer["id"],
+                "thread_title": "the question",
+                "replaces": null,
+                "answers": answered(&answer["post"]["id"], p.member, "an answer"),
+            },
+        ])
+    );
 }

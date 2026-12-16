@@ -13,6 +13,8 @@ import { assert_frontend_specs_registered } from '@fuzdev/fuz_app/testing/cross_
 import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.ts';
 import {
 	CordForumEventParams,
+	CordForumPostCreateOutput,
+	CordHoldContextListOutput,
 	CordForumPostCreateWritten,
 	CordForumPostListOutput,
 	CordForumReadSetOutput,
@@ -29,6 +31,7 @@ import {
 	answers_by_transport,
 	call,
 	create_cord,
+	create_cord_approving,
 	create_space,
 	join_cord,
 	setup_test,
@@ -45,9 +48,11 @@ import {
  * aren't there, answering as an unrouted path; space create refuses a line
  * and a chat as kinds it doesn't know, and makes a forum; a subscription to
  * a cord and its roster work, and it hears a thread and a reply as they're
- * written (`cord_forum_event`); the registry is the frontend's specs for the
- * forum alone (`to_cord_action_specs`); and `/ready` passes with the
- * forum's tables and none of chat's in the database.
+ * written (`cord_forum_event`); a held reply's context reads, its thread's
+ * title and its parent, with no chat to read; the registry is the
+ * frontend's specs for the forum alone (`to_cord_action_specs`); and
+ * `/ready` passes with the forum's tables and none of chat's in the
+ * database.
  */
 
 const handle = inject_backend_handle();
@@ -160,6 +165,55 @@ describe('a forum-only build', () => {
 			CordForumReadSetOutput
 		);
 		assert.deepEqual((await unread())[0]!.threads, []);
+	});
+
+	test("a held reply reads what it's about, with no chat mounted", async () => {
+		const fixture = await setup_test();
+		const cord = await create_cord_approving(fixture);
+		const board = await create_space(fixture, cord.id, 'forum', 'the board');
+		const ada = await fixture.create_account({ username: 'ada' });
+		await join_cord(fixture, cord.id, ada);
+		const thread = expect_output(
+			await call(fixture, fixture, 'cord_forum_thread_create', {
+				cord_id: cord.id,
+				space_id: board,
+				title: 'the picnic',
+				body: 'who brings what?',
+				nonce: crypto.randomUUID()
+			}),
+			CordForumThreadCreateWritten
+		);
+		const replied = expect_output(
+			await call(fixture, ada, 'cord_forum_post_create', {
+				cord_id: cord.id,
+				space_id: board,
+				parent_id: thread.post.id,
+				body: 'bread',
+				nonce: crypto.randomUUID()
+			}),
+			CordForumPostCreateOutput
+		);
+		if (replied.outcome !== 'waiting') assert.fail('the reply waits');
+		const { contexts } = expect_output(
+			await call(fixture, fixture, 'cord_hold_context_list', {
+				cord_id: cord.id,
+				hold_ids: [replied.hold.id]
+			}),
+			CordHoldContextListOutput
+		);
+		assert.deepEqual(contexts, [
+			{
+				hold_id: replied.hold.id,
+				thread_title: 'the picnic',
+				replaces: null,
+				answers: {
+					post_id: thread.post.id,
+					author_id: thread.post.author_id,
+					body: 'who brings what?',
+					deleted: false
+				}
+			}
+		]);
 	});
 
 	test("a line's and chat's verbs answer as a method no server mounts", async () => {

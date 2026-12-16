@@ -120,6 +120,9 @@ In the transaction:
 - `write_hold`, `hold_draft_validate` — approving a hold writes it through
   its kind's ordinary write as its author; an author's new words for one
   follow its kind's rules
+- `hold_contexts` — what holds are about, for a decision: a held edit's
+  post, a held reply's parent, their thread's title, one read per table for
+  the batch (a plain read, in the read's transaction)
 - `lock_space_audience` — before a change to who sees a space writes: chat's
   and the forum's counter
 - `space_viewers_gained_rows` — who a space opened to: chat and the forum

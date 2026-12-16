@@ -8,10 +8,11 @@
 //! creates it, brings the owner in through a link and makes them `cord_owner`,
 //! then adds a member, a banned former member, a line, a chat space with a
 //! message of the owner's, a forum space with a thread of the owner's, an
-//! unredeemed link, a file the owner holds, and a message of the member's
-//! waiting for approval, whose author calls the author's hold verbs. The
-//! admin stays in the cord, which is no reach of the owner's: an instance admin
-//! has no implicit cord access, and the runner calls as the owner.
+//! unredeemed link, a file the owner holds, and a message and a forum reply
+//! of the member's waiting for approval, whose author calls the author's hold
+//! verbs. The admin stays in the cord, which is no reach of the owner's: an
+//! instance admin has no implicit cord access, and the runner calls as the
+//! owner.
 
 #![expect(
     clippy::panic,
@@ -64,7 +65,8 @@ async fn join(
 /// A cord owned by a fresh non-admin, with a member, a banned former member,
 /// a line, a chat space with a message of the owner's and one of the
 /// member's waiting for approval, a forum space with a thread of the
-/// owner's, an unredeemed link, and a file the owner holds; the owner calls.
+/// owner's and a reply of the member's waiting, an unredeemed link, and a
+/// file the owner holds; the owner calls.
 fn cord_world<'c>(ctx: &'c IdSeedingContext<'c>) -> World<'c> {
     seeded_world(ctx, false)
 }
@@ -158,6 +160,20 @@ fn seeded_world<'c>(ctx: &'c IdSeedingContext<'c>, member_calls: bool) -> World<
                 }),
             )
             .await;
+        // and so does the member's reply to it, which is about the post it answers
+        let held_reply = ctx
+            .call(
+                &member,
+                "cord_forum_post_create",
+                json!({
+                    "cord_id": cord_id,
+                    "space_id": text(&forum, "/space/id"),
+                    "parent_id": text(&thread, "/post/id"),
+                    "body": "a seeded held reply",
+                    "nonce": "a-seeded-held-reply",
+                }),
+            )
+            .await;
         let invite = ctx
             .call(&admin, "cord_invite_create", json!({"cord_id": cord_id}))
             .await;
@@ -179,6 +195,7 @@ fn seeded_world<'c>(ctx: &'c IdSeedingContext<'c>, member_calls: bool) -> World<
                 ("invite_id", text(&invite, "/invite/id")),
                 ("chat_attachment_hash", file),
                 ("hold_id", text(&held, "/hold/id")),
+                ("forum_hold_id", text(&held_reply, "/hold/id")),
             ]
             .into_iter()
             .collect(),
@@ -517,6 +534,13 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
             "space_id": w.row("chat_space_id"),
             "hold_id": w.row("hold_id"),
             "body": "an edited held message",
+        })]),
+    ),
+    (
+        "cord_hold_context_list",
+        seed!(|w| vec![json!({
+            "cord_id": w.row("cord_id"),
+            "hold_ids": [w.row("forum_hold_id")],
         })]),
     ),
     (
