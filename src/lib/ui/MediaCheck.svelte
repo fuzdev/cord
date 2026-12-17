@@ -378,7 +378,7 @@
 									picture, and lets the camera keep its frame rate.
 								</p>
 							{/if}
-							{#if video_error}<p class="color_c_50">{video_error}</p>{/if}
+							{#if video_error}<p class="negative_60">{video_error}</p>{/if}
 							<p class="text_50 font_size_sm">
 								The size and frame rate are requests: the camera picks its nearest mode, and the
 								real one shows here and under tracks. A camera that can’t keep its frame rate in dim
@@ -522,10 +522,10 @@
 								<button type="button" class="inline" onclick={pick_output}>choose an output</button>
 							</p>
 						{/if}
-						{#if output_error}<p class="color_c_50">{output_error}</p>{/if}
+						{#if output_error}<p class="negative_60">{output_error}</p>{/if}
 						<MediaSpeakerTest {sink_id} />
 					</fieldset>
-					{#if start_error}<p class="color_c_50">{start_error}</p>{/if}
+					{#if start_error}<p class="negative_60">{start_error}</p>{/if}
 				</section>
 				{#if stream}
 					<section class="panel p_md">
@@ -551,7 +551,7 @@
 							share a screen or window
 						</button>
 					{/if}
-					{#if screen.error}<p class="color_c_50">{screen.error.message}</p>{/if}
+					{#if screen.error}<p class="negative_60">{screen.error.message}</p>{/if}
 				</section>
 				{#if stream}
 					<section class="panel p_md">

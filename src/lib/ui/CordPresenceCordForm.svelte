@@ -110,7 +110,7 @@
 			</div>
 		</form>
 		{#if error}
-			<p class="color_c_50 font_size_sm">Couldn't save that: {format_error(error)}</p>
+			<p class="negative_60 font_size_sm">Couldn't save that: {format_error(error)}</p>
 		{/if}
 		<p class="text_50 font_size_sm">
 			Your account setting is on <a href={resolve('/account')}>your account page</a>.

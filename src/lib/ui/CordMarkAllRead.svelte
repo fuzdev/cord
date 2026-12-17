@@ -65,7 +65,7 @@
 	{/if}
 </div>
 <div class="error font_size_sm">
-	{#if unread && error}<p class="color_c_50 mb_0" role="alert">{error}</p>{/if}
+	{#if unread && error}<p class="negative_60 mb_0" role="alert">{error}</p>{/if}
 </div>
 
 <style>

@@ -93,6 +93,6 @@
 		{@render actions?.()}
 	</div>
 	{#if invalid ?? error}
-		<p class="color_c_50 font_size_sm mt_xs mb_0">{invalid ?? format_error(error)}</p>
+		<p class="negative_60 font_size_sm mt_xs mb_0">{invalid ?? format_error(error)}</p>
 	{/if}
 </form>

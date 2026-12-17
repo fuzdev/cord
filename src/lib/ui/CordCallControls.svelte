@@ -107,18 +107,18 @@
 	{/if}
 </div>
 {#if call_state.connect_failed}
-	<p class="color_c_50 font_size_sm mb_0">{CORD_CALL_CONNECT_FAILED_MESSAGE}</p>
+	<p class="negative_60 font_size_sm mb_0">{CORD_CALL_CONNECT_FAILED_MESSAGE}</p>
 {/if}
 {#if mic.error}
-	<p class="color_c_50 font_size_sm mb_0">{mic.error.message}</p>
+	<p class="negative_60 font_size_sm mb_0">{mic.error.message}</p>
 {:else if mic.silent}
 	<p class="text_50 font_size_sm mb_0">{LOCAL_MEDIA_SILENT_MESSAGE}</p>
 {/if}
 {#if camera.error}
-	<p class="color_c_50 font_size_sm mb_0">{camera.error.message}</p>
+	<p class="negative_60 font_size_sm mb_0">{camera.error.message}</p>
 {/if}
 {#if screen.error}
-	<p class="color_c_50 font_size_sm mb_0">{screen.error.message}</p>
+	<p class="negative_60 font_size_sm mb_0">{screen.error.message}</p>
 {/if}
 {#if cap_noted}
 	<p id={cap_note_id} class="text_50 font_size_sm mb_0">

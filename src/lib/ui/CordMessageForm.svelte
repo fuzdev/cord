@@ -208,13 +208,13 @@
 			<span class="text_50 font_size_sm">{pending_label}</span>
 		{/if}
 		{#if counter_shown}
-			<span class="font_size_sm" class:text_50={length <= max} class:color_c_50={length > max}>
+			<span class="font_size_sm" class:text_50={length <= max} class:negative_60={length > max}>
 				{length} / {max}
 			</span>
 		{/if}
 	</div>
 	{#if draft.refusal}
-		<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{draft.refusal}</p>
+		<p class="negative_60 font_size_sm mt_xs mb_0" role="alert">{draft.refusal}</p>
 	{/if}
 	{#if note}
 		<p id={note_id} class="text_50 font_size_sm mt_xs mb_0">{note}</p>

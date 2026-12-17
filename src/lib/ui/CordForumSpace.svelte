@@ -461,7 +461,7 @@
 			</button>
 		</p>
 		{#if threads.more.error}
-			<p class="color_c_50 font_size_sm" role="alert">
+			<p class="negative_60 font_size_sm" role="alert">
 				Couldn't load more threads: {format_error(threads.more.error)}
 			</p>
 		{/if}

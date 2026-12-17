@@ -102,12 +102,12 @@
 			onchange={set_listed}
 		/>
 		{#each change_errors as { member, error } (member.actor_id)}
-			<p class="color_c_50 font_size_sm">
+			<p class="negative_60 font_size_sm">
 				<bdi>{to_cord_member_name(member)}</bdi>: {format_error(error)}
 			</p>
 		{/each}
 	{:else if audience_state.load.error(space.id)}
-		<p class="color_c_50 font_size_sm">
+		<p class="negative_60 font_size_sm">
 			Couldn't load who sees it: {format_error(audience_state.load.error(space.id))}
 		</p>
 		<button type="button" onclick={() => audience_state.fetch(space.cord_id, space.id)}>
@@ -160,5 +160,5 @@
 	</button>
 {/if}
 {#if restrict_error}
-	<p class="color_c_50 font_size_sm">{format_error(restrict_error)}</p>
+	<p class="negative_60 font_size_sm">{format_error(restrict_error)}</p>
 {/if}

@@ -685,7 +685,7 @@
 			{/if}
 		</div>
 		{#if thread_state.thread_update.error}
-			<p class="color_c_50 font_size_sm" role="alert">
+			<p class="negative_60 font_size_sm" role="alert">
 				Couldn't change the thread: {format_error(thread_state.thread_update.error)}
 			</p>
 		{/if}
@@ -942,7 +942,7 @@
 				/>
 			</div>
 			{#if delete_error(post)}
-				<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{delete_error(post)}</p>
+				<p class="negative_60 font_size_sm mt_xs mb_0" role="alert">{delete_error(post)}</p>
 			{/if}
 		{/if}
 	</article>

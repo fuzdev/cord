@@ -122,7 +122,7 @@
 		/>
 	</label>
 	{#if field_error?.field === 'username'}
-		<p class="color_c_50 font_size_sm mt_0 mb_xs">{field_error.message}</p>
+		<p class="negative_60 font_size_sm mt_0 mb_xs">{field_error.message}</p>
 	{/if}
 	<label>
 		<div class="title">password (at least {PASSWORD_LENGTH_MIN} characters)</div>
@@ -137,7 +137,7 @@
 		/>
 	</label>
 	{#if field_error?.field === 'password'}
-		<p class="color_c_50 font_size_sm mt_0 mb_xs">{field_error.message}</p>
+		<p class="negative_60 font_size_sm mt_0 mb_xs">{field_error.message}</p>
 	{/if}
 	<label>
 		<div class="title">password again</div>
@@ -151,13 +151,13 @@
 		/>
 	</label>
 	{#if field_error?.field === 'password_confirm'}
-		<p class="color_c_50 font_size_sm mt_0 mb_xs">{field_error.message}</p>
+		<p class="negative_60 font_size_sm mt_0 mb_xs">{field_error.message}</p>
 	{/if}
 	<div class="row gap_sm">
 		<PendingButton {pending} onclick={submit}>join</PendingButton>
 	</div>
 	{#if form_error ?? (signup_failed ? signup_error_text : null)}
-		<p class="color_c_50 font_size_sm mt_xs mb_0">
+		<p class="negative_60 font_size_sm mt_xs mb_0">
 			{form_error ? format_cord_error(form_error, texts) : signup_error_text}
 		</p>
 	{/if}

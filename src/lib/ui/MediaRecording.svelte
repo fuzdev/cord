@@ -111,7 +111,7 @@
 		<button type="button" onclick={start}>{clip ? 'record again' : 'record'}</button>
 	{/if}
 </div>
-{#if error}<p class="color_c_50">{error}</p>{/if}
+{#if error}<p class="negative_60">{error}</p>{/if}
 {#if clip}
 	{#if clip.video}
 		<!-- the viewer's own recording, nothing to caption -->

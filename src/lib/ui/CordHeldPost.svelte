@@ -381,7 +381,7 @@
 		</p>
 	{/if}
 	{#if action_error}
-		<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{action_error}</p>
+		<p class="negative_60 font_size_sm mt_xs mb_0" role="alert">{action_error}</p>
 	{/if}
 </div>
 

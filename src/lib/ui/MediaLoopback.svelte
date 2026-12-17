@@ -267,7 +267,7 @@
 		<button type="button" onclick={start}>start a loopback call</button>
 	{/if}
 </div>
-{#if error}<p class="color_c_50">{error}</p>{/if}
+{#if error}<p class="negative_60">{error}</p>{/if}
 {#if remote}
 	{#if has_video}
 		<video bind:this={remote_el} class="preview" autoplay playsinline></video>
@@ -280,7 +280,7 @@
 			jitter buffer.
 		</p>
 	{/if}
-	{#if sink_error}<p class="color_c_50">{sink_error}</p>{/if}
+	{#if sink_error}<p class="negative_60">{sink_error}</p>{/if}
 	{#if audio_rows.length}
 		<div class="sparklines">
 			<MediaSparkline

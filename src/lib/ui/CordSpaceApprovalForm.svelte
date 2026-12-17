@@ -62,7 +62,7 @@
 		</dl>
 	{/if}
 	{#if error}
-		<p class="color_c_50 font_size_sm">{format_error(error)}</p>
+		<p class="negative_60 font_size_sm">{format_error(error)}</p>
 	{/if}
 {:else}
 	<p>

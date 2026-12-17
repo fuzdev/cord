@@ -122,13 +122,13 @@
 						{/if}
 					</div>
 					{#if ban_error}
-						<p class="color_c_50 font_size_sm mt_0 mb_0">{format_error(ban_error)}</p>
+						<p class="negative_60 font_size_sm mt_0 mb_0">{format_error(ban_error)}</p>
 					{/if}
 				</li>
 			{/each}
 		</ul>
 		{#if former_members_state.list.failed}
-			<p class="color_c_50 font_size_sm">
+			<p class="negative_60 font_size_sm">
 				Couldn't refresh the former members: {format_error(former_members_state.list.error)}
 			</p>
 		{/if}

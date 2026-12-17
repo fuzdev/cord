@@ -56,7 +56,7 @@
 			{/each}
 		</dl>
 		{#if cord_state.approval.error}
-			<p class="color_c_50 font_size_sm">{format_error(cord_state.approval.error)}</p>
+			<p class="negative_60 font_size_sm">{format_error(cord_state.approval.error)}</p>
 		{/if}
 	{:else}
 		<p>

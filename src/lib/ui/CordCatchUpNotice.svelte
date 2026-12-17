@@ -40,7 +40,7 @@
 	style:min-height={line_kept ? `max(1lh, ${room}px)` : `${room}px`}
 >
 	{#if words}
-		<p class="color_c_50" class:mb_0={line_kept}>{words}</p>
+		<p class="negative_60" class:mb_0={line_kept}>{words}</p>
 	{/if}
 </div>
 

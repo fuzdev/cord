@@ -748,7 +748,7 @@
 			{chat.earlier.loading ? 'loading earlier messages…' : 'earlier messages'}
 		</button>
 		{#if chat.earlier.error}
-			<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">
+			<p class="negative_60 font_size_sm mt_xs mb_0" role="alert">
 				Couldn't load earlier messages: {format_error(chat.earlier.error)}
 			</p>
 		{/if}

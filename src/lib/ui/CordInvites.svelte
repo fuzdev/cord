@@ -198,13 +198,13 @@
 						</p>
 					{/if}
 					{#if revoke_error}
-						<p class="color_c_50 font_size_sm mt_0 mb_0">{format_revoke_error(revoke_error)}</p>
+						<p class="negative_60 font_size_sm mt_0 mb_0">{format_revoke_error(revoke_error)}</p>
 					{/if}
 				</li>
 			{/each}
 		</ul>
 		{#if invites_state.list.failed}
-			<p class="color_c_50 font_size_sm">
+			<p class="negative_60 font_size_sm">
 				Couldn't refresh the links: {format_error(invites_state.list.error)}
 			</p>
 		{/if}

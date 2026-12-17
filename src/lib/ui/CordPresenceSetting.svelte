@@ -48,7 +48,7 @@
 			show me as online in my cords
 		</label>
 		{#if presence_state.save.error}
-			<p class="color_c_50 font_size_sm">
+			<p class="negative_60 font_size_sm">
 				Couldn't save that: {format_error(presence_state.save.error)}
 			</p>
 		{/if}

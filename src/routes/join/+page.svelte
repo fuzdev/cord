@@ -151,7 +151,7 @@
 		</p>
 		<PendingButton pending={join_state.accept.loading} onclick={join}>join</PendingButton>
 		{#if join_state.accept.error}
-			<p class="color_c_50 font_size_sm">Couldn't join: {format_error(join_state.accept.error)}</p>
+			<p class="negative_60 font_size_sm">Couldn't join: {format_error(join_state.accept.error)}</p>
 		{/if}
 		<p>Not you? <LogoutButton /></p>
 	{:else if view.kind === 'newcomer'}

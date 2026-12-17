@@ -85,4 +85,4 @@
 		</button>
 	{/each}
 </div>
-{#if error}<p class="color_c_50">{error}</p>{/if}
+{#if error}<p class="negative_60">{error}</p>{/if}

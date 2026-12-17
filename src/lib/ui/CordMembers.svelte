@@ -332,7 +332,7 @@
 						</div>
 					{/if}
 					{#if role_error ?? remove_error}
-						<p class="color_c_50 font_size_sm mt_0 mb_0">
+						<p class="negative_60 font_size_sm mt_0 mb_0">
 							{format_error(role_error ?? remove_error)}
 						</p>
 					{/if}
@@ -343,7 +343,7 @@
 			<p class="text_50 font_size_sm">Only members who chose to be seen show as online.</p>
 		{/if}
 		{#if members_state.list.failed}
-			<p class="color_c_50 font_size_sm">
+			<p class="negative_60 font_size_sm">
 				Couldn't refresh the members: {format_error(members_state.list.error)}
 			</p>
 		{/if}
@@ -379,7 +379,7 @@
 				{/snippet}
 			</ConfirmButton>
 			{#if members_state.leave.error}
-				<p class="color_c_50 font_size_sm">{format_error(members_state.leave.error)}</p>
+				<p class="negative_60 font_size_sm">{format_error(members_state.leave.error)}</p>
 			{/if}
 		{/if}
 	{/if}

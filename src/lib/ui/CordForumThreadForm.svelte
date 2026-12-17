@@ -168,14 +168,14 @@
 			<span
 				class="font_size_sm"
 				class:text_50={length <= CORD_FORUM_POST_MAX}
-				class:color_c_50={length > CORD_FORUM_POST_MAX}
+				class:negative_60={length > CORD_FORUM_POST_MAX}
 			>
 				{length} / {CORD_FORUM_POST_MAX}
 			</span>
 		{/if}
 	</div>
 	{#if draft.refusal}
-		<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{draft.refusal}</p>
+		<p class="negative_60 font_size_sm mt_xs mb_0" role="alert">{draft.refusal}</p>
 	{/if}
 	{#if note}
 		<p id={note_id} class="text_50 font_size_sm mt_xs mb_0">{note}</p>

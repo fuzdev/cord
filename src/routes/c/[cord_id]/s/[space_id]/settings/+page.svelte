@@ -153,7 +153,7 @@
 			{/snippet}
 		</ConfirmButton>
 		{#if spaces_state.delete.error(space.id)}
-			<p class="color_c_50 font_size_sm">
+			<p class="negative_60 font_size_sm">
 				{format_error(spaces_state.delete.error(space.id))}
 			</p>
 		{/if}

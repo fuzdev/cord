@@ -100,7 +100,7 @@
 						{:else if file.status === 'uploaded'}
 							<span class="text_50 font_size_sm">uploaded</span>
 						{:else}
-							<span class="color_c_50 font_size_sm" role="alert">
+							<span class="negative_60 font_size_sm" role="alert">
 								not uploaded: {format_error(file.error)}
 							</span>
 						{/if}
@@ -135,7 +135,7 @@
 	{#if uploads.refusals.length}
 		<div role="alert">
 			{#each uploads.refusals as refusal, i (i)}
-				<p class="color_c_50 font_size_sm mt_xs mb_0">{refusal}</p>
+				<p class="negative_60 font_size_sm mt_xs mb_0">{refusal}</p>
 			{/each}
 		</div>
 	{/if}

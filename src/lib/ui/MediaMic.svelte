@@ -326,7 +326,7 @@
 <button type="button" onclick={toggle_monitor}>
 	{monitoring ? 'stop hearing yourself' : 'hear yourself'}
 </button>
-{#if output_error}<p class="color_c_50">{output_error}</p>{/if}
+{#if output_error}<p class="negative_60">{output_error}</p>{/if}
 {#if monitoring}
 	<p class="text_50 font_size_sm">
 		Use headphones, or the speakers feed back. This plays at the lowest delay the browser manages,

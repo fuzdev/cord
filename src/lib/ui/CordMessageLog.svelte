@@ -400,15 +400,15 @@
 			{#if entry.status === 'pending'}
 				<span class="text_50 font_size_sm" aria-hidden="true">sending…</span>
 			{:else if entry.status === 'failed'}
-				<span class="color_c_50 font_size_sm">not sent: {entry.error}</span>
+				<span class="negative_60 font_size_sm">not sent: {entry.error}</span>
 			{:else if entry.status === 'unknown'}
-				<span class="color_c_50 font_size_sm">{entry.error}</span>
+				<span class="negative_60 font_size_sm">{entry.error}</span>
 			{/if}
 			{#if retry && (entry.status === 'failed' || entry.status === 'unknown')}
 				<button type="button" class="sized_sm" onclick={() => retry(entry.key)}>try again</button>
 			{/if}
 			{#if entry.change_error}
-				<p class="color_c_50 font_size_sm mt_xs mb_0" role="alert">{entry.change_error}</p>
+				<p class="negative_60 font_size_sm mt_xs mb_0" role="alert">{entry.change_error}</p>
 			{/if}
 		</li>
 	{/if}
