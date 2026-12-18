@@ -40,9 +40,9 @@
 	<h1>Cord</h1>
 	<p class="font_size_lg">plug unplug</p>
 	<p>
-		Cord is a self-hosted place for your people: a family, a friend group, a club, a team. Voice,
-		video, and screenshare rooms, chat, and forums, with your Bluesky and ActivityPub feeds and the
-		RSS, Atom, and JSON Feed sources you follow, in one instance you run yourself.
+		Cord is a self-hosted place for your people: a family, a friend group, a club, a team. It
+		supports voice, video, and screenshare rooms, chat, and forums, with your feeds from
+		Bluesky/Atproto and Mastodon/ActivityPub along with RSS/Atom/JSON Feed.
 	</p>
 	<p>
 		Cord is pre-alpha and not ready to use yet. A line carries voice, video, screenshare, and text;

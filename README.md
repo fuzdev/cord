@@ -14,13 +14,9 @@
 _plug unplug_
 
 Cord is a self-hosted place for your people: a family, a friend group, a
-club, a team. Voice, video, and screenshare rooms, chat, and forums,
-with your Bluesky and ActivityPub feeds and the RSS, Atom, and JSON Feed
-sources you follow, in one instance you run yourself.
-
-Think of the coiled telephone cord stretched from the kitchen wall into
-your bedroom, or everyone on the party line at once. Cord is meant to feel
-like that: warm, low-key, a room you already know.
+club, a team. It supports voice, video, and screenshare rooms, chat,
+and forums, with your feeds from Bluesky/Atproto and
+Mastodon/ActivityPub along with RSS/Atom/JSON Feed.
 
 Cord is part of the [Fuz stack](https://www.fuz.dev/stack)
 ([intro post](https://www.fuz.dev/blog/1-fuz-is-a-free-software-stack-for-human-agency), [@fuzdev](https://github.com/fuzdev)).

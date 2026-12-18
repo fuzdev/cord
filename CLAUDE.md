@@ -1,9 +1,9 @@
 # cord
 
 > Cord is a self-hosted place for your people: a family, a friend group, a
-> club, a team. Voice, video, and screenshare rooms, chat, and forums,
-> with your Bluesky and ActivityPub feeds and the RSS, Atom, and JSON Feed
-> sources you follow, in one instance you run yourself.
+> club, a team. It supports voice, video, and screenshare rooms, chat,
+> and forums, with your feeds from Bluesky/Atproto and
+> Mastodon/ActivityPub along with RSS/Atom/JSON Feed.
 
 **Status: early.** A SvelteKit static frontend over `cordd`, an API-only Rust
 server on the fuz spine. Accounts, cords, members, bans, invite links, the
