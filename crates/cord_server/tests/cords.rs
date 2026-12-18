@@ -135,6 +135,12 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
         .collect();
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(stamped, expected);
+    assert!(
+        stamped
+            .iter()
+            .all(|(_, level)| *level == CellGrantLevel::Viewer),
+        "a system cell takes no editor grant"
+    );
 
     // reads
     assert_eq!(

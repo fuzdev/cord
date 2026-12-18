@@ -13,10 +13,10 @@
 //! members, plus a global `admin` through the spine's admin bypass (nothing
 //! cord mounts serves cells through those paths today: the spine's generic
 //! cell verbs, `fuz_cell_actions`, aren't mounted).
-//! They do **not** enable any spine edit path: the spine's edit level treats
-//! a `created_by = NULL` cell as admin-only and ignores its editor grants. So
-//! cord cells change only through Cord's own verbs, and nothing may rely on
-//! the spine's cell edit paths for them.
+//! They do **not** enable any spine edit path: each is a `viewer` grant, and
+//! the spine's edit level treats a `created_by = NULL` cell as admin-only
+//! whatever grants it holds. So cord cells change only through Cord's own
+//! verbs, and nothing may rely on the spine's cell edit paths for them.
 //!
 //! A cord cell names no actor: `created_by` and `updated_by` both stay
 //! `NULL`, and the audit events are the record of who created or renamed
@@ -57,14 +57,17 @@ pub const CORD_CELL_KIND: &str = "cord";
 pub const CORD_NAME_LENGTH_MAX: usize = 100;
 
 /// The role-shaped `cell_grant` rows stamped on every cord cell and space
-/// cell: members view, owners and stewards edit.
+/// cell: every cord role views.
 ///
 /// One per cord role, never one per member, each scoped to the cord, on the
-/// cord and on each of its spaces ([`crate::cord_space_queries`]).
+/// cord and on each of its spaces ([`crate::cord_space_queries`]). A
+/// `viewer` grant each, since a cord cell is a system cell
+/// (`created_by = NULL`), where an `editor` grant gives no edit: what an owner
+/// or a steward may change is Cord's own verbs' to decide.
 pub const CORD_STAMPED_GRANTS: [(&str, CellGrantLevel); 3] = [
     (CORD_MEMBER, CellGrantLevel::Viewer),
-    (CORD_STEWARD, CellGrantLevel::Editor),
-    (CORD_OWNER, CellGrantLevel::Editor),
+    (CORD_STEWARD, CellGrantLevel::Viewer),
+    (CORD_OWNER, CellGrantLevel::Viewer),
 ];
 
 /// The cord's fields in its cell's `data`.
