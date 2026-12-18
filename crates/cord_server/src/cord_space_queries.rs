@@ -12,7 +12,7 @@
 //! too, scoped to the cord ([`crate::cord_queries::CORD_STAMPED_GRANTS`]), so
 //! the spine's view checks admit exactly the cord's members, as they do for
 //! the cord. As for the cord, the grants don't open the spine's edit paths
-//! (`can_edit_cell` treats a `created_by = NULL` cell as admin-only), so a
+//! (the spine's edit level treats a `created_by = NULL` cell as admin-only), so a
 //! space changes only through Cord's space verbs.
 //!
 //! **Who sees a space.** A space is open to everyone in its cord, or
