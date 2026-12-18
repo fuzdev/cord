@@ -145,7 +145,7 @@
 	<h3>text</h3>
 	<p class="text_50 font_size_sm">
 		Text here reaches whoever's on the line now. It passes through the instance's server, which can
-		read it but keeps none of it. Each person's copy is gone when they leave, and nobody who joins
+		read it but doesn't save it. Each person's copy is gone when they leave, and nobody who joins
 		later sees it.
 	</p>
 	{#if !texts.length}

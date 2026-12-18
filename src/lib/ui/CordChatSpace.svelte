@@ -648,10 +648,10 @@
 </script>
 
 <p class="text_50 font_size_sm">
-	Messages here are kept:
+	Messages here are saved:
 	{#each audience as part, i (i)}{#if part.name}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
-	can read back through them, and so can the instance's operator, who can also see what an edited
-	message said before. Deleting a message takes its text and files off the instance.
+	can read them, and so can the instance's operator, who can also see what an edited message said
+	before. Deleting a message removes its text and files from the instance.
 </p>
 {#if !loaded}
 	{#if chat.list.error}

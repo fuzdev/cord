@@ -350,10 +350,7 @@
 
 		<h3>leave</h3>
 		{#if last_owner}
-			<p>
-				You're this cord's only owner, so it can't let you go yet. Make someone else an owner first,
-				then you can leave.
-			</p>
+			<p>You're this cord's only owner. Make someone else an owner before you leave.</p>
 		{:else}
 			<p>
 				Leaving takes you out of this cord. What you've written here stays, and once you've left you

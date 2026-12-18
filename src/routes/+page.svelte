@@ -46,7 +46,7 @@
 	</p>
 	<p>
 		Cord is pre-alpha and not ready to use yet. A line carries voice, video, screenshare, and text;
-		chat and forums keep what's written there; feeds are still to come.
+		chats and forums persist their data, and feeds are planned.
 	</p>
 	{#if PUBLIC_CORD_SITE}
 		<p>

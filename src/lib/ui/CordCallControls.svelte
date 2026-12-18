@@ -122,7 +122,7 @@
 {/if}
 {#if cap_noted}
 	<p id={cap_note_id} class="text_50 font_size_sm mb_0">
-		{CORD_LINE_VIDEO_MAX} cameras and screens are on, as many as a line asks for at once. Another
-		can go on when one goes off.
+		{CORD_LINE_VIDEO_MAX} cameras and screens are on, the most a line allows. Another can turn on
+		when one turns off.
 	</p>
 {/if}

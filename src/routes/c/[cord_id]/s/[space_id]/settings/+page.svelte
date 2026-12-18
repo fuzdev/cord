@@ -135,7 +135,7 @@
 	</section>
 	<section>
 		<h3>delete</h3>
-		<p>Deleting this {space.kind} takes it away for everyone who sees it.</p>
+		<p>Deleting this {space.kind} removes it for everyone.</p>
 		<ConfirmButton
 			onconfirm={delete_space}
 			title="delete this {space.kind}"

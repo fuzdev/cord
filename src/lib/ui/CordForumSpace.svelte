@@ -319,7 +319,7 @@
 </script>
 
 <p class="text_50 font_size_sm">
-	Threads here are kept:
+	Threads here are saved:
 	{#each audience as part, i (i)}{#if part.name}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
 	can read them, and so can the instance's operator.
 </p>

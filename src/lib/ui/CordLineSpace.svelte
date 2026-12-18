@@ -186,9 +186,9 @@
 {/if}
 <p class="text_50 font_size_sm">
 	Calls connect your browser to each person on the line, so they can see your IP address, and you
-	theirs. The server keeps nothing from a call, text included: it passes text along without storing
-	it. To reach across networks, calls use the STUN and TURN servers the instance runs, if any; some
-	networks connect only through a relay, so a call there needs the instance to run one.
+	theirs. The server saves nothing from a call, text included. To reach across networks, calls use
+	the STUN and TURN servers the instance runs, if any; some networks connect only through a relay,
+	so a call there needs the instance to run one.
 </p>
 
 <style>

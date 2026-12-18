@@ -5,11 +5,10 @@
 > self-hosted voice, video, chat, and forums for connection with your people 🔌 pre-alpha
 
 > ⚠️ **Not ready to be used.** There is no release and no supported install.
-> The server runs, an instance admin can create cords, and people can be
-> invited in, add spaces, talk on a line by voice, and write in a chat, but
-> most of the features described below don't work yet. APIs, wire shapes,
-> and the database schema break without notice, and its security is not
-> ready to be trusted.
+> Lines, chat, and forums work; feeds, the column dashboard, forum
+> reactions, and linked Bluesky and ActivityPub accounts are planned. APIs,
+> wire shapes, and the database schema break without notice, and its
+> security is not ready to be trusted.
 
 _plug unplug_
 
@@ -31,7 +30,7 @@ A **cord** is your group ("join our cord"). Inside it, everything is a
 - **line**: a live room with voice, video, screenshare, and text that
   isn't saved. You join silent, and your mic, camera, and screen each stay
   off until you turn them on.
-- **chat**: messages that stay, with unread markers so you can catch up.
+- **chat**: saved messages, with unread markers so you can catch up.
 - **forum**: threads with nested comments and reactions, sorted by
   activity or newest first.
 - **feed**: a source the cord pins so everyone sees the same thing: a
@@ -41,7 +40,8 @@ A **cord** is your group ("join our cord"). Inside it, everything is a
 
 The same spaces can be seen through different views: on desktop, a sidebar
 with the active space beside it, or a dashboard of spaces in columns side
-by side; on a phone, a single column.
+by side; on a phone, a single column. More ways to view a space's
+contents, like a list, a tree, or a table, are planned.
 
 Accounts belong to your instance, the operator decides who can sign up,
 and each cord is joined by invite. Each cord has owners, stewards, and
@@ -84,63 +84,60 @@ database.
   space and can change it later from its settings; each space's page
   says who sees it, and in the rail a small figure of two people marks
   each space that isn't open to everyone
-- voice and video on a line: a line's page shows who's on it; joining
-  turns nothing on, and your mic, camera, and screen stay off until you
-  turn them on; whoever has their camera on shows in a tile above the
-  list, and a screen someone shares shows large above those, with its
-  sound and a volume for it (the newest share, or the one you pick); the
-  sound and video go from browser to browser, and the server only passes
-  along how each can reach the others; the rail shows how many are on each
-  line of the cord you're on, and a call bar keeps the call going as you move
-  around. A call can cross networks through the STUN and TURN servers the
-  operator configures; with none, it connects only where browsers can reach
-  each other directly, as on one network. A camera sends smaller as a line
-  fills, and a screen at a few frames a second; while `CORD_LINE_VIDEO_MAX`
-  cameras and screens are on, another waits for one to go off. Sharing needs
-  a browser that can share a screen; most phone browsers can't
+- voice and video on a line: a line's page shows who's on it; joining turns
+  nothing on, and your mic, camera, and screen stay off until you turn them
+  on; whoever has their camera on shows in a tile above the list, and a
+  screen someone shares shows large above those, with its sound and a volume
+  for it (the newest share, or the one you pick); the sound and video go
+  from browser to browser, and the server only relays how each can reach the
+  others; the rail shows how many are on each line of the cord you're on,
+  and a call bar keeps the call going as you move around. A call can cross
+  networks through the STUN and TURN servers the operator configures; with
+  none, it connects only where browsers can reach each other directly, as on
+  one network. A camera's picture gets smaller as a line fills, and a screen
+  sends a few frames a second; at most `CORD_LINE_VIDEO_MAX` cameras and
+  screens are on at once. Sharing needs a browser that can share a screen;
+  most phone browsers can't
 - text on a line: whoever's on a line can write to the others there; it
-  passes through the instance's server, which can read it but keeps none
-  of it; each person's copy is gone when they leave, and nobody who joins
+  passes through the instance's server, which can read it but doesn't save
+  it; each person's copy is gone when they leave, and nobody who joins
   later sees it; the call bar counts messages that came while the line's page
   wasn't open; anyone on the line can react to a message from a small set of
   emoji, and those reactions go when the text does
-- chat: a cord's members write to a chat space and read back through
-  everything said there, loading earlier messages as they scroll up; the
-  messages are kept on the instance, where its operator can read them
-  too, and new ones arrive as they're written; each member can edit and
-  delete their own (the operator can still see what an edited message
-  said before; a delete takes the text away), and owners and stewards can
-  remove others' by the same rules as removing a member, the message
-  keeping its place with a note that it was removed; the instance keeps
-  each member's place in each chat space, so a space opens at the first
-  message they haven't read, and the rail counts what's unread; an
+- chat: a cord's members write in a chat space and read its whole
+  history, loading earlier messages as they scroll up; the messages are
+  saved on the instance, where its operator can read them too, and new
+  ones arrive live; each member can edit and delete their own (the
+  operator can still see what an edited message said before; a delete
+  removes the text), and owners and stewards can remove others' by the
+  same rules as removing a member, a note taking the message's place; the
+  instance saves each member's place in each chat space, so a space opens
+  at their first unread message, and the rail counts what's unread; an
   `@username` mentions a member, typing an `@` offers the cord's members
   to pick from, and a message mentioning you is marked, as is its count in
   the rail; members react to messages from a small set of emoji, each
   reaction showing who it's from
-- forums: a cord's members start threads in a forum space, each with a
-  title and an opening post, and reply to any post, the replies nesting
-  under what they answer; the threads list by recent activity or newest
-  first, and each opens on a page of its own; they're kept on the
-  instance, where its operator can read them too. New replies and threads
-  arrive as they're written without moving what you're reading: reply
-  counts change in place, and a button at the bottom says what's new, then
-  puts it where it belongs, marked until you've seen it. Each member can
-  edit and delete their own posts, an opening post's edit taking the
-  thread's title with it, and owners and stewards can remove others' by
-  the same rules as in chat, the post keeping its place with a note that
-  it was deleted or removed; a thread whose opening post is gone lists as
-  a deleted thread while its replies stand. Owners and stewards pin a
-  thread to the top of the list by recent activity, and lock one so only
-  they can reply or edit there, while everyone can still delete what they
-  wrote. A post is unread
-  until it's been on your screen: the rail counts the threads with something
-  unread, each thread says how many of its posts are, and a button in it goes
-  to the next one; a forum or a thread can also be marked all read. An
-  `@username` in a post mentions a member as it does in chat, typing an `@`
-  offers the members who see the forum, and a post mentioning you is marked.
-  While one is unread, so are the forum's count in the rail and the thread's
-  in the list, and a second button in the thread goes to it
+- forums: a cord's members start threads in a forum space, each with a title
+  and an opening post, and reply to any post, the replies nesting under it;
+  the threads list by recent activity or newest first, and each opens on a
+  page of its own; they're saved on the instance, where its operator can
+  read them too. New replies and threads arrive live without moving what
+  you're reading: reply counts change in place, and a button at the bottom
+  says what's new, then puts it where it belongs, marked until you've seen
+  it. Each member can edit and delete their own posts, an opening post's
+  edit taking the thread's title with it, and owners and stewards can remove
+  others' by the same rules as in chat, a note taking the post's place; a
+  thread whose opening post is gone lists as a deleted thread while its
+  replies stand. Owners and stewards pin a thread to the top of the list by
+  recent activity, and lock one so only they can reply or edit there, while
+  everyone can still delete what they wrote. A post is unread until it's
+  been on your screen: the rail counts the threads with something unread,
+  each thread says how many of its posts are, and a button in it goes to the
+  next one; a forum or a thread can also be marked all read. An `@username`
+  in a post mentions a member as it does in chat, typing an `@` offers the
+  members who see the forum, and a post mentioning you is marked. While one
+  is unread, so are the forum's count in the rail and the thread's in the
+  list, and a second button in the thread goes to it
 - who's online: each member chooses whether the members of their cords
   can see when they have Cord open, off until they turn it on, and can
   choose differently for any cord; the rail lists who's online in the cord
@@ -163,15 +160,17 @@ database.
   runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
   checks
 
-The live room came first, since hanging out is the point; chat layers on it,
-then forums, and feeds come after.
+Lines came first, since hanging out is the point, then chat and forums.
+Feeds are planned.
 
 ## Planned shape
 
 - **Server**: an API-only Rust server built on [fuz](https://www.fuz.dev/)'s
   Rust server crates (accounts and sessions, database, actions, realtime).
 - **Frontend**: a SvelteKit static build, served by the instance's nginx.
-- **Storage**: Postgres.
+- **Storage**: Postgres. A cord and its spaces are cells, the fuz stack's
+  shared data shape, and messages, threads, and posts are planned to answer
+  the same cell interface, so a view written once can show any of them.
 - **Calls**: WebRTC in a full mesh, which suits small groups, over coturn
   on the instance: it answers STUN, and relays as TURN where the operator
   configures it.
