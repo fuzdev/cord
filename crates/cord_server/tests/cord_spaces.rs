@@ -45,9 +45,9 @@ use cord_server::cord_space_queries::{
 };
 use fuz_auth::ROLE_ADMIN;
 use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
+use fuz_cell::cell_access_sql::CellViewer;
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::{CellListParams, query_cell_get, query_cell_list};
-use fuz_cell::cell_view_sql::CellViewer;
 use fuz_cell::{CellGrantLevel, CellVisibility};
 use fuz_db::{ActionDb, Pool};
 use fuz_testing::{grant_role, in_tx, until_blocked_by, until_lock_waiters_or};
