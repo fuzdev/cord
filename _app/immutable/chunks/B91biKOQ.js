@@ -1,0 +1,1 @@
+import{r as e}from"./CKA40iL5.js";import{s as t}from"./D0mWAPQt.js";var n=()=>null,r=e(()=>()=>n),i=(e,n,r,i)=>e===null?i:r({scope_id:e,role:n})??t(e);export{i as n,r as t};

@@ -1,0 +1,1 @@
+@layer fuz.base;@layer fuz.components{:where(.popover-button.svelte-12iyjz1){display:inline-flex}:where(.popover-content.svelte-12iyjz1){width:max-content;max-width:min(var(--distance_md), calc(100vw - 2 * var(--space_md)))}}@layer fuz.preferences,fuz.theme,fuz.utilities;

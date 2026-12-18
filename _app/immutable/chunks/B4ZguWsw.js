@@ -1,0 +1,1 @@
+import{V as e,z as t}from"./NZMLycbP.js";var n=e(`<span class="online-mark svelte-fn0ugk" aria-hidden="true"></span>`);function r(e){var r=n();t(e,r)}export{r as t};
