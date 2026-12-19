@@ -746,7 +746,7 @@ pub async fn query_cord_space_approval_set<C: GenericClient + ?Sized>(
         Value::String(approval.as_str().to_owned()),
     );
     // the row is locked and live; a space names no actor
-    query_cell_update(client, space.id, Some(&data), None, None, Some(None), true)
+    query_cell_update(client, space.id, Some(&data), None, None, Some(None))
         .await?
         .ok_or(CordApprovalError::SpaceNotFound)?;
     Ok((CordSpaceRow { approval, ..space }, change))
@@ -1191,7 +1191,7 @@ pub async fn query_cord_space_data_set<C: GenericClient + ?Sized>(
     }
     // the row is locked and live, so the update finds it; `updated_by:
     // Some(None)` writes `NULL`, as a space names no actor
-    query_cell_update(client, space.id, Some(&data), None, None, Some(None), true)
+    query_cell_update(client, space.id, Some(&data), None, None, Some(None))
         .await?
         .ok_or(CordSpaceError::SpaceNotFound)?;
     let updated = CordSpaceRow {

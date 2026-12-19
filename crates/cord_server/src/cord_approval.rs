@@ -238,7 +238,7 @@ pub async fn query_cord_approval_set<C: GenericClient + ?Sized>(
     fields.insert("approval_required".to_owned(), Value::Bool(required));
     // `updated_by: Some(None)` writes `NULL`, as a rename does: a cord names
     // no actor
-    query_cell_update(client, cord_id, Some(&data), None, None, Some(None), true)
+    query_cell_update(client, cord_id, Some(&data), None, None, Some(None))
         .await?
         .ok_or(CordApprovalError::CordNotFound)?;
     let cord = query_cord_get(client, cord_id)

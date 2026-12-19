@@ -424,7 +424,7 @@ pub async fn query_cord_rename<C: GenericClient + ?Sized>(
     // `updated_by: Some(None)` writes `NULL`, not "leave as is": a cord names
     // no actor (the audit events are the record), so no purge reaches its row
     Ok(
-        query_cell_update(client, cord_id, Some(&data), None, None, Some(None), true)
+        query_cell_update(client, cord_id, Some(&data), None, None, Some(None))
             .await?
             .as_ref()
             .and_then(CordRow::from_cell),
