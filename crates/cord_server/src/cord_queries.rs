@@ -313,8 +313,6 @@ pub async fn query_cord_create<C: GenericClient + ?Sized>(
         None,
         None,
         None,
-        None,
-        None,
     )
     .await?;
     let owner_role_grant_id = query_cord_role_grant_create(
@@ -629,9 +627,7 @@ mod tests {
             refs: None,
             parent_id: None,
             root_id: None,
-            review_state: None,
             revision: 0,
-            policy: None,
             created_at: "2026-01-01T00:00:00Z".to_owned(),
             updated_at: None,
             deleted_at: None,

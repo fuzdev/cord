@@ -638,8 +638,6 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
         Some(cord_id),
         Some(cord_id),
         None,
-        None,
-        None,
     )
     .await?;
     for (role, level) in CORD_STAMPED_GRANTS {
