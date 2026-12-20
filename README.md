@@ -161,7 +161,8 @@ database.
   checks
 
 Lines came first, since hanging out is the point, then chat and forums.
-Feeds are planned.
+Feeds are planned; the order the rest comes in is
+[ROADMAP.md](./ROADMAP.md).
 
 ## Planned shape
 

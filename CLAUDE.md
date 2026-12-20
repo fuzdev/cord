@@ -22,6 +22,9 @@ parts:
 - `src/lib/ui/CLAUDE.md` — the frontend: its states and components, the
   rules that cross them, the routes, and the checks still owed
 
+`ROADMAP.md` is the public order of the work. When a step lands or the
+order changes, it changes in the same commit.
+
 For coding conventions, see Skill(fuz-stack).
 
 ## Vocabulary and voice
