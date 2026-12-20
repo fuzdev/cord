@@ -56,7 +56,7 @@ export type Caller = Fixture | TestAccount;
 /** Call `method` as `caller` on a clean cookie jar. */
 export const call = (
 	fixture: Fixture,
-	caller: Caller,
+	caller: Pick<Caller, 'create_session_headers'>,
 	method: string,
 	params: unknown
 ): ReturnType<typeof cross_rpc_call> =>

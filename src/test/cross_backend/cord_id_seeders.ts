@@ -1,7 +1,10 @@
 /**
  * cord's id seeders for `describe_spine_cross_suites`' seeded-foreign runner:
  * one world per call, a cord owned by an invited non-admin, so the runner
- * calls as a cord owner who is a stranger to the other world's cord.
+ * calls as a cord owner who is a stranger to the other world's cord. A
+ * manager's or owner's verb is then held at its level boundary: the caller
+ * joins the other world's cord as a member (below a manager) or is made its
+ * steward (below an owner), and each is refused with the verb's role reason.
  *
  * `cord_create` is admin-only, so the keeper creates the cord, then brings
  * the owner in through a link and makes them `cord_owner`. The keeper stays
@@ -11,8 +14,14 @@
  * @module
  */
 
-import type { IdSeeder, IdWorldSeeder } from '@fuzdev/fuz_app/testing/cross_backend/id_seeding.ts';
-import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
+import { assert } from 'vitest';
+import type {
+	IdLevelDeviation,
+	IdLevelRaise,
+	IdSeededPrincipal,
+	IdSeeder,
+	IdWorldSeeder
+} from '@fuzdev/fuz_app/testing/cross_backend/id_seeding.ts';
 import { expect_output } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
@@ -27,9 +36,14 @@ import {
 	CordInviteAcceptOutput,
 	CordMemberBanOutput,
 	CordMemberRoleSetOutput,
-	CordSpaceCreateOutput
+	CordSpaceCreateOutput,
+	ERROR_CORD_APPROVAL_FORBIDDEN,
+	ERROR_CORD_INVITE_FORBIDDEN,
+	ERROR_CORD_MEMBER_FORBIDDEN,
+	ERROR_CORD_SPACE_FORBIDDEN,
+	ERROR_CORD_UPDATE_FORBIDDEN
 } from '#lib/cord_action_specs.ts';
-import { CORD_OWNER, CORD_STEWARD } from '#lib/cord_roles.ts';
+import { CORD_MEMBER, CORD_OWNER, CORD_STEWARD } from '#lib/cord_roles.ts';
 
 import {
 	call,
@@ -40,7 +54,11 @@ import {
 } from './cord_cross_helpers.ts';
 
 /** Bring `account` into `cord_id` through a fresh link the keeper mints. */
-const join = async (fixture: Fixture, cord_id: string, account: TestAccount): Promise<void> => {
+const join = async (
+	fixture: Fixture,
+	cord_id: string,
+	account: IdSeededPrincipal
+): Promise<void> => {
 	const { token } = await mint(fixture, fixture, cord_id);
 	expect_output(
 		await call(fixture, account, 'cord_invite_accept', { token }),
@@ -192,10 +210,86 @@ const seed = (
 	world: IdWorldSeeder = cord_world
 ): IdSeeder => ({ world, params: (w) => params(w.rows) });
 
+/**
+ * The raise of a `manage` cord id: the caller joins world B's cord through a
+ * link B's keeper mints, and the keeper (the cord's first owner) gives it
+ * `role`, the role just below the method's. The runner asks a `manage` field
+ * only for `edit`, the level below it; the call at `manage` is A's owner on
+ * its own cord.
+ *
+ * Each such call answers the role's 403 rather than `cord_not_found`, a
+ * `below` deviation: the mask hides a cord from those outside it, and a
+ * member knows the cord exists (`CORD_BELOW_MANAGER`).
+ */
+const cord_role_level =
+	(role: typeof CORD_MEMBER | typeof CORD_STEWARD): IdLevelRaise =>
+	async (fixture, _context, world, caller, level) => {
+		assert.strictEqual(level, 'edit', 'a cord role raise is the level below manage');
+		const cord_id = world.rows.cord_id;
+		assert.ok(cord_id !== undefined, 'the cord world names its cord');
+		await join(fixture, cord_id, caller);
+		if (role === CORD_MEMBER) return;
+		expect_output(
+			await call(fixture, fixture, 'cord_member_role_set', {
+				cord_id,
+				actor_id: caller.actor.id,
+				role
+			}),
+			CordMemberRoleSetOutput
+		);
+	};
+
+/**
+ * A member of B's cord, below a manager (`cord_role_can_manage`: an owner or
+ * a steward), refused with the verb's role reason, `refusal`.
+ */
+const cord_below_manager = (refusal: string): IdLevelDeviation => ({
+	side: 'below',
+	refusal,
+	reason:
+		"a member of the cord knows it exists — cord's mask hides a cord only from those outside it — so a manager's verb refuses them with its 403 role reason, not cord_not_found"
+});
+
+/** A steward of B's cord, below an owner, refused the same way. */
+const cord_below_owner = (refusal: string): IdLevelDeviation => ({
+	side: 'below',
+	refusal,
+	reason:
+		"a steward of the cord knows it exists — cord's mask hides a cord only from those outside it — so an owner's verb refuses them with its 403 role reason, not cord_not_found"
+});
+
+/** `seed`, for a method whose `cord_id` asks a manager: a member of B's cord calls below it. */
+const managed = (
+	refusal: string,
+	params: (rows: Readonly<Record<string, string>>) => Record<string, unknown>
+): IdSeeder => ({
+	...seed(params),
+	levels: { cord_id: cord_role_level(CORD_MEMBER) },
+	level_deviations: { cord_id: cord_below_manager(refusal) }
+});
+
+/**
+ * `seed`, for a method whose `cord_id` asks an owner — setting roles
+ * (`cord_role_can_set_member_roles`) and the approval switches (the server's
+ * `require_cord_owner`) — a steward of B's cord calls below it, the role just
+ * under an owner's.
+ */
+const owned = (
+	refusal: string,
+	params: (rows: Readonly<Record<string, string>>) => Record<string, unknown>
+): IdSeeder => ({
+	...seed(params),
+	levels: { cord_id: cord_role_level(CORD_STEWARD) },
+	level_deviations: { cord_id: cord_below_owner(refusal) }
+});
+
 /** cord's own masked methods, each over a cord world. */
 export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
-	cord_approval_set: seed((r) => ({ cord_id: r.cord_id, approval_required: false })),
-	cord_space_approval_set: seed((r) => ({
+	cord_approval_set: owned(ERROR_CORD_APPROVAL_FORBIDDEN, (r) => ({
+		cord_id: r.cord_id,
+		approval_required: false
+	})),
+	cord_space_approval_set: owned(ERROR_CORD_APPROVAL_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
 		approval: 'always'
@@ -228,42 +322,60 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		hold_author_world
 	),
 	cord_get: seed((r) => ({ cord_id: r.cord_id })),
-	cord_update: seed((r) => ({ cord_id: r.cord_id, name: 'a renamed cord' })),
+	cord_update: managed(ERROR_CORD_UPDATE_FORBIDDEN, (r) => ({
+		cord_id: r.cord_id,
+		name: 'a renamed cord'
+	})),
 	cord_leave: seed((r) => ({ cord_id: r.cord_id })),
-	cord_invite_create: seed((r) => ({ cord_id: r.cord_id })),
-	cord_invite_list: seed((r) => ({ cord_id: r.cord_id })),
-	cord_invite_revoke: seed((r) => ({ cord_id: r.cord_id, invite_id: r.invite_id })),
+	cord_invite_create: managed(ERROR_CORD_INVITE_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
+	cord_invite_list: managed(ERROR_CORD_INVITE_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
+	cord_invite_revoke: managed(ERROR_CORD_INVITE_FORBIDDEN, (r) => ({
+		cord_id: r.cord_id,
+		invite_id: r.invite_id
+	})),
 	cord_member_list: seed((r) => ({ cord_id: r.cord_id })),
-	cord_member_role_set: seed((r) => ({
+	cord_member_role_set: owned(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		actor_id: r.member_actor_id,
 		role: CORD_STEWARD
 	})),
-	cord_member_remove: seed((r) => ({ cord_id: r.cord_id, actor_id: r.member_actor_id })),
-	cord_member_ban: seed((r) => ({ cord_id: r.cord_id, actor_id: r.member_actor_id })),
-	cord_ban_list: seed((r) => ({ cord_id: r.cord_id })),
-	cord_former_member_list: seed((r) => ({ cord_id: r.cord_id })),
-	cord_ban_delete: seed((r) => ({ cord_id: r.cord_id, actor_id: r.banned_actor_id })),
+	cord_member_remove: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({
+		cord_id: r.cord_id,
+		actor_id: r.member_actor_id
+	})),
+	cord_member_ban: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({
+		cord_id: r.cord_id,
+		actor_id: r.member_actor_id
+	})),
+	cord_ban_list: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
+	cord_former_member_list: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
+	cord_ban_delete: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({
+		cord_id: r.cord_id,
+		actor_id: r.banned_actor_id
+	})),
 	cord_space_list: seed((r) => ({ cord_id: r.cord_id })),
-	cord_space_create: seed((r) => ({
+	cord_space_create: managed(ERROR_CORD_SPACE_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		kind: 'line',
 		name: 'another space',
 		restricted: true,
 		actor_ids: [r.member_actor_id]
 	})),
-	cord_space_update: seed((r) => ({
+	cord_space_update: managed(ERROR_CORD_SPACE_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		space_id: r.space_id,
 		name: 'a renamed space'
 	})),
-	cord_space_delete: seed((r) => ({ cord_id: r.cord_id, space_id: r.space_id })),
-	cord_space_member_add: seed((r) => ({
+	cord_space_delete: managed(ERROR_CORD_SPACE_FORBIDDEN, (r) => ({
+		cord_id: r.cord_id,
+		space_id: r.space_id
+	})),
+	cord_space_member_add: managed(ERROR_CORD_SPACE_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
 		actor_ids: [r.member_actor_id]
 	})),
-	cord_space_member_remove: seed((r) => ({
+	cord_space_member_remove: managed(ERROR_CORD_SPACE_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
 		actor_ids: [r.member_actor_id]
