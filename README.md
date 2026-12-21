@@ -89,15 +89,15 @@ database.
   on; whoever has their camera on shows in a tile above the list, and a
   screen someone shares shows large above those, with its sound and a volume
   for it (the newest share, or the one you pick); the sound and video go
-  from browser to browser, and the server only relays how each can reach the
-  others; the rail shows how many are on each line of the cord you're on,
-  and a call bar keeps the call going as you move around. A call can cross
-  networks through the STUN and TURN servers the operator configures; with
-  none, it connects only where browsers can reach each other directly, as on
-  one network. A camera's picture gets smaller as a line fills, and a screen
-  sends a few frames a second; at most `CORD_LINE_VIDEO_MAX` cameras and
-  screens are on at once. Sharing needs a browser that can share a screen;
-  most phone browsers can't
+  from browser to browser, so everyone on a line can see each other's IP
+  address, and the server only relays how each can reach the others; the rail
+  shows how many are on each line of the cord you're on, and a call bar keeps
+  the call going as you move around. A call can cross networks through the STUN
+  and TURN servers the operator configures; with none, it connects only where
+  browsers can reach each other directly, as on one network. A camera's picture
+  gets smaller as a line fills, and a screen sends a few frames a second; at
+  most `CORD_LINE_VIDEO_MAX` cameras and screens are on at once. Sharing needs
+  a browser that can share a screen; most phone browsers can't
 - text on a line: whoever's on a line can write to the others there; it
   passes through the instance's server, which can read it but doesn't save
   it; each person's copy is gone when they leave, and nobody who joins
@@ -138,6 +138,13 @@ database.
   members who see the forum, and a post mentioning you is marked. While one
   is unread, so are the forum's count in the rail and the thread's in the
   list, and a second button in the thread goes to it
+- approval: posts and edits in a cord's chats and forums can wait until an
+  owner or a steward approves them. It starts on in a new cord; its owners can
+  turn it off, or have a single space always wait. Owners' and stewards' own
+  posts never wait. The author sees their waiting post, and can edit or
+  withdraw it; owners and stewards decide on a page that shows what each post
+  is about. A post that isn't approved stays readable to its author and the
+  cord's owners and stewards for 30 days, unless its author dismisses it
 - who's online: each member chooses whether the members of their cords
   can see when they have Cord open, off until they turn it on, and can
   choose differently for any cord; the rail lists who's online in the cord
@@ -154,11 +161,11 @@ database.
   member, and space actions, the chat actions (writing, paging, editing,
   deleting, reacting, and read state), the upload and serving of chat
   messages' files, the forum actions (starting threads, replying, listing
-  threads and their posts, and read state), the subscriptions that push a cord's
-  chat and its forums' new threads and replies to its members' open tabs,
-  the online roster and its setting, the room actions a line's call
-  runs on, a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness
-  checks
+  threads and their posts, and read state), the approval actions, the
+  subscriptions that push a cord's chat and its forums' new threads and
+  replies to its members' open tabs, the online roster and its setting, the
+  room actions a line's call runs on, a JSON-RPC endpoint, a WebSocket
+  endpoint, and health and readiness checks
 
 Lines came first, since hanging out is the point, then chat and forums.
 Feeds are planned; the order the rest comes in is

@@ -10,8 +10,8 @@ it. What works today is the README's
 - **Accounts and cords**: invite-gated signup, claiming a fresh instance,
   cords with owners, stewards, and members, invite links, bans, and the
   online roster with its visibility setting.
-- **Lines**: live rooms with voice, camera, screenshare, and text that
-  isn't saved, peer to peer.
+- **Lines**: live rooms with voice, camera, and screenshare straight between
+  browsers, and text that isn't saved.
 - **Chat**: saved messages with unread markers, mentions, editing,
   reactions, and attachments.
 - **Approval**: a cord or a space can hold posts and edits until an owner
@@ -48,6 +48,11 @@ What an instance needs before strangers can be let in:
 
 - Both desktop layouts, a sidebar beside the active space and a dashboard
   of spaces in columns, and a phone layout over the same spaces.
+- Connecting directly by agreement: joining a line no longer shows people
+  each other's IP addresses. A line's text goes through the instance's
+  server, and two people connect directly, for voice, video, and text, once
+  both agree to share theirs. A line can also be set to prefer or require
+  it, and the app shows how you're connected to each person.
 - Self-hosting with docker compose behind your own reverse proxy, beside
   the zap config, and a guide covering both.
 - A branding pass.
