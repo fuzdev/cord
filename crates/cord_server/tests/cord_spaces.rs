@@ -325,10 +325,11 @@ async fn scenario_a_space_is_a_child_cell(pool: &Pool, den: &Den) {
     );
 
     let mut stamped: Vec<(String, CellGrantLevel)> =
-        query_cell_grant_list_for_cell(&client, space.id)
+        query_cell_grant_list_for_cell(&client, space.id, None, None)
             .await
             .expect("cell grants")
             .into_iter()
+            .map(|(g, _)| g)
             .map(|g| {
                 assert_eq!(g.actor_id, None, "no per-member grants");
                 assert_eq!(g.scope_id, Some(den.cord.id), "scoped to the cord");
@@ -979,11 +980,11 @@ impl Verbs {
     /// Whether the space `space` carries its member viewer grant.
     async fn has_member_grant(&self, space: Uuid) -> bool {
         let client = self.pool.get().await.expect("pool.get");
-        query_cell_grant_list_for_cell(&client, space)
+        query_cell_grant_list_for_cell(&client, space, None, None)
             .await
             .expect("cell grants")
             .iter()
-            .any(|g| g.role.as_deref() == Some(cord_server::roles::CORD_MEMBER))
+            .any(|(g, _)| g.role.as_deref() == Some(cord_server::roles::CORD_MEMBER))
     }
 
     /// How many list rows name `actor` anywhere.

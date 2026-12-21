@@ -117,10 +117,11 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
 
     // the stamped grants: one per cord role, role-shaped, scoped to the cord
     let mut stamped: Vec<(String, CellGrantLevel)> =
-        query_cell_grant_list_for_cell(&client, cord.id)
+        query_cell_grant_list_for_cell(&client, cord.id, None, None)
             .await
             .expect("cell grants")
             .into_iter()
+            .map(|(g, _)| g)
             .map(|g| {
                 assert_eq!(g.actor_id, None, "no per-member grants");
                 assert_eq!(g.scope_id, Some(cord.id));

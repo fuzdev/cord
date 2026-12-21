@@ -875,7 +875,7 @@ async fn query_cord_space_member_grant_set<C: GenericClient + ?Sized>(
         }
         return Ok(());
     }
-    for grant in query_cell_grant_list_for_cell(client, space_id).await? {
+    for (grant, _) in query_cell_grant_list_for_cell(client, space_id, None, None).await? {
         if grant.role.as_deref() == Some(CORD_MEMBER) && grant.scope_id == Some(cord_id) {
             query_cell_grant_delete(client, grant.id, None).await?;
         }
