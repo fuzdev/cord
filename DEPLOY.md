@@ -188,8 +188,7 @@ signup invites.
     deploy hook copies the certificate and key somewhere `turnserver` reads
     and restarts coturn
   - 5349/tcp open in ufw, and a relay port range (`min-port`, `max-port`)
-    open for UDP; zap's firewall rule takes a single port, with no ranges
-    yet, so the range needs zap to grow one or lives outside zap
+    open for UDP (a `port_range` rule in zap's firewall config)
   - `denied-peer-ip` over loopback and the private ranges
     (`0.0.0.0-0.255.255.255`, `10.0.0.0-10.255.255.255`,
     `100.64.0.0-100.127.255.255`, `127.0.0.0-127.255.255.255`,
