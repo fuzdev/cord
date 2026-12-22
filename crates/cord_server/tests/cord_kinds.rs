@@ -24,7 +24,7 @@
 //! mounted again.
 //!
 //! The scenarios run in order from one test function each, over a database
-//! of their own (`common::DB`, or `common::full_chain_db` for the chat and
+//! of their own (`crate::common::DB`, or `crate::common::full_chain_db` for the chat and
 //! forum tables).
 
 #![expect(
@@ -32,14 +32,12 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::sync::Arc;
 
-use axum::http::StatusCode;
-use common::{
+use crate::common::{
     CordDispatcher, DB, add_member, create_cord, full_chain_db, kinds_over, mint, specs_over,
 };
+use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_LIMIT_REACHED, ERROR_CORD_SPACE_NOT_FOUND};
@@ -430,7 +428,7 @@ async fn an_accept_reads_through_the_mounted_kinds_alone() {
             )
             .await;
         let named = json!({ "cord_id": cord, "space_id": space });
-        all.ok(owner, method, common::with_params(named, params))
+        all.ok(owner, method, crate::common::with_params(named, params))
             .await;
     }
     for (through, username, forum_threads) in

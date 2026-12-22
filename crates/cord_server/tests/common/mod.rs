@@ -14,9 +14,6 @@
 //! observers, and `in_tx!` are the spine's shared ones in `fuz_testing`; the
 //! cord steps are this module's.
 
-// `allow`, not `expect`: this module is compiled into every test binary, and
-// which helpers go unused differs from one binary to the next.
-#![allow(dead_code, reason = "each test binary uses only part of this module")]
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
@@ -97,10 +94,6 @@ async fn open_full_chain(engine: TestEngine) -> TestDb {
 
 /// Assert `result` was refused with an error matching `pattern` (a variant).
 // `allow`, not `expect`: as for `dead_code` above.
-#[allow(
-    unused_macros,
-    reason = "each test binary uses only part of this module"
-)]
 macro_rules! assert_refused {
     ($result:expr, $pattern:pat $(,)?) => {
         match $result {
@@ -111,10 +104,6 @@ macro_rules! assert_refused {
 }
 
 // `allow`, not `expect`: as for `dead_code` above; only some binaries call it.
-#[allow(
-    unused_imports,
-    reason = "each test binary uses only part of this module"
-)]
 pub(crate) use assert_refused;
 
 /// Every kind mounted and the cord sets, over a registry no socket serves,
@@ -298,10 +287,6 @@ pub fn with_params(mut params: Value, extra: Value) -> Value {
 /// Hold a transaction open on `$pool` as `$tx`, and its backend's pid as
 /// `$pid` when named.
 // `allow`, not `expect`: as for `dead_code` above.
-#[allow(
-    unused_macros,
-    reason = "each test binary uses only part of this module"
-)]
 macro_rules! held_tx {
     ($pool:expr, $tx:ident) => {
         let mut client = $pool.get().await.expect("pool.get");
@@ -314,10 +299,6 @@ macro_rules! held_tx {
 }
 
 // `allow`, not `expect`: as for `dead_code` above; only some binaries call it.
-#[allow(
-    unused_imports,
-    reason = "each test binary uses only part of this module"
-)]
 pub(crate) use held_tx;
 
 /// Wait until `waiting` waits on a lock `held` holds, commit `held`, and

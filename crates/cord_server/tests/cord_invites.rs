@@ -12,7 +12,7 @@
 //! ends them at use, then through the sweep's end pass.
 //!
 //! Its scenarios run in order from one test function, over a database of
-//! its own (`common::DB`).
+//! its own (`crate::common::DB`).
 
 #![expect(
     clippy::unwrap_used,
@@ -21,11 +21,9 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::sync::Arc;
 
-use common::{
+use crate::common::{
     DB, Remover, accept, account_of, add_member, create_cord, mint, seed_actor, status_of,
 };
 use cord_server::cord_authz::CordRole;

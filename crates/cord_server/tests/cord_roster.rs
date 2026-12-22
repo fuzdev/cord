@@ -37,15 +37,13 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::sync::Arc;
 
-use axum::http::StatusCode;
-use common::{
+use crate::common::{
     CordCallResult, CordDispatcher, Remover, account_of, add_member, create_cord, full_chain_db,
     seed_actor, with_params,
 };
+use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_sets::{cord_presence_set_id, cord_scope};
 use fuz_auth::CredentialType;
@@ -740,7 +738,7 @@ async fn a_hold_racing_a_hide_and_an_accept_reads_the_hide() {
         CordPresenceChange, query_cord_presence_set, query_cord_roster_cord_ids,
     };
 
-    let db = common::postgres_full_chain_db().await;
+    let db = crate::common::postgres_full_chain_db().await;
     let pool = db.pool().clone();
     let owner = seed_actor(&pool, "race_owner").await;
     let member = seed_actor(&pool, "race_member").await;
@@ -813,7 +811,7 @@ async fn a_hold_racing_a_flag_on_override_off_set_is_withdrawn() {
         CordPresenceChange, query_cord_presence_set, query_cord_roster_cord_ids,
     };
 
-    let db = common::postgres_full_chain_db().await;
+    let db = crate::common::postgres_full_chain_db().await;
     let world = World::new(db.pool().clone());
     let pool = world.pool.clone();
     let owner = seed_actor(&pool, "leak_owner").await;

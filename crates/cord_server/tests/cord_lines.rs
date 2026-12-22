@@ -23,7 +23,7 @@
 //! the authorizer's own verdict, as the room verbs admit them.
 //!
 //! The scenarios run in order from one test function, over a database of
-//! their own (`common::DB`).
+//! their own (`crate::common::DB`).
 
 #![expect(
     clippy::expect_used,
@@ -31,10 +31,10 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
+use crate::common::{
+    CordCallResult, CordDispatcher, DB, Remover, account_of, add_member, create_cord,
+};
 use axum::http::StatusCode;
-use common::{CordCallResult, CordDispatcher, DB, Remover, account_of, add_member, create_cord};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_lines::{CordLineAuthorize, CordLines, cord_line_room_id};
 use cord_server::cord_queries::CordRow;

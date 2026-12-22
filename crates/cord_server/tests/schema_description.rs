@@ -11,14 +11,12 @@
 //! ```bash
 //! # regenerate after an intentional schema change, then read the diff:
 //! UPDATE_SCHEMA_DESCRIPTION=1 FUZ_TEST_POSTGRES_URL=postgres://localhost/postgres \
-//!     cargo test -p cord_server --test schema_description -- --ignored
+//!     cargo test -p cord_server --test suite schema_description:: -- --ignored
 //! ```
-
-mod common;
 
 use std::path::Path;
 
-use common::postgres_full_chain_db;
+use crate::common::postgres_full_chain_db;
 use fuz_testing::assert_schema_description;
 
 #[tokio::test]

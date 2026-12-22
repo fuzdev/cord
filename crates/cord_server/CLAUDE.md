@@ -178,18 +178,19 @@ the same on either engine) and the schema description (PostgreSQL 18 only),
 and read the second's diff:
 
 ```bash
-UPDATE_SCHEMA_READY=1 cargo test -p cord_server --test schema_ready
+UPDATE_SCHEMA_READY=1 cargo test -p cord_server --test suite schema_ready::
 UPDATE_SCHEMA_DESCRIPTION=1 FUZ_TEST_POSTGRES_URL=postgres://localhost/postgres \
-  cargo test -p cord_server --test schema_description -- --ignored
+  cargo test -p cord_server --test suite schema_description:: -- --ignored
 ```
 
 The fixtures hold column names alone. `schema_description.txt` is the whole
 schema with every kind mounted, so its test, in the PostgreSQL leg, also
 catches a changed type, default, constraint, or index.
 
+The integration tests are one binary, `suite`: a new file in `tests/` takes a
+`mod` line in `tests/main.rs`, and one file runs with `--test suite <file>::`.
 A crate that gains database tests joins the PostgreSQL leg's `-p` list in
-`.github/workflows/check.yml`; `crates/xtask/tests/db_suite_lists.rs` holds
-the two together.
+`.github/workflows/check.yml`. `cargo xtask check-release` holds both.
 
 ## testing_cordd
 

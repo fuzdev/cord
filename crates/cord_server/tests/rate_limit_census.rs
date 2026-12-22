@@ -4,8 +4,6 @@
 //! The cross-backend call runs the same census over `testing_cordd`'s live
 //! manifest, with the same exemptions.
 
-mod common;
-
 use std::sync::Arc;
 
 use cord_server::router::cord_server_action_specs;
@@ -20,7 +18,7 @@ const CORD_RATE_LIMIT_EXEMPTIONS: &[(&str, &str)] = &[];
 fn cord_passes_the_rate_census() {
     let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
     let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    let (kinds, rooms) = common::detached();
+    let (kinds, rooms) = crate::common::detached();
     assert_rate_limit_census(
         &cord_server_action_specs(audit, closer, None, &kinds, &rooms).expect("the specs build"),
         CORD_RATE_LIMIT_EXEMPTIONS,

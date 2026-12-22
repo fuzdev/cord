@@ -27,14 +27,12 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::common::{DB, add_member, create_cord};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use common::{DB, add_member, create_cord};
 use cord_server::cord_attachments::CordAttachmentDraft;
 use cord_server::cord_attachments::{CORD_ATTACHMENT_MAX, CORD_ATTACHMENT_SIZE_MAX};
 use cord_server::cord_authz::CordRole;

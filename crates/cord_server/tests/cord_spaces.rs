@@ -19,7 +19,7 @@
 //! leaving them out.
 //!
 //! The scenarios run in order from one test function, over a database of
-//! their own (`common::DB`). The ones that observe a lock wait, which
+//! their own (`crate::common::DB`). The ones that observe a lock wait, which
 //! only PostgreSQL shows, are a test of their own.
 
 #![expect(
@@ -27,13 +27,11 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
-use axum::http::StatusCode;
-use common::{
+use crate::common::{
     CordDispatcher, DB, Remover, account_of, add_member, assert_refused, commit_once_waited_on,
     create_cord, held_tx, purge_second, seed_actor, with_params,
 };
+use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_queries::{CORD_STAMPED_GRANTS, CordRow};
@@ -1035,7 +1033,7 @@ async fn seed_nook(verbs: &Verbs, prefix: &str) -> Nook {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restricted_space_is_its_lists_and_managers_alone() {
-    let db = common::full_chain_db().await;
+    let db = crate::common::full_chain_db().await;
     let verbs = Verbs::new(db.pool().clone());
     scenario_every_read_follows_the_list(&verbs).await;
     scenario_the_list_verbs(&verbs).await;
@@ -1054,7 +1052,7 @@ async fn a_restricted_space_is_its_lists_and_managers_alone() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
 async fn opening_waits_out_a_purge_of_a_gainer() {
-    let db = common::postgres_full_chain_db().await;
+    let db = crate::common::postgres_full_chain_db().await;
     let verbs = Verbs::new(db.pool().clone());
     let pool = &verbs.pool;
     let n = seed_nook(&verbs, "gainer").await;

@@ -48,13 +48,11 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
-use axum::http::StatusCode;
-use common::{
+use crate::common::{
     CordCallResult, CordDispatcher, Remover, account_of, add_member, commit_once_waited_on,
     create_cord_approving, full_chain_db, held_tx, postgres_full_chain_db,
 };
+use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_approval::{
     CordApprovalSwitches, CordSpaceApproval, query_cord_approval_switches,
@@ -1435,7 +1433,7 @@ impl<'a> Board<'a> {
     }
 
     fn params(&self, extra: Value) -> Value {
-        common::with_params(
+        crate::common::with_params(
             json!({ "cord_id": self.p.cord, "space_id": self.space }),
             extra,
         )
@@ -1502,7 +1500,10 @@ impl<'a> Board<'a> {
             .ok(
                 self.p.owner,
                 "cord_forum_thread_update",
-                self.params(common::with_params(json!({ "thread_id": thread }), flags)),
+                self.params(crate::common::with_params(
+                    json!({ "thread_id": thread }),
+                    flags,
+                )),
             )
             .await;
     }

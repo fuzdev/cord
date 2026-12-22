@@ -19,8 +19,6 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -58,7 +56,7 @@ const TESTING_KIND: CordKindSchema = CordKindSchema {
 async fn bare_db() -> TestDb {
     TestingDbOptions {
         migrations: &[],
-        ..common::DB
+        ..crate::common::DB
     }
     .open()
     .await
@@ -266,6 +264,8 @@ async fn build_router_with_chat_migrates_and_expects_its_tables() {
         )
         .await
         .expect("drop a column");
+    // the answer above serves for this long
+    tokio::time::sleep(fuz_http::READY_ANSWER_TTL).await;
     assert_eq!(
         ready_status(&router).await,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -290,6 +290,8 @@ async fn build_router_with_the_forum_expects_its_counter() {
         )
         .await
         .expect("drop a column");
+    // the answer above serves for this long
+    tokio::time::sleep(fuz_http::READY_ANSWER_TTL).await;
     assert_eq!(
         ready_status(&router).await,
         StatusCode::SERVICE_UNAVAILABLE,

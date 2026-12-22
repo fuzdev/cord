@@ -7,16 +7,14 @@
 //! exactly the cord's members through those grants.
 //!
 //! Its scenarios run in order from one test function, over a database of
-//! its own (`common::DB`).
+//! its own (`crate::common::DB`).
 
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
-use common::{DB, account_of, seed_actor};
+use crate::common::{DB, account_of, seed_actor};
 use cord_server::cord_queries::{
     CORD_CELL_KIND, CORD_STAMPED_GRANTS, query_cord_admin_list, query_cord_create, query_cord_get,
     query_cord_rename, query_cords_by_ids,
@@ -275,8 +273,8 @@ async fn the_steward_rename_rewrites_stored_roles() {
     let pool = DB.open().await;
     let owner = seed_actor(&pool, "rename_owner").await;
     let steward = seed_actor(&pool, "rename_steward").await;
-    let cord = common::create_cord(&pool, "the renamed", owner).await;
-    common::add_member(
+    let cord = crate::common::create_cord(&pool, "the renamed", owner).await;
+    crate::common::add_member(
         &pool,
         cord.id,
         steward,

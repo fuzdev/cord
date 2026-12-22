@@ -19,7 +19,7 @@
 //! drive them. Every refusal pins its HTTP status, its JSON-RPC code, and
 //! its whole `data`.
 //!
-//! One test over one database (`common::DB`, bare: the boot migrates it,
+//! One test over one database (`crate::common::DB`, bare: the boot migrates it,
 //! every kind mounted).
 
 #![expect(
@@ -27,13 +27,11 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::sync::Arc;
 
+use crate::common::{DB, create_cord, mint};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use common::{DB, create_cord, mint};
 use cord_server::cord_actions::{ERROR_CORD_NAME_INVALID, ERROR_CORD_NOT_FOUND, cord_action_specs};
 use cord_server::cord_chat_actions::{
     ERROR_CORD_CHAT_ATTACHMENT_INVALID, ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
@@ -731,7 +729,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         }
     }
     // every mounted cord verb has its row, the kinds' own included
-    let (kinds, rooms) = common::detached();
+    let (kinds, rooms) = crate::common::detached();
     let kind_specs = kinds.action_specs().expect("the kinds' verbs build");
     let cord_specs = cord_action_specs(&kinds, &rooms).into_iter().chain(
         kind_specs

@@ -19,7 +19,7 @@
 //! cord, banned, or soft-deleted.
 //!
 //! The scenarios run in order from one test function, over a database of
-//! their own (`common::DB`), but for the ones that observe a lock
+//! their own (`crate::common::DB`), but for the ones that observe a lock
 //! wait, which only PostgreSQL shows: those are a test of their own, on
 //! PostgreSQL alone.
 
@@ -30,9 +30,7 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
-use common::{
+use crate::common::{
     DB, Remover, account_of, add_member, assert_refused, create_cord, held_tx, mint, purge_first,
     seed_actor,
 };
@@ -273,7 +271,7 @@ async fn bans_keep_their_account_out() {
         .collect();
     assert_eq!(ended, [stewards_link_id]);
     assert_eq!(
-        common::status_of(&pool, &stewards_link).await,
+        crate::common::status_of(&pool, &stewards_link).await,
         cord_server::invite::queries::CordInviteStatus::Revoked
     );
 
@@ -1714,7 +1712,7 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
 
     let sender = Arc::new(RecordingSender::default());
     let audit = Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default()));
-    let (kinds, rooms) = common::detached();
+    let (kinds, rooms) = crate::common::detached();
     let options = fuz_actions::perform_action::PerformActionOptions {
         notification_sender: Arc::<RecordingSender>::clone(&sender),
         ..dispatch_options(

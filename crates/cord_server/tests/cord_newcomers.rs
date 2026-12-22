@@ -27,7 +27,7 @@
 //! deletes through the closer they're handed, and they end on shutdown.
 //!
 //! The scenarios run in order from one test function, over a database of
-//! their own (`common::DB`), but for the tests on PostgreSQL alone:
+//! their own (`crate::common::DB`), but for the tests on PostgreSQL alone:
 //! the races that observe a lock wait, which only PostgreSQL shows, and the
 //! expiry sweep with the upkeep tasks, whose `SKIP LOCKED` pass needs
 //! row-granular locks pglet doesn't have yet.
@@ -38,12 +38,10 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{
+use crate::common::{
     DB, Remover, accept, account_of, add_member, create_cord, held_tx, mint, purge_first, redeem,
     redemption_list, seed_actor, status_of,
 };

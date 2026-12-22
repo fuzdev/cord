@@ -60,7 +60,7 @@
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
-//! (`common::full_chain_db`). The races at the counter, with a space
+//! (`crate::common::full_chain_db`). The races at the counter, with a space
 //! delete, and with a purge of the author, which only PostgreSQL shows
 //! waiting, are tests of their own.
 
@@ -69,14 +69,12 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
-use axum::http::StatusCode;
-use common::{
+use crate::common::{
     CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
     full_chain_db, held_tx, mint, postgres_full_chain_db, purge_first, purge_second, redeem,
     seed_actor, tables_waited_on, with_params,
 };
+use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_actions::{

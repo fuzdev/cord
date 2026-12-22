@@ -5,10 +5,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [[bin]]
 name = "cordd"
 path = "src/main.rs"
+
+[[test]]
+name = "suite"
+path = "tests/main.rs"
 
 [dependencies]
 # Spine crates.

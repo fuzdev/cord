@@ -10,12 +10,10 @@
 //! `fuz_testing::assert_column_projections`.
 //!
 //! It runs over a database of its own, over the full chain `cordd` runs,
-//! every kind mounted (`common::full_chain_db`), so a kind's table is guarded
+//! every kind mounted (`crate::common::full_chain_db`), so a kind's table is guarded
 //! too.
 
-mod common;
-
-use common::full_chain_db;
+use crate::common::full_chain_db;
 use cord_server::migrations::{
     CORD_CHAT_COLUMN_PROJECTIONS, CORD_COLUMN_PROJECTIONS, CORD_FORUM_COLUMN_PROJECTIONS,
 };

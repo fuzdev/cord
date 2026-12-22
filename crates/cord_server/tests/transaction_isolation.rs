@@ -8,8 +8,6 @@
 //! its own. The check itself is the spine's (`fuz_actions::server`), tested
 //! there.
 
-mod common;
-
 use std::sync::Arc;
 
 use fuz_actions::server::{SpineBackendOptions, StartupError};
@@ -23,7 +21,7 @@ async fn the_boot_refuses_anything_but_read_committed_before_migrating() {
     // bare: the boot under test runs the chain, so nothing is migrated first
     let db = fresh_test_db(TestingDbOptions {
         migrations: &[],
-        ..common::DB.postgres_only()
+        ..crate::common::DB.postgres_only()
     })
     .await;
     let client = db.get().await.expect("pool.get");

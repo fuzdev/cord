@@ -43,22 +43,20 @@
 //! dispatcher drains a request's post-commit effects before it answers, so
 //! what a publish or an eviction queued is on the connection when the call
 //! returns. The scenarios run in order from one test function, over a
-//! database of their own (`common::full_chain_db`).
+//! database of their own (`crate::common::full_chain_db`).
 
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
 use std::time::Duration;
 
-use axum::http::StatusCode;
-use common::{
+use crate::common::{
     CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
     full_chain_db, held_tx, seed_actor,
 };
+use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_sets::{CORD_SUBSCRIPTION_MAX, CordPushAudience, cord_presence_set_id};
 use cord_server::cord_space_counter_queries::{
@@ -1189,7 +1187,7 @@ async fn forum_writes_reach_every_subscriber() {
         ),
         (owner, "cord_forum_post_delete", &on_post, json!({})),
     ] {
-        let params = common::with_params(named.clone(), extra);
+        let params = crate::common::with_params(named.clone(), extra);
         let changed = world.ok(actor, method, params.clone()).await;
         let expected = event(
             &changed["thread"],
@@ -1204,11 +1202,11 @@ async fn forum_writes_reach_every_subscriber() {
     for (method, params) in [
         (
             "cord_forum_post_update",
-            common::with_params(on_post, json!({ "body": "back" })),
+            crate::common::with_params(on_post, json!({ "body": "back" })),
         ),
         (
             "cord_forum_thread_update",
-            common::with_params(on_thread, json!({ "pinned": true })),
+            crate::common::with_params(on_thread, json!({ "pinned": true })),
         ),
     ] {
         let refused = world
@@ -1304,7 +1302,8 @@ async fn a_restricted_forum_pushes_to_its_viewers_alone() {
                 json!({ "thread_id": post["thread_id"], "pinned": false, "locked": false }),
             ),
         ] {
-            let params = common::with_params(json!({ "cord_id": cord, "space_id": board }), extra);
+            let params =
+                crate::common::with_params(json!({ "cord_id": cord, "space_id": board }), extra);
             world.ok(owner, method, params).await;
         }
     };
@@ -1459,7 +1458,7 @@ async fn a_role_that_changed_tells_the_cord() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "postgres-only: lock waits observed through `pg_stat_activity`"]
 async fn a_write_and_a_visibility_change_meet_at_the_counter() {
-    let db = common::postgres_full_chain_db().await;
+    let db = crate::common::postgres_full_chain_db().await;
     let world = World::new(db.pool().clone());
     scenario_a_write_after_the_change_reads_it(&world).await;
     scenario_a_change_after_the_write_waits_for_it(&world).await;
@@ -1992,7 +1991,8 @@ fn forum_write_params(
     method: &str,
     words: Value,
 ) -> Value {
-    let mut params = common::with_params(json!({ "cord_id": cord, "space_id": board }), words);
+    let mut params =
+        crate::common::with_params(json!({ "cord_id": cord, "space_id": board }), words);
     match method {
         "cord_forum_post_create" => params["parent_id"] = opening["id"].clone(),
         "cord_forum_post_update" | "cord_forum_post_delete" => {

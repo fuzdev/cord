@@ -50,21 +50,19 @@
 //!
 //! The verbs run through the spine's dispatcher over `cordd`'s specs, every
 //! kind mounted, on a database over the full chain
-//! (`common::full_chain_db`).
+//! (`crate::common::full_chain_db`).
 
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-mod common;
-
-use axum::http::StatusCode;
-use common::{
+use crate::common::{
     CordCallResult, CordDispatcher, DB, Remover, account_of, add_member, commit_once_waited_on,
     create_cord, full_chain_db, held_tx, postgres_full_chain_db, purge_first, purge_second,
     seed_actor, with_params,
 };
+use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_forum_actions::{
@@ -3731,7 +3729,7 @@ async fn scenario_a_post_delete_waits_out_a_purge_of_the_mentioned(world: &World
     fuz_testing::until_blocked_by(pool, purge_pid, "the delete waits on the mentioned account")
         .await;
     assert_eq!(
-        common::tables_waited_on(pool, purge_pid).await,
+        crate::common::tables_waited_on(pool, purge_pid).await,
         ["account"],
         "the delete waits at the mentioned account, not a mention row"
     );
@@ -3768,7 +3766,7 @@ async fn scenario_a_purge_of_the_mentioned_waits_out_a_post_delete(world: &World
     });
     fuz_testing::until_blocked_by(pool, delete_pid, "the purge waits on the delete").await;
     assert_eq!(
-        common::tables_waited_on(pool, delete_pid).await,
+        crate::common::tables_waited_on(pool, delete_pid).await,
         ["account"],
         "the purge waits at the account the delete holds"
     );
@@ -3821,7 +3819,7 @@ async fn scenario_a_post_edit_waits_out_a_purge_of_the_mentioned(world: &World) 
     });
     fuz_testing::until_blocked_by(pool, purge_pid, "the edit waits on the mentioned account").await;
     assert_eq!(
-        common::tables_waited_on(pool, purge_pid).await,
+        crate::common::tables_waited_on(pool, purge_pid).await,
         ["account"],
         "the edit waits at the mentioned account, not a mention row"
     );
@@ -3852,7 +3850,7 @@ async fn scenario_a_purge_of_the_mentioned_waits_out_a_post_edit(world: &World) 
     });
     fuz_testing::until_blocked_by(pool, edit_pid, "the purge waits on the edit").await;
     assert_eq!(
-        common::tables_waited_on(pool, edit_pid).await,
+        crate::common::tables_waited_on(pool, edit_pid).await,
         ["account"],
         "the purge waits at the account the edit holds"
     );
