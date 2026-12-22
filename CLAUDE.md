@@ -378,6 +378,10 @@ code. `gro check` typechecks `zap.ts`;
   the same 0.x minor.
 - The deploy copies `cordd` into `dist_artifacts/` after `gro build`, which
   deletes `dist_*`, and gates on `/ready`.
+- The host backs up the database and `~/.cord/facts` nightly and in the
+  deploy's `prepare`, which stops the deploy when it fails. The copies stay on
+  the host; `DEPLOY.md` § Backups has the restore. Data `cordd` keeps anywhere
+  else on disk needs adding to the backup's `paths`.
 - A rollback doesn't undo migrations, so an older binary refuses to boot past
   one. Some must never be forced past (`migrations.rs` § Rollback).
 - A change to the routes or the socket can need one in `zap.ts`: the SPA

@@ -30,7 +30,7 @@ What an instance needs before strangers can be let in:
 - signup open to anyone, with a new account limited to reading until an
   admin grants more;
 - links an account can add and verify;
-- backups, with a copy off the host;
+- an automatic copy of the host's backups somewhere else;
 - a chat retention setting the instance runs with;
 - schema changes that reach a running instance without wiping it;
 - a Docker image and a short walkthrough for running your own;

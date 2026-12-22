@@ -23,6 +23,9 @@
  * - coturn as STUN only: it relays nothing, so it holds no secret
  * - PostgreSQL over the Unix socket as the service account (peer auth)
  *
+ * Backups of the database and chat's files stay on the host, nightly and
+ * before each deploy (`DEPLOY.md` § Backups).
+ *
  * ## SSH lockout prevention
  *
  * The order of operations is designed for recovery:
@@ -57,7 +60,11 @@ import {
 	debian_nginx_conf
 } from '@fuzdev/zap/recipe_debian_nginx.ts';
 import { debian_web_firewall } from '@fuzdev/zap/recipe_debian_firewall.ts';
-import { hardened_systemd_unit } from '@fuzdev/zap/recipe_debian_systemd.ts';
+import {
+	hardened_systemd_timer,
+	hardened_systemd_unit
+} from '@fuzdev/zap/recipe_debian_systemd.ts';
+import { postgres_backup_script } from '@fuzdev/zap/recipe_backup.ts';
 import { postgres_apt_repo } from '@fuzdev/zap/recipe_debian_postgres.ts';
 import {
 	debian_certbot_reload_nginx_hook,
@@ -86,10 +93,17 @@ const STUN_PORT = 3478;
 const HOME_DIR = `/home/${DEPLOY_USER}`;
 /** Holds the one-shot bootstrap token and chat's files (`facts/`); mode 700. */
 const CONFIG_DIR = `${HOME_DIR}/.cord`;
+/** Chat's files too large for a database row, where `cordd` always keeps them. */
+const FACTS_DIR = `${CONFIG_DIR}/facts`;
 const APP_DIR = `${HOME_DIR}/app`;
 const RELEASES_DIR = `${APP_DIR}/releases`;
 const SHARED_DIR = `${APP_DIR}/shared`;
 const CURRENT_LINK = `${APP_DIR}/current`;
+/** The host's backups, one directory each, named `<kind>-<UTC stamp>`; mode 700. */
+const BACKUP_DIR = `${SHARED_DIR}/backups`;
+/** The backup units' name, and the script's: `cord-backup <kind>`. */
+const BACKUP_NAME = 'cord-backup';
+const BACKUP_SCRIPT = `/usr/local/bin/${BACKUP_NAME}`;
 
 //
 // Templates
@@ -451,6 +465,29 @@ export default (zap: ZapBuilder): void => {
 		depends_on: ['create-user']
 	});
 
+	// `cordd` makes this when it starts, but the first deploy's backup runs
+	// before `cordd` ever has, and the backup fails on a missing directory.
+	zap.directory({
+		id: 'facts-dir',
+		name: 'Chat files directory',
+		path: FACTS_DIR,
+		mode: '700',
+		owner: DEPLOY_USER,
+		group: DEPLOY_USER,
+		depends_on: ['cord-config-dir']
+	});
+
+	// Owner-only: a dump holds everyone's messages and password hashes
+	zap.directory({
+		id: 'backup-dir',
+		name: 'Backup directory',
+		path: BACKUP_DIR,
+		mode: '700',
+		owner: DEPLOY_USER,
+		group: DEPLOY_USER,
+		depends_on: ['shared-dir']
+	});
+
 	//
 	// Phase 7: Configuration files
 	//
@@ -533,6 +570,72 @@ export default (zap: ZapBuilder): void => {
 		// an env change (e.g. a cookie-key rotation) must reach the process too
 		restart_on: ['systemd-service', 'env-production'],
 		depends_on: ['systemd-service', 'cord-config-dir']
+	});
+
+	// Backups: the database and chat's files, nightly by the timer below and
+	// before each deploy's swap (the deploy's `prepare`). Root-owned, so the
+	// service account runs the script but can't change what the timer runs.
+	zap.file({
+		id: 'backup-script',
+		name: 'backup script',
+		path: BACKUP_SCRIPT,
+		content: {
+			type: 'inline',
+			content: postgres_backup_script({
+				database: DATABASE_NAME,
+				dir: BACKUP_DIR,
+				paths: [FACTS_DIR],
+				// uploads still arriving; a finished one is renamed out of here
+				exclude: [`${FACTS_DIR}/.tmp`],
+				// Per kind, fewer than the recipe's 14: every backup archives all of
+				// chat's files again, on the disk PostgreSQL shares, and a deleted
+				// message lives on in each one until it's pruned.
+				keep: 7,
+				// Above the recipe's 256, since PostgreSQL stops when its disk fills.
+				// Checked once, before the backup starts, and it doesn't count the
+				// backup's own size: chat's files can still fill the disk PostgreSQL
+				// shares.
+				min_free_mib: 1024
+			})
+		},
+		mode: '755',
+		owner: 'root',
+		group: 'root',
+		depends_on: ['backup-dir', 'facts-dir', 'postgresql-init']
+	});
+
+	const backup_units = hardened_systemd_timer({
+		description: 'Cord nightly backup',
+		exec_start: `${BACKUP_SCRIPT} nightly`,
+		user: DEPLOY_USER,
+		read_write_paths: [BACKUP_DIR],
+		// the small hours across the Americas
+		on_calendar: '*-*-* 08:17:00 UTC',
+		after: ['postgresql.service']
+	});
+	zap.file({
+		id: 'backup-service-unit',
+		name: 'backup service unit',
+		path: `/etc/systemd/system/${BACKUP_NAME}.service`,
+		content: { type: 'inline', content: backup_units.service },
+		depends_on: ['backup-script']
+	});
+	zap.file({
+		id: 'backup-timer-unit',
+		name: 'backup timer unit',
+		path: `/etc/systemd/system/${BACKUP_NAME}.timer`,
+		content: { type: 'inline', content: backup_units.timer },
+		depends_on: ['backup-service-unit']
+	});
+	zap.service({
+		id: 'backup-timer',
+		name: 'nightly backup timer',
+		service: `${BACKUP_NAME}.timer`,
+		enabled: true,
+		running: true,
+		// both, since zap reloads systemd only when this service acts
+		restart_on: ['backup-service-unit', 'backup-timer-unit'],
+		depends_on: ['backup-timer-unit']
 	});
 
 	//
@@ -792,13 +895,16 @@ ${NGINX_VALIDATE}`,
 	// `/ready` is the gate: it answers 200 only when the live schema matches
 	// the release's `expected_schema.json`, so a release that can't serve its
 	// schema, or doesn't come up at all, rolls back. Migrations run at boot and
-	// aren't undone by a rollback, so they must stay additive.
+	// aren't undone by a rollback, so they must stay additive. `prepare` backs
+	// up before the swap, and a failed backup stops the deploy there: that copy
+	// is the way back from a migration.
 	zap.deploy({
 		build:
 			'cargo xtask check-release && cargo build --release --bin cordd && gro build && mkdir -p dist_artifacts && cp target/release/cordd dist_artifacts/cordd',
 		artifacts: ['build/', 'dist_artifacts/'],
 		path: APP_DIR,
 		releases: 5,
+		prepare: [`${BACKUP_SCRIPT} predeploy`],
 		service: SERVICE_NAME,
 		health: { domain: zap.env('DEPLOY_DOMAIN'), path: '/ready' }
 	});

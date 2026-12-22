@@ -76,8 +76,10 @@ npm run deploy -- --wetrun
 ```
 
 zap builds locally (`cargo xtask check-release`, the release `cordd`,
-`gro build`), uploads `build/` and `dist_artifacts/`, swaps the `current`
-release, restarts `cordd`, and polls `https://<domain>/ready`. `/ready`
+`gro build`), uploads `build/` and `dist_artifacts/`, takes a backup on the
+host ([Backups](#backups)), swaps the `current` release, restarts `cordd`,
+and polls `https://<domain>/ready`. A failed backup stops the deploy before
+the swap, with the old release still running. `/ready`
 answers 200 only once `cordd` is up and the database schema matches the
 release, so a release that doesn't get there is rolled back. The deploy
 refuses when the host has drifted from `zap.ts` (run `npm run apply
@@ -133,12 +135,146 @@ signup invites.
 - a call on a line between two networks (a phone off Wi-Fi and a laptop)
   connects, unless either side's NAT needs a relay (below)
 
+## Backups
+
+The host backs itself up nightly, some minutes after 08:17 UTC
+(`cord-backup.timer`), and at each deploy, before the new release's
+migrations run. **Every copy stays on the host**, so a lost host loses them
+all with it: nothing copies them off by itself, and [a copy off the
+host](#a-copy-off-the-host) is yours to take.
+
+Each backup is a directory in `~/app/shared/backups` on the host, named for
+its kind and UTC time (`nightly-20260102T081903Z`, `predeploy-…`,
+`manual-…`), holding:
+
+- `db.dump`: the whole `cord` database, in `pg_dump`'s custom format
+- `files.tar.gz`: `~/.cord/facts`, chat's larger files (the small ones are in
+  the database)
+
+The host's env file and TLS certificate aren't in it: zap makes both again
+from `zap.ts` and your `.env.production`, so keep that file somewhere safe
+too.
+
+The newest 7 of each kind are kept. Each one holds all of chat's files again,
+so with a week of nightlies and a few deploys the backups take many times the
+space of `~/.cord/facts`. A backup refuses to start with less than 1 GiB
+free. That check doesn't count the backup's own size, so keep free at least the
+size of `~/.cord/facts` and the database together, plus 1 GiB: a backup that
+fills the disk can stop PostgreSQL. A refused backup stops deploys too; since
+old backups are removed only after a new one succeeds, make room by hand
+(`du -sh ~/app/shared/backups/*`).
+
+A deleted message, and its files, stay in the backups that caught them until
+those are removed: about a week for a nightly, seven deploys for a `predeploy`
+one, and until you remove it for a copy you took off the host. A file whose
+message was deleted while the backup ran can be missing from it.
+
+A failed nightly shows only on the host, so look now and then:
+
+```bash
+ssh cord@<host> 'systemctl --failed; ls ~/app/shared/backups'
+ssh cord@<host> 'sudo journalctl -u cord-backup'
+```
+
+### By hand
+
+```bash
+ssh cord@<host> '/usr/local/bin/cord-backup manual'
+```
+
+It prints the new backup's path. To run the nightly one as the timer does,
+sandbox included, use `sudo systemctl start cord-backup` on the host; do that
+once after the first apply, since the timer doesn't fire until the next
+08:17 UTC.
+
+### A copy off the host
+
+On your machine, with the name of the backup to copy. The last two lines read
+the copy back (`pg_restore` comes with PostgreSQL's client package, version 18
+or newer):
+
+```bash
+name=manual-20260102T030405Z
+mkdir -p ~/backups/cord && chmod 700 ~/backups/cord
+scp -r cord@<host>:app/shared/backups/$name ~/backups/cord/
+pg_restore --list ~/backups/cord/$name/db.dump > /dev/null
+tar -tzf ~/backups/cord/$name/files.tar.gz > /dev/null
+```
+
+A backup holds everyone's messages and files, password and token hashes, and
+the audit log's IP addresses, so keep it as private as the host.
+
+### Restore
+
+A restore puts the whole instance back to when the backup was taken: what was
+written since is gone, and what was deleted since is back, sign-ins, roles,
+and bans included. It goes in beside the live data, then swaps, so it needs
+room for a second copy of the database and the files: check `df -h ~`. First
+remove anything an earlier one left: the databases `cord_replaced` and
+`cord_restored`, `~/.cord/facts_replaced`, and `~/restored`.
+
+On the host, as `cord`, load the backup while `cordd` still runs:
+
+```bash
+backup=~/app/shared/backups/nightly-20260102T081903Z
+sudo -u postgres createdb -O cord cord_restored
+pg_restore --no-owner --no-acl --exit-on-error -d cord_restored "$backup/db.dump"
+mkdir ~/restored
+tar -xzf "$backup/files.tar.gz" -C ~/restored   # its paths start at home/cord/
+```
+
+Go on only if every command above succeeded. `cordd` is down from here until
+the last line. Run these one at a time:
+
+```bash
+sudo systemctl stop cordd
+sudo -u postgres psql -1 -v ON_ERROR_STOP=1 \
+  -c 'ALTER DATABASE cord RENAME TO cord_replaced' \
+  -c 'ALTER DATABASE cord_restored RENAME TO cord'
+mv -T ~/.cord/facts ~/.cord/facts_replaced
+mv -T ~/restored/home/cord/.cord/facts ~/.cord/facts
+sudo systemctl start cordd
+```
+
+If the renames fail, nothing was renamed and no file has moved: close whatever
+is connected (a backup may be running) and run that command again, or start
+`cordd` to go back. Once they succeed, the files have to follow before `cordd`
+starts: if a `mv` is refused, move what's in its way aside and run it again.
+
+Then check that `https://<domain>/ready` answers 200 and that an old message
+with a file still opens. When you're sure, remove what was replaced:
+
+```bash
+sudo -u postgres dropdb cord_replaced
+rm -r ~/.cord/facts_replaced ~/restored
+```
+
+`cordd` migrates an older backup forward as it starts, and refuses one from a
+newer release.
+
+**To undo a deploy whose migrations ran**, restore the `predeploy` backup taken
+before the first attempt that migrated: a retry's own backup already holds
+the migrated database, and only the newest 7 are kept. Before the restore's
+last line (`start cordd`), `current` must name the release that was live before
+that attempt. A deploy that failed its health check usually has put it back
+already; look, and point it there if not:
+
+```bash
+readlink ~/app/current; ls -t ~/app/releases
+ln -sfn /home/cord/app/releases/<old release> ~/app/current
+```
+
+**On a new host**, provision and deploy first (steps 1 to 4), with a release at
+least as new as the one the backup came from. Copy the backup up with `scp -r`
+into `~/app/shared/backups/` and restore it the same way, instead of claiming
+the instance. The accounts come from the backup, so remove the unused token at
+the end: `rm -f ~/.cord/secret_bootstrap_token`.
+
 ## Operating notes
 
-- **Backups aren't set up yet.** Until a nightly `pg_dump` lands, take
-  dumps by hand: `ssh cord@<host> 'pg_dump -Fc cord' > cord.dump`.
 - **Migrations run when `cordd` starts**, and a rollback swaps the release
-  back without undoing them. A release that declares fewer migrations than
+  back without undoing them; the way back is the deploy's own backup
+  ([Restore](#restore)). A release that declares fewer migrations than
   the database has applied refuses to start (`binary-older-than-db`), so a
   rollback past a migration doesn't boot. Never force one past three of
   them: `cord_steward_role_rename`, whose rows an older release can't
@@ -152,7 +288,7 @@ signup invites.
   deleted messages left, and erases their files once past its grace.
 - **Chat files** live under `~/.cord/facts` (the unit's one writable path
   already covers it): small ones in PostgreSQL, larger ones on disk there,
-  each named by its hash, so a backup takes the database and that
+  each named by its hash; [a backup](#backups) takes the database and that
   directory together. A file is at most 25 MiB, which nginx's
   `/api/attachments` location matches (`client_max_body_size 25m`, the
   body streamed to `cordd` unbuffered); the rest of the site keeps its
