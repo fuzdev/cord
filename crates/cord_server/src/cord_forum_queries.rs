@@ -252,6 +252,7 @@ use fuz_db::tokio_postgres::types::ToSql;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
 use uuid::Uuid;
 
+use crate::cord_account_lock::query_accounts_lock;
 use crate::cord_authz::CordRole;
 use crate::cord_forum_read_queries::{
     CordForumThreadUnread, cord_forum_unread_sql, query_cord_forum_threads_unread,
@@ -1852,15 +1853,7 @@ async fn query_cord_forum_mentioned_accounts_lock<C: GenericClient + ?Sized>(
         )
         .await?;
     let account_ids: Vec<Uuid> = rows.iter().map(|row| row.get(0)).collect();
-    if account_ids.is_empty() {
-        return Ok(());
-    }
-    client
-        .query(
-            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
-            &[&account_ids],
-        )
-        .await?;
+    query_accounts_lock(client, &account_ids).await?;
     Ok(())
 }
 

@@ -98,6 +98,7 @@ use fuz_auth::RequestActorContext;
 use fuz_cell::CellError;
 use uuid::Uuid;
 
+use crate::cord_account_lock::query_account_lock;
 use crate::cord_approval::{cord_post_exempt, cord_post_waits, query_cord_approval_switches};
 use crate::cord_authz::CordRole;
 use crate::cord_hold_queries::{CordHoldError, CordHoldTaking, query_cord_hold_take};
@@ -185,14 +186,12 @@ pub async fn query_cord_space_write_gate<C: GenericClient + ?Sized>(
     counted: CordCountedKind,
 ) -> Result<CordSpaceWriteGated, CordSpaceGateError> {
     // a purge that holds the account is waited out, and its account is gone
-    client
-        .query_opt(
-            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
-            &[&writer.account_id],
-        )
+    if !query_account_lock(client, writer.account_id)
         .await
         .map_err(CellError::Db)?
-        .ok_or(CordSpaceGateError::CordNotFound)?;
+    {
+        return Err(CordSpaceGateError::CordNotFound);
+    }
     let (_, role) = query_cord_space_for_member(
         client,
         writer.cord_id,
@@ -239,12 +238,7 @@ pub async fn query_cord_space_write_author_lock<C: GenericClient + ?Sized>(
         return Ok(());
     };
     let account_id: Uuid = author.get(0);
-    client
-        .query_opt(
-            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
-            &[&account_id],
-        )
-        .await?;
+    query_account_lock(client, account_id).await?;
     Ok(())
 }
 

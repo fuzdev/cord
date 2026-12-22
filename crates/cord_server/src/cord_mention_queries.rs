@@ -35,6 +35,7 @@ use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;
 use uuid::Uuid;
 
+use crate::cord_account_lock::query_accounts_lock;
 use crate::cord_member_queries::live_cord_grant_sql;
 use crate::cord_sets::CordPushAudience;
 use crate::cord_space_queries::cord_space_visible_sql;
@@ -147,12 +148,7 @@ pub(crate) async fn query_cord_mention_resolve<C: GenericClient + ?Sized>(
     if chosen.is_empty() {
         return Ok(CordMentionsResolved::default());
     }
-    client
-        .query(
-            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
-            &[&account_ids],
-        )
-        .await?;
+    query_accounts_lock(client, &account_ids).await?;
     // under the locks, a purge that committed while one waited is seen gone,
     // and so is a member who left, or lost the space, meanwhile
     let sql = live_cord_grant_sql(

@@ -89,6 +89,7 @@ use fuz_cell::CellError;
 use fuz_db::{ActionDb, iso8601_timestamp_column};
 use uuid::Uuid;
 
+use crate::cord_account_lock::query_account_lock;
 use crate::cord_authz::{CordRole, leaves_no_owner};
 use crate::cord_ban_queries::{
     CordBan, query_cord_ban_create, query_cord_ban_delete, query_cord_ban_get,
@@ -1063,14 +1064,9 @@ pub async fn query_cord_member_ban<C: GenericClient + ?Sized>(
     if account_id == caller.account_id {
         return Err(CordMemberError::SelfBan);
     }
-    if client
-        .query_opt(
-            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
-            &[&account_id],
-        )
+    if !query_account_lock(client, account_id)
         .await
         .map_err(CellError::Db)?
-        .is_none()
     {
         return Err(CordMemberError::MemberNotFound);
     }

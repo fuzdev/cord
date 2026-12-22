@@ -104,6 +104,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::cord_account_lock::query_accounts_lock;
 use crate::cord_actions::{audit_cord_event, cord_not_found};
 use crate::cord_attachments::CordAttachment;
 use crate::cord_authz::CordRole;
@@ -519,13 +520,7 @@ async fn lock_actor_accounts<C: GenericClient + ?Sized>(
     let mut account_ids: Vec<Uuid> = accounts.iter().map(|(_, account)| *account).collect();
     account_ids.sort_unstable();
     account_ids.dedup();
-    let locked = client
-        .query(
-            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
-            &[&account_ids],
-        )
-        .await?;
-    let locked: Vec<Uuid> = locked.iter().map(|row| row.get(0)).collect();
+    let locked = query_accounts_lock(client, &account_ids).await?;
     Ok(actor_ids
         .iter()
         .map(|actor_id| {

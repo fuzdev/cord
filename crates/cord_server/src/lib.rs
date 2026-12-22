@@ -188,6 +188,7 @@
 //! contract.
 
 pub mod app;
+pub mod cord_account_lock;
 pub mod cord_actions;
 pub mod cord_approval;
 pub mod cord_approval_actions;

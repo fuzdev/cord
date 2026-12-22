@@ -56,6 +56,7 @@ use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;
 use uuid::Uuid;
 
+use crate::cord_account_lock::query_account_lock;
 use crate::cord_member_queries::{live_cord_grant_sql, query_cord_ids_for_member};
 use crate::cord_queries::CORD_CELL_KIND;
 use crate::roles::{CORD_ROLES, CORD_SCOPE_KIND};
@@ -228,14 +229,7 @@ pub async fn query_cord_presence_set<C: GenericClient + ?Sized>(
     change: &CordPresenceChange,
 ) -> Result<CordPresenceSet, CordPresenceError> {
     // a purge that holds the account is waited out, and its account is gone
-    if client
-        .query_opt(
-            "SELECT 1 FROM account WHERE id = $1 FOR KEY SHARE",
-            &[&account_id],
-        )
-        .await?
-        .is_none()
-    {
+    if !query_account_lock(client, account_id).await? {
         return Err(CordPresenceError::CordNotFound);
     }
     let named: Vec<Uuid> = change.cords.iter().map(|(cord_id, _)| *cord_id).collect();

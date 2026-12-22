@@ -106,6 +106,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures::TryStreamExt;
 use fuz_auth::route_helpers::require_acting_actor;
+use fuz_auth::route_response::rate_limit_exceeded;
 use fuz_auth::{
     AuthGate, CredentialGate, RateLimitReservation, RateLimiter, RateLimiterMode,
     RateLimiterOptions, ResolvedAuth, credential_type_required_response, parse_acting_query,
@@ -403,35 +404,17 @@ fn parse_id(raw: Option<&str>) -> Option<Uuid> {
         .and_then(|raw| Uuid::parse_str(raw).ok())
 }
 
-/// The `429` an account over its budget is answered, with `Retry-After`.
-fn rate_limited_response(retry_after: u64) -> Response {
-    let mut response = (
-        StatusCode::TOO_MANY_REQUESTS,
-        axum::Json(json!({ "error": "rate_limit_exceeded", "retry_after": retry_after })),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
-    response
-}
-
 /// Resolve the request's credential, or answer its refusal.
 async fn resolve(
     state: &CordAttachmentsRouteState,
     headers: &HeaderMap,
     client_ip: Option<&Extension<ClientIp>>,
 ) -> Result<ResolvedAuth, Response> {
-    let origin = state.gate.check_origin(headers)?;
-    match state
+    state
         .gate
-        .resolve_credential(origin, ClientIp::as_str_or_unresolved(client_ip))
-        .await
-    {
-        Ok(Some(auth)) => Ok(auth),
-        Ok(None) => Err(fuz_http::authentication_required_response()),
-        Err(fault) => Err(fault.into_response()),
-    }
+        .preflight(headers, ClientIp::as_str_or_unresolved(client_ip))
+        .await?
+        .ok_or_else(fuz_http::authentication_required_response)
 }
 
 /// What the upload's query names.
@@ -506,7 +489,7 @@ async fn upload_phases(
     let reservation = state
         .limiters
         .reserve(&auth.account.id.to_string())
-        .map_err(rate_limited_response)?;
+        .map_err(rate_limit_exceeded)?;
     // a refusal from here to the slot spends the attempt; a busy one doesn't
     let gated = upload_gate(state, &query, &auth, headers).await;
     let actor_id = match gated {
@@ -635,7 +618,6 @@ where
                 ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_INCOMPLETE,
             )
         }
-        other if fuz_http::is_unavailable_in_chain(&other) => fuz_http::db_unavailable_response(),
         other => fuz_http::internal_error_response_with_source("attachment upload", &other),
     })
 }

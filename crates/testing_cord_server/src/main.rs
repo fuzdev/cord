@@ -181,13 +181,11 @@ async fn main() -> ExitCode {
     );
 
     // read before `db-status`, so it reports the chain `run_app` migrates
-    let value = match std::env::var(KINDS_ENV) {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            let e = KindsEnvError("not unicode".to_owned());
-            return fuz_sys::cli::report_failure(&e, None, 2);
-        }
+    let value = match fuz_http::EnvLookup::read_process(|get| {
+        Ok::<_, fuz_http::ServerEnvError>(get(KINDS_ENV))
+    }) {
+        Ok(value) => value,
+        Err(e) => return fuz_sys::cli::report_failure(&e, None, 2),
     };
     let kinds = match kinds_from_env(value.as_deref()) {
         Ok(kinds) => kinds,

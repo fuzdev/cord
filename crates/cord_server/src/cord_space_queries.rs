@@ -106,6 +106,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::cord_account_lock::query_accounts_lock;
 use crate::cord_approval::{
     CordApprovalError, CordSpaceApproval, CordSwitchChange, require_cord_owner,
 };
@@ -820,11 +821,7 @@ async fn lock_cord_space_listable<C: GenericClient + ?Sized>(
     let mut account_ids: Vec<Uuid> = read().await?.into_iter().map(|(_, a)| a).collect();
     account_ids.sort_unstable();
     account_ids.dedup();
-    client
-        .query(
-            "SELECT id FROM account WHERE id = ANY($1) ORDER BY id FOR KEY SHARE",
-            &[&account_ids],
-        )
+    query_accounts_lock(client, &account_ids)
         .await
         .map_err(CellError::Db)?;
     read().await?;
