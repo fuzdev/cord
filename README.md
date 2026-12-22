@@ -47,10 +47,10 @@ Accounts belong to your instance, the operator decides who can sign up,
 and each cord is joined by invite. Each cord has owners, stewards, and
 members, and a space can be open to the whole cord or to a chosen few.
 
-Any member can connect a Bluesky account (or any atproto PDS account) or
-an ActivityPub account to get personal feed columns and to post, reply,
-like, and repost from inside Cord. Nobody needs one to hang out, and the
-cord's shared feeds show for everyone.
+Connected accounts are planned, for later: a member will be able to connect a
+Bluesky account (or any atproto PDS account) or an ActivityPub account, to get
+personal feed columns and to post, reply, like, and repost from inside Cord.
+Nobody will need one to hang out or to read the cord's shared feeds.
 
 Cord is built around the people in it. Members decide who sees them online,
 globally and per cord. The instance aims to be plain about what its operator
@@ -181,7 +181,8 @@ Feeds are planned; the order the rest comes in is
   the same cell interface, so a view written once can show any of them.
 - **Calls**: WebRTC in a full mesh, which suits small groups, over coturn
   on the instance: it answers STUN, and relays as TURN where the operator
-  configures it.
+  configures it. Calls are to go through that relay unless an owner makes a
+  line direct, so the people on a line don't learn each other's IP addresses.
 - **Self-hosting**: one instance can host several cords, each invite-gated.
   A zap config for a single Debian host is here today (see
   [Deploying](#deploying)); docker compose behind your own reverse proxy
