@@ -67,6 +67,7 @@
 	import Svg from '@fuzdev/fuz_ui/Svg.svelte';
 	import { site_context } from '@fuzdev/fuz_ui/site.svelte.ts';
 	import { fuz_app_texts_context } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
+	import { href_contains_current_page, href_is_current_page } from '@fuzdev/fuz_ui/page_helpers.ts';
 
 	import { cord_auth_state_context } from './cord_auth_state.svelte.ts';
 	import { cords_state_context } from './cords_state.svelte.ts';
@@ -101,13 +102,9 @@
 
 	const signed_out = $derived(auth_state.session_checked && !auth_state.verified);
 
-	// selected on its own page and any page under it, as fuz_ui's `MenuLink`
-	// selects, except that `'/'` matches only itself (no path starts with `'//'`),
-	// which `MenuLink` does with `exact`; TODO consider `MenuLink`
-	const is_selected = (href: string): boolean =>
-		page.url.pathname === href || page.url.pathname.startsWith(href + '/');
+	const is_selected = (href: string): boolean => href_contains_current_page(href, page.url);
 	const to_aria_current = (href: string): 'page' | undefined =>
-		page.url.pathname === href ? 'page' : undefined;
+		href_is_current_page(href, page.url) ? 'page' : undefined;
 
 	// a blip passes unremarked; a socket down for longer gets a quiet line
 	const socket_down = $derived(auth_state.signed_in && !socket.connected && !socket.superseded);
@@ -221,7 +218,7 @@
 	<a
 		href={resolve('/')}
 		class="menuitem font_size_lg justify-content:flex-start gap_sm"
-		class:selected={is_selected(resolve('/'))}
+		class:selected={href_is_current_page(resolve('/'), page.url)}
 		aria-current={to_aria_current(resolve('/'))}
 	>
 		{#if site.icon}<Svg data={site.icon} size="var(--icon_size_sm)" label="" inline />{/if}

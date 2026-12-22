@@ -8,6 +8,7 @@
 	 */
 
 	import { onMount } from 'svelte';
+	import { clamp } from '@fuzdev/fuz_util/maths.ts';
 
 	const {
 		analyser
@@ -45,7 +46,7 @@
 	const on_pointer_move = (e: PointerEvent): void => {
 		if (!canvas) return;
 		const rect = canvas.getBoundingClientRect();
-		const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+		const x = clamp((e.clientX - rect.left) / rect.width, 0, 1);
 		const freq = to_freq(x);
 		const db = data[Math.round(freq / bin_hz())] ?? -Infinity;
 		hover = { x, text: `${format_freq(freq)} · ${Number.isFinite(db) ? db.toFixed(0) : '−∞'} dB` };
@@ -79,8 +80,7 @@
 			const hz = bin_hz();
 			for (let px = 0; px <= width; px += ratio) {
 				const db = data[Math.round(to_freq(px / width) / hz)] ?? DB_MIN;
-				const y =
-					(1 - (Math.max(DB_MIN, Math.min(DB_MAX, db)) - DB_MIN) / (DB_MAX - DB_MIN)) * height;
+				const y = (1 - (clamp(db, DB_MIN, DB_MAX) - DB_MIN) / (DB_MAX - DB_MIN)) * height;
 				if (px === 0) g.moveTo(px, y);
 				else g.lineTo(px, y);
 			}

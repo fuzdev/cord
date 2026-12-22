@@ -12,9 +12,6 @@
 	 * carry a close control after its link, as a cord's space tabs do. The
 	 * selected tab scrolls into view in its bar.
 	 *
-	 * The link is inlined; fuz_ui's `MenuLink` has the same selection and a
-	 * `selected` override, so this could wrap it.
-	 *
 	 * @module
 	 */
 
@@ -22,6 +19,7 @@
 	import type { Attachment } from 'svelte/attachments';
 	import { page } from '$app/state';
 	import type { ResolvedPathname } from '$app/types';
+	import { href_contains_current_page, href_is_current_page } from '@fuzdev/fuz_ui/page_helpers.ts';
 
 	import { prevent_double_click_selection } from './double_click.ts';
 
@@ -56,10 +54,8 @@
 		children: Snippet;
 	} = $props();
 
-	const is_exact = $derived(href === page.url.pathname);
-	const selected = $derived(
-		selected_override ?? (is_exact || page.url.pathname.startsWith(href + '/'))
-	);
+	const is_exact = $derived(href_is_current_page(href, page.url));
+	const selected = $derived(selected_override ?? href_contains_current_page(href, page.url));
 
 	// reruns when `selected` changes; scrolls only the bar, never the page,
 	// which `scrollIntoView` would also do, and clears the bar's scroll

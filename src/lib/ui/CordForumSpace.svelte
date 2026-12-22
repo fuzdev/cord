@@ -113,6 +113,7 @@
 	import CordWaitingToast from './CordWaitingToast.svelte';
 	import CordForumThreadForm from './CordForumThreadForm.svelte';
 	import { to_cord_posts_wait_note } from './cord_approval.ts';
+	import { CordNow, to_cord_short_time } from './cord_time.svelte.ts';
 
 	const format_error = use_format_cord_error();
 	const format_catch_up_error = use_format_cord_catch_up_error();
@@ -123,9 +124,6 @@
 		/** The forum space; the page keys this component by its id. */
 		space: CordKnownSpace;
 	} = $props();
-
-	/** How often the relative times catch up, in milliseconds. */
-	const NOW_INTERVAL = 30_000;
 
 	const { api } = cord_rpc_context.get();
 	const cord_page = cord_page_state_context.get();
@@ -215,11 +213,7 @@
 	// following the space as its list reloads
 	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
 
-	let now = $state.raw(Date.now());
-	$effect(() => {
-		const interval = setInterval(() => (now = Date.now()), NOW_INTERVAL);
-		return () => clearInterval(interval);
-	});
+	const now = new CordNow();
 
 	const space_href = resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id });
 
@@ -305,15 +299,6 @@
 			: []
 	);
 
-	/** When a thread was started, short, for its controls' names. */
-	const to_short_time = (created_at: string): string =>
-		new Date(created_at).toLocaleString(undefined, {
-			month: 'short',
-			day: 'numeric',
-			hour: 'numeric',
-			minute: '2-digit'
-		});
-
 	/** "{n} replies", one reply singular. */
 	const to_replies = (count: number): string => (count === 1 ? '1 reply' : `${count} replies`);
 </script>
@@ -382,7 +367,7 @@
 							'your',
 							'thread',
 							hold.state,
-							to_short_time(hold.created_at)
+							to_cord_short_time(hold.created_at)
 						)}
 						max={rules.max}
 						title={rules.title}
@@ -431,7 +416,7 @@
 					<span class="activity">
 						· {to_replies(thread.reply_count)} · active
 						<time datetime={thread.activity_at}>
-							{format_relative_time(thread.activity_at, now)}
+							{format_relative_time(thread.activity_at, now.current)}
 						</time>
 						{#if unread}
 							{@const mentioned = read_state?.thread_mentions(space_id, thread.id) ?? 0}

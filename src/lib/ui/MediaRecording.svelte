@@ -33,6 +33,7 @@
 	let error: string | null = $state.raw(null);
 
 	let timer: ReturnType<typeof setInterval> | null = null;
+	let destroyed = false;
 
 	let playback_el: HTMLMediaElement | undefined = $state();
 	$effect(() => {
@@ -69,7 +70,10 @@
 		const chunks: Array<Blob> = [];
 		const started_at = performance.now();
 		next.addEventListener('dataavailable', (e) => chunks.push(e.data));
+		// fires after `stop()` returns, or by itself once the tracks end
 		next.addEventListener('stop', () => {
+			if (destroyed) return;
+			if (recorder === next) stop();
 			const blob = new Blob(chunks, { type: next.mimeType });
 			clip = {
 				url: URL.createObjectURL(blob),
@@ -93,6 +97,7 @@
 	};
 
 	onDestroy(() => {
+		destroyed = true;
 		stop();
 		forget_clip();
 	});

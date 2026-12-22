@@ -185,6 +185,7 @@
 		create_cord_attachment_xhr_transport
 	} from './cord_attachment_uploads.svelte.ts';
 	import { CordSpaceMentions } from './cord_mentions.ts';
+	import { CordNow, to_cord_short_time } from './cord_time.svelte.ts';
 	import {
 		CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
 		CORD_CHAT_EDIT_GONE_MESSAGE,
@@ -201,9 +202,6 @@
 		/** The chat space; the page keys this component by its id. */
 		space: CordKnownSpace;
 	} = $props();
-
-	/** How often the relative times catch up, in milliseconds. */
-	const NOW_INTERVAL = 30_000;
 
 	const { api } = cord_rpc_context.get();
 	const cord_page = cord_page_state_context.get();
@@ -307,11 +305,7 @@
 	// following the space as its list reloads
 	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
 
-	let now = $state.raw(Date.now());
-	$effect(() => {
-		const interval = setInterval(() => (now = Date.now()), NOW_INTERVAL);
-		return () => clearInterval(interval);
-	});
+	const now = new CordNow();
 
 	/** An actor as the log names them, and which stand-in that is, if any. */
 	const actor_name = (actor_id: Uuid | null): CordActorName => cord_page.actor_name(actor_id);
@@ -436,22 +430,14 @@
 	// a file dropped just past the form would have the browser open it in the
 	// tab, losing the page; while the space is open, a drop of files anywhere
 	// else does nothing
-	$effect(() => {
-		const guard = (e: DragEvent): void => {
-			// the form's own drop zone has taken it
-			if (e.defaultPrevented) return;
-			if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
-			e.preventDefault();
-			// and the pointer says nothing lands here
-			e.dataTransfer.dropEffect = 'none';
-		};
-		window.addEventListener('dragover', guard);
-		window.addEventListener('drop', guard);
-		return () => {
-			window.removeEventListener('dragover', guard);
-			window.removeEventListener('drop', guard);
-		};
-	});
+	const guard_stray_drop = (e: DragEvent): void => {
+		// the form's own drop zone has taken it
+		if (e.defaultPrevented) return;
+		if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+		e.preventDefault();
+		// and the pointer says nothing lands here
+		e.dataTransfer.dropEffect = 'none';
+	};
 
 	/**
 	 * Send the draft: with the form's files, kept in the form until the
@@ -477,15 +463,6 @@
 
 	/** The sent messages by their key, for a log entry's controls. */
 	const sent_by_key = $derived(new Map(chat.messages.map((e) => [e.key, e])));
-
-	/** When a message was written, short, for its controls' names. */
-	const to_short_time = (created_at: string): string =>
-		new Date(created_at).toLocaleString(undefined, {
-			month: 'short',
-			day: 'numeric',
-			hour: 'numeric',
-			minute: '2-digit'
-		});
 
 	/** Whether the viewer may delete someone else's message: the tiers, against its author's role here. */
 	const can_remove = (entry: CordChatMessageEntry): boolean => {
@@ -554,7 +531,7 @@
 
 	/** A message as its controls name it: "your message from …", or its author's. */
 	const message_label = (entry: CordChatMessageEntry): string =>
-		`${entry.own ? 'your' : `${to_cord_actor_label(actor_name(entry.message.author_id))}'s`} message from ${to_short_time(entry.message.created_at)}`;
+		`${entry.own ? 'your' : `${to_cord_actor_label(actor_name(entry.message.author_id))}'s`} message from ${to_cord_short_time(entry.message.created_at)}`;
 
 	/** What a hold of yours's controls act on: "your waiting message from …". */
 	const hold_label = (hold: CordHoldJson): string =>
@@ -562,7 +539,7 @@
 			'your',
 			hold.act === 'create' ? 'message' : 'edit',
 			hold.state,
-			to_short_time(hold.created_at)
+			to_cord_short_time(hold.created_at)
 		);
 
 	// a new message of yours waiting, open for editing, one at a time, and its draft
@@ -647,6 +624,8 @@
 	});
 </script>
 
+<svelte:window ondragover={guard_stray_drop} ondrop={guard_stray_drop} />
+
 <p class="text_50 font_size_sm">
 	Messages here are saved:
 	{#each audience as part, i (i)}{#if part.name}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
@@ -669,7 +648,7 @@
 		label="messages in {to_cord_isolated(space.name)}"
 		live_from={chat.joined_from}
 		busy={chat.earlier.loading}
-		{now}
+		now={now.current}
 		top={chat.has_earlier ? earlier : undefined}
 		bottom={read_state ? seen : undefined}
 		open_at={chat.opened_at === 'divider' ? 'divider' : undefined}

@@ -62,12 +62,10 @@
 	} from '#lib/ui/cord_holds.ts';
 	import { to_cord_actor_label, to_cord_isolated } from '#lib/ui/cord_names.ts';
 	import { use_format_cord_error } from '#lib/ui/cord_errors.ts';
+	import { CordNow, to_cord_short_time } from '#lib/ui/cord_time.svelte.ts';
 	import CordHeldPost from '#lib/ui/CordHeldPost.svelte';
 
 	const format_error = use_format_cord_error();
-
-	/** How often the relative times catch up, in milliseconds. */
-	const NOW_INTERVAL = 30_000;
 
 	// the layout mounts this page only for a loaded cord and the viewer's role in it
 	const cord_page = cord_page_state_context.get();
@@ -154,20 +152,7 @@
 		cord_page.ensure_actors(cord_id, actors);
 	});
 
-	let now = $state.raw(Date.now());
-	$effect(() => {
-		const interval = setInterval(() => (now = Date.now()), NOW_INTERVAL);
-		return () => clearInterval(interval);
-	});
-
-	/** When a hold was written, short, for its controls' names. */
-	const to_short_time = (created_at: string): string =>
-		new Date(created_at).toLocaleString(undefined, {
-			month: 'short',
-			day: 'numeric',
-			hour: 'numeric',
-			minute: '2-digit'
-		});
+	const now = new CordNow();
 
 	/** What a hold's controls act on: "your waiting reply from …", or its author's. */
 	const target = (hold: CordHoldJson, space: CordKnownSpace): string =>
@@ -177,7 +162,7 @@
 				: `${to_cord_actor_label(cord_page.actor_name(hold.author_id))}'s`,
 			to_cord_hold_noun(hold, space.kind),
 			hold.state,
-			to_short_time(hold.created_at)
+			to_cord_short_time(hold.created_at)
 		);
 
 	const space_href = (space: CordKnownSpace): string =>
@@ -316,6 +301,6 @@
 				{#if thread_title}<bdi>{thread_title}</bdi>{:else}a thread{/if}
 			</a>
 		{/if}
-		· <time datetime={hold.created_at}>{format_relative_time(hold.created_at, now)}</time>
+		· <time datetime={hold.created_at}>{format_relative_time(hold.created_at, now.current)}</time>
 	</div>
 {/snippet}

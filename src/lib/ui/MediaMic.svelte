@@ -10,6 +10,7 @@
 	import { onMount } from 'svelte';
 	import { create_audio_output, type AudioOutput } from '@fuzdev/fuz_ui/audio_output.ts';
 	import { to_media_access_error } from '@fuzdev/fuz_ui/media_errors.ts';
+	import { clamp } from '@fuzdev/fuz_util/maths.ts';
 
 	import MediaSpectrum from './MediaSpectrum.svelte';
 
@@ -64,7 +65,7 @@
 
 	const to_db = (amplitude: number): number => 20 * Math.log10(amplitude);
 	const to_percent = (db: number): number =>
-		Math.max(0, Math.min(100, ((db - METER_FLOOR_DB) / -METER_FLOOR_DB) * 100));
+		clamp(((db - METER_FLOOR_DB) / -METER_FLOOR_DB) * 100, 0, 100);
 	const format_db = (db: number): string => (db === -Infinity ? '−∞' : db.toFixed(1));
 
 	const verdict = $derived.by((): { text: string; tone: 'bad' | 'ok' | 'good' } => {

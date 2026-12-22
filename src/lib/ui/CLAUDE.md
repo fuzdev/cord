@@ -80,6 +80,7 @@ and as a held post is decided, withdrawn, or dismissed.
 
 Rules and words kept apart from the page, so they're tested without one:
 `cord_errors.ts` (every refusal in words), `cord_names.ts`,
+`cord_time.svelte.ts` (the logs' clock, and a time in words),
 `cord_line_wire.ts`, `cord_message_log.ts`, `cord_mention_picker.ts`,
 `cord_mentions.ts` (a body's mentions in runs, and a space's members to
 offer, for chat and the forum alike),
