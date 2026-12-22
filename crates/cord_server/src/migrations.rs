@@ -10,7 +10,9 @@
 //!
 //! Forward-only: append new entries and don't edit one that has shipped.
 //! While no instance holds people's data, an entry may instead be rewritten in
-//! place, and each database that ran it is wiped.
+//! place, and each database that ran it is wiped. So each namespace here is
+//! declared [`MigrationNamespace::editable`]: a database that ran an earlier
+//! text of an entry logs a warning at boot instead of refusing.
 //!
 //! Every statement is idempotent (`IF NOT EXISTS`, `IF EXISTS`, or an
 //! `UPDATE` that a rerun finds done), so a partly migrated database
@@ -451,7 +453,7 @@ const MIGRATIONS: &[Migration] = &[
 /// Cord's migration namespace, run after `fuz_auth::AUTH_MIGRATIONS`,
 /// `fuz_cell::CELL_MIGRATIONS`, and `fuz_fact::FACT_MIGRATIONS`.
 pub const CORD_MIGRATIONS: MigrationNamespace =
-    MigrationNamespace::new(CORD_MIGRATIONS_NAMESPACE, MIGRATIONS);
+    MigrationNamespace::new(CORD_MIGRATIONS_NAMESPACE, MIGRATIONS).editable();
 
 /// A space kind's own tables, which migrate and which `/ready` expects only
 /// while the kind is mounted.
@@ -731,7 +733,7 @@ const CHAT_MIGRATIONS: &[Migration] = &[
 /// The chat kind's tables ([`crate::cord_chat_queries`]), which migrate and
 /// which `/ready` expects only while chat is mounted.
 pub const CORD_CHAT_SCHEMA: CordKindSchema = CordKindSchema {
-    namespace: MigrationNamespace::new(CORD_CHAT_MIGRATIONS_NAMESPACE, CHAT_MIGRATIONS),
+    namespace: MigrationNamespace::new(CORD_CHAT_MIGRATIONS_NAMESPACE, CHAT_MIGRATIONS).editable(),
     expected_schema_json: include_str!("../expected_schema.cord_chat.json"),
 };
 
@@ -1079,7 +1081,8 @@ const FORUM_MIGRATIONS: &[Migration] = &[
 /// [`crate::cord_forum_read_queries`]), which migrate and
 /// which `/ready` expects only while the forum is mounted.
 pub const CORD_FORUM_SCHEMA: CordKindSchema = CordKindSchema {
-    namespace: MigrationNamespace::new(CORD_FORUM_MIGRATIONS_NAMESPACE, FORUM_MIGRATIONS),
+    namespace: MigrationNamespace::new(CORD_FORUM_MIGRATIONS_NAMESPACE, FORUM_MIGRATIONS)
+        .editable(),
     expected_schema_json: include_str!("../expected_schema.cord_forum.json"),
 };
 

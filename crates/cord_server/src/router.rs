@@ -532,6 +532,26 @@ mod tests {
         cord_backend_spec(&CordKindMounts::ALL.schemas()).expect("the spec builds")
     }
 
+    /// Which namespaces refuse a boot over an edited entry, and which only warn.
+    #[test]
+    fn the_chains_modes() {
+        let modes: Vec<_> = cord_migration_namespaces(&CordKindMounts::ALL.schemas())
+            .iter()
+            .map(|ns| (ns.name, ns.editable))
+            .collect();
+        assert_eq!(
+            modes,
+            [
+                ("fuz_auth", false),
+                ("fuz_cell", true),
+                ("fuz_facts", false),
+                ("cord", true),
+                ("cord_chat", true),
+                ("cord_forum", true),
+            ]
+        );
+    }
+
     const TESTING_KIND_NAMESPACE: fuz_db::MigrationNamespace = fuz_db::MigrationNamespace::new(
         "cord_testing_kind",
         &[fuz_db::Migration {
