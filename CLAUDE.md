@@ -63,8 +63,8 @@ Below, a bare `*.rs` module is in `crates/cord_server/src/`, and a `ui/`
 path in `src/lib/`.
 
 - `crates/cord_server/` — the server library and the `cordd` binary; its
-  `tests/` holds the database suites, and `expected_schema*.json` the
-  `/ready` fixtures
+  `tests/` holds the database suites, `expected_schema*.json` the
+  `/ready` fixtures, and `schema_description.txt` the whole schema
 - `crates/testing_cord_server/` — `testing_cordd`, the test-only server
 - `crates/xtask/` — `cargo xtask check-release`
 - `src/lib/cord_action_specs.ts` — the wire's TS twin: cord's specs, error
@@ -246,12 +246,12 @@ for an id it masks, a seeder in `tests/id_seeding.rs` and
 `src/test/cord_action_specs.test.ts`; words for new reasons in
 `ui/cord_errors.ts`; `gro gen`; then a cross test.
 
-**A cord table**: append a `Migration` in `migrations.rs` (its module doc
-says when a shipped one may be rewritten); give it a `*_COLUMNS` const and
-register it in `CORD_COLUMN_PROJECTIONS`, which the `columns.rs` guard checks and
-`_testing_reset` truncates by; regenerate `expected_schema.json` with
-`UPDATE_SCHEMA_READY=1`. A table only one kind uses goes in the kind's
-namespace and registry instead.
+**A cord table**: append a `Migration` in `migrations.rs` (its module doc says
+when a shipped one may be rewritten); give it a `*_COLUMNS` const and register
+it in `CORD_COLUMN_PROJECTIONS`, which the `columns.rs` guard checks and
+`_testing_reset` truncates by; regenerate `expected_schema.json` and
+`schema_description.txt` (`crates/cord_server/CLAUDE.md` has both commands). A
+table only one kind uses goes in the kind's namespace and registry instead.
 
 **A space kind**:
 
@@ -265,9 +265,10 @@ namespace and registry instead.
    `CordKindMounts::schemas`, with the fragment
    `expected_schema.<namespace>.json` (`migrations.rs` § Kind namespaces has
    the rules; a new fragment starts as a `{}` file, so its `include_str!`
-   compiles), and a column registry named in `tests/columns.rs` and in
-   `cord_tables` in `testing_cordd`'s `main.rs`. A kind that numbers its rows
-   gains a `CordCountedKind` (`cord_space_counter_queries.rs`)
+   compiles), `schema_description.txt` regenerated, and a column registry named
+   in `tests/columns.rs` and in `cord_tables` in `testing_cordd`'s `main.rs`. A
+   kind that numbers its rows gains a `CordCountedKind`
+   (`cord_space_counter_queries.rs`)
 4. the TS twin's `CordSpaceKind`, its specs in `cord_kind_action_specs`, and
    its words in `CORD_SPACE_KIND_DESCRIPTIONS` once a page can show it
 

@@ -173,12 +173,19 @@ FUZ_TEST_POSTGRES_URL=postgres://localhost/postgres cargo test -p cord_server --
 A run killed early leaves `fuz_testing_*` databases on that server; drop them
 by the prefix.
 
-After a migration change, regenerate the fixtures (the column map is the same
-on either engine):
+After a migration change, regenerate the `/ready` fixtures (the column map is
+the same on either engine) and the schema description (PostgreSQL 18 only),
+and read the second's diff:
 
 ```bash
 UPDATE_SCHEMA_READY=1 cargo test -p cord_server --test schema_ready
+UPDATE_SCHEMA_DESCRIPTION=1 FUZ_TEST_POSTGRES_URL=postgres://localhost/postgres \
+  cargo test -p cord_server --test schema_description -- --ignored
 ```
+
+The fixtures hold column names alone. `schema_description.txt` is the whole
+schema with every kind mounted, so its test, in the PostgreSQL leg, also
+catches a changed type, default, constraint, or index.
 
 A crate that gains database tests joins the PostgreSQL leg's `-p` list in
 `.github/workflows/check.yml`; `crates/xtask/tests/db_suite_lists.rs` holds

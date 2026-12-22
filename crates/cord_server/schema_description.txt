@@ -1,0 +1,825 @@
+schema public
+extension plpgsql version=1.0 schema=pg_catalog
+table account kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table actor kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table api_token kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table app_settings kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table audit_log kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table auth_session kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table bootstrap_lock kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cell kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cell_field kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cell_grant kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cell_member kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_ban kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_chat_attachment kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_chat_mention kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_chat_message kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_chat_reaction kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_chat_revision kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_chat_space kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_forum_mention kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_forum_post kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_forum_post_read kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_forum_revision kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_forum_space kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_forum_thread kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_forum_thread_read kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_hold kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_hold_attachment kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_invite kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_invite_redemption kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_presence kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_presence_cord kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_read_marker kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table cord_space_member kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table fact kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table fact_holder kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table fact_ref kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table invite kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table memo kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table role_grant kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table role_grant_offer kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+table schema_version kind=r persistence=p row_security=f force_row_security=f options= replica_identity=d parents= partition_key= bound=
+column account.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column account.created_by type=uuid not_null=f default= collation= identity= generated=
+column account.deleted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column account.deleted_by type=uuid not_null=f default= collation= identity= generated=
+column account.email type=text not_null=f default= collation=default identity= generated=
+column account.email_verified type=boolean not_null=t default=false collation= identity= generated=
+column account.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column account.password_hash type=text not_null=t default= collation=default identity= generated=
+column account.updated_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column account.updated_by type=uuid not_null=f default= collation= identity= generated=
+column account.username type=text not_null=t default= collation=default identity= generated=
+column actor.account_id type=uuid not_null=t default= collation= identity= generated=
+column actor.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column actor.deleted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column actor.deleted_by type=uuid not_null=f default= collation= identity= generated=
+column actor.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column actor.name type=text not_null=t default= collation=default identity= generated=
+column actor.updated_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column actor.updated_by type=uuid not_null=f default= collation= identity= generated=
+column api_token.account_id type=uuid not_null=t default= collation= identity= generated=
+column api_token.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column api_token.expires_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column api_token.id type=text not_null=t default= collation=default identity= generated=
+column api_token.last_used_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column api_token.last_used_ip type=text not_null=f default= collation=default identity= generated=
+column api_token.name type=text not_null=t default= collation=default identity= generated=
+column api_token.scope type=jsonb not_null=t default= collation= identity= generated=
+column api_token.token_hash type=text not_null=t default= collation=default identity= generated=
+column app_settings.id type=integer not_null=t default=1 collation= identity= generated=
+column app_settings.open_signup type=boolean not_null=t default=false collation= identity= generated=
+column app_settings.updated_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column app_settings.updated_by type=uuid not_null=f default= collation= identity= generated=
+column audit_log.account_id type=uuid not_null=f default= collation= identity= generated=
+column audit_log.actor_id type=uuid not_null=f default= collation= identity= generated=
+column audit_log.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column audit_log.event_type type=text not_null=t default= collation=default identity= generated=
+column audit_log.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column audit_log.ip type=text not_null=f default= collation=default identity= generated=
+column audit_log.metadata type=jsonb not_null=f default= collation= identity= generated=
+column audit_log.outcome type=text not_null=t default='success'::text collation=default identity= generated=
+column audit_log.seq type=bigint not_null=t default=nextval('audit_log_seq_seq'::regclass) collation= identity= generated=
+column audit_log.target_account_id type=uuid not_null=f default= collation= identity= generated=
+column audit_log.target_actor_id type=uuid not_null=f default= collation= identity= generated=
+column auth_session.account_id type=uuid not_null=t default= collation= identity= generated=
+column auth_session.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column auth_session.expires_at type=timestamp with time zone not_null=t default= collation= identity= generated=
+column auth_session.id type=text not_null=t default= collation=default identity= generated=
+column bootstrap_lock.bootstrapped type=boolean not_null=t default=false collation= identity= generated=
+column bootstrap_lock.id type=integer not_null=t default=1 collation= identity= generated=
+column cell.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cell.created_by type=uuid not_null=f default= collation= identity= generated=
+column cell.data type=jsonb not_null=t default= collation= identity= generated=
+column cell.deleted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cell.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cell.kind type=text not_null=f default= collation=default identity= generated=
+column cell.parent_id type=uuid not_null=f default= collation= identity= generated=
+column cell.path type=text not_null=f default= collation=default identity= generated=
+column cell.refs type=text[] not_null=f default= collation=default identity= generated=
+column cell.revision type=integer not_null=t default=0 collation= identity= generated=
+column cell.root_id type=uuid not_null=f default= collation= identity= generated=
+column cell.updated_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cell.updated_by type=uuid not_null=f default= collation= identity= generated=
+column cell.visibility type=text not_null=t default='private'::text collation=default identity= generated=
+column cell_field.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cell_field.name type=text not_null=t default= collation=C identity= generated=
+column cell_field.source_id type=uuid not_null=t default= collation= identity= generated=
+column cell_field.target_id type=uuid not_null=t default= collation= identity= generated=
+column cell_grant.actor_id type=uuid not_null=f default= collation= identity= generated=
+column cell_grant.cell_id type=uuid not_null=t default= collation= identity= generated=
+column cell_grant.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cell_grant.granted_by type=uuid not_null=f default= collation= identity= generated=
+column cell_grant.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cell_grant.level type=text not_null=t default= collation=default identity= generated=
+column cell_grant.role type=text not_null=f default= collation=default identity= generated=
+column cell_grant.scope_id type=uuid not_null=f default= collation= identity= generated=
+column cell_member.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cell_member.list_id type=uuid not_null=t default= collation= identity= generated=
+column cell_member.member_id type=uuid not_null=t default= collation= identity= generated=
+column cell_member.position type=text not_null=t default= collation=C identity= generated=
+column cord_ban.account_id type=uuid not_null=t default= collation= identity= generated=
+column cord_ban.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_ban.banned_as type=text not_null=t default= collation=default identity= generated=
+column cord_ban.cord_id type=uuid not_null=t default= collation= identity= generated=
+column cord_ban.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_ban.created_by type=uuid not_null=f default= collation= identity= generated=
+column cord_chat_attachment.content_type type=text not_null=t default= collation=default identity= generated=
+column cord_chat_attachment.hash type=text not_null=t default= collation=default identity= generated=
+column cord_chat_attachment.message_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_attachment.name type=text not_null=t default= collation=default identity= generated=
+column cord_chat_attachment.ordinal type=integer not_null=t default= collation= identity= generated=
+column cord_chat_attachment.size type=bigint not_null=t default= collation= identity= generated=
+column cord_chat_mention.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_mention.message_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_mention.seq type=bigint not_null=t default= collation= identity= generated=
+column cord_chat_mention.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_message.author_id type=uuid not_null=f default= collation= identity= generated=
+column cord_chat_message.body type=text not_null=t default= collation=default identity= generated=
+column cord_chat_message.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_chat_message.deleted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cord_chat_message.deleted_by type=uuid not_null=f default= collation= identity= generated=
+column cord_chat_message.deleted_by_author type=boolean not_null=f default= collation= identity= generated=
+column cord_chat_message.edited_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cord_chat_message.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cord_chat_message.nonce type=text not_null=t default= collation=default identity= generated=
+column cord_chat_message.reaction_revision type=integer not_null=t default=0 collation= identity= generated=
+column cord_chat_message.revision type=integer not_null=t default=0 collation= identity= generated=
+column cord_chat_message.seq type=bigint not_null=t default= collation= identity= generated=
+column cord_chat_message.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_reaction.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_reaction.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_chat_reaction.emoji type=text not_null=t default= collation=default identity= generated=
+column cord_chat_reaction.message_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_revision.body type=text not_null=t default= collation=default identity= generated=
+column cord_chat_revision.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_chat_revision.message_id type=uuid not_null=t default= collation= identity= generated=
+column cord_chat_revision.revision type=integer not_null=t default= collation= identity= generated=
+column cord_chat_space.last_seq type=bigint not_null=t default=0 collation= identity= generated=
+column cord_chat_space.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_mention.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_mention.post_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_post.author_id type=uuid not_null=f default= collation= identity= generated=
+column cord_forum_post.body type=text not_null=t default= collation=default identity= generated=
+column cord_forum_post.changed_seq type=bigint not_null=t default= collation= identity= generated=
+column cord_forum_post.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_forum_post.deleted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cord_forum_post.deleted_by type=uuid not_null=f default= collation= identity= generated=
+column cord_forum_post.deleted_by_author type=boolean not_null=f default= collation= identity= generated=
+column cord_forum_post.depth type=integer not_null=t default= collation= identity= generated=
+column cord_forum_post.edited_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cord_forum_post.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cord_forum_post.nonce type=text not_null=t default= collation=default identity= generated=
+column cord_forum_post.parent_id type=uuid not_null=f default= collation= identity= generated=
+column cord_forum_post.revision type=integer not_null=t default=0 collation= identity= generated=
+column cord_forum_post.seq type=bigint not_null=t default= collation= identity= generated=
+column cord_forum_post.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_post.thread_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_post.title type=text not_null=f default= collation=default identity= generated=
+column cord_forum_post_read.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_post_read.seq type=bigint not_null=t default= collation= identity= generated=
+column cord_forum_post_read.thread_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_revision.body type=text not_null=t default= collation=default identity= generated=
+column cord_forum_revision.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_forum_revision.post_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_revision.revision type=integer not_null=t default= collation= identity= generated=
+column cord_forum_revision.title type=text not_null=f default= collation=default identity= generated=
+column cord_forum_space.last_change type=bigint not_null=t default=0 collation= identity= generated=
+column cord_forum_space.last_seq type=bigint not_null=t default=0 collation= identity= generated=
+column cord_forum_space.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_thread.activity_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_forum_thread.activity_seq type=bigint not_null=t default= collation= identity= generated=
+column cord_forum_thread.changed_seq type=bigint not_null=t default= collation= identity= generated=
+column cord_forum_thread.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_forum_thread.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cord_forum_thread.live_count type=integer not_null=t default=1 collation= identity= generated=
+column cord_forum_thread.locked type=boolean not_null=t default=false collation= identity= generated=
+column cord_forum_thread.pinned type=boolean not_null=t default=false collation= identity= generated=
+column cord_forum_thread.reply_count type=integer not_null=t default=0 collation= identity= generated=
+column cord_forum_thread.seq type=bigint not_null=t default= collation= identity= generated=
+column cord_forum_thread.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_thread_read.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_forum_thread_read.seq type=bigint not_null=t default= collation= identity= generated=
+column cord_forum_thread_read.thread_id type=uuid not_null=t default= collation= identity= generated=
+column cord_hold.act type=text not_null=t default= collation=default identity= generated=
+column cord_hold.author_id type=uuid not_null=t default= collation= identity= generated=
+column cord_hold.body type=text not_null=t default= collation=default identity= generated=
+column cord_hold.closed_as type=text not_null=f default= collation=default identity= generated=
+column cord_hold.cord_id type=uuid not_null=t default= collation= identity= generated=
+column cord_hold.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_hold.edits_id type=uuid not_null=f default= collation= identity= generated=
+column cord_hold.edits_revision type=integer not_null=f default= collation= identity= generated=
+column cord_hold.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cord_hold.nonce type=text not_null=f default= collation=default identity= generated=
+column cord_hold.parent_id type=uuid not_null=f default= collation= identity= generated=
+column cord_hold.revision type=integer not_null=t default=0 collation= identity= generated=
+column cord_hold.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_hold.thread_id type=uuid not_null=f default= collation= identity= generated=
+column cord_hold.title type=text not_null=f default= collation=default identity= generated=
+column cord_hold.updated_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_hold_attachment.content_type type=text not_null=t default= collation=default identity= generated=
+column cord_hold_attachment.hash type=text not_null=t default= collation=default identity= generated=
+column cord_hold_attachment.hold_id type=uuid not_null=t default= collation= identity= generated=
+column cord_hold_attachment.name type=text not_null=t default= collation=default identity= generated=
+column cord_hold_attachment.ordinal type=integer not_null=t default= collation= identity= generated=
+column cord_hold_attachment.size type=bigint not_null=t default= collation= identity= generated=
+column cord_invite.admits_newcomers type=boolean not_null=t default=false collation= identity= generated=
+column cord_invite.cord_id type=uuid not_null=t default= collation= identity= generated=
+column cord_invite.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_invite.created_by type=uuid not_null=f default= collation= identity= generated=
+column cord_invite.expires_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cord_invite.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cord_invite.max_uses type=integer not_null=f default= collation= identity= generated=
+column cord_invite.revoked_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cord_invite.role type=text not_null=t default='cord_member'::text collation=default identity= generated=
+column cord_invite.token_hash type=text not_null=t default= collation=default identity= generated=
+column cord_invite.use_count type=integer not_null=t default=0 collation= identity= generated=
+column cord_invite_redemption.accepted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column cord_invite_redemption.accepted_by type=uuid not_null=f default= collation= identity= generated=
+column cord_invite_redemption.cord_invite_id type=uuid not_null=t default= collation= identity= generated=
+column cord_invite_redemption.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_invite_redemption.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column cord_invite_redemption.signup_invite_id type=uuid not_null=f default= collation= identity= generated=
+column cord_invite_redemption.username type=text not_null=t default= collation=default identity= generated=
+column cord_presence.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_presence.updated_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_presence.visible type=boolean not_null=t default= collation= identity= generated=
+column cord_presence_cord.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_presence_cord.cord_id type=uuid not_null=t default= collation= identity= generated=
+column cord_presence_cord.updated_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_presence_cord.visible type=boolean not_null=t default= collation= identity= generated=
+column cord_read_marker.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_read_marker.seq type=bigint not_null=t default= collation= identity= generated=
+column cord_read_marker.space_id type=uuid not_null=t default= collation= identity= generated=
+column cord_space_member.actor_id type=uuid not_null=t default= collation= identity= generated=
+column cord_space_member.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column cord_space_member.space_id type=uuid not_null=t default= collation= identity= generated=
+column fact.bytes type=bytea not_null=f default= collation= identity= generated=
+column fact.content_type type=text not_null=f default= collation=default identity= generated=
+column fact.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column fact.external_url type=text not_null=f default= collation=default identity= generated=
+column fact.hash type=text not_null=t default= collation=default identity= generated=
+column fact.size type=bigint not_null=t default= collation= identity= generated=
+column fact_holder.actor_id type=uuid not_null=t default= collation= identity= generated=
+column fact_holder.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column fact_holder.hash type=text not_null=t default= collation=default identity= generated=
+column fact_ref.source_hash type=text not_null=t default= collation=default identity= generated=
+column fact_ref.target_hash type=text not_null=t default= collation=default identity= generated=
+column invite.claimed_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column invite.claimed_by type=uuid not_null=f default= collation= identity= generated=
+column invite.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column invite.created_by type=uuid not_null=f default= collation= identity= generated=
+column invite.email type=text not_null=f default= collation=default identity= generated=
+column invite.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column invite.username type=text not_null=f default= collation=default identity= generated=
+column memo.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column memo.fn_id type=text not_null=t default= collation=default identity= generated=
+column memo.input_hash type=text not_null=t default= collation=default identity= generated=
+column memo.output_hash type=text not_null=t default= collation=default identity= generated=
+column role_grant.actor_id type=uuid not_null=t default= collation= identity= generated=
+column role_grant.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column role_grant.expires_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column role_grant.granted_by type=uuid not_null=f default= collation= identity= generated=
+column role_grant.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column role_grant.revoked_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column role_grant.revoked_by type=uuid not_null=f default= collation= identity= generated=
+column role_grant.revoked_reason type=text not_null=f default= collation=default identity= generated=
+column role_grant.role type=text not_null=t default= collation=default identity= generated=
+column role_grant.scope_id type=uuid not_null=f default= collation= identity= generated=
+column role_grant.scope_kind type=text not_null=f default= collation=default identity= generated=
+column role_grant.source_offer_id type=uuid not_null=f default= collation= identity= generated=
+column role_grant_offer.accepted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column role_grant_offer.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column role_grant_offer.decline_reason type=text not_null=f default= collation=default identity= generated=
+column role_grant_offer.declined_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column role_grant_offer.expire_audited_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column role_grant_offer.expires_at type=timestamp with time zone not_null=t default= collation= identity= generated=
+column role_grant_offer.from_actor_id type=uuid not_null=t default= collation= identity= generated=
+column role_grant_offer.id type=uuid not_null=t default=gen_random_uuid() collation= identity= generated=
+column role_grant_offer.message type=text not_null=f default= collation=default identity= generated=
+column role_grant_offer.resulting_role_grant_id type=uuid not_null=f default= collation= identity= generated=
+column role_grant_offer.retracted_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column role_grant_offer.role type=text not_null=t default= collation=default identity= generated=
+column role_grant_offer.scope_id type=uuid not_null=f default= collation= identity= generated=
+column role_grant_offer.scope_kind type=text not_null=f default= collation=default identity= generated=
+column role_grant_offer.superseded_at type=timestamp with time zone not_null=f default= collation= identity= generated=
+column role_grant_offer.to_account_id type=uuid not_null=t default= collation= identity= generated=
+column role_grant_offer.to_actor_id type=uuid not_null=f default= collation= identity= generated=
+column schema_version.applied_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
+column schema_version.checksum type=text not_null=f default= collation=default identity= generated=
+column schema_version.name type=text not_null=t default= collation=default identity= generated=
+column schema_version.namespace type=text not_null=t default= collation=default identity= generated=
+column schema_version.sequence type=integer not_null=t default= collation= identity= generated=
+constraint account.account_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint account.account_username_key type=u validated=t deferrable=f deferred=f UNIQUE (username)
+constraint account.account_username_lowercase type=c validated=t deferrable=f deferred=f CHECK ((username = lower(username)))
+constraint actor.actor_account_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (account_id) REFERENCES account(id) ON DELETE CASCADE
+constraint actor.actor_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint api_token.api_token_account_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (account_id) REFERENCES account(id) ON DELETE CASCADE
+constraint api_token.api_token_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint app_settings.app_settings_id_check type=c validated=t deferrable=f deferred=f CHECK ((id = 1))
+constraint app_settings.app_settings_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint audit_log.audit_log_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint auth_session.auth_session_account_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (account_id) REFERENCES account(id) ON DELETE CASCADE
+constraint auth_session.auth_session_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint bootstrap_lock.bootstrap_lock_id_check type=c validated=t deferrable=f deferred=f CHECK ((id = 1))
+constraint bootstrap_lock.bootstrap_lock_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cell.cell_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
+constraint cell.cell_parent_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (parent_id) REFERENCES cell(id) ON DELETE SET NULL
+constraint cell.cell_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cell.cell_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
+constraint cell.cell_root_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (root_id) REFERENCES cell(id) ON DELETE SET NULL
+constraint cell.cell_visibility_check type=c validated=t deferrable=f deferred=f CHECK ((visibility = ANY (ARRAY['private'::text, 'public'::text])))
+constraint cell_field.cell_field_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (source_id, name)
+constraint cell_field.cell_field_source_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (source_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cell_field.cell_field_target_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (target_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cell_grant.cell_grant_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cell_grant.cell_grant_cell_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cell_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cell_grant.cell_grant_check type=c validated=t deferrable=f deferred=f CHECK ((((actor_id IS NOT NULL) AND (role IS NULL) AND (scope_id IS NULL)) OR ((actor_id IS NULL) AND (role IS NOT NULL))))
+constraint cell_grant.cell_grant_level_check type=c validated=t deferrable=f deferred=f CHECK ((level = ANY (ARRAY['viewer'::text, 'editor'::text])))
+constraint cell_grant.cell_grant_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cell_member.cell_member_list_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (list_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cell_member.cell_member_member_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (member_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cell_member.cell_member_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (list_id, "position")
+constraint cord_ban.cord_ban_account_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (account_id) REFERENCES account(id) ON DELETE CASCADE
+constraint cord_ban.cord_ban_banned_as_manager type=c validated=t deferrable=f deferred=f CHECK ((banned_as = ANY (ARRAY['cord_owner'::text, 'cord_steward'::text])))
+constraint cord_ban.cord_ban_cord_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cord_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_ban.cord_ban_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
+constraint cord_ban.cord_ban_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (cord_id, account_id)
+constraint cord_chat_attachment.cord_chat_attachment_hash_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (hash) REFERENCES fact(hash) ON DELETE RESTRICT
+constraint cord_chat_attachment.cord_chat_attachment_message_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (message_id) REFERENCES cord_chat_message(id) ON DELETE CASCADE
+constraint cord_chat_attachment.cord_chat_attachment_ordinal_bounded type=c validated=t deferrable=f deferred=f CHECK (((ordinal >= 0) AND (ordinal < 10)))
+constraint cord_chat_attachment.cord_chat_attachment_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (message_id, ordinal)
+constraint cord_chat_attachment.cord_chat_attachment_size_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((size >= 0))
+constraint cord_chat_mention.cord_chat_mention_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_chat_mention.cord_chat_mention_message_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (message_id) REFERENCES cord_chat_message(id) ON DELETE CASCADE
+constraint cord_chat_mention.cord_chat_mention_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (message_id, actor_id)
+constraint cord_chat_mention.cord_chat_mention_seq_positive type=c validated=t deferrable=f deferred=f CHECK ((seq > 0))
+constraint cord_chat_mention.cord_chat_mention_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_chat_message.cord_chat_message_author_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (author_id) REFERENCES actor(id) ON DELETE SET NULL
+constraint cord_chat_message.cord_chat_message_deleted_body_empty type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) OR (body = ''::text)))
+constraint cord_chat_message.cord_chat_message_deleted_by_author_paired type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) = (deleted_by_author IS NULL)))
+constraint cord_chat_message.cord_chat_message_deleted_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (deleted_by) REFERENCES actor(id) ON DELETE SET NULL
+constraint cord_chat_message.cord_chat_message_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cord_chat_message.cord_chat_message_reaction_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((reaction_revision >= 0))
+constraint cord_chat_message.cord_chat_message_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
+constraint cord_chat_message.cord_chat_message_seq_positive type=c validated=t deferrable=f deferred=f CHECK ((seq > 0))
+constraint cord_chat_message.cord_chat_message_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_chat_message.cord_chat_message_space_seq_unique type=u validated=t deferrable=f deferred=f UNIQUE (space_id, seq)
+constraint cord_chat_reaction.cord_chat_reaction_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_chat_reaction.cord_chat_reaction_emoji_bounded type=c validated=t deferrable=f deferred=f CHECK (((length(emoji) >= 1) AND (length(emoji) <= 16)))
+constraint cord_chat_reaction.cord_chat_reaction_message_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (message_id) REFERENCES cord_chat_message(id) ON DELETE CASCADE
+constraint cord_chat_reaction.cord_chat_reaction_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (message_id, actor_id, emoji)
+constraint cord_chat_revision.cord_chat_revision_message_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (message_id) REFERENCES cord_chat_message(id) ON DELETE CASCADE
+constraint cord_chat_revision.cord_chat_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
+constraint cord_chat_revision.cord_chat_revision_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (message_id, revision)
+constraint cord_chat_space.cord_chat_space_last_seq_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((last_seq >= 0))
+constraint cord_chat_space.cord_chat_space_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (space_id)
+constraint cord_chat_space.cord_chat_space_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_forum_mention.cord_forum_mention_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_forum_mention.cord_forum_mention_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (post_id, actor_id)
+constraint cord_forum_mention.cord_forum_mention_post_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (post_id) REFERENCES cord_forum_post(id) ON DELETE CASCADE
+constraint cord_forum_post.cord_forum_post_author_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (author_id) REFERENCES actor(id) ON DELETE SET NULL
+constraint cord_forum_post.cord_forum_post_changed_from_seq type=c validated=t deferrable=f deferred=f CHECK ((changed_seq >= seq))
+constraint cord_forum_post.cord_forum_post_deleted_body_empty type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) OR (body = ''::text)))
+constraint cord_forum_post.cord_forum_post_deleted_by_author_paired type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) = (deleted_by_author IS NULL)))
+constraint cord_forum_post.cord_forum_post_deleted_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (deleted_by) REFERENCES actor(id) ON DELETE SET NULL
+constraint cord_forum_post.cord_forum_post_depth_from_parent type=c validated=t deferrable=f deferred=f CHECK (((parent_id IS NULL) = (depth = 0)))
+constraint cord_forum_post.cord_forum_post_depth_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((depth >= 0))
+constraint cord_forum_post.cord_forum_post_parent_fk type=f validated=t deferrable=f deferred=f FOREIGN KEY (thread_id, parent_id) REFERENCES cord_forum_post(thread_id, id) ON DELETE CASCADE
+constraint cord_forum_post.cord_forum_post_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cord_forum_post.cord_forum_post_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
+constraint cord_forum_post.cord_forum_post_seq_positive type=c validated=t deferrable=f deferred=f CHECK ((seq > 0))
+constraint cord_forum_post.cord_forum_post_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_forum_post.cord_forum_post_space_seq_unique type=u validated=t deferrable=f deferred=f UNIQUE (space_id, seq)
+constraint cord_forum_post.cord_forum_post_thread_fk type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id, thread_id) REFERENCES cord_forum_thread(space_id, id) ON DELETE CASCADE
+constraint cord_forum_post.cord_forum_post_thread_id_unique type=u validated=t deferrable=f deferred=f UNIQUE (thread_id, id)
+constraint cord_forum_post.cord_forum_post_title_empty_once_deleted type=c validated=t deferrable=f deferred=f CHECK (((title IS NULL) OR ((title = ''::text) = (deleted_at IS NOT NULL))))
+constraint cord_forum_post.cord_forum_post_title_on_opening type=c validated=t deferrable=f deferred=f CHECK (((title IS NULL) = (parent_id IS NOT NULL)))
+constraint cord_forum_post_read.cord_forum_post_read_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (actor_id, thread_id, seq)
+constraint cord_forum_post_read.cord_forum_post_read_seq_positive type=c validated=t deferrable=f deferred=f CHECK ((seq > 0))
+constraint cord_forum_post_read.cord_forum_post_read_thread_read_fk type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id, thread_id) REFERENCES cord_forum_thread_read(actor_id, thread_id) ON DELETE CASCADE
+constraint cord_forum_revision.cord_forum_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
+constraint cord_forum_revision.cord_forum_revision_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (post_id, revision)
+constraint cord_forum_revision.cord_forum_revision_post_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (post_id) REFERENCES cord_forum_post(id) ON DELETE CASCADE
+constraint cord_forum_space.cord_forum_space_last_change_from_last_seq type=c validated=t deferrable=f deferred=f CHECK ((last_change >= last_seq))
+constraint cord_forum_space.cord_forum_space_last_seq_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((last_seq >= 0))
+constraint cord_forum_space.cord_forum_space_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (space_id)
+constraint cord_forum_space.cord_forum_space_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_forum_thread.cord_forum_thread_activity_from_seq type=c validated=t deferrable=f deferred=f CHECK ((activity_seq >= seq))
+constraint cord_forum_thread.cord_forum_thread_changed_from_activity type=c validated=t deferrable=f deferred=f CHECK ((changed_seq >= activity_seq))
+constraint cord_forum_thread.cord_forum_thread_live_count_of_posts type=c validated=t deferrable=f deferred=f CHECK (((live_count >= 0) AND (live_count <= (reply_count + 1))))
+constraint cord_forum_thread.cord_forum_thread_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cord_forum_thread.cord_forum_thread_reply_count_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((reply_count >= 0))
+constraint cord_forum_thread.cord_forum_thread_seq_positive type=c validated=t deferrable=f deferred=f CHECK ((seq > 0))
+constraint cord_forum_thread.cord_forum_thread_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_forum_thread.cord_forum_thread_space_id_unique type=u validated=t deferrable=f deferred=f UNIQUE (space_id, id)
+constraint cord_forum_thread.cord_forum_thread_space_seq_unique type=u validated=t deferrable=f deferred=f UNIQUE (space_id, seq)
+constraint cord_forum_thread_read.cord_forum_thread_read_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_forum_thread_read.cord_forum_thread_read_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (actor_id, thread_id)
+constraint cord_forum_thread_read.cord_forum_thread_read_seq_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((seq >= 0))
+constraint cord_forum_thread_read.cord_forum_thread_read_thread_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (thread_id) REFERENCES cord_forum_thread(id) ON DELETE CASCADE
+constraint cord_hold.cord_hold_act_known type=c validated=t deferrable=f deferred=f CHECK ((act = ANY (ARRAY['create'::text, 'edit'::text])))
+constraint cord_hold.cord_hold_author_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (author_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_hold.cord_hold_closed_body_empty type=c validated=t deferrable=f deferred=f CHECK (((closed_as IS NULL) OR (closed_as = 'refused'::text) OR (body = ''::text)))
+constraint cord_hold.cord_hold_closed_known type=c validated=t deferrable=f deferred=f CHECK (((closed_as IS NULL) OR (closed_as = 'refused'::text) OR ((closed_as = ANY (ARRAY['withdrawn'::text, 'expired'::text])) AND (act = 'create'::text))))
+constraint cord_hold.cord_hold_cord_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cord_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_hold.cord_hold_edits_on_edit type=c validated=t deferrable=f deferred=f CHECK (((act = 'edit'::text) = (edits_id IS NOT NULL)))
+constraint cord_hold.cord_hold_edits_revision_on_edit type=c validated=t deferrable=f deferred=f CHECK (((act = 'edit'::text) = (edits_revision IS NOT NULL)))
+constraint cord_hold.cord_hold_nonce_on_create type=c validated=t deferrable=f deferred=f CHECK (((act = 'create'::text) = (nonce IS NOT NULL)))
+constraint cord_hold.cord_hold_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cord_hold.cord_hold_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
+constraint cord_hold.cord_hold_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_hold_attachment.cord_hold_attachment_hash_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (hash) REFERENCES fact(hash) ON DELETE RESTRICT
+constraint cord_hold_attachment.cord_hold_attachment_hold_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (hold_id) REFERENCES cord_hold(id) ON DELETE CASCADE
+constraint cord_hold_attachment.cord_hold_attachment_ordinal_bounded type=c validated=t deferrable=f deferred=f CHECK (((ordinal >= 0) AND (ordinal < 10)))
+constraint cord_hold_attachment.cord_hold_attachment_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (hold_id, ordinal)
+constraint cord_hold_attachment.cord_hold_attachment_size_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((size >= 0))
+constraint cord_invite.cord_invite_cord_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cord_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_invite.cord_invite_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
+constraint cord_invite.cord_invite_max_uses_positive type=c validated=t deferrable=f deferred=f CHECK (((max_uses IS NULL) OR (max_uses > 0)))
+constraint cord_invite.cord_invite_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cord_invite.cord_invite_role_member type=c validated=t deferrable=f deferred=f CHECK ((role = 'cord_member'::text))
+constraint cord_invite.cord_invite_token_hash_unique type=u validated=t deferrable=f deferred=f UNIQUE (token_hash)
+constraint cord_invite.cord_invite_use_count_bounded type=c validated=t deferrable=f deferred=f CHECK (((use_count >= 0) AND ((max_uses IS NULL) OR (use_count <= max_uses))))
+constraint cord_invite_redemption.cord_invite_redemption_accepted_paired type=c validated=t deferrable=f deferred=f CHECK (((accepted_by IS NULL) = (accepted_at IS NULL)))
+constraint cord_invite_redemption.cord_invite_redemption_cord_invite_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cord_invite_id) REFERENCES cord_invite(id) ON DELETE CASCADE
+constraint cord_invite_redemption.cord_invite_redemption_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cord_invite_redemption.cord_invite_redemption_signup_invite_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (signup_invite_id) REFERENCES invite(id) ON DELETE SET NULL
+constraint cord_invite_redemption.cord_invite_redemption_signup_invite_unique type=u validated=t deferrable=f deferred=f UNIQUE (signup_invite_id)
+constraint cord_presence.cord_presence_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_presence.cord_presence_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (actor_id)
+constraint cord_presence_cord.cord_presence_cord_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_presence_cord.cord_presence_cord_cord_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cord_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_presence_cord.cord_presence_cord_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (actor_id, cord_id)
+constraint cord_read_marker.cord_read_marker_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_read_marker.cord_read_marker_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (actor_id, space_id)
+constraint cord_read_marker.cord_read_marker_seq_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((seq >= 0))
+constraint cord_read_marker.cord_read_marker_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint cord_space_member.cord_space_member_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint cord_space_member.cord_space_member_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (space_id, actor_id)
+constraint cord_space_member.cord_space_member_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
+constraint fact.fact_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (hash)
+constraint fact.fact_storage_present type=c validated=t deferrable=f deferred=f CHECK (((bytes IS NOT NULL) OR (external_url IS NOT NULL)))
+constraint fact_holder.fact_holder_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint fact_holder.fact_holder_hash_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (hash) REFERENCES fact(hash) ON DELETE CASCADE
+constraint fact_holder.fact_holder_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (actor_id, hash)
+constraint fact_ref.fact_ref_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (source_hash, target_hash)
+constraint fact_ref.fact_ref_source_hash_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (source_hash) REFERENCES fact(hash) ON DELETE CASCADE
+constraint invite.invite_claimed_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (claimed_by) REFERENCES account(id) ON DELETE SET NULL
+constraint invite.invite_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
+constraint invite.invite_has_identifier type=c validated=t deferrable=f deferred=f CHECK (((email IS NOT NULL) OR (username IS NOT NULL)))
+constraint invite.invite_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint memo.memo_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (fn_id, input_hash)
+constraint role_grant.role_grant_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint role_grant.role_grant_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint role_grant.role_grant_scope_kind_paired type=c validated=t deferrable=f deferred=f CHECK (((scope_kind IS NULL) = (scope_id IS NULL)))
+constraint role_grant_offer.role_grant_offer_from_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (from_actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint role_grant_offer.role_grant_offer_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint role_grant_offer.role_grant_offer_reason_iff_declined type=c validated=t deferrable=f deferred=f CHECK (((decline_reason IS NULL) OR (declined_at IS NOT NULL)))
+constraint role_grant_offer.role_grant_offer_resulting_role_grant_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (resulting_role_grant_id) REFERENCES role_grant(id) ON DELETE SET NULL
+constraint role_grant_offer.role_grant_offer_role_grant_iff_accepted type=c validated=t deferrable=f deferred=f CHECK (((accepted_at IS NOT NULL) = (resulting_role_grant_id IS NOT NULL)))
+constraint role_grant_offer.role_grant_offer_scope_kind_paired type=c validated=t deferrable=f deferred=f CHECK (((scope_kind IS NULL) = (scope_id IS NULL)))
+constraint role_grant_offer.role_grant_offer_single_terminal type=c validated=t deferrable=f deferred=f CHECK (((((((accepted_at IS NOT NULL))::integer + ((declined_at IS NOT NULL))::integer) + ((retracted_at IS NOT NULL))::integer) + ((superseded_at IS NOT NULL))::integer) <= 1))
+constraint role_grant_offer.role_grant_offer_to_account_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (to_account_id) REFERENCES account(id) ON DELETE CASCADE
+constraint role_grant_offer.role_grant_offer_to_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (to_actor_id) REFERENCES actor(id) ON DELETE CASCADE
+constraint schema_version.schema_version_namespace_sequence_key type=u validated=t deferrable=f deferred=f UNIQUE (namespace, sequence)
+constraint schema_version.schema_version_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (namespace, name)
+not_null account.created_at validated=t inherit=t
+not_null account.email_verified validated=t inherit=t
+not_null account.id validated=t inherit=t
+not_null account.password_hash validated=t inherit=t
+not_null account.updated_at validated=t inherit=t
+not_null account.username validated=t inherit=t
+not_null actor.account_id validated=t inherit=t
+not_null actor.created_at validated=t inherit=t
+not_null actor.id validated=t inherit=t
+not_null actor.name validated=t inherit=t
+not_null api_token.account_id validated=t inherit=t
+not_null api_token.created_at validated=t inherit=t
+not_null api_token.id validated=t inherit=t
+not_null api_token.name validated=t inherit=t
+not_null api_token.scope validated=t inherit=t
+not_null api_token.token_hash validated=t inherit=t
+not_null app_settings.id validated=t inherit=t
+not_null app_settings.open_signup validated=t inherit=t
+not_null audit_log.created_at validated=t inherit=t
+not_null audit_log.event_type validated=t inherit=t
+not_null audit_log.id validated=t inherit=t
+not_null audit_log.outcome validated=t inherit=t
+not_null audit_log.seq validated=t inherit=t
+not_null auth_session.account_id validated=t inherit=t
+not_null auth_session.created_at validated=t inherit=t
+not_null auth_session.expires_at validated=t inherit=t
+not_null auth_session.id validated=t inherit=t
+not_null bootstrap_lock.bootstrapped validated=t inherit=t
+not_null bootstrap_lock.id validated=t inherit=t
+not_null cell.created_at validated=t inherit=t
+not_null cell.data validated=t inherit=t
+not_null cell.id validated=t inherit=t
+not_null cell.revision validated=t inherit=t
+not_null cell.visibility validated=t inherit=t
+not_null cell_field.created_at validated=t inherit=t
+not_null cell_field.name validated=t inherit=t
+not_null cell_field.source_id validated=t inherit=t
+not_null cell_field.target_id validated=t inherit=t
+not_null cell_grant.cell_id validated=t inherit=t
+not_null cell_grant.created_at validated=t inherit=t
+not_null cell_grant.id validated=t inherit=t
+not_null cell_grant.level validated=t inherit=t
+not_null cell_member.created_at validated=t inherit=t
+not_null cell_member.list_id validated=t inherit=t
+not_null cell_member.member_id validated=t inherit=t
+not_null cell_member.position validated=t inherit=t
+not_null cord_ban.account_id validated=t inherit=t
+not_null cord_ban.actor_id validated=t inherit=t
+not_null cord_ban.banned_as validated=t inherit=t
+not_null cord_ban.cord_id validated=t inherit=t
+not_null cord_ban.created_at validated=t inherit=t
+not_null cord_chat_attachment.content_type validated=t inherit=t
+not_null cord_chat_attachment.hash validated=t inherit=t
+not_null cord_chat_attachment.message_id validated=t inherit=t
+not_null cord_chat_attachment.name validated=t inherit=t
+not_null cord_chat_attachment.ordinal validated=t inherit=t
+not_null cord_chat_attachment.size validated=t inherit=t
+not_null cord_chat_mention.actor_id validated=t inherit=t
+not_null cord_chat_mention.message_id validated=t inherit=t
+not_null cord_chat_mention.seq validated=t inherit=t
+not_null cord_chat_mention.space_id validated=t inherit=t
+not_null cord_chat_message.body validated=t inherit=t
+not_null cord_chat_message.created_at validated=t inherit=t
+not_null cord_chat_message.id validated=t inherit=t
+not_null cord_chat_message.nonce validated=t inherit=t
+not_null cord_chat_message.reaction_revision validated=t inherit=t
+not_null cord_chat_message.revision validated=t inherit=t
+not_null cord_chat_message.seq validated=t inherit=t
+not_null cord_chat_message.space_id validated=t inherit=t
+not_null cord_chat_reaction.actor_id validated=t inherit=t
+not_null cord_chat_reaction.created_at validated=t inherit=t
+not_null cord_chat_reaction.emoji validated=t inherit=t
+not_null cord_chat_reaction.message_id validated=t inherit=t
+not_null cord_chat_revision.body validated=t inherit=t
+not_null cord_chat_revision.created_at validated=t inherit=t
+not_null cord_chat_revision.message_id validated=t inherit=t
+not_null cord_chat_revision.revision validated=t inherit=t
+not_null cord_chat_space.last_seq validated=t inherit=t
+not_null cord_chat_space.space_id validated=t inherit=t
+not_null cord_forum_mention.actor_id validated=t inherit=t
+not_null cord_forum_mention.post_id validated=t inherit=t
+not_null cord_forum_post.body validated=t inherit=t
+not_null cord_forum_post.changed_seq validated=t inherit=t
+not_null cord_forum_post.created_at validated=t inherit=t
+not_null cord_forum_post.depth validated=t inherit=t
+not_null cord_forum_post.id validated=t inherit=t
+not_null cord_forum_post.nonce validated=t inherit=t
+not_null cord_forum_post.revision validated=t inherit=t
+not_null cord_forum_post.seq validated=t inherit=t
+not_null cord_forum_post.space_id validated=t inherit=t
+not_null cord_forum_post.thread_id validated=t inherit=t
+not_null cord_forum_post_read.actor_id validated=t inherit=t
+not_null cord_forum_post_read.seq validated=t inherit=t
+not_null cord_forum_post_read.thread_id validated=t inherit=t
+not_null cord_forum_revision.body validated=t inherit=t
+not_null cord_forum_revision.created_at validated=t inherit=t
+not_null cord_forum_revision.post_id validated=t inherit=t
+not_null cord_forum_revision.revision validated=t inherit=t
+not_null cord_forum_space.last_change validated=t inherit=t
+not_null cord_forum_space.last_seq validated=t inherit=t
+not_null cord_forum_space.space_id validated=t inherit=t
+not_null cord_forum_thread.activity_at validated=t inherit=t
+not_null cord_forum_thread.activity_seq validated=t inherit=t
+not_null cord_forum_thread.changed_seq validated=t inherit=t
+not_null cord_forum_thread.created_at validated=t inherit=t
+not_null cord_forum_thread.id validated=t inherit=t
+not_null cord_forum_thread.live_count validated=t inherit=t
+not_null cord_forum_thread.locked validated=t inherit=t
+not_null cord_forum_thread.pinned validated=t inherit=t
+not_null cord_forum_thread.reply_count validated=t inherit=t
+not_null cord_forum_thread.seq validated=t inherit=t
+not_null cord_forum_thread.space_id validated=t inherit=t
+not_null cord_forum_thread_read.actor_id validated=t inherit=t
+not_null cord_forum_thread_read.seq validated=t inherit=t
+not_null cord_forum_thread_read.thread_id validated=t inherit=t
+not_null cord_hold.act validated=t inherit=t
+not_null cord_hold.author_id validated=t inherit=t
+not_null cord_hold.body validated=t inherit=t
+not_null cord_hold.cord_id validated=t inherit=t
+not_null cord_hold.created_at validated=t inherit=t
+not_null cord_hold.id validated=t inherit=t
+not_null cord_hold.revision validated=t inherit=t
+not_null cord_hold.space_id validated=t inherit=t
+not_null cord_hold.updated_at validated=t inherit=t
+not_null cord_hold_attachment.content_type validated=t inherit=t
+not_null cord_hold_attachment.hash validated=t inherit=t
+not_null cord_hold_attachment.hold_id validated=t inherit=t
+not_null cord_hold_attachment.name validated=t inherit=t
+not_null cord_hold_attachment.ordinal validated=t inherit=t
+not_null cord_hold_attachment.size validated=t inherit=t
+not_null cord_invite.admits_newcomers validated=t inherit=t
+not_null cord_invite.cord_id validated=t inherit=t
+not_null cord_invite.created_at validated=t inherit=t
+not_null cord_invite.id validated=t inherit=t
+not_null cord_invite.role validated=t inherit=t
+not_null cord_invite.token_hash validated=t inherit=t
+not_null cord_invite.use_count validated=t inherit=t
+not_null cord_invite_redemption.cord_invite_id validated=t inherit=t
+not_null cord_invite_redemption.created_at validated=t inherit=t
+not_null cord_invite_redemption.id validated=t inherit=t
+not_null cord_invite_redemption.username validated=t inherit=t
+not_null cord_presence.actor_id validated=t inherit=t
+not_null cord_presence.updated_at validated=t inherit=t
+not_null cord_presence.visible validated=t inherit=t
+not_null cord_presence_cord.actor_id validated=t inherit=t
+not_null cord_presence_cord.cord_id validated=t inherit=t
+not_null cord_presence_cord.updated_at validated=t inherit=t
+not_null cord_presence_cord.visible validated=t inherit=t
+not_null cord_read_marker.actor_id validated=t inherit=t
+not_null cord_read_marker.seq validated=t inherit=t
+not_null cord_read_marker.space_id validated=t inherit=t
+not_null cord_space_member.actor_id validated=t inherit=t
+not_null cord_space_member.created_at validated=t inherit=t
+not_null cord_space_member.space_id validated=t inherit=t
+not_null fact.created_at validated=t inherit=t
+not_null fact.hash validated=t inherit=t
+not_null fact.size validated=t inherit=t
+not_null fact_holder.actor_id validated=t inherit=t
+not_null fact_holder.created_at validated=t inherit=t
+not_null fact_holder.hash validated=t inherit=t
+not_null fact_ref.source_hash validated=t inherit=t
+not_null fact_ref.target_hash validated=t inherit=t
+not_null invite.created_at validated=t inherit=t
+not_null invite.id validated=t inherit=t
+not_null memo.created_at validated=t inherit=t
+not_null memo.fn_id validated=t inherit=t
+not_null memo.input_hash validated=t inherit=t
+not_null memo.output_hash validated=t inherit=t
+not_null role_grant.actor_id validated=t inherit=t
+not_null role_grant.created_at validated=t inherit=t
+not_null role_grant.id validated=t inherit=t
+not_null role_grant.role validated=t inherit=t
+not_null role_grant_offer.created_at validated=t inherit=t
+not_null role_grant_offer.expires_at validated=t inherit=t
+not_null role_grant_offer.from_actor_id validated=t inherit=t
+not_null role_grant_offer.id validated=t inherit=t
+not_null role_grant_offer.role validated=t inherit=t
+not_null role_grant_offer.to_account_id validated=t inherit=t
+not_null schema_version.applied_at validated=t inherit=t
+not_null schema_version.name validated=t inherit=t
+not_null schema_version.namespace validated=t inherit=t
+not_null schema_version.sequence validated=t inherit=t
+index account.account_pkey valid=t ready=t CREATE UNIQUE INDEX account_pkey ON public.account USING btree (id)
+index account.account_username_key valid=t ready=t CREATE UNIQUE INDEX account_username_key ON public.account USING btree (username)
+index account.idx_account_email valid=t ready=t CREATE UNIQUE INDEX idx_account_email ON public.account USING btree (lower(email)) WHERE (email IS NOT NULL)
+index account.idx_account_username_ci valid=t ready=t CREATE UNIQUE INDEX idx_account_username_ci ON public.account USING btree (lower(username))
+index actor.actor_pkey valid=t ready=t CREATE UNIQUE INDEX actor_pkey ON public.actor USING btree (id)
+index actor.idx_actor_account valid=t ready=t CREATE INDEX idx_actor_account ON public.actor USING btree (account_id)
+index actor.idx_actor_name_lower valid=t ready=t CREATE INDEX idx_actor_name_lower ON public.actor USING btree (lower(name) text_pattern_ops)
+index api_token.api_token_pkey valid=t ready=t CREATE UNIQUE INDEX api_token_pkey ON public.api_token USING btree (id)
+index api_token.idx_api_token_account valid=t ready=t CREATE INDEX idx_api_token_account ON public.api_token USING btree (account_id)
+index api_token.idx_api_token_hash valid=t ready=t CREATE UNIQUE INDEX idx_api_token_hash ON public.api_token USING btree (token_hash)
+index app_settings.app_settings_pkey valid=t ready=t CREATE UNIQUE INDEX app_settings_pkey ON public.app_settings USING btree (id)
+index audit_log.audit_log_pkey valid=t ready=t CREATE UNIQUE INDEX audit_log_pkey ON public.audit_log USING btree (id)
+index audit_log.idx_audit_log_account valid=t ready=t CREATE INDEX idx_audit_log_account ON public.audit_log USING btree (account_id)
+index audit_log.idx_audit_log_event_type valid=t ready=t CREATE INDEX idx_audit_log_event_type ON public.audit_log USING btree (event_type)
+index audit_log.idx_audit_log_metadata valid=t ready=t CREATE INDEX idx_audit_log_metadata ON public.audit_log USING gin (metadata jsonb_path_ops)
+index audit_log.idx_audit_log_outcome_created_at valid=t ready=t CREATE INDEX idx_audit_log_outcome_created_at ON public.audit_log USING btree (outcome, created_at)
+index audit_log.idx_audit_log_seq valid=t ready=t CREATE INDEX idx_audit_log_seq ON public.audit_log USING btree (seq DESC)
+index audit_log.idx_audit_log_target_account valid=t ready=t CREATE INDEX idx_audit_log_target_account ON public.audit_log USING btree (target_account_id)
+index audit_log.idx_audit_log_target_actor valid=t ready=t CREATE INDEX idx_audit_log_target_actor ON public.audit_log USING btree (target_actor_id)
+index auth_session.auth_session_pkey valid=t ready=t CREATE UNIQUE INDEX auth_session_pkey ON public.auth_session USING btree (id)
+index auth_session.idx_auth_session_account valid=t ready=t CREATE INDEX idx_auth_session_account ON public.auth_session USING btree (account_id)
+index auth_session.idx_auth_session_expires valid=t ready=t CREATE INDEX idx_auth_session_expires ON public.auth_session USING btree (expires_at)
+index bootstrap_lock.bootstrap_lock_pkey valid=t ready=t CREATE UNIQUE INDEX bootstrap_lock_pkey ON public.bootstrap_lock USING btree (id)
+index cell.cell_pkey valid=t ready=t CREATE UNIQUE INDEX cell_pkey ON public.cell USING btree (id)
+index cell.idx_cell_active valid=t ready=t CREATE INDEX idx_cell_active ON public.cell USING btree (created_at) WHERE (deleted_at IS NULL)
+index cell.idx_cell_created_by valid=t ready=t CREATE INDEX idx_cell_created_by ON public.cell USING btree (created_by) WHERE (deleted_at IS NULL)
+index cell.idx_cell_kind valid=t ready=t CREATE INDEX idx_cell_kind ON public.cell USING btree (kind) WHERE (deleted_at IS NULL)
+index cell.idx_cell_parent valid=t ready=t CREATE INDEX idx_cell_parent ON public.cell USING btree (parent_id, created_at, id) WHERE (deleted_at IS NULL)
+index cell.idx_cell_path_unique valid=t ready=t CREATE UNIQUE INDEX idx_cell_path_unique ON public.cell USING btree (path) WHERE ((path IS NOT NULL) AND (deleted_at IS NULL))
+index cell.idx_cell_refs valid=t ready=t CREATE INDEX idx_cell_refs ON public.cell USING gin (refs) WHERE ((refs IS NOT NULL) AND (deleted_at IS NULL))
+index cell.idx_cell_root valid=t ready=t CREATE INDEX idx_cell_root ON public.cell USING btree (root_id) WHERE (deleted_at IS NULL)
+index cell_field.cell_field_pkey valid=t ready=t CREATE UNIQUE INDEX cell_field_pkey ON public.cell_field USING btree (source_id, name)
+index cell_field.idx_cell_field_target valid=t ready=t CREATE INDEX idx_cell_field_target ON public.cell_field USING btree (target_id)
+index cell_grant.cell_grant_pkey valid=t ready=t CREATE UNIQUE INDEX cell_grant_pkey ON public.cell_grant USING btree (id)
+index cell_grant.idx_cell_grant_actor valid=t ready=t CREATE INDEX idx_cell_grant_actor ON public.cell_grant USING btree (actor_id) WHERE (actor_id IS NOT NULL)
+index cell_grant.idx_cell_grant_cell valid=t ready=t CREATE INDEX idx_cell_grant_cell ON public.cell_grant USING btree (cell_id)
+index cell_grant.idx_cell_grant_role_scope valid=t ready=t CREATE INDEX idx_cell_grant_role_scope ON public.cell_grant USING btree (role, scope_id) WHERE (role IS NOT NULL)
+index cell_grant.idx_cell_grant_unique_actor valid=t ready=t CREATE UNIQUE INDEX idx_cell_grant_unique_actor ON public.cell_grant USING btree (cell_id, actor_id) WHERE (actor_id IS NOT NULL)
+index cell_grant.idx_cell_grant_unique_role_scope valid=t ready=t CREATE UNIQUE INDEX idx_cell_grant_unique_role_scope ON public.cell_grant USING btree (cell_id, role, scope_id) NULLS NOT DISTINCT WHERE (role IS NOT NULL)
+index cell_member.cell_member_pkey valid=t ready=t CREATE UNIQUE INDEX cell_member_pkey ON public.cell_member USING btree (list_id, "position")
+index cell_member.idx_cell_member_member valid=t ready=t CREATE INDEX idx_cell_member_member ON public.cell_member USING btree (member_id)
+index cord_ban.cord_ban_account_idx valid=t ready=t CREATE INDEX cord_ban_account_idx ON public.cord_ban USING btree (account_id)
+index cord_ban.cord_ban_created_by_idx valid=t ready=t CREATE INDEX cord_ban_created_by_idx ON public.cord_ban USING btree (created_by)
+index cord_ban.cord_ban_pkey valid=t ready=t CREATE UNIQUE INDEX cord_ban_pkey ON public.cord_ban USING btree (cord_id, account_id)
+index cord_chat_attachment.cord_chat_attachment_hash_idx valid=t ready=t CREATE INDEX cord_chat_attachment_hash_idx ON public.cord_chat_attachment USING btree (hash)
+index cord_chat_attachment.cord_chat_attachment_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_attachment_pkey ON public.cord_chat_attachment USING btree (message_id, ordinal)
+index cord_chat_mention.cord_chat_mention_actor_space_seq_idx valid=t ready=t CREATE INDEX cord_chat_mention_actor_space_seq_idx ON public.cord_chat_mention USING btree (actor_id, space_id, seq)
+index cord_chat_mention.cord_chat_mention_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_mention_pkey ON public.cord_chat_mention USING btree (message_id, actor_id)
+index cord_chat_message.cord_chat_message_author_idx valid=t ready=t CREATE INDEX cord_chat_message_author_idx ON public.cord_chat_message USING btree (author_id)
+index cord_chat_message.cord_chat_message_deleted_by_idx valid=t ready=t CREATE INDEX cord_chat_message_deleted_by_idx ON public.cord_chat_message USING btree (deleted_by)
+index cord_chat_message.cord_chat_message_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_message_pkey ON public.cord_chat_message USING btree (id)
+index cord_chat_message.cord_chat_message_space_author_nonce_unique valid=t ready=t CREATE UNIQUE INDEX cord_chat_message_space_author_nonce_unique ON public.cord_chat_message USING btree (space_id, author_id, nonce)
+index cord_chat_message.cord_chat_message_space_seq_unique valid=t ready=t CREATE UNIQUE INDEX cord_chat_message_space_seq_unique ON public.cord_chat_message USING btree (space_id, seq)
+index cord_chat_reaction.cord_chat_reaction_actor_idx valid=t ready=t CREATE INDEX cord_chat_reaction_actor_idx ON public.cord_chat_reaction USING btree (actor_id)
+index cord_chat_reaction.cord_chat_reaction_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_reaction_pkey ON public.cord_chat_reaction USING btree (message_id, actor_id, emoji)
+index cord_chat_revision.cord_chat_revision_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_revision_pkey ON public.cord_chat_revision USING btree (message_id, revision)
+index cord_chat_space.cord_chat_space_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_space_pkey ON public.cord_chat_space USING btree (space_id)
+index cord_forum_mention.cord_forum_mention_actor_idx valid=t ready=t CREATE INDEX cord_forum_mention_actor_idx ON public.cord_forum_mention USING btree (actor_id)
+index cord_forum_mention.cord_forum_mention_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_mention_pkey ON public.cord_forum_mention USING btree (post_id, actor_id)
+index cord_forum_post.cord_forum_post_author_idx valid=t ready=t CREATE INDEX cord_forum_post_author_idx ON public.cord_forum_post USING btree (author_id)
+index cord_forum_post.cord_forum_post_deleted_by_idx valid=t ready=t CREATE INDEX cord_forum_post_deleted_by_idx ON public.cord_forum_post USING btree (deleted_by)
+index cord_forum_post.cord_forum_post_opening_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_opening_unique ON public.cord_forum_post USING btree (thread_id) WHERE (parent_id IS NULL)
+index cord_forum_post.cord_forum_post_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_pkey ON public.cord_forum_post USING btree (id)
+index cord_forum_post.cord_forum_post_space_author_nonce_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_space_author_nonce_unique ON public.cord_forum_post USING btree (space_id, author_id, nonce)
+index cord_forum_post.cord_forum_post_space_seq_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_space_seq_unique ON public.cord_forum_post USING btree (space_id, seq)
+index cord_forum_post.cord_forum_post_thread_changed_idx valid=t ready=t CREATE INDEX cord_forum_post_thread_changed_idx ON public.cord_forum_post USING btree (thread_id, changed_seq)
+index cord_forum_post.cord_forum_post_thread_id_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_thread_id_unique ON public.cord_forum_post USING btree (thread_id, id)
+index cord_forum_post.cord_forum_post_thread_seq_idx valid=t ready=t CREATE INDEX cord_forum_post_thread_seq_idx ON public.cord_forum_post USING btree (thread_id, seq)
+index cord_forum_post_read.cord_forum_post_read_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_read_pkey ON public.cord_forum_post_read USING btree (actor_id, thread_id, seq)
+index cord_forum_revision.cord_forum_revision_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_revision_pkey ON public.cord_forum_revision USING btree (post_id, revision)
+index cord_forum_space.cord_forum_space_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_space_pkey ON public.cord_forum_space USING btree (space_id)
+index cord_forum_thread.cord_forum_thread_activity_idx valid=t ready=t CREATE INDEX cord_forum_thread_activity_idx ON public.cord_forum_thread USING btree (space_id, pinned DESC, activity_seq DESC)
+index cord_forum_thread.cord_forum_thread_activity_seq_idx valid=t ready=t CREATE INDEX cord_forum_thread_activity_seq_idx ON public.cord_forum_thread USING btree (space_id, activity_seq DESC)
+index cord_forum_thread.cord_forum_thread_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_thread_pkey ON public.cord_forum_thread USING btree (id)
+index cord_forum_thread.cord_forum_thread_space_changed_idx valid=t ready=t CREATE INDEX cord_forum_thread_space_changed_idx ON public.cord_forum_thread USING btree (space_id, changed_seq)
+index cord_forum_thread.cord_forum_thread_space_id_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_thread_space_id_unique ON public.cord_forum_thread USING btree (space_id, id)
+index cord_forum_thread.cord_forum_thread_space_seq_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_thread_space_seq_unique ON public.cord_forum_thread USING btree (space_id, seq)
+index cord_forum_thread_read.cord_forum_thread_read_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_thread_read_pkey ON public.cord_forum_thread_read USING btree (actor_id, thread_id)
+index cord_forum_thread_read.cord_forum_thread_read_thread_idx valid=t ready=t CREATE INDEX cord_forum_thread_read_thread_idx ON public.cord_forum_thread_read USING btree (thread_id)
+index cord_hold.cord_hold_author_idx valid=t ready=t CREATE INDEX cord_hold_author_idx ON public.cord_hold USING btree (author_id)
+index cord_hold.cord_hold_cord_idx valid=t ready=t CREATE INDEX cord_hold_cord_idx ON public.cord_hold USING btree (cord_id, author_id)
+index cord_hold.cord_hold_edits_unique valid=t ready=t CREATE UNIQUE INDEX cord_hold_edits_unique ON public.cord_hold USING btree (edits_id)
+index cord_hold.cord_hold_pkey valid=t ready=t CREATE UNIQUE INDEX cord_hold_pkey ON public.cord_hold USING btree (id)
+index cord_hold.cord_hold_space_author_nonce_unique valid=t ready=t CREATE UNIQUE INDEX cord_hold_space_author_nonce_unique ON public.cord_hold USING btree (space_id, author_id, nonce)
+index cord_hold_attachment.cord_hold_attachment_hash_idx valid=t ready=t CREATE INDEX cord_hold_attachment_hash_idx ON public.cord_hold_attachment USING btree (hash)
+index cord_hold_attachment.cord_hold_attachment_pkey valid=t ready=t CREATE UNIQUE INDEX cord_hold_attachment_pkey ON public.cord_hold_attachment USING btree (hold_id, ordinal)
+index cord_invite.cord_invite_cord_idx valid=t ready=t CREATE INDEX cord_invite_cord_idx ON public.cord_invite USING btree (cord_id, created_at DESC)
+index cord_invite.cord_invite_pkey valid=t ready=t CREATE UNIQUE INDEX cord_invite_pkey ON public.cord_invite USING btree (id)
+index cord_invite.cord_invite_token_hash_unique valid=t ready=t CREATE UNIQUE INDEX cord_invite_token_hash_unique ON public.cord_invite USING btree (token_hash)
+index cord_invite_redemption.cord_invite_redemption_invite_idx valid=t ready=t CREATE INDEX cord_invite_redemption_invite_idx ON public.cord_invite_redemption USING btree (cord_invite_id, created_at)
+index cord_invite_redemption.cord_invite_redemption_pkey valid=t ready=t CREATE UNIQUE INDEX cord_invite_redemption_pkey ON public.cord_invite_redemption USING btree (id)
+index cord_invite_redemption.cord_invite_redemption_signup_invite_unique valid=t ready=t CREATE UNIQUE INDEX cord_invite_redemption_signup_invite_unique ON public.cord_invite_redemption USING btree (signup_invite_id)
+index cord_presence.cord_presence_pkey valid=t ready=t CREATE UNIQUE INDEX cord_presence_pkey ON public.cord_presence USING btree (actor_id)
+index cord_presence_cord.cord_presence_cord_cord_idx valid=t ready=t CREATE INDEX cord_presence_cord_cord_idx ON public.cord_presence_cord USING btree (cord_id)
+index cord_presence_cord.cord_presence_cord_pkey valid=t ready=t CREATE UNIQUE INDEX cord_presence_cord_pkey ON public.cord_presence_cord USING btree (actor_id, cord_id)
+index cord_read_marker.cord_read_marker_pkey valid=t ready=t CREATE UNIQUE INDEX cord_read_marker_pkey ON public.cord_read_marker USING btree (actor_id, space_id)
+index cord_read_marker.cord_read_marker_space_idx valid=t ready=t CREATE INDEX cord_read_marker_space_idx ON public.cord_read_marker USING btree (space_id)
+index cord_space_member.cord_space_member_actor_idx valid=t ready=t CREATE INDEX cord_space_member_actor_idx ON public.cord_space_member USING btree (actor_id)
+index cord_space_member.cord_space_member_pkey valid=t ready=t CREATE UNIQUE INDEX cord_space_member_pkey ON public.cord_space_member USING btree (space_id, actor_id)
+index fact.fact_pkey valid=t ready=t CREATE UNIQUE INDEX fact_pkey ON public.fact USING btree (hash)
+index fact_holder.fact_holder_pkey valid=t ready=t CREATE UNIQUE INDEX fact_holder_pkey ON public.fact_holder USING btree (actor_id, hash)
+index fact_holder.idx_fact_holder_hash valid=t ready=t CREATE INDEX idx_fact_holder_hash ON public.fact_holder USING btree (hash)
+index fact_ref.fact_ref_pkey valid=t ready=t CREATE UNIQUE INDEX fact_ref_pkey ON public.fact_ref USING btree (source_hash, target_hash)
+index fact_ref.idx_fact_ref_target valid=t ready=t CREATE INDEX idx_fact_ref_target ON public.fact_ref USING btree (target_hash)
+index invite.idx_invite_claimed valid=t ready=t CREATE INDEX idx_invite_claimed ON public.invite USING btree (claimed_at)
+index invite.idx_invite_email_unclaimed valid=t ready=t CREATE UNIQUE INDEX idx_invite_email_unclaimed ON public.invite USING btree (lower(email)) WHERE ((email IS NOT NULL) AND (claimed_at IS NULL))
+index invite.idx_invite_username_unclaimed valid=t ready=t CREATE UNIQUE INDEX idx_invite_username_unclaimed ON public.invite USING btree (lower(username)) WHERE ((username IS NOT NULL) AND (claimed_at IS NULL))
+index invite.invite_pkey valid=t ready=t CREATE UNIQUE INDEX invite_pkey ON public.invite USING btree (id)
+index memo.memo_pkey valid=t ready=t CREATE UNIQUE INDEX memo_pkey ON public.memo USING btree (fn_id, input_hash)
+index role_grant.idx_role_grant_actor valid=t ready=t CREATE INDEX idx_role_grant_actor ON public.role_grant USING btree (actor_id)
+index role_grant.role_grant_actor_role_scope_active_unique valid=t ready=t CREATE UNIQUE INDEX role_grant_actor_role_scope_active_unique ON public.role_grant USING btree (actor_id, role, COALESCE(scope_kind, 'GLOBAL'::text), COALESCE(scope_id, '00000000-0000-0000-0000-000000000000'::uuid)) WHERE (revoked_at IS NULL)
+index role_grant.role_grant_pkey valid=t ready=t CREATE UNIQUE INDEX role_grant_pkey ON public.role_grant USING btree (id)
+index role_grant.role_grant_scope_active valid=t ready=t CREATE INDEX role_grant_scope_active ON public.role_grant USING btree (actor_id, role, scope_id) WHERE (revoked_at IS NULL)
+index role_grant_offer.role_grant_offer_expire_sweep valid=t ready=t CREATE INDEX role_grant_offer_expire_sweep ON public.role_grant_offer USING btree (expires_at) WHERE ((accepted_at IS NULL) AND (declined_at IS NULL) AND (retracted_at IS NULL) AND (superseded_at IS NULL) AND (expire_audited_at IS NULL))
+index role_grant_offer.role_grant_offer_inbox valid=t ready=t CREATE INDEX role_grant_offer_inbox ON public.role_grant_offer USING btree (to_account_id, expires_at) WHERE ((accepted_at IS NULL) AND (declined_at IS NULL) AND (retracted_at IS NULL) AND (superseded_at IS NULL))
+index role_grant_offer.role_grant_offer_pending_unique valid=t ready=t CREATE UNIQUE INDEX role_grant_offer_pending_unique ON public.role_grant_offer USING btree (to_account_id, role, COALESCE(scope_kind, 'GLOBAL'::text), COALESCE(scope_id, '00000000-0000-0000-0000-000000000000'::uuid), from_actor_id) WHERE ((accepted_at IS NULL) AND (declined_at IS NULL) AND (retracted_at IS NULL) AND (superseded_at IS NULL))
+index role_grant_offer.role_grant_offer_pkey valid=t ready=t CREATE UNIQUE INDEX role_grant_offer_pkey ON public.role_grant_offer USING btree (id)
+index schema_version.schema_version_namespace_sequence_key valid=t ready=t CREATE UNIQUE INDEX schema_version_namespace_sequence_key ON public.schema_version USING btree (namespace, sequence)
+index schema_version.schema_version_pkey valid=t ready=t CREATE UNIQUE INDEX schema_version_pkey ON public.schema_version USING btree (namespace, name)
+sequence audit_log_seq_seq type=bigint start=1 increment=1 min=1 max=9223372036854775807 cache=1 cycle=f owned_by=audit_log.seq
+migration cord 0 cord_invite_schema
+migration cord 1 cord_invite_redemption_schema
+migration cord 2 cord_ban_schema
+migration cord 3 cord_steward_role_rename
+migration cord 4 cord_read_marker_schema
+migration cord 5 cord_space_member_schema
+migration cord 6 cord_presence_schema
+migration cord 7 cord_hold_schema
+migration cord_chat 0 cord_chat_space_schema
+migration cord_chat 1 cord_chat_message_schema
+migration cord_chat 2 cord_chat_message_nonce
+migration cord_chat 3 cord_chat_message_revision
+migration cord_chat 4 cord_chat_mention_schema
+migration cord_chat 5 cord_chat_reaction_schema
+migration cord_chat 6 cord_chat_attachment_schema
+migration cord_forum 0 cord_forum_space_schema
+migration cord_forum 1 cord_forum_thread_schema
+migration cord_forum 2 cord_forum_post_schema
+migration cord_forum 3 cord_forum_read_schema
+migration cord_forum 4 cord_forum_change_schema
+migration cord_forum 5 cord_forum_mention_schema
+migration fuz_auth 0 full_auth_schema
+migration fuz_auth 1 role_grant_offer_and_scoped_role_grants
+migration fuz_auth 2 api_token_scope
+migration fuz_auth 3 api_token_hash_unique_index
+migration fuz_auth 4 audit_log_metadata_gin_index
+migration fuz_auth 5 drop_session_last_seen_at
+migration fuz_auth 6 role_grant_offer_expire_audited_at
+migration fuz_auth 7 account_username_lowercase
+migration fuz_auth 8 drop_provenance_stamp_foreign_keys
+migration fuz_auth 9 audit_log_retention_index
+migration fuz_cell 0 full_cell_schema
+migration fuz_facts 0 full_fact_schema
+migration fuz_facts 1 fact_holder
