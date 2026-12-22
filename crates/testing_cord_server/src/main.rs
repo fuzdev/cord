@@ -70,8 +70,9 @@ use cord_server::runtime::{
 };
 use fuz_actions::server::{ServerInvocation, StartCommand, server_invocation};
 use fuz_testing::{
-    ResetStateFn, require_daemon_token_from_env, testing_action_manifest_factory,
-    testing_spine_run_options, testing_standard_specs, truncate_reset_state,
+    ResetStateFn, projection_tables, require_daemon_token_from_env,
+    testing_action_manifest_factory, testing_spine_run_options, testing_standard_specs,
+    truncate_reset_state,
 };
 
 /// The env var naming the directory the daemon token is written under
@@ -97,21 +98,14 @@ const TESTING_DEFAULT_ADDR: SocketAddr =
 /// invite sweep's passes read them in: `testing_cordd` runs no sweep, but a
 /// reset then can't deadlock against one.
 fn cord_tables(kinds: CordKindMounts) -> Vec<&'static str> {
-    [
-        (true, CORD_COLUMN_PROJECTIONS),
-        (kinds.chat, CORD_CHAT_COLUMN_PROJECTIONS),
-        (kinds.forum, CORD_FORUM_COLUMN_PROJECTIONS),
-    ]
-    .into_iter()
-    .filter(|(mounted, _)| *mounted)
-    .flat_map(|(_, registry)| {
-        registry
-            .projections
-            .iter()
-            .map(|(table, _)| *table)
-            .chain(registry.exempt.iter().copied())
-    })
-    .collect()
+    let mut registries = vec![CORD_COLUMN_PROJECTIONS];
+    if kinds.chat {
+        registries.push(CORD_CHAT_COLUMN_PROJECTIONS);
+    }
+    if kinds.forum {
+        registries.push(CORD_FORUM_COLUMN_PROJECTIONS);
+    }
+    projection_tables(&registries)
 }
 
 /// The env var naming the space kinds to mount; unset mounts every kind.

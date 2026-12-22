@@ -16,11 +16,16 @@
 
 #![expect(
     clippy::expect_used,
+    clippy::panic,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
 use std::sync::Arc;
 
+use axum::body::{Body, Bytes};
+use axum::http::header::{AUTHORIZATION, COOKIE, ORIGIN};
+use axum::http::{Request, Response, StatusCode};
+use cord_server::app::CordApp;
 use cord_server::cord_approval::query_cord_approval_set;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_kinds::CordKinds;
@@ -38,27 +43,30 @@ use cord_server::invite::redemption_queries::{
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::router::{
-    cord_base_migration_namespaces, cord_migration_namespaces, cord_server_action_specs,
+    BuiltRouter, build_router, cord_base_migration_namespaces, cord_migration_namespaces,
+    cord_server_action_specs,
 };
-use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
+use cord_server::runtime::CordFactsDir;
+use fuz_actions::ActionSpec;
+use fuz_actions::perform_action::PerformActionOptions;
 use fuz_actions::room::IceEnv;
-use fuz_actions::server::AppBackend;
-use fuz_actions::{ActionOutput, ActionSpec};
-use fuz_auth::CredentialType;
+use fuz_actions::server::{AppBackend, StartupError};
 use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
+use fuz_auth::{CredentialType, RateLimiterMode};
 use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_queries::{CellListParams, query_cell_list};
 use fuz_db::{Pool, col, iso8601_timestamp_expr, qualify_columns};
-use fuz_http::JsonrpcError;
+use fuz_http::{BaseServerEnv, GatedRouter};
 use fuz_realtime::{
     ConnectionId, ConnectionIdentity, ConnectionReceiver, ConnectionRegistry, SignalToken,
     connection_channel,
 };
 use fuz_testing::{
-    TestDb, TestEngine, TestingDbOptions, grant_scoped_role, in_tx, seed_account_actor,
-    until_blocked_by,
+    RpcCall, RpcResult, TESTING_ALLOWED_ORIGIN, TestDb, TestDir, TestEngine, TestingDbOptions,
+    grant_scoped_role, in_tx, perform_call, query_scalar, response_json, rpc_request, seed_actor,
+    testing_boot_options, testing_server_vars, until_blocked_by,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -96,6 +104,79 @@ async fn open_full_chain(engine: TestEngine) -> TestDb {
     .await
 }
 
+/// Boot `cordd`'s router on `db`, which runs its chain, with the kinds in
+/// `mounts` and its facts under `facts_dir`.
+pub async fn boot_cord(
+    db: &TestDb,
+    mounts: CordKindMounts,
+    facts_dir: &TestDir,
+    rate_limiters: RateLimiterMode,
+) -> Result<(GatedRouter, CordApp), StartupError> {
+    let env =
+        BaseServerEnv::from_vars(&testing_server_vars(Some(db.url()))).expect("the env reads");
+    let built = build_router(
+        &env,
+        mounts,
+        IceEnv::default(),
+        &CordFactsDir::At(facts_dir.path().to_path_buf()),
+        testing_boot_options(rate_limiters),
+        None,
+        None,
+    )
+    .await?;
+    let BuiltRouter::Live { router, app } = built else {
+        panic!("a database URL builds the live router");
+    };
+    Ok((router, *app))
+}
+
+/// How a request through the router is authenticated.
+#[derive(Clone, Copy, Debug)]
+pub enum As<'a> {
+    /// No credential, from the allowed origin.
+    Anonymous,
+    /// A session cookie, from the allowed origin.
+    Cookie(&'a str),
+    /// An API token, with no `Origin`, as a bearer request must be.
+    Token(&'a str),
+}
+
+/// Send `request` to `router` as `who`.
+pub async fn send_as(
+    router: &GatedRouter,
+    who: As<'_>,
+    mut request: Request<Body>,
+) -> Response<Bytes> {
+    let header = |value: &str| value.parse().expect("a header value");
+    let headers = request.headers_mut();
+    match who {
+        As::Anonymous => {}
+        As::Cookie(cookie) => {
+            headers.insert(COOKIE, header(cookie));
+        }
+        As::Token(token) => {
+            headers.insert(AUTHORIZATION, header(&format!("Bearer {token}")));
+        }
+    }
+    if !matches!(who, As::Token(_)) {
+        headers.insert(ORIGIN, header(TESTING_ALLOWED_ORIGIN));
+    }
+    router
+        .clone()
+        .send_for_testing(request, fuz_http::TEST_PEER)
+        .await
+}
+
+/// Call `method` with `params` over `router`'s `/api/rpc` as `who`.
+pub async fn rpc_as(
+    router: &GatedRouter,
+    who: As<'_>,
+    method: &str,
+    params: &Value,
+) -> (StatusCode, Value) {
+    response_json(send_as(router, who, rpc_request(&[], method, params)).await).await
+}
+
 /// Assert `result` was refused with an error matching `pattern` (a variant).
 macro_rules! assert_refused {
     ($result:expr, $pattern:pat $(,)?) => {
@@ -125,9 +206,6 @@ pub fn kinds_over(
     let kinds = CordKinds::new(mounts, connections, IceEnv::default(), &sets);
     (kinds, sets)
 }
-
-/// What a dispatched verb answers.
-pub type CordCallResult = Result<ActionOutput, JsonrpcError>;
 
 /// The dispatcher over `cordd`'s specs on `pool`, and what they're built
 /// over: the kinds, the cord sets, and the registry its connections are in.
@@ -181,7 +259,7 @@ impl CordDispatcher {
         connection: Option<ConnectionId>,
         method: &str,
         params: Value,
-    ) -> CordCallResult {
+    ) -> RpcResult {
         perform_on(
             &self.options,
             &self.pool,
@@ -195,7 +273,7 @@ impl CordDispatcher {
     }
 
     /// Dispatch `method` as `actor`'s account, on a session over HTTP.
-    pub async fn call(&self, actor: Uuid, method: &str, params: Value) -> CordCallResult {
+    pub async fn call(&self, actor: Uuid, method: &str, params: Value) -> RpcResult {
         self.perform(actor, CredentialType::Session, None, method, params)
             .await
     }
@@ -212,7 +290,7 @@ impl CordDispatcher {
         actor: Uuid,
         method: &'static str,
         params: Value,
-    ) -> JoinHandle<CordCallResult> {
+    ) -> JoinHandle<RpcResult> {
         let options = Arc::clone(&self.options);
         let pool = self.pool.clone();
         tokio::spawn(async move {
@@ -246,24 +324,14 @@ async fn perform_on(
     connection: Option<ConnectionId>,
     method: &str,
     params: Value,
-) -> CordCallResult {
+) -> RpcResult {
     let account = account_of(pool, actor).await;
     let auth = fuz_testing::resolve_test_credential(pool, account, credential_type).await;
-    perform_action(
-        PerformActionInput {
-            method,
-            params,
-            request_id: &json!(1),
-            auth: Some(&auth),
-            client_ip: None,
-            connection_id: connection,
-            notify: &fuz_realtime::http_no_op_notify,
-            signal: &SignalToken::new(),
-            log: &tracing::Span::none(),
-        },
-        options,
-    )
-    .await
+    let call = RpcCall {
+        connection_id: connection,
+        ..RpcCall::new(method, params, Some(&auth))
+    };
+    perform_call(options, call).await
 }
 
 /// `cordd`'s specs over `kinds` and `sets`.
@@ -533,11 +601,6 @@ pub async fn status_of(pool: &Pool, token: &str) -> CordInviteStatus {
         .status()
 }
 
-/// Seed an account and its actor, returning the actor id.
-pub async fn seed_actor(pool: &Pool, username: &str) -> Uuid {
-    seed_account_actor(pool, username).await.1
-}
-
 /// Every redemption of the link `cord_invite_id`, oldest first. The server
 /// never lists them (the link list carries counts), so the read lives here.
 pub async fn redemption_list(pool: &Pool, cord_invite_id: Uuid) -> Vec<CordInviteRedemptionRow> {
@@ -574,12 +637,12 @@ pub async fn redemption_list(pool: &Pool, cord_invite_id: Uuid) -> Vec<CordInvit
 
 /// The account `actor_id` belongs to.
 pub async fn account_of(pool: &Pool, actor_id: Uuid) -> Uuid {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one("SELECT account_id FROM actor WHERE id = $1", &[&actor_id])
-        .await
-        .expect("the actor")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT account_id FROM actor WHERE id = $1",
+        &[&actor_id],
+    )
+    .await
 }
 
 /// An instance admin running the spine's own removals through their exported

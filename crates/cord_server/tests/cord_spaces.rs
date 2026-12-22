@@ -29,7 +29,7 @@
 
 use crate::common::{
     CordDispatcher, DB, Remover, account_of, add_member, assert_refused, cell_list_shows,
-    commit_once_waited_on, create_cord, held_tx, purge_second, seed_actor, with_params,
+    commit_once_waited_on, create_cord, held_tx, purge_second, with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
@@ -46,7 +46,9 @@ use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
 use fuz_db::{ActionDb, Pool};
-use fuz_testing::{grant_role, in_tx, until_blocked_by, until_lock_waiters_or};
+use fuz_testing::{
+    grant_role, in_tx, query_scalar, seed_actor, until_blocked_by, until_lock_waiters_or,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -234,15 +236,12 @@ async fn scenario_a_purge_waits_out_a_listing(pool: &Pool, den: &Den) {
         "the purge waits at the listed account",
     )
     .await;
-    let client = pool.get().await.expect("pool.get");
-    let rows: i64 = client
-        .query_one(
-            "SELECT COUNT(*) FROM cord_space_member WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count")
-        .get(0);
+    let rows: i64 = query_scalar(
+        pool,
+        "SELECT COUNT(*) FROM cord_space_member WHERE space_id = $1",
+        &[&space],
+    )
+    .await;
     assert_eq!(rows, 0, "the cascade took the listed row");
     delete(pool, den.cord.id, space, den.owner)
         .await
@@ -962,15 +961,12 @@ impl Verbs {
 
     /// How many list rows name `actor` anywhere.
     async fn list_rows(&self, actor: Uuid) -> i64 {
-        let client = self.pool.get().await.expect("pool.get");
-        client
-            .query_one(
-                "SELECT COUNT(*) FROM cord_space_member WHERE actor_id = $1",
-                &[&actor],
-            )
-            .await
-            .expect("count")
-            .get(0)
+        query_scalar(
+            &self.pool,
+            "SELECT COUNT(*) FROM cord_space_member WHERE actor_id = $1",
+            &[&actor],
+        )
+        .await
     }
 }
 
@@ -1535,15 +1531,12 @@ async fn scenario_removals_drop_the_list_rows(verbs: &Verbs) {
     for actor in [n.listed, leaver, banned] {
         assert_eq!(verbs.list_rows(actor).await, 0, "{actor}");
     }
-    let client = verbs.pool.get().await.expect("pool.get");
-    let left: i64 = client
-        .query_one(
-            "SELECT COUNT(*) FROM cord_space_member WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count")
-        .get(0);
+    let left: i64 = query_scalar(
+        &verbs.pool,
+        "SELECT COUNT(*) FROM cord_space_member WHERE space_id = $1",
+        &[&space],
+    )
+    .await;
     assert_eq!(left, 0, "the purge's cascade took the last");
     // back in, the removed member sees only what's open
     add_member(&verbs.pool, n.cord, n.listed, CordRole::Member).await;

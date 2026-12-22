@@ -9,7 +9,7 @@
 //! Its scenarios run in order from one test function, over a database of
 //! its own (`crate::common::DB`).
 
-use crate::common::{DB, account_of, cell_list_shows, seed_actor};
+use crate::common::{DB, account_of, cell_list_shows};
 use cord_server::cord_queries::{
     CORD_CELL_KIND, CORD_STAMPED_GRANTS, query_cord_admin_list, query_cord_create, query_cord_get,
     query_cord_rename, query_cords_by_ids,
@@ -19,6 +19,7 @@ use fuz_auth::query_create_role_grant;
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
+use fuz_testing::{execute_sql, query_scalar, seed_actor};
 use uuid::Uuid;
 
 #[tokio::test]
@@ -250,61 +251,62 @@ async fn the_steward_rename_rewrites_stored_roles() {
     )
     .await;
     let account = account_of(&pool, steward).await;
-    let client = pool.get().await.expect("pool.get");
     // the rows as a database migrated before the rename held them
-    client
-        .batch_execute(
-            "ALTER TABLE cord_ban DROP CONSTRAINT cord_ban_banned_as_manager;
+    execute_sql(
+        &pool,
+        "ALTER TABLE cord_ban DROP CONSTRAINT cord_ban_banned_as_manager;
              UPDATE role_grant SET role = 'cord_admin' WHERE role = 'cord_steward';
              UPDATE cell_grant SET role = 'cord_admin' WHERE role = 'cord_steward';",
-        )
-        .await
-        .expect("set back");
-    client
-        .execute(
-            "INSERT INTO cord_ban (cord_id, account_id, actor_id, created_by, banned_as)
+        &[],
+    )
+    .await;
+    execute_sql(
+        &pool,
+        "INSERT INTO cord_ban (cord_id, account_id, actor_id, created_by, banned_as)
              VALUES ($1, $2, $3, $4, 'cord_admin')",
-            &[&cord.id, &account, &steward, &owner],
-        )
-        .await
-        .expect("an old ban");
+        &[&cord.id, &account, &steward, &owner],
+    )
+    .await;
     // twice: a partly applied migration reruns, so it must converge
     for _ in 0..2 {
-        client
-            .batch_execute(cord_server::migrations::CORD_STEWARD_RENAME)
-            .await
-            .expect("the rename");
+        execute_sql(&pool, cord_server::migrations::CORD_STEWARD_RENAME, &[]).await;
     }
-    let count = |sql: &'static str| {
-        let client = &client;
-        async move {
-            client
-                .query_one(sql, &[])
-                .await
-                .expect("count")
-                .get::<_, i64>(0)
-        }
-    };
     for table in [
         "SELECT COUNT(*) FROM role_grant WHERE role = 'cord_admin'",
         "SELECT COUNT(*) FROM cell_grant WHERE role = 'cord_admin'",
         "SELECT COUNT(*) FROM cord_ban WHERE banned_as = 'cord_admin'",
     ] {
-        assert_eq!(count(table).await, 0, "{table}");
+        assert_eq!(query_scalar::<i64>(&pool, table, &[]).await, 0, "{table}");
     }
     assert_eq!(
-        count("SELECT COUNT(*) FROM role_grant WHERE role = 'cord_steward' AND revoked_at IS NULL")
-            .await,
+        query_scalar::<i64>(
+            &pool,
+            "SELECT COUNT(*) FROM role_grant WHERE role = 'cord_steward' AND revoked_at IS NULL",
+            &[]
+        )
+        .await,
         1
     );
     assert!(
-        count("SELECT COUNT(*) FROM cell_grant WHERE role = 'cord_steward'").await > 0,
+        query_scalar::<i64>(
+            &pool,
+            "SELECT COUNT(*) FROM cell_grant WHERE role = 'cord_steward'",
+            &[]
+        )
+        .await
+            > 0,
         "the cord's stamped cell grant"
     );
     assert_eq!(
-        count("SELECT COUNT(*) FROM cord_ban WHERE banned_as = 'cord_steward'").await,
+        query_scalar::<i64>(
+            &pool,
+            "SELECT COUNT(*) FROM cord_ban WHERE banned_as = 'cord_steward'",
+            &[]
+        )
+        .await,
         1
     );
+    let client = pool.get().await.expect("pool.get");
     assert!(
         client
             .execute(

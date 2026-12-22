@@ -34,8 +34,7 @@
 
 use crate::common::{
     CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
-    full_chain_db, held_tx, mint, postgres_full_chain_db, purge_first, purge_second, seed_actor,
-    with_params,
+    full_chain_db, held_tx, mint, postgres_full_chain_db, purge_first, purge_second, with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
@@ -52,7 +51,7 @@ use cord_server::cord_forum_read_queries::{
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_write::CordSpaceWriter;
 use fuz_db::Pool;
-use fuz_testing::{assert_rpc_err, in_tx};
+use fuz_testing::{assert_rpc_err, execute_sql, in_tx, seed_actor};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -436,18 +435,13 @@ async fn scenario_what_is_never_unread(world: &World) {
         [first, gone, last]
     );
     // by hand: no verb deletes a post yet
-    world
-        .pool
-        .get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "UPDATE cord_forum_post SET deleted_at = NOW(), deleted_by_author = true, body = ''
+    execute_sql(
+        &world.pool,
+        "UPDATE cord_forum_post SET deleted_at = NOW(), deleted_by_author = true, body = ''
              WHERE space_id = $1 AND seq = $2",
-            &[&board.space, &gone],
-        )
-        .await
-        .expect("delete the post");
+        &[&board.space, &gone],
+    )
+    .await;
     assert_eq!(world.unread(&board, reader, &thread).await, [first, last]);
     // naming their own or a deleted one keeps no row
     world
@@ -972,19 +966,14 @@ async fn scenario_unread_mentions_stop_at_the_cap(world: &World) {
     let long = fill(&world.pool, &board, board.owner, 1, seqs_max + 1).await;
     let long = &long[0];
     // the posts at the cap's last place and just past it mention the reader
-    world
-        .pool
-        .get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "INSERT INTO cord_forum_mention (post_id, actor_id)
+    execute_sql(
+        &world.pool,
+        "INSERT INTO cord_forum_mention (post_id, actor_id)
              SELECT p.id, $2 FROM cord_forum_post p
              WHERE p.thread_id = $1 AND p.seq >= $3",
-            &[&long.id, &reader, &seqs_max],
-        )
-        .await
-        .expect("mention the reader");
+        &[&long.id, &reader, &seqs_max],
+    )
+    .await;
     let (seqs, mentions) = unread_mentions(world, &board, reader, long).await;
     assert_eq!(seqs.len(), CORD_FORUM_UNREAD_SEQS_MAX);
     assert_eq!(mentions, [seqs_max]);

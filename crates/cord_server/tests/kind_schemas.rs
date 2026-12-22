@@ -15,22 +15,23 @@
 
 #![expect(
     clippy::expect_used,
-    clippy::panic,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use std::sync::Arc;
-
+use crate::common::boot_cord;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::migrations::CordKindSchema;
-use cord_server::router::{BuiltRouter, build_router, cord_backend_spec};
-use fuz_actions::server::{BootedAppBackend, SpineBackendOptions, create_app_backend};
+use cord_server::router::cord_backend_spec;
+use fuz_actions::server::{BootedAppBackend, create_app_backend};
+use fuz_auth::RateLimiterMode;
 use fuz_db::{
     ExpectedSchema, Migration, MigrationNamespace, Pool, check_schema_drift, query_ready_columns,
 };
-use fuz_testing::{TestDb, TestDir, TestingDbOptions};
+use fuz_testing::{
+    TestDb, TestDir, execute_sql, query_scalar, testing_boot_options, testing_server_vars,
+};
 
 const TESTING_KIND_NAMESPACE: &str = "cord_testing_kind";
 
@@ -54,12 +55,7 @@ const TESTING_KIND: CordKindSchema = CordKindSchema {
 
 /// A database with nothing migrated: the boot under test runs the chain.
 async fn bare_db() -> TestDb {
-    TestingDbOptions {
-        migrations: &[],
-        ..crate::common::DB
-    }
-    .open()
-    .await
+    crate::common::DB.bare().open().await
 }
 
 /// What a boot over `kinds` left: its pool, and the map its `/ready` expects.
@@ -68,34 +64,16 @@ struct Booted {
     expected: ExpectedSchema,
 }
 
-/// The env a boot on `db` reads.
-fn env_for(db: &TestDb) -> fuz_http::BaseServerEnv {
-    let url = db.url().to_owned();
-    fuz_http::BaseServerEnv::from_vars(&|k| match k {
-        "DATABASE_URL" => Some(url.clone()),
-        "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-        "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-        _ => None,
-    })
-    .expect("the env reads")
-}
-
 /// Boot the spine core on `db` over cord's spec for `kinds`, as
 /// `build_router` does.
 async fn boot(db: &TestDb, kinds: &[CordKindSchema]) -> Booted {
-    let env = env_for(db);
+    let env = fuz_http::BaseServerEnv::from_vars(&testing_server_vars(Some(db.url())))
+        .expect("the env reads");
     let spec = cord_backend_spec(kinds).expect("the spec builds");
-    let BootedAppBackend { backend, ready } = create_app_backend(
-        &env,
-        &spec,
-        SpineBackendOptions::production(
-            Arc::new(fuz_auth::Argon2idHasher::new()),
-            fuz_auth::AuthCleanupSchedule::Off,
-        ),
-    )
-    .await
-    .expect("the boot succeeds");
+    let BootedAppBackend { backend, ready } =
+        create_app_backend(&env, &spec, testing_boot_options(RateLimiterMode::Enforced))
+            .await
+            .expect("the boot succeeds");
     assert!(
         ready.is_some(),
         "the spec embeds a fixture, so `/ready` is built"
@@ -122,26 +100,21 @@ async fn is_ready(booted: &Booted) -> bool {
 }
 
 async fn table_exists(pool: &Pool, table: &str) -> bool {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one("SELECT to_regclass('public.' || $1) IS NOT NULL", &[&table])
-        .await
-        .expect("query the table")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT to_regclass('public.' || $1) IS NOT NULL",
+        &[&table],
+    )
+    .await
 }
 
 async fn applied_kind_migrations(pool: &Pool) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM schema_version WHERE namespace = $1",
-            &[&TESTING_KIND_NAMESPACE],
-        )
-        .await
-        .expect("read the tracker")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM schema_version WHERE namespace = $1",
+        &[&TESTING_KIND_NAMESPACE],
+    )
+    .await
 }
 
 #[tokio::test]
@@ -155,14 +128,12 @@ async fn a_mounted_kind_migrates_and_is_expected() {
     assert!(is_ready(&booted).await);
 
     // `/ready` expects the kind's columns: one gone fails it
-    booted
-        .pool
-        .get()
-        .await
-        .expect("pool.get")
-        .batch_execute("ALTER TABLE cord_testing_kind_probe DROP COLUMN body")
-        .await
-        .expect("drop a column");
+    execute_sql(
+        &booted.pool,
+        "ALTER TABLE cord_testing_kind_probe DROP COLUMN body",
+        &[],
+    )
+    .await;
     assert!(
         !is_ready(&booted).await,
         "a missing kind column fails readiness"
@@ -209,24 +180,10 @@ async fn build(
     facts_dir: &TestDir,
     mounts: CordKindMounts,
 ) -> (fuz_http::GatedRouter, Pool) {
-    let built = build_router(
-        &env_for(db),
-        mounts,
-        fuz_actions::room::IceEnv::default(),
-        &cord_server::runtime::CordFactsDir::At(facts_dir.path().to_path_buf()),
-        SpineBackendOptions::production(
-            Arc::new(fuz_testing::TestingArgon2idHasher::new()),
-            fuz_auth::AuthCleanupSchedule::Off,
-        ),
-        None,
-        None,
-    )
-    .await
-    .expect("the router builds");
-    let BuiltRouter::Live { router, app } = built else {
-        panic!("a database URL builds the live router");
-    };
-    (router, app.backend.pool.clone())
+    let (router, app) = boot_cord(db, mounts, facts_dir, RateLimiterMode::Enforced)
+        .await
+        .expect("the router builds");
+    (router, app.backend.pool)
 }
 
 /// `GET /ready`'s status.
@@ -281,15 +238,13 @@ async fn build_router_with_the_forum_expects_its_counter() {
     assert!(table_exists(&pool, "cord_forum_space").await);
     assert_eq!(ready_status(&router).await, StatusCode::OK);
 
-    pool.get()
-        .await
-        .expect("pool.get")
-        .batch_execute(
-            "ALTER TABLE cord_forum_space DROP CONSTRAINT cord_forum_space_last_seq_nonnegative;
+    execute_sql(
+        &pool,
+        "ALTER TABLE cord_forum_space DROP CONSTRAINT cord_forum_space_last_seq_nonnegative;
              ALTER TABLE cord_forum_space DROP COLUMN last_seq",
-        )
-        .await
-        .expect("drop a column");
+        &[],
+    )
+    .await;
     // the answer above serves for this long
     tokio::time::sleep(fuz_http::READY_ANSWER_TTL).await;
     assert_eq!(
@@ -301,16 +256,12 @@ async fn build_router_with_the_forum_expects_its_counter() {
 
 /// How many of `namespace`'s migrations the tracker records.
 async fn applied(pool: &Pool, namespace: &str) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM schema_version WHERE namespace = $1",
-            &[&namespace],
-        )
-        .await
-        .expect("read the tracker")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM schema_version WHERE namespace = $1",
+        &[&namespace],
+    )
+    .await
 }
 
 #[tokio::test]

@@ -47,7 +47,9 @@ use cord_server::cord_space_queries::{
 use fuz_actions::ActionSpec;
 use fuz_db::Pool;
 use fuz_realtime::ConnectionRegistry;
-use fuz_testing::{assert_rpc_err, assert_rpc_ok, in_tx, rpc_refusal, seed_account_actor};
+use fuz_testing::{
+    assert_rpc_err, assert_rpc_ok, in_tx, query_scalar, rpc_refusal, seed_account_actor,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -378,17 +380,12 @@ async fn an_accept_commits_with_chat_unmounted() {
             .await,
     );
     assert_eq!(accepted["joined"], json!(true));
-    let markers: i64 = pool
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_read_marker WHERE actor_id = $1",
-            &[&joiner],
-        )
-        .await
-        .expect("count the markers")
-        .get(0);
+    let markers: i64 = query_scalar(
+        &pool,
+        "SELECT count(*) FROM cord_read_marker WHERE actor_id = $1",
+        &[&joiner],
+    )
+    .await;
     assert_eq!(markers, 0);
     // so with chat mounted again, the history they joined over reads unread
     let unread = assert_rpc_ok(
@@ -457,16 +454,12 @@ async fn an_accept_reads_through_the_mounted_kinds_alone() {
 /// How many counter rows `cord_forum_space` holds for `space`.
 async fn forum_counters(pool: &Pool, space: &Value) -> i64 {
     let space: Uuid = serde_json::from_value(space.clone()).expect("a space id");
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_forum_space WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count the counters")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_forum_space WHERE space_id = $1",
+        &[&space],
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -49,8 +49,8 @@
 )]
 
 use crate::common::{
-    CordCallResult, CordDispatcher, Remover, account_of, add_member, commit_once_waited_on,
-    create_cord_approving, full_chain_db, held_tx, postgres_full_chain_db,
+    CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord_approving,
+    full_chain_db, held_tx, postgres_full_chain_db,
 };
 use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
@@ -75,7 +75,8 @@ use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_write::CordSpaceWriter;
 use fuz_db::Pool;
 use fuz_testing::{
-    assert_rpc_err, assert_rpc_ok, seed_account_actor, until_blocked_by, until_lock_waiters,
+    RpcResult, assert_rpc_err, assert_rpc_ok, execute_sql, query_scalar, seed_account_actor,
+    until_blocked_by, until_lock_waiters,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -150,14 +151,14 @@ impl Porch {
         json!({ "cord_id": self.cord, "space_id": hold["space_id"], "hold_id": hold["id"] })
     }
 
-    async fn approve(&self, actor: Uuid, hold: &Value) -> CordCallResult {
+    async fn approve(&self, actor: Uuid, hold: &Value) -> RpcResult {
         let mut params = self.hold_params(hold);
         params["revision"] = hold["revision"].clone();
         self.d.call(actor, "cord_hold_approve", params).await
     }
 
     /// Refuse `hold` as `actor`, at the revision `hold` carries.
-    async fn refuse(&self, actor: Uuid, hold: &Value) -> CordCallResult {
+    async fn refuse(&self, actor: Uuid, hold: &Value) -> RpcResult {
         let mut params = self.hold_params(hold);
         params["revision"] = hold["revision"].clone();
         self.d.call(actor, "cord_hold_refuse", params).await
@@ -208,14 +209,7 @@ impl Porch {
     }
 
     async fn hold_rows(&self) -> i64 {
-        self.pool()
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM cord_hold", &[])
-            .await
-            .expect("count")
-            .get(0)
+        query_scalar(self.pool(), "SELECT count(*) FROM cord_hold", &[]).await
     }
 }
 
@@ -738,17 +732,13 @@ async fn the_list_reads_no_hold_of_an_author_outside_the_cord() {
     let outsider = seed_account_actor(p.pool(), "porch_outsider").await.1;
     let kept = p.hold(p.member, "mine", "mine").await;
     // a row no verb writes: its author holds no grant in the cord
-    p.pool()
-        .get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "INSERT INTO cord_hold (cord_id, space_id, author_id, act, body, nonce)
+    execute_sql(
+        p.pool(),
+        "INSERT INTO cord_hold (cord_id, space_id, author_id, act, body, nonce)
              VALUES ($1, $2, $3, 'create', 'stray', 'stray')",
-            &[&p.cord, &p.chat, &outsider],
-        )
-        .await
-        .expect("seed a hold");
+        &[&p.cord, &p.chat, &outsider],
+    )
+    .await;
     assert_eq!(p.hold_rows().await, 2);
     for reader in [p.owner, p.steward] {
         assert_eq!(p.listed(reader).await, [kept["id"].clone()]);
@@ -1439,7 +1429,7 @@ impl<'a> Board<'a> {
         )
     }
 
-    async fn thread_call(&self, actor: Uuid, title: &str, nonce: &str) -> CordCallResult {
+    async fn thread_call(&self, actor: Uuid, title: &str, nonce: &str) -> RpcResult {
         self.p
             .d
             .call(
@@ -1454,13 +1444,7 @@ impl<'a> Board<'a> {
         assert_rpc_ok(self.thread_call(actor, title, nonce).await)
     }
 
-    async fn reply_call(
-        &self,
-        actor: Uuid,
-        parent: &Value,
-        body: &str,
-        nonce: &str,
-    ) -> CordCallResult {
+    async fn reply_call(&self, actor: Uuid, parent: &Value, body: &str, nonce: &str) -> RpcResult {
         self.p
             .d
             .call(
@@ -1734,14 +1718,7 @@ async fn a_held_forum_post_mentions_whom_its_approval_finds() {
     let b = Board::new(&p, "the notices").await;
     let (thread, opening) = b.opened("the plan", "plan").await;
     let mention_rows = || async {
-        p.pool()
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM cord_forum_mention", &[])
-            .await
-            .expect("count")
-            .get::<_, i64>(0)
+        query_scalar::<i64>(p.pool(), "SELECT count(*) FROM cord_forum_mention", &[]).await
     };
     let named = "hey @porch_other and @porch_late";
     let held_thread = waiting(&assert_rpc_ok(
@@ -1821,7 +1798,7 @@ async fn a_forum_nonce_answers_its_hold_and_keeps_its_shape() {
     let p = Porch::new(db.pool().clone()).await;
     let b = Board::new(&p, "the board").await;
     let (_, opening) = b.opened("the plan", "plan").await;
-    let other_kind = |result: CordCallResult| {
+    let other_kind = |result: RpcResult| {
         let refused = result.expect_err("refused");
         assert_eq!(refused.code, fuz_http::JsonrpcErrorCode::InvalidParams);
         assert_eq!(refused.data, None);

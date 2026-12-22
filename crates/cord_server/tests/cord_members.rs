@@ -32,7 +32,6 @@
 
 use crate::common::{
     DB, Remover, account_of, add_member, assert_refused, create_cord, held_tx, mint, purge_first,
-    seed_actor,
 };
 use cord_server::cord_authz::{CordRole, cord_role_in};
 use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
@@ -50,7 +49,9 @@ use cord_server::invite::queries::{
 use cord_server::roles::{CORD_MEMBER, CORD_SCOPE_KIND};
 use fuz_auth::query_scope_lock_exclusive;
 use fuz_db::{ActionDb, Pool};
-use fuz_testing::{in_tx, until_blocked_by, until_lock_waiters};
+use fuz_testing::{
+    execute_sql, in_tx, query_scalar, seed_actor, until_blocked_by, until_lock_waiters,
+};
 use uuid::Uuid;
 
 /// The members as (actor, role), owners first.
@@ -797,16 +798,12 @@ async fn scenario_soft_deleted_actors_arent_members(pool: &Pool, porch: &Porch) 
     } = porch.clone();
     let new_owner = steward;
     add_member(pool, cord.id, stranger, CordRole::Owner).await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
-                &[&stranger],
-            )
-            .await
-            .expect("soft-delete");
-    }
+    execute_sql(
+        pool,
+        "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+        &[&stranger],
+    )
+    .await;
     assert_eq!(
         roster(pool, cord.id).await,
         vec![(new_owner, CordRole::Owner)]
@@ -1455,15 +1452,12 @@ async fn the_former_members_are_who_left() {
     ))
     .expect("ban a former member");
     add_member(&pool, cord.id, back, CordRole::Member).await;
-    pool.get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "UPDATE account SET deleted_at = NOW() WHERE id = $1",
-            &[&deleted_account],
-        )
-        .await
-        .expect("soft-delete");
+    execute_sql(
+        &pool,
+        "UPDATE account SET deleted_at = NOW() WHERE id = $1",
+        &[&deleted_account],
+    )
+    .await;
 
     let former = |limit: u32| {
         let pool = pool.clone();
@@ -1505,18 +1499,16 @@ async fn a_ban_reaches_a_soft_deleted_account() {
     let soft_delete = |deleted: bool| {
         let pool = pool.clone();
         async move {
-            let client = pool.get().await.expect("pool.get");
-            client
-                .execute(
-                    if deleted {
-                        "UPDATE account SET deleted_at = NOW() WHERE id = $1"
-                    } else {
-                        "UPDATE account SET deleted_at = NULL WHERE id = $1"
-                    },
-                    &[&account],
-                )
-                .await
-                .expect("soft-delete");
+            execute_sql(
+                &pool,
+                if deleted {
+                    "UPDATE account SET deleted_at = NOW() WHERE id = $1"
+                } else {
+                    "UPDATE account SET deleted_at = NULL WHERE id = $1"
+                },
+                &[&account],
+            )
+            .await;
         }
     };
     soft_delete(true).await;
@@ -1672,17 +1664,12 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
     let (recipient_account, _) = seed_account_actor(&pool, "offers_recipient").await;
     let cord = create_cord(&pool, "the offers", owner).await;
     add_member(&pool, cord.id, member, CordRole::Member).await;
-    let grant: Uuid = {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one(
-                "SELECT id FROM role_grant WHERE actor_id = $1 AND scope_id = $2",
-                &[&member, &cord.id],
-            )
-            .await
-            .expect("the member's grant")
-            .get(0)
-    };
+    let grant: Uuid = query_scalar(
+        &pool,
+        "SELECT id FROM role_grant WHERE actor_id = $1 AND scope_id = $2",
+        &[&member, &cord.id],
+    )
+    .await;
     let offer = |from: Uuid, to: Uuid| {
         let pool = &pool;
         let cord_id = cord.id;

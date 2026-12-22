@@ -43,7 +43,7 @@ use std::time::Duration;
 
 use crate::common::{
     DB, Remover, accept, account_of, add_member, create_cord, held_tx, mint, purge_first, redeem,
-    redemption_list, seed_actor, status_of,
+    redemption_list, status_of,
 };
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_attachment_sweep::{
@@ -76,8 +76,8 @@ use fuz_cell::CellError;
 use fuz_db::tokio_postgres::error::SqlState;
 use fuz_db::{ActionDb, Pool};
 use fuz_testing::{
-    grant_role, grant_scoped_role, in_tx, until_blocked_by, until_lock_waiters,
-    until_lock_waiters_or,
+    execute_sql, grant_role, grant_scoped_role, in_tx, query_scalar, seed_actor, until_blocked_by,
+    until_lock_waiters, until_lock_waiters_or,
 };
 use uuid::Uuid;
 
@@ -121,48 +121,36 @@ async fn sign_up(pool: &Pool, username: &str) -> Uuid {
 }
 
 async fn use_count(pool: &Pool, invite_id: Uuid) -> i32 {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one(
-            "SELECT use_count FROM cord_invite WHERE id = $1",
-            &[&invite_id],
-        )
-        .await
-        .expect("row")
-        .get(0)
-}
-
-async fn count(pool: &Pool, sql: &str) -> i64 {
-    let client = pool.get().await.expect("pool.get");
-    client.query_one(sql, &[]).await.expect("count").get(0)
+    query_scalar(
+        pool,
+        "SELECT use_count FROM cord_invite WHERE id = $1",
+        &[&invite_id],
+    )
+    .await
 }
 
 /// Move the redemptions of `username` through the link `invite_id` to
 /// `seconds` ago, as a hold would see them.
 async fn backdate_redemption(pool: &Pool, invite_id: Uuid, username: &str, seconds: i64) {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE cord_invite_redemption
+    execute_sql(
+        pool,
+        "UPDATE cord_invite_redemption
              SET created_at = NOW() - $3::bigint * INTERVAL '1 second'
              WHERE cord_invite_id = $1 AND username = $2",
-            &[&invite_id, &username, &seconds],
-        )
-        .await
-        .expect("backdate the redemption");
+        &[&invite_id, &username, &seconds],
+    )
+    .await;
 }
 
 /// Move the link's expiry to `seconds` ago.
 async fn backdate(pool: &Pool, invite_id: Uuid, seconds: i64) {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE cord_invite SET expires_at = NOW() - $2::bigint * INTERVAL '1 second'
+    execute_sql(
+        pool,
+        "UPDATE cord_invite SET expires_at = NOW() - $2::bigint * INTERVAL '1 second'
              WHERE id = $1",
-            &[&invite_id, &seconds],
-        )
-        .await
-        .expect("backdate");
+        &[&invite_id, &seconds],
+    )
+    .await;
 }
 
 /// Whether the stock signup would find an invite for `username` (with no
@@ -177,12 +165,12 @@ async fn signup_admits(pool: &Pool, username: &str) -> bool {
 
 /// The account that claimed the spine invite `invite_id`, if any.
 async fn claimed_by(pool: &Pool, invite_id: Uuid) -> Option<Uuid> {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one("SELECT claimed_by FROM invite WHERE id = $1", &[&invite_id])
-        .await
-        .expect("the invite")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT claimed_by FROM invite WHERE id = $1",
+        &[&invite_id],
+    )
+    .await
 }
 
 /// The link `invite_id`'s redemption counts, as the managers' list reports
@@ -570,7 +558,7 @@ async fn scenario_a_redemption_reserves_a_username(
     assert_eq!(again.redemption, redeemed.redemption);
     assert_eq!(use_count(pool, link_id).await, 1, "no new use");
     assert_eq!(
-        count(pool, "SELECT COUNT(*) FROM invite").await,
+        query_scalar::<i64>(pool, "SELECT COUNT(*) FROM invite", &[]).await,
         1,
         "no new invite"
     );
@@ -852,16 +840,12 @@ async fn scenario_a_deleted_signup_invite_leaves_the_record(
 ) {
     let (deletable, deletable_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
     let first = redeem(pool, &deletable, "dropped").await.expect("redeem");
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "DELETE FROM invite WHERE id = $1",
-                &[&first.redemption.signup_invite_id.expect("invite")],
-            )
-            .await
-            .expect("delete the unclaimed invite");
-    }
+    execute_sql(
+        pool,
+        "DELETE FROM invite WHERE id = $1",
+        &[&first.redemption.signup_invite_id.expect("invite")],
+    )
+    .await;
     let redemptions = redemption_list(pool, deletable_id).await;
     assert_eq!(redemptions.len(), 1, "the redemption stays");
     assert_eq!(redemptions[0].signup_invite_id, None);
@@ -998,16 +982,12 @@ async fn scenario_a_demoted_minter_ends_the_link(pool: &Pool, cord: &CordRow) ->
         .await
         .expect("redeem");
     let pending = sign_up(pool, "pending").await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
-                &[&demoted, &ROLE_ADMIN],
-            )
-            .await
-            .expect("demote");
-    }
+    execute_sql(
+        pool,
+        "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
+        &[&demoted, &ROLE_ADMIN],
+    )
+    .await;
     assert!(matches!(
         redeem(pool, &demoted_link, "after").await,
         Err(CordInviteError::Revoked)
@@ -1060,17 +1040,13 @@ async fn scenario_a_scoped_admin_grant_is_no_authority(
 async fn scenario_a_soft_deleted_minter_ends_the_link(pool: &Pool, cord: &CordRow) {
     let departed = seed_minter(pool, cord.id, "departed").await;
     let (departed_link, _) = mint(pool, cord.id, departed, Some(3600), Some(3), true).await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE account SET deleted_at = NOW()
+    execute_sql(
+        pool,
+        "UPDATE account SET deleted_at = NOW()
                  WHERE id = (SELECT account_id FROM actor WHERE id = $1)",
-                &[&departed],
-            )
-            .await
-            .expect("soft-delete the minter");
-    }
+        &[&departed],
+    )
+    .await;
     assert!(matches!(
         redeem(pool, &departed_link, "someone").await,
         Err(CordInviteError::Revoked)
@@ -1082,23 +1058,19 @@ async fn scenario_a_tombstoned_minter_actor_ends_the_link(pool: &Pool, cord: &Co
     let retired = seed_minter(pool, cord.id, "retired").await;
     let (retired_link, _) = mint(pool, cord.id, retired, Some(3600), Some(3), true).await;
     {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
-                &[&retired],
-            )
-            .await
-            .expect("tombstone the minter's actor");
-        let account_live: bool = client
-            .query_one(
-                "SELECT deleted_at IS NULL FROM account
+        execute_sql(
+            pool,
+            "UPDATE actor SET deleted_at = NOW() WHERE id = $1",
+            &[&retired],
+        )
+        .await;
+        let account_live: bool = query_scalar(
+            pool,
+            "SELECT deleted_at IS NULL FROM account
                  WHERE id = (SELECT account_id FROM actor WHERE id = $1)",
-                &[&retired],
-            )
-            .await
-            .expect("row")
-            .get(0);
+            &[&retired],
+        )
+        .await;
         assert!(account_live, "only the actor is tombstoned");
     }
     assert!(matches!(
@@ -1118,15 +1090,12 @@ async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
         .await
         .expect("purge the minter");
     {
-        let client = pool.get().await.expect("pool.get");
-        let created_by: Option<Uuid> = client
-            .query_one(
-                "SELECT created_by FROM cord_invite WHERE id = $1",
-                &[&purged_id],
-            )
-            .await
-            .expect("row")
-            .get(0);
+        let created_by: Option<Uuid> = query_scalar(
+            pool,
+            "SELECT created_by FROM cord_invite WHERE id = $1",
+            &[&purged_id],
+        )
+        .await;
         assert_eq!(created_by, None);
     }
     assert!(matches!(
@@ -1185,18 +1154,13 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
     let minter = seed_minter(pool, cord.id, username).await;
     let minter_account = account_of(pool, minter).await;
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
-    let grant_id: Uuid = {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one(
-                "SELECT id FROM role_grant
+    let grant_id: Uuid = query_scalar(
+        pool,
+        "SELECT id FROM role_grant
                  WHERE actor_id = $1 AND role = $2 AND scope_id IS NULL",
-                &[&minter, &ROLE_ADMIN],
-            )
-            .await
-            .expect("the admin grant")
-            .get(0)
-    };
+        &[&minter, &ROLE_ADMIN],
+    )
+    .await;
 
     let remover = Remover::seed(pool).await;
     // the stall: the guard locks the minter's actor row after its account row
@@ -1268,9 +1232,10 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
         "{removal:?}: no use spent"
     );
     assert_eq!(
-        count(
+        query_scalar::<i64>(
             pool,
-            "SELECT COUNT(*) FROM invite WHERE username = 'newcomer_mid_removal'"
+            "SELECT COUNT(*) FROM invite WHERE username = 'newcomer_mid_removal'",
+            &[]
         )
         .await,
         0,
@@ -1385,17 +1350,12 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
             assert!(accepted.role_grant_id.is_some(), "{label}: a new grant");
         }
     }
-    let created_by: Option<Uuid> = {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one(
-                "SELECT created_by FROM cord_invite WHERE id = $1",
-                &[&link_id],
-            )
-            .await
-            .expect("row")
-            .get(0)
-    };
+    let created_by: Option<Uuid> = query_scalar(
+        pool,
+        "SELECT created_by FROM cord_invite WHERE id = $1",
+        &[&link_id],
+    )
+    .await;
     assert_eq!(
         created_by, None,
         "{label}: the purge nulled the link's minter"
@@ -1552,16 +1512,12 @@ async fn scenario_dead_links_never_say_whether_a_username_is_free(
     redeem(pool, &holding, "holder").await.expect("redeem");
     let closer = seed_minter(pool, cord.id, "closer").await;
     let (closed, _) = mint(pool, cord.id, closer, Some(3600), Some(3), true).await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
-                &[&closer, &ROLE_ADMIN],
-            )
-            .await
-            .expect("demote");
-    }
+    execute_sql(
+        pool,
+        "UPDATE role_grant SET revoked_at = NOW() WHERE actor_id = $1 AND role = $2",
+        &[&closer, &ROLE_ADMIN],
+    )
+    .await;
     let (in_grace, in_grace_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
     backdate(pool, in_grace_id, 1).await;
     let (past_grace, past_grace_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
@@ -1632,9 +1588,10 @@ async fn scenario_redemptions_never_overshoot_max_uses(pool: &Pool, cord: &CordR
     assert_eq!((redeemed, exhausted), (3, 7));
     assert_eq!(use_count(pool, busy_id).await, 3);
     assert_eq!(
-        count(
+        query_scalar::<i64>(
             pool,
-            "SELECT COUNT(*) FROM invite WHERE username LIKE 'rush%'"
+            "SELECT COUNT(*) FROM invite WHERE username LIKE 'rush%'",
+            &[]
         )
         .await,
         3,
@@ -1787,9 +1744,10 @@ async fn scenario_the_expiry_sweep(pool: &Pool, cord: &CordRow, admin: Uuid) {
     // then nothing is left to release
     assert!(cord_invite_sweep_pass(pool, &audit).await.is_empty());
     assert_eq!(
-        count(
+        query_scalar::<i64>(
             pool,
-            "SELECT COUNT(*) FROM audit_log WHERE event_type = 'cord_invite_expire'"
+            "SELECT COUNT(*) FROM audit_log WHERE event_type = 'cord_invite_expire'",
+            &[]
         )
         .await,
         2
@@ -2011,9 +1969,10 @@ async fn scenario_a_remove_of_the_minter_races_a_use(
         .collect();
     assert_eq!(ended, [link_id], "{label}: the remove ends the link");
     assert_eq!(status_of(pool, &link).await, CordInviteStatus::Revoked);
-    let reserved = count(
+    let reserved = query_scalar::<i64>(
         pool,
         &format!("SELECT COUNT(*) FROM invite WHERE username = '{username}'"),
+        &[],
     )
     .await;
     match first {
@@ -2081,9 +2040,10 @@ async fn scenario_a_held_out_reservation_is_released_and_refunded(
     assert!(signup_admits(pool, "within").await, "within its hold");
     // the claimed one keeps its invite, and its use
     assert_eq!(
-        count(
+        query_scalar::<i64>(
             pool,
-            "SELECT COUNT(*) FROM invite WHERE username = 'claimer' AND claimed_at IS NOT NULL"
+            "SELECT COUNT(*) FROM invite WHERE username = 'claimer' AND claimed_at IS NOT NULL",
+            &[]
         )
         .await,
         1
@@ -2147,16 +2107,13 @@ async fn scenario_redeeming_again_never_extends_the_hold(pool: &Pool, cord: &Cor
     let first = redeem(pool, &link, "patient").await.expect("redeem");
     backdate_redemption(pool, link_id, "patient", hold - 60).await;
     let created_at = |pool: Pool| async move {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .query_one(
-                "SELECT created_at <= NOW() - $2::bigint * INTERVAL '1 second'
+        query_scalar::<bool>(
+            &pool,
+            "SELECT created_at <= NOW() - $2::bigint * INTERVAL '1 second'
                  FROM cord_invite_redemption WHERE id = $1",
-                &[&first.redemption.id, &(hold - 60)],
-            )
-            .await
-            .expect("row")
-            .get::<_, bool>(0)
+            &[&first.redemption.id, &(hold - 60)],
+        )
+        .await
     };
     let again = redeem(pool, &link, "patient").await.expect("redeem");
     assert!(!again.created);
@@ -2189,16 +2146,12 @@ async fn scenario_a_refund_never_goes_below_zero(pool: &Pool, cord: &CordRow, ad
     let (link, link_id) = mint(pool, cord.id, admin, Some(3600), Some(3), true).await;
     redeem(pool, &link, "unspent").await.expect("redeem");
     backdate_redemption(pool, link_id, "unspent", hold + 1).await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE cord_invite SET use_count = 0 WHERE id = $1",
-                &[&link_id],
-            )
-            .await
-            .expect("zero the count");
-    }
+    execute_sql(
+        pool,
+        "UPDATE cord_invite SET use_count = 0 WHERE id = $1",
+        &[&link_id],
+    )
+    .await;
     let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
     let expired = cord_invite_hold_pass(pool, &audit).await;
     let mine = expired

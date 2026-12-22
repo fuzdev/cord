@@ -8,71 +8,41 @@
 //! its own. The check itself is the spine's (`fuz_actions::server`), tested
 //! there.
 
-use std::sync::Arc;
+use cord_server::cord_space_queries::CordKindMounts;
+use fuz_actions::server::StartupError;
+use fuz_auth::RateLimiterMode;
+use fuz_testing::{TestDir, execute_sql, query_scalar};
 
-use fuz_actions::server::{SpineBackendOptions, StartupError};
-use fuz_db::create_pool;
-use fuz_testing::{TestDir, TestingDbOptions, fresh_test_db};
+use crate::common::boot_cord;
 
 #[tokio::test]
 #[ignore = "postgres-only: a database-level `ALTER DATABASE … SET`"]
 async fn the_boot_refuses_anything_but_read_committed_before_migrating() {
     let facts_dir = TestDir::new("cord_transaction_isolation_facts");
     // bare: the boot under test runs the chain, so nothing is migrated first
-    let db = fresh_test_db(TestingDbOptions {
-        migrations: &[],
-        ..crate::common::DB.postgres_only()
-    })
-    .await;
-    let client = db.get().await.expect("pool.get");
-    let name: String = client
-        .query_one("SELECT current_database()", &[])
-        .await
-        .expect("read the database name")
-        .get(0);
-    client
-        .batch_execute(&format!(
-            "ALTER DATABASE {name} SET default_transaction_isolation = 'repeatable read'"
-        ))
-        .await
-        .expect("alter database");
-    drop(client);
-
-    let url = db.url().to_owned();
-    let env = fuz_http::BaseServerEnv::from_vars(&|k| match k {
-        "DATABASE_URL" => Some(url.clone()),
-        "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-        "FUZ_ALLOWED_ORIGINS" => Some("http://localhost".to_owned()),
-        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-        _ => None,
-    })
-    .expect("the env reads");
-    let refused = cord_server::router::build_router(
-        &env,
-        cord_server::cord_space_queries::CordKindMounts::ALL,
-        fuz_actions::room::IceEnv::default(),
-        &cord_server::runtime::CordFactsDir::At(facts_dir.path().to_path_buf()),
-        SpineBackendOptions::production(
-            Arc::new(fuz_auth::Argon2idHasher::new()),
-            fuz_auth::AuthCleanupSchedule::Off,
-        ),
-        None,
-        None,
+    let db = crate::common::DB.postgres_only().bare().open().await;
+    let name: String = query_scalar(&db, "SELECT current_database()", &[]).await;
+    execute_sql(
+        &db,
+        &format!("ALTER DATABASE {name} SET default_transaction_isolation = 'repeatable read'"),
+        &[],
     )
     .await;
 
-    let migrated: bool = create_pool(db.url(), &fuz_db::PoolOptions::default())
-        .expect("create_pool")
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT to_regclass('public.schema_version') IS NOT NULL",
-            &[],
-        )
-        .await
-        .expect("query the tracker")
-        .get(0);
+    let refused = boot_cord(
+        &db,
+        CordKindMounts::ALL,
+        &facts_dir,
+        RateLimiterMode::Enforced,
+    )
+    .await;
+
+    let migrated: bool = query_scalar(
+        &db,
+        "SELECT to_regclass('public.schema_version') IS NOT NULL",
+        &[],
+    )
+    .await;
 
     let err = refused.expect_err("repeatable read is refused");
     assert!(

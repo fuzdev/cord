@@ -58,9 +58,9 @@
 )]
 
 use crate::common::{
-    CordCallResult, CordDispatcher, DB, Remover, account_of, add_member, commit_once_waited_on,
-    create_cord, full_chain_db, held_tx, mentions, postgres_full_chain_db, purge_first,
-    purge_second, seed_actor, sorted, with_params,
+    CordDispatcher, DB, Remover, account_of, add_member, commit_once_waited_on, create_cord,
+    full_chain_db, held_tx, mentions, postgres_full_chain_db, purge_first, purge_second, sorted,
+    with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
@@ -88,7 +88,10 @@ use cord_server::cord_space_queries::{
 };
 use cord_server::cord_space_write::CordSpaceWriter;
 use fuz_db::Pool;
-use fuz_testing::{assert_rpc_err, assert_rpc_ok, in_tx, rpc_refusal};
+use fuz_testing::{
+    RpcResult, assert_rpc_err, assert_rpc_ok, execute_sql, in_tx, query_scalar, rpc_refusal,
+    seed_actor,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -212,7 +215,7 @@ impl World {
         space: Uuid,
         post: &Value,
         words: Value,
-    ) -> CordCallResult {
+    ) -> RpcResult {
         let params = with_params(
             json!({ "cord_id": cord, "space_id": space, "post_id": post["id"] }),
             words,
@@ -221,7 +224,7 @@ impl World {
     }
 
     /// Delete `post` as `actor`.
-    async fn delete(&self, actor: Uuid, cord: Uuid, space: Uuid, post: &Value) -> CordCallResult {
+    async fn delete(&self, actor: Uuid, cord: Uuid, space: Uuid, post: &Value) -> RpcResult {
         self.call(
             actor,
             "cord_forum_post_delete",
@@ -238,7 +241,7 @@ impl World {
         space: Uuid,
         thread: &Value,
         flags: Value,
-    ) -> CordCallResult {
+    ) -> RpcResult {
         let params = with_params(
             json!({ "cord_id": cord, "space_id": space, "thread_id": thread["id"] }),
             flags,
@@ -254,7 +257,7 @@ impl World {
         space: Uuid,
         parent: &Value,
         nonce: &str,
-    ) -> CordCallResult {
+    ) -> RpcResult {
         self.call(
             actor,
             "cord_forum_post_create",
@@ -323,16 +326,12 @@ fn uuid_of(row: &Value) -> Uuid {
 
 /// The newest change number `space` has given out.
 async fn last_change(pool: &Pool, space: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT last_change FROM cord_forum_space WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("read the counter")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT last_change FROM cord_forum_space WHERE space_id = $1",
+        &[&space],
+    )
+    .await
 }
 
 /// What the edits of `post` replaced, the oldest first: each one's number,
@@ -391,16 +390,12 @@ fn seqs(posts: &Value) -> Vec<i64> {
 
 /// How many posts `space` holds.
 async fn post_count(pool: &Pool, space: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_forum_post WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count the posts")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_forum_post WHERE space_id = $1",
+        &[&space],
+    )
+    .await
 }
 
 /// `space`'s counter, `None` once it's gone.
@@ -768,7 +763,7 @@ async fn scenario_who_deletes_whose(world: &World, cord: Uuid, owner: Uuid) {
         }
         authored.push((name, steward_may, for_steward, for_owner));
     }
-    let refused = |result: CordCallResult, name: &str| {
+    let refused = |result: RpcResult, name: &str| {
         assert_eq!(
             rpc_refusal(&result),
             (StatusCode::FORBIDDEN, Some(ERROR_CORD_FORUM_POST_FORBIDDEN)),
@@ -1559,20 +1554,18 @@ async fn the_change_migration_keeps_what_was_written() {
     let [kept, beheaded, gone] = [(); 3].map(|()| Uuid::new_v4());
     let post_ids = [(); 6].map(|()| Uuid::new_v4());
     let post = |seq: usize| post_ids[seq - 1];
-    let client = pool.get().await.expect("pool.get");
     for (id, seq, title, activity, replies) in [
         (kept, 1_i64, "kept", 6_i64, 2_i32),
         (beheaded, 2, "beheaded", 5, 1),
         (gone, 3, "gone", 3, 0),
     ] {
-        client
-            .execute(
-                "INSERT INTO cord_forum_thread (id, space_id, seq, title, activity_seq, reply_count)
+        execute_sql(
+            pool,
+            "INSERT INTO cord_forum_thread (id, space_id, seq, title, activity_seq, reply_count)
                  VALUES ($1, $2, $3, $4, $5, $6)",
-                &[&id, &board, &seq, &title, &activity, &replies],
-            )
-            .await
-            .expect("a thread");
+            &[&id, &board, &seq, &title, &activity, &replies],
+        )
+        .await;
     }
     for (seq, thread, parent, deleted) in [
         (1, kept, None, false),
@@ -1584,35 +1577,32 @@ async fn the_change_migration_keeps_what_was_written() {
     ] {
         let depth = i32::from(parent.is_some()) + i32::from(parent == Some(post(4)));
         let number = i64::try_from(seq).expect("a seq");
-        client
-            .execute(
-                "INSERT INTO cord_forum_post
+        execute_sql(
+            pool,
+            "INSERT INTO cord_forum_post
                      (id, space_id, thread_id, parent_id, depth, seq, author_id, body, nonce,
                       deleted_at, deleted_by_author)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN '' ELSE 'words' END,
                       'n' || $6::bigint, CASE WHEN $8 THEN NOW() END, CASE WHEN $8 THEN true END)",
-                &[
-                    &post(seq),
-                    &board,
-                    &thread,
-                    &parent,
-                    &depth,
-                    &number,
-                    &owner,
-                    &deleted,
-                ],
-            )
-            .await
-            .expect("a post");
-    }
-    client
-        .execute(
-            "UPDATE cord_forum_space SET last_seq = 6 WHERE space_id = $1",
-            &[&board],
+            &[
+                &post(seq),
+                &board,
+                &thread,
+                &parent,
+                &depth,
+                &number,
+                &owner,
+                &deleted,
+            ],
         )
-        .await
-        .expect("the counter");
-    drop(client);
+        .await;
+    }
+    execute_sql(
+        pool,
+        "UPDATE cord_forum_space SET last_seq = 6 WHERE space_id = $1",
+        &[&board],
+    )
+    .await;
 
     fuz_db::run_migrations(pool, &[whole])
         .await
@@ -2999,15 +2989,7 @@ async fn the_tree_holds_by_its_constraints() {
 
     let count = |sql: &'static str, space: Uuid| {
         let pool = pool.clone();
-        async move {
-            pool.get()
-                .await
-                .expect("pool.get")
-                .query_one(sql, &[&space])
-                .await
-                .expect("count")
-                .get::<_, i64>(0)
-        }
+        async move { query_scalar::<i64>(&pool, sql, &[&space]).await }
     };
     let posts = "SELECT count(*) FROM cord_forum_post WHERE space_id = $1";
     let threads = "SELECT count(*) FROM cord_forum_thread WHERE space_id = $1";
@@ -3587,18 +3569,14 @@ async fn named_on_board(world: &World, prefix: &str) -> (CordSpaceWriter, String
 
 /// How many mention rows the posts of `space` hold.
 async fn space_mention_count(pool: &Pool, space: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_forum_mention m
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_forum_mention m
              JOIN cord_forum_post p ON p.id = m.post_id
              WHERE p.space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count the mentions")
-        .get(0)
+        &[&space],
+    )
+    .await
 }
 
 /// Start a thread whose opening post says `body`, in `client`'s transaction.

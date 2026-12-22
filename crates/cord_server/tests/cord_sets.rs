@@ -54,7 +54,7 @@ use std::time::Duration;
 
 use crate::common::{
     CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord, frames,
-    full_chain_db, held_tx, seed_actor,
+    full_chain_db, held_tx,
 };
 use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
@@ -69,7 +69,7 @@ use fuz_auth::CredentialType;
 use fuz_db::Pool;
 use fuz_http::JsonrpcErrorCode;
 use fuz_realtime::{ConnectionId, ConnectionReceiver, PresenceSetId};
-use fuz_testing::{assert_rpc_ok, rpc_refusal};
+use fuz_testing::{assert_rpc_ok, query_scalar, rpc_refusal, seed_actor};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -681,18 +681,12 @@ async fn scenario_a_publish_waits_out_a_removal_holding_the_fence(
     // the message commits, and its answer waits on its publish
     let mut committed = false;
     for _ in 0..200 {
-        let count: i64 = world
-            .pool
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one(
-                "SELECT count(*) FROM cord_chat_message WHERE nonce = 'g-1'",
-                &[],
-            )
-            .await
-            .expect("count")
-            .get(0);
+        let count: i64 = query_scalar(
+            &world.pool,
+            "SELECT count(*) FROM cord_chat_message WHERE nonce = 'g-1'",
+            &[],
+        )
+        .await;
         if count == 1 {
             committed = true;
             break;
@@ -1725,16 +1719,12 @@ fn assert_reaches(audience: &CordPushAudience, expected: &[Uuid]) {
 
 /// How many messages `space` holds.
 async fn messages_in(pool: &Pool, space: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_chat_message WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count the messages")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_chat_message WHERE space_id = $1",
+        &[&space],
+    )
+    .await
 }
 
 /// A restricted space of `kind` with `listed` on its list, owned by `owner`.

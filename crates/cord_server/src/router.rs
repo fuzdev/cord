@@ -456,15 +456,10 @@ mod tests {
 
     /// The env a test router runs on; `database_url` `None` is boot-only.
     fn test_env(database_url: Option<&str>) -> BaseServerEnv {
+        let vars = fuz_testing::testing_server_vars(database_url);
         BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => database_url.map(str::to_owned),
             "FUZ_ALLOWED_ORIGINS" => Some("http://localhost:*".to_owned()),
-            "SECRET_FUZ_COOKIE_KEYS" => {
-                Some("a-cookie-signing-key-that-is-long-enough-to-pass".to_owned())
-            }
-            // no trusted proxies: the test peer is the client
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
+            _ => vars(k),
         })
         .expect("env parses")
     }
@@ -706,12 +701,7 @@ mod tests {
     /// as the full boot does, before any database exists — and boots with it.
     #[tokio::test]
     async fn boot_only_refuses_a_wildcard_origin_without_the_opt_in() {
-        let options = || {
-            SpineBackendOptions::production(
-                Arc::new(fuz_auth::Argon2idHasher::new()),
-                fuz_auth::AuthCleanupSchedule::Off,
-            )
-        };
+        let options = || fuz_testing::testing_boot_options(RateLimiterMode::Enforced);
         // `test_env`'s allowlist is `http://localhost:*`, with no opt-in
         let message = match build_router(
             &test_env(None),
@@ -935,25 +925,12 @@ mod tests {
             .expect("disabled budget is valid");
     }
 
-    /// POST one JSON-RPC request from `peer` and return the HTTP status and
-    /// the response body.
-    async fn post_rpc(
-        router: GatedRouter,
-        peer: &str,
-        body: &serde_json::Value,
-    ) -> (StatusCode, serde_json::Value) {
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/rpc")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .expect("request builds");
+    /// Redeem with an empty token from `peer`, with no credential.
+    async fn redeem_from(router: &GatedRouter, peer: &str) -> (StatusCode, serde_json::Value) {
+        let params = serde_json::json!({ "token": "", "username": "newcomer" });
+        let request = fuz_testing::rpc_request(&[], "cord_invite_redeem", &params);
         let peer = peer.parse().expect("peer parses");
-        let res = router.send_for_testing(req, peer).await;
-        (
-            res.status(),
-            serde_json::from_slice(res.body()).expect("a JSON-RPC response"),
-        )
+        fuz_testing::response_json(router.clone().send_for_testing(request, peer).await).await
     }
 
     /// Redeem through the whole router and the spine's dispatcher, which
@@ -975,19 +952,13 @@ mod tests {
         .await;
         let app = lazy_app_over(db.url(), RateLimiterMode::Enforced);
         let router = full_router_over(&app);
-        let redeem = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "cord_invite_redeem",
-            "params": { "token": "", "username": "newcomer" },
-        });
         for attempt in 0..CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS {
-            let (status, body) = post_rpc(router.clone(), "203.0.113.7:50000", &redeem).await;
+            let (status, body) = redeem_from(&router, "203.0.113.7:50000").await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "attempt {attempt}: {body}");
             assert_eq!(body["error"]["code"], -32602, "{body}");
             assert!(body["error"].get("data").is_none(), "no reason: {body}");
         }
-        let (status, body) = post_rpc(router.clone(), "203.0.113.7:50000", &redeem).await;
+        let (status, body) = redeem_from(&router, "203.0.113.7:50000").await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
         assert_eq!(body["error"]["code"], -32006, "{body}");
         assert!(
@@ -995,7 +966,7 @@ mod tests {
             "{body}"
         );
         // another IP keeps its own budget
-        let (status, body) = post_rpc(router, "198.51.100.9:50000", &redeem).await;
+        let (status, body) = redeem_from(&router, "198.51.100.9:50000").await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     }
 

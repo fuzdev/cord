@@ -72,7 +72,7 @@
 use crate::common::{
     CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
     full_chain_db, held_tx, mentions, mint, postgres_full_chain_db, purge_first, purge_second,
-    redeem, seed_actor, sorted, tables_waited_on, with_params,
+    redeem, sorted, tables_waited_on, with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
@@ -97,7 +97,8 @@ use cord_server::cord_space_write::CordSpaceWriter;
 use fuz_auth::ROLE_ADMIN;
 use fuz_db::Pool;
 use fuz_testing::{
-    assert_rpc_err, assert_rpc_ok, grant_role, in_tx, rpc_refusal, until_blocked_by,
+    assert_rpc_err, assert_rpc_ok, execute_sql, grant_role, in_tx, query_scalar, rpc_refusal,
+    seed_actor, until_blocked_by,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -696,16 +697,12 @@ async fn scenario_a_purge_takes_the_markers(world: &World, cord: Uuid, owner: Uu
 
 /// How many read markers `space` holds.
 async fn marker_count(pool: &Pool, space: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_read_marker WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count the markers")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_read_marker WHERE space_id = $1",
+        &[&space],
+    )
+    .await
 }
 
 async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, member: Uuid) {
@@ -899,18 +896,12 @@ async fn scenario_the_masks(world: &World, cord: Uuid, table: Uuid, owner: Uuid,
             .await,
     );
     // the delete took the space's counter with it; its messages stay
-    let counters: i64 = world
-        .pool
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_chat_space WHERE space_id = $1",
-            &[&deleted],
-        )
-        .await
-        .expect("count the counters")
-        .get(0);
+    let counters: i64 = query_scalar(
+        &world.pool,
+        "SELECT count(*) FROM cord_chat_space WHERE space_id = $1",
+        &[&deleted],
+    )
+    .await;
     assert_eq!(counters, 0);
     assert_eq!(message_count(&world.pool, deleted).await, 1);
 
@@ -1669,16 +1660,12 @@ async fn scenario_a_restricted_space_mentions_its_viewers(
 /// How many mention rows `message` has.
 async fn mention_rows(pool: &Pool, message: &Value) -> i64 {
     let id: Uuid = serde_json::from_value(message["id"].clone()).expect("an id");
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_chat_mention WHERE message_id = $1",
-            &[&id],
-        )
-        .await
-        .expect("count the mentions")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_chat_mention WHERE message_id = $1",
+        &[&id],
+    )
+    .await
 }
 
 /// `actor`'s unread mentions in `space` of `cord`, acting as that actor.
@@ -1989,16 +1976,12 @@ async fn scenario_unread_counts_mentions(world: &World, cord: Uuid, owner: Uuid,
 
 /// How many messages `space` holds, deleted space or not.
 async fn message_count(pool: &Pool, space: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_chat_message WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count the messages")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_chat_message WHERE space_id = $1",
+        &[&space],
+    )
+    .await
 }
 
 /// Reactions through the dispatcher: the round trip, repeats, the palette,
@@ -2086,16 +2069,12 @@ fn reactions(message: &Value) -> Vec<(String, Vec<Uuid>)> {
 /// The `cord_chat_reaction` rows of `message`.
 async fn reaction_rows(pool: &Pool, message: &Value) -> i64 {
     let id: Uuid = serde_json::from_value(message["id"].clone()).expect("an id");
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_chat_reaction WHERE message_id = $1",
-            &[&id],
-        )
-        .await
-        .expect("the count")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_chat_reaction WHERE message_id = $1",
+        &[&id],
+    )
+    .await
 }
 
 /// Reactions added and removed: each answers the message's whole set and a
@@ -2268,17 +2247,12 @@ async fn scenario_a_tombstone_takes_no_reaction(
     // a row a delete left behind (one by a binary older than reactions)
     // reads as none on a tombstone
     let id: Uuid = serde_json::from_value(message["id"].clone()).expect("an id");
-    world
-        .pool
-        .get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "INSERT INTO cord_chat_reaction (message_id, actor_id, emoji) VALUES ($1, $2, $3)",
-            &[&id, &member, &HEART],
-        )
-        .await
-        .expect("the leftover row");
+    execute_sql(
+        &world.pool,
+        "INSERT INTO cord_chat_reaction (message_id, actor_id, emoji) VALUES ($1, $2, $3)",
+        &[&id, &member, &HEART],
+    )
+    .await;
     let listed = world.newest(member, cord, stoop).await;
     assert_eq!(listed["id"], message["id"]);
     assert_eq!(listed["reactions"], json!([]));
@@ -2873,16 +2847,12 @@ async fn scenario_a_purge_of_the_mentioned_waits_out_an_edit(world: &World) {
 
 /// How many mention rows `space` holds.
 async fn mention_count(pool: &Pool, space: Uuid) -> i64 {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT count(*) FROM cord_chat_mention WHERE space_id = $1",
-            &[&space],
-        )
-        .await
-        .expect("count the mentions")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT count(*) FROM cord_chat_mention WHERE space_id = $1",
+        &[&space],
+    )
+    .await
 }
 
 /// The races between an author's edit and a purge of the author, on real

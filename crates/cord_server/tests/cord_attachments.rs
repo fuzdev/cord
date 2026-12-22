@@ -23,14 +23,13 @@
 
 #![expect(
     clippy::expect_used,
-    clippy::panic,
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::common::{DB, add_member, create_cord};
+use crate::common::{As, DB, account_of, add_member, boot_cord, create_cord, rpc_as, send_as};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use cord_server::cord_attachments::CordAttachmentDraft;
@@ -48,32 +47,20 @@ use cord_server::cord_space_queries::{
     CordKindMounts, CordSpaceAudience, CordSpaceKind, query_cord_space_create,
 };
 use cord_server::cord_space_write::CordSpaceWriter;
-use cord_server::router::{BuiltRouter, CORD_SESSION_COOKIE_NAME, build_router};
-use cord_server::runtime::CordFactsDir;
+use cord_server::router::CORD_SESSION_COOKIE_NAME;
 use futures::StreamExt as _;
-use fuz_actions::server::SpineBackendOptions;
 use fuz_auth::{ROLE_ADMIN, TokenScopeDocument};
 use fuz_http::GatedRouter;
 use fuz_testing::{
-    TESTING_ALLOWED_ORIGIN, TestDb, TestDir, TestEngine, TestingDbOptions, fresh_test_db,
-    grant_role, in_tx, mint_api_token, mint_session_cookie, narrowed_scope, seed_account_actor,
-    testing_keyring,
+    TESTING_ALLOWED_ORIGIN, TestDb, TestDir, TestEngine, TestingDbOptions, execute_sql, grant_role,
+    in_tx, mint_api_token, mint_session_cookie, narrowed_scope, query_scalar, seed_account_actor,
+    seed_actor, testing_keyring,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n not really a png";
 const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
-
-/// How a request is authenticated.
-#[derive(Clone, Copy, Debug)]
-enum As<'a> {
-    Anonymous,
-    /// A session cookie, from the allowed origin.
-    Cookie(&'a str),
-    /// An API token, with no `Origin`.
-    Token(&'a str),
-}
 
 /// A booted router over a fresh database, a cord with an open chat space
 /// and a restricted one nobody is listed on, and its people.
@@ -129,43 +116,16 @@ impl World {
     /// A world over `engine`, its limiters built through `rate_limiters`.
     async fn build(engine: TestEngine, rate_limiters: fuz_auth::RateLimiterMode) -> Self {
         // bare: the boot under test runs the chain
-        let db = fresh_test_db(TestingDbOptions {
-            migrations: &[],
+        let db = TestingDbOptions {
             engine,
-            ..DB
-        })
+            ..DB.bare()
+        }
+        .open()
         .await;
-        let url = db.url().to_owned();
-        let env = fuz_http::BaseServerEnv::from_vars(&|k| match k {
-            "DATABASE_URL" => Some(url.clone()),
-            "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-            "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
-            "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-            _ => None,
-        })
-        .expect("the env reads");
-        let options = SpineBackendOptions {
-            rate_limiters,
-            ..SpineBackendOptions::production(
-                Arc::new(fuz_testing::TestingArgon2idHasher::new()),
-                fuz_auth::AuthCleanupSchedule::Off,
-            )
-        };
         let facts_dir = facts_dir();
-        let built = build_router(
-            &env,
-            CordKindMounts::ALL,
-            fuz_actions::room::IceEnv::default(),
-            &CordFactsDir::At(facts_dir.path().to_path_buf()),
-            options,
-            None,
-            None,
-        )
-        .await
-        .expect("the router builds");
-        let BuiltRouter::Live { router, .. } = built else {
-            panic!("a database URL builds the live router");
-        };
+        let (router, _) = boot_cord(&db, CordKindMounts::ALL, &facts_dir, rate_limiters)
+            .await
+            .expect("the router builds");
 
         let (owner_account, owner) = seed_account_actor(&db, "owner").await;
         let (member_account, member) = seed_account_actor(&db, "member").await;
@@ -222,21 +182,8 @@ impl World {
         who: As<'_>,
         body: Body,
     ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
-        let builder = match who {
-            As::Anonymous => builder.header("origin", TESTING_ALLOWED_ORIGIN),
-            As::Cookie(cookie) => builder
-                .header("origin", TESTING_ALLOWED_ORIGIN)
-                .header("cookie", cookie),
-            As::Token(token) => builder.header("authorization", format!("Bearer {token}")),
-        };
-        let res = self
-            .router
-            .clone()
-            .send_for_testing(
-                builder.body(body).expect("request builds"),
-                fuz_http::TEST_PEER,
-            )
-            .await;
+        let request = builder.body(body).expect("request builds");
+        let res = send_as(&self.router, who, request).await;
         (res.status(), res.headers().clone(), res.body().to_vec())
     }
 
@@ -277,18 +224,7 @@ impl World {
 
     /// Call `method` with `params` as `who` over `/api/rpc`.
     async fn rpc(&self, who: As<'_>, method: &str, params: Value) -> (StatusCode, Value) {
-        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-        let builder = Request::builder()
-            .method("POST")
-            .uri("/api/rpc")
-            .header("content-type", "application/json");
-        let (status, _, body) = self
-            .send(builder, who, Body::from(request.to_string()))
-            .await;
-        (
-            status,
-            serde_json::from_slice(&body).expect("a JSON-RPC body"),
-        )
+        rpc_as(&self.router, who, method, &params).await
     }
 
     /// Create a message in the open space as `who`, answering the response.
@@ -325,14 +261,7 @@ impl World {
 
     /// How many attachment rows the database holds.
     async fn attachment_rows(&self) -> i64 {
-        self.db
-            .get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM cord_chat_attachment", &[])
-            .await
-            .expect("count")
-            .get(0)
+        query_scalar(&self.db, "SELECT count(*) FROM cord_chat_attachment", &[]).await
     }
 }
 
@@ -509,14 +438,7 @@ async fn the_upload_refuses_whom_and_what_it_should_before_reading() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert_eq!(res.body().as_ref(), br#"{"error":"forbidden_origin"}"#);
     // nothing was stored by any refusal but the owner's one upload
-    let facts: i64 =
-        w.db.get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM fact", &[])
-            .await
-            .expect("count")
-            .get(0);
+    let facts: i64 = query_scalar(&w.db, "SELECT count(*) FROM fact", &[]).await;
     assert_eq!(facts, 1);
 }
 
@@ -942,14 +864,7 @@ async fn the_read_serves_a_file_to_who_may_see_it_and_masks_every_refusal_alike(
     // the hidden message's row stays
     assert_eq!(w.attachment_rows().await, 1);
     // the bytes stay in the store, unreachable through cord
-    let facts: i64 =
-        w.db.get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM fact", &[])
-            .await
-            .expect("count")
-            .get(0);
+    let facts: i64 = query_scalar(&w.db, "SELECT count(*) FROM fact", &[]).await;
     assert_eq!(facts, 3);
 }
 
@@ -1017,14 +932,7 @@ async fn the_orphan_sweep_skips_a_file_a_create_in_flight_holds() {
     let member = As::Cookie(&w.member_cookie);
     let hash = w.upload(member, "a.png", "image/png", PNG).await;
     let pool: &fuz_db::Pool = &w.db;
-    let member_account: Uuid = pool
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one("SELECT account_id FROM actor WHERE id = $1", &[&w.member])
-        .await
-        .expect("the account")
-        .get(0);
+    let member_account = account_of(pool, w.member).await;
 
     // hold the space's counter, so the create stops there
     let mut counter_client = pool.get().await.expect("pool.get");
@@ -1120,16 +1028,17 @@ async fn a_deleted_messages_leftover_files_reach_no_one() {
         .expect("an id")
         .parse()
         .expect("a uuid");
-    w.db.get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "INSERT INTO cord_chat_attachment (message_id, ordinal, hash, name, content_type, size) \
+    execute_sql(
+        &w.db,
+        "INSERT INTO cord_chat_attachment (message_id, ordinal, hash, name, content_type, size) \
              VALUES ($1, 0, $2, 'a.png', 'image/png', $3)",
-            &[&message_id, &hash, &i64::try_from(PNG.len()).expect("small")],
-        )
-        .await
-        .expect("a leftover row");
+        &[
+            &message_id,
+            &hash,
+            &i64::try_from(PNG.len()).expect("small"),
+        ],
+    )
+    .await;
     let (_, listed) = w
         .rpc(
             member,
@@ -1174,14 +1083,7 @@ async fn an_upload_that_breaks_off_is_refused_and_frees_its_slot() {
         body,
         br#"{"error":"cord_chat_attachment_upload_incomplete"}"#
     );
-    let facts: i64 =
-        w.db.get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM fact", &[])
-            .await
-            .expect("count")
-            .get(0);
+    let facts: i64 = query_scalar(&w.db, "SELECT count(*) FROM fact", &[]).await;
     assert_eq!(facts, 0);
     w.upload(member, "a.png", "image/png", PNG).await;
 }
@@ -1264,48 +1166,38 @@ async fn age_refusal(pool: &fuz_db::Pool, hold: &Value, seconds: u32) {
         .expect("a hold id")
         .parse()
         .expect("a uuid");
-    let aged = pool
-        .get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "UPDATE cord_hold SET updated_at = NOW() - make_interval(secs => $2)
+    let aged = execute_sql(
+        pool,
+        "UPDATE cord_hold SET updated_at = NOW() - make_interval(secs => $2)
              WHERE id = $1 AND closed_as = 'refused'",
-            &[&id, &f64::from(seconds)],
-        )
-        .await
-        .expect("age the refusal");
+        &[&id, &f64::from(seconds)],
+    )
+    .await;
     assert_eq!(aged, 1);
 }
 
 /// Set a fact's put, and every holder's, `hours` back.
 async fn age_fact(pool: &fuz_db::Pool, hash: &str, hours: i32) {
-    let client = pool.get().await.expect("pool.get");
     for table in ["fact", "fact_holder"] {
-        client
-            .execute(
-                &format!(
-                    "UPDATE {table} SET created_at = NOW() - make_interval(hours => $2) WHERE hash = $1"
-                ),
-                &[&hash, &hours],
-            )
-            .await
-            .expect("age the put");
+        execute_sql(
+            pool,
+            &format!(
+                "UPDATE {table} SET created_at = NOW() - make_interval(hours => $2) WHERE hash = $1"
+            ),
+            &[&hash, &hours],
+        )
+        .await;
     }
 }
 
 /// Whether a `fact` row holds `hash`.
 async fn fact_exists(pool: &fuz_db::Pool, hash: &str) -> bool {
-    pool.get()
-        .await
-        .expect("pool.get")
-        .query_one(
-            "SELECT EXISTS (SELECT 1 FROM fact WHERE hash = $1)",
-            &[&hash],
-        )
-        .await
-        .expect("read the fact")
-        .get(0)
+    query_scalar(
+        pool,
+        "SELECT EXISTS (SELECT 1 FROM fact WHERE hash = $1)",
+        &[&hash],
+    )
+    .await
 }
 
 /// The disk file a fact's bytes are in under `facts_dir`, by the store's
@@ -1499,16 +1391,13 @@ async fn the_sweep_drops_leftover_rows_and_erases_their_file() {
         .expect("an id")
         .parse()
         .expect("a uuid");
-    w.db.get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "INSERT INTO cord_chat_attachment (message_id, ordinal, hash, name, content_type, size) \
+    execute_sql(
+        &w.db,
+        "INSERT INTO cord_chat_attachment (message_id, ordinal, hash, name, content_type, size) \
              VALUES ($1, 0, $2, 'a.bin', 'application/octet-stream', 1)",
-            &[&message_id, &hash],
-        )
-        .await
-        .expect("a leftover row");
+        &[&message_id, &hash],
+    )
+    .await;
     assert_eq!(w.attachment_rows().await, 2);
 
     // within the grace the row goes and the file waits
@@ -1534,20 +1423,16 @@ async fn the_sweep_drops_leftover_rows_and_erases_their_file() {
 #[tokio::test]
 async fn the_sweep_without_a_chat_table_sweeps_by_the_cells_alone() {
     let db = DB.open().await;
-    let client = db.get().await.expect("pool.get");
-    let has_table: bool = client
-        .query_one(
-            "SELECT to_regclass('cord_chat_attachment') IS NOT NULL",
-            &[],
-        )
-        .await
-        .expect("probe")
-        .get(0);
+    let has_table: bool = query_scalar(
+        &db,
+        "SELECT to_regclass('cord_chat_attachment') IS NOT NULL",
+        &[],
+    )
+    .await;
     assert!(!has_table, "the base chain has no chat tables");
-    drop(client);
     let dir = facts_dir();
     let store = fuz_fact::PgFactStore::new((*db).clone()).with_disk_root(dir.path().to_path_buf());
-    let (_, holder) = seed_account_actor(&db, "holder").await;
+    let holder = seed_actor(&db, "holder").await;
     let hash = fuz_fact::FactStore::put(
         &store,
         &disk_file(6),
@@ -1591,36 +1476,19 @@ async fn the_sweep_keeps_attached_files_with_chat_unmounted() {
     age_fact(&w.db, &loose, 25).await;
 
     // the same database and facts, booted with no kinds
-    let url = w.db.url().to_owned();
-    let env = fuz_http::BaseServerEnv::from_vars(&|k| match k {
-        "DATABASE_URL" => Some(url.clone()),
-        "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-        "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
-        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-        _ => None,
-    })
-    .expect("the env reads");
-    let built = build_router(
-        &env,
-        CordKindMounts {
-            line: false,
-            chat: false,
-            forum: false,
-        },
-        fuz_actions::room::IceEnv::default(),
-        &CordFactsDir::At(w.facts_dir.path().to_path_buf()),
-        SpineBackendOptions::production(
-            Arc::new(fuz_testing::TestingArgon2idHasher::new()),
-            fuz_auth::AuthCleanupSchedule::Off,
-        ),
-        None,
-        None,
+    let mounts = CordKindMounts {
+        line: false,
+        chat: false,
+        forum: false,
+    };
+    let (_, app) = boot_cord(
+        &w.db,
+        mounts,
+        &w.facts_dir,
+        fuz_auth::RateLimiterMode::Enforced,
     )
     .await
     .expect("the router builds");
-    let BuiltRouter::Live { app, .. } = built else {
-        panic!("a database URL builds the live router");
-    };
 
     let swept = sweep(&app.backend.pool, &app.facts.dir).await;
     assert_eq!(swept_hashes(&swept), [loose.as_str()]);
@@ -1641,14 +1509,7 @@ async fn the_sweep_skips_a_file_a_create_in_flight_holds() {
         .upload(member, "a.bin", "application/octet-stream", &disk_file(8))
         .await;
     let pool: &fuz_db::Pool = &w.db;
-    let member_account: Uuid = pool
-        .get()
-        .await
-        .expect("pool.get")
-        .query_one("SELECT account_id FROM actor WHERE id = $1", &[&w.member])
-        .await
-        .expect("the account")
-        .get(0);
+    let member_account = account_of(pool, w.member).await;
 
     let mut counter_client = pool.get().await.expect("pool.get");
     let counter = counter_client.transaction().await.expect("begin");
@@ -1727,23 +1588,18 @@ async fn the_sweep_never_unlinks_a_file_another_fact_owns() {
         json!([file(&attached, "a.bin", "application/octet-stream")]),
     )
     .await;
-    let client = w.db.get().await.expect("pool.get");
-    let attached_url: String = client
-        .query_one(
-            "SELECT external_url FROM fact WHERE hash = $1",
-            &[&attached],
-        )
-        .await
-        .expect("the attached url")
-        .get(0);
-    client
-        .execute(
-            "UPDATE fact SET external_url = $2 WHERE hash = $1",
-            &[&orphan, &attached_url],
-        )
-        .await
-        .expect("point the orphan at the attached file");
-    drop(client);
+    let attached_url: String = query_scalar(
+        &w.db,
+        "SELECT external_url FROM fact WHERE hash = $1",
+        &[&attached],
+    )
+    .await;
+    execute_sql(
+        &w.db,
+        "UPDATE fact SET external_url = $2 WHERE hash = $1",
+        &[&orphan, &attached_url],
+    )
+    .await;
     age_fact(&w.db, &orphan, 25).await;
 
     let swept = sweep(&w.db, w.facts_dir.path()).await;
@@ -1992,14 +1848,12 @@ async fn a_held_posts_files_wait_with_it() {
         .expect("a hold id")
         .parse()
         .expect("a uuid");
-    let rows: i64 =
-        w.db.get()
-            .await
-            .expect("pool.get")
-            .query_one("SELECT count(*) FROM cord_hold WHERE id = $1", &[&edit_id])
-            .await
-            .expect("count")
-            .get(0);
+    let rows: i64 = query_scalar(
+        &w.db,
+        "SELECT count(*) FROM cord_hold WHERE id = $1",
+        &[&edit_id],
+    )
+    .await;
     assert_eq!(rows, 0, "an expired edit leaves no row");
     // and what an expired post was about is no one's to read
     let (status, read) = w

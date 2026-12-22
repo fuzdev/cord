@@ -930,9 +930,7 @@ mod tests {
             .await
             .expect_err("never finishes");
         assert_eq!(refused.status(), StatusCode::REQUEST_TIMEOUT);
-        let body = axum::body::to_bytes(refused.into_body(), usize::MAX)
-            .await
-            .expect("a body");
+        let (_, body) = fuz_testing::response_text(refused).await;
         assert_eq!(body, r#"{"error":"cord_chat_attachment_upload_timeout"}"#);
         assert_eq!(capacity.uploads.available_permits(), UPLOADS_IN_FLIGHT_MAX);
         let again = capacity.slot(ada).expect("the claim was given back");
@@ -988,9 +986,7 @@ mod tests {
         .await
         .expect_err("refused");
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(refused.into_body(), usize::MAX)
-            .await
-            .expect("a body");
+        let (_, body) = fuz_testing::response_text(refused).await;
         assert_eq!(
             body,
             r#"{"error":"cord_chat_attachment_upload_incomplete"}"#

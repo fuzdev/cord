@@ -27,11 +27,8 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use std::sync::Arc;
-
-use crate::common::{DB, create_cord, mint};
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use crate::common::{As, DB, boot_cord, create_cord, mint, rpc_as};
+use axum::http::StatusCode;
 use cord_server::cord_actions::{ERROR_CORD_NAME_INVALID, ERROR_CORD_NOT_FOUND, cord_action_specs};
 use cord_server::cord_chat_actions::{
     ERROR_CORD_CHAT_ATTACHMENT_INVALID, ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
@@ -46,20 +43,21 @@ use cord_server::cord_forum_queries::{CordForumThreadDraft, query_cord_forum_thr
 use cord_server::cord_hold_actions::ERROR_CORD_HOLD_NOT_FOUND;
 use cord_server::cord_space_actions::{ERROR_CORD_SPACE_NAME_INVALID, ERROR_CORD_SPACE_NOT_FOUND};
 use cord_server::cord_space_counter_queries::{CordCountedKind, query_cord_space_counter_create};
-use cord_server::cord_space_queries::{CordSpaceAudience, CordSpaceKind, query_cord_space_create};
+use cord_server::cord_space_queries::{
+    CordKindMounts, CordSpaceAudience, CordSpaceKind, query_cord_space_create,
+};
 use cord_server::cord_space_write::CordSpaceWriter;
 use cord_server::invite::actions::{
     ERROR_CORD_INVITE_USERNAME_INVALID, ERROR_CORD_INVITE_USERNAME_UNAVAILABLE,
 };
 use cord_server::invite::redemption_queries::CORD_INVITE_REDEMPTION_HOLD_SECONDS;
 use cord_server::invite::sweep::CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT;
-use cord_server::router::{BuiltRouter, CORD_SESSION_COOKIE_NAME, build_router};
-use fuz_actions::server::SpineBackendOptions;
-use fuz_auth::{ROLE_ADMIN, TokenScopeDocument};
+use cord_server::router::CORD_SESSION_COOKIE_NAME;
+use fuz_auth::{ROLE_ADMIN, RateLimiterMode, TokenScopeDocument};
 use fuz_http::GatedRouter;
 use fuz_testing::{
-    TESTING_ALLOWED_ORIGIN, TestDir, TestingDbOptions, fresh_test_db, grant_role, in_tx,
-    mint_api_token, mint_session_cookie, seed_account_actor, testing_keyring,
+    TestDir, execute_sql, grant_role, in_tx, mint_api_token, mint_session_cookie, query_scalar,
+    seed_account_actor, testing_keyring,
 };
 use serde_json::{Value, json};
 
@@ -136,6 +134,17 @@ struct Credentials {
     outsider_cookie: String,
 }
 
+impl Credentials {
+    fn of(&self, caller: Caller) -> As<'_> {
+        match caller {
+            Caller::Anonymous => As::Anonymous,
+            Caller::Admin => As::Cookie(&self.admin_cookie),
+            Caller::AdminToken => As::Token(&self.admin_token),
+            Caller::Outsider => As::Cookie(&self.outsider_cookie),
+        }
+    }
+}
+
 /// POST one JSON-RPC request as `caller` and check it against `expect`,
 /// returning a description of the mismatch, if any.
 async fn check(
@@ -143,33 +152,7 @@ async fn check(
     credentials: &Credentials,
     (method, caller, params, expect): (&str, Caller, &Value, &Expect),
 ) -> Option<String> {
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-    let builder = Request::builder()
-        .method("POST")
-        .uri("/api/rpc")
-        .header("content-type", "application/json");
-    let builder = match caller {
-        Caller::Anonymous => builder.header("origin", TESTING_ALLOWED_ORIGIN),
-        Caller::Admin => builder
-            .header("origin", TESTING_ALLOWED_ORIGIN)
-            .header("cookie", &credentials.admin_cookie),
-        Caller::AdminToken => builder.header(
-            "authorization",
-            format!("Bearer {}", credentials.admin_token),
-        ),
-        Caller::Outsider => builder
-            .header("origin", TESTING_ALLOWED_ORIGIN)
-            .header("cookie", &credentials.outsider_cookie),
-    };
-    let req = builder
-        .body(Body::from(body.to_string()))
-        .expect("request builds");
-    let res = router
-        .clone()
-        .send_for_testing(req, fuz_http::TEST_PEER)
-        .await;
-    let status = res.status();
-    let body: Value = serde_json::from_slice(res.body()).expect("a JSON-RPC response");
+    let (status, body) = rpc_as(router, credentials.of(caller), method, params).await;
     let held = body["id"] == 1
         && match expect {
             Expect::Ok(keys) => {
@@ -195,44 +178,12 @@ async fn check(
 async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
     let facts_dir = TestDir::new("cord_rpc_facts");
     // bare: the boot under test runs the chain
-    let db = fresh_test_db(TestingDbOptions {
-        migrations: &[],
-        ..DB
-    })
-    .await;
-    let url = db.url().to_owned();
-    let env = fuz_http::BaseServerEnv::from_vars(&|k| match k {
-        "DATABASE_URL" => Some(url.clone()),
-        // the fixture key `testing_keyring` signs with
-        "SECRET_FUZ_COOKIE_KEYS" => Some("k".repeat(fuz_auth::keyring::MIN_KEY_LENGTH)),
-        "FUZ_ALLOWED_ORIGINS" => Some(TESTING_ALLOWED_ORIGIN.to_owned()),
-        // no trusted proxies: the test peer is the client
-        "FUZ_TRUSTED_PROXIES" => Some(",".to_owned()),
-        _ => None,
-    })
-    .expect("the env reads");
-    let options = SpineBackendOptions {
-        // so no limiter, redeem's own included, answers in a gate's place
-        rate_limiters: fuz_auth::RateLimiterMode::DisabledForTesting,
-        ..SpineBackendOptions::production(
-            Arc::new(fuz_testing::TestingArgon2idHasher::new()),
-            fuz_auth::AuthCleanupSchedule::Off,
-        )
-    };
-    let built = build_router(
-        &env,
-        cord_server::cord_space_queries::CordKindMounts::ALL,
-        fuz_actions::room::IceEnv::default(),
-        &cord_server::runtime::CordFactsDir::At(facts_dir.path().to_path_buf()),
-        options,
-        None,
-        None,
-    )
-    .await
-    .expect("the router builds");
-    let BuiltRouter::Live { router, .. } = built else {
-        panic!("a database URL builds the live router");
-    };
+    let db = DB.bare().open().await;
+    // so no limiter, redeem's own included, answers in a gate's place
+    let limiters = RateLimiterMode::DisabledForTesting;
+    let (router, _) = boot_cord(&db, CordKindMounts::ALL, &facts_dir, limiters)
+        .await
+        .expect("the router builds");
 
     let (admin_account, admin) = seed_account_actor(&db, "admin").await;
     grant_role(&db, admin, ROLE_ADMIN).await;
@@ -1569,44 +1520,25 @@ async fn a_refused_redeem_rolls_its_release_back(
     admin: uuid::Uuid,
 ) {
     let (token, invite_id) = mint(db, cord, admin, Some(3600), Some(2), true).await;
-    let redeem = |username: &'static str| {
-        let token = token.clone();
-        async move {
-            let body = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "cord_invite_redeem",
-                "params": { "token": token, "username": username },
-            });
-            let req = Request::builder()
-                .method("POST")
-                .uri("/api/rpc")
-                .header("content-type", "application/json")
-                .header("origin", TESTING_ALLOWED_ORIGIN)
-                .body(Body::from(body.to_string()))
-                .expect("request builds");
-            let res = router
-                .clone()
-                .send_for_testing(req, fuz_http::TEST_PEER)
-                .await;
-            serde_json::from_slice::<Value>(res.body()).expect("a JSON-RPC response")
-        }
+    let redeem = async |username: &str| {
+        let params = json!({ "token": token, "username": username });
+        rpc_as(router, As::Anonymous, "cord_invite_redeem", &params)
+            .await
+            .1
     };
     let held = redeem("rolled_back").await;
     assert_eq!(held["result"]["created"], json!(true), "{held}");
-    let client = db.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE cord_invite_redemption
+    execute_sql(
+        db,
+        "UPDATE cord_invite_redemption
              SET created_at = NOW() - $2::bigint * INTERVAL '1 second'
              WHERE cord_invite_id = $1",
-            &[
-                &invite_id,
-                &(i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS) + 1),
-            ],
-        )
-        .await
-        .expect("age the reservation past its hold");
+        &[
+            &invite_id,
+            &(i64::from(CORD_INVITE_REDEMPTION_HOLD_SECONDS) + 1),
+        ],
+    )
+    .await;
     // an account has the name, so the redeem is refused after its release
     let refused = redeem("admin").await;
     assert_eq!(
@@ -1614,36 +1546,30 @@ async fn a_refused_redeem_rolls_its_release_back(
         json!(ERROR_CORD_INVITE_USERNAME_UNAVAILABLE),
         "{refused}"
     );
-    let use_count: i32 = client
-        .query_one(
-            "SELECT use_count FROM cord_invite WHERE id = $1",
-            &[&invite_id],
-        )
-        .await
-        .expect("row")
-        .get(0);
+    let use_count: i32 = query_scalar(
+        db,
+        "SELECT use_count FROM cord_invite WHERE id = $1",
+        &[&invite_id],
+    )
+    .await;
     assert_eq!(use_count, 1, "no refund survives the refusal");
-    let still_reserved: i64 = client
-        .query_one(
-            "SELECT COUNT(*) FROM invite WHERE username = 'rolled_back' AND claimed_at IS NULL",
-            &[],
-        )
-        .await
-        .expect("count")
-        .get(0);
+    let still_reserved: i64 = query_scalar(
+        db,
+        "SELECT COUNT(*) FROM invite WHERE username = 'rolled_back' AND claimed_at IS NULL",
+        &[],
+    )
+    .await;
     assert_eq!(still_reserved, 1, "the reservation's invite stays");
-    let expired: i64 = client
-        .query_one(
-            "SELECT COUNT(*) FROM audit_log
+    let expired: i64 = query_scalar(
+        db,
+        "SELECT COUNT(*) FROM audit_log
              WHERE event_type = $1 AND metadata->>'invite_id' = $2",
-            &[
-                &CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
-                &invite_id.to_string(),
-            ],
-        )
-        .await
-        .expect("count")
-        .get(0);
+        &[
+            &CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
+            &invite_id.to_string(),
+        ],
+    )
+    .await;
     assert_eq!(expired, 0, "no expire event for a rolled-back release");
 }
 
@@ -1658,26 +1584,10 @@ async fn redeem_past_the_hold_audits_the_release(
     admin: uuid::Uuid,
 ) {
     let (token, invite_id) = mint(db, cord, admin, Some(3600), Some(1), true).await;
-    let redeem = || async {
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "cord_invite_redeem",
-            "params": { "token": token, "username": "lapsing" },
-        });
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/rpc")
-            .header("content-type", "application/json")
-            .header("origin", TESTING_ALLOWED_ORIGIN)
-            .body(Body::from(body.to_string()))
-            .expect("request builds");
-        let res = router
-            .clone()
-            .send_for_testing(req, fuz_http::TEST_PEER)
-            .await;
-        assert_eq!(res.status(), StatusCode::OK);
-        let body: Value = serde_json::from_slice(res.body()).expect("a JSON-RPC response");
+    let redeem = async || {
+        let params = json!({ "token": token, "username": "lapsing" });
+        let (status, body) = rpc_as(router, As::Anonymous, "cord_invite_redeem", &params).await;
+        assert_eq!(status, StatusCode::OK);
         body["result"]["created"].clone()
     };
     assert_eq!(redeem().await, json!(true));

@@ -31,9 +31,7 @@
     reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
 )]
 
-use crate::common::{
-    CordCallResult, CordDispatcher, DB, Remover, account_of, add_member, create_cord,
-};
+use crate::common::{CordDispatcher, DB, Remover, account_of, add_member, create_cord};
 use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_lines::{CordLineAuthorize, CordLines, cord_line_room_id};
@@ -46,7 +44,7 @@ use fuz_actions::room::{RoomAccess, RoomAuthorize, RoomAuthorizeInput, RoomVerdi
 use fuz_auth::CredentialType;
 use fuz_db::{ActionDb, Pool};
 use fuz_realtime::{ConnectionReceiver, RoomId, RoomSeatAdmit, RoomSeatRequest};
-use fuz_testing::{assert_rpc_ok, in_tx, rpc_refusal, seed_account_actor};
+use fuz_testing::{RpcResult, assert_rpc_ok, execute_sql, in_tx, rpc_refusal, seed_account_actor};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -170,7 +168,7 @@ impl World {
         credential_type: CredentialType,
         method: &str,
         params: Value,
-    ) -> CordCallResult {
+    ) -> RpcResult {
         let (connection, _receiver) = self.connect();
         let output = self
             .perform(actor, credential_type, Some(connection), method, params)
@@ -527,17 +525,15 @@ async fn scenario_the_authorizer(world: &World) {
             .await,
         allowed(&cord)
     );
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute(
-            "UPDATE cell SET data = $2::text::jsonb WHERE id = $1",
-            &[
-                &not_a_line.id,
-                &json!({ "kind": "chat", "name": "hearth not a line" }).to_string(),
-            ],
-        )
-        .await
-        .expect("rewrite the kind");
+    execute_sql(
+        pool,
+        "UPDATE cell SET data = $2::text::jsonb WHERE id = $1",
+        &[
+            &not_a_line.id,
+            &json!({ "kind": "chat", "name": "hearth not a line" }).to_string(),
+        ],
+    )
+    .await;
     for access in both {
         assert_eq!(
             world.verdict(member, &not_a_line_room, access).await,
@@ -567,13 +563,12 @@ async fn scenario_the_authorizer(world: &World) {
 
     // a deleted cord, its live line and grants untouched (nothing soft-deletes
     // a cord yet, so written here)
-    client
-        .execute(
-            "UPDATE cell SET deleted_at = NOW() WHERE id = $1",
-            &[&cord.id],
-        )
-        .await
-        .expect("delete the cord");
+    execute_sql(
+        pool,
+        "UPDATE cell SET deleted_at = NOW() WHERE id = $1",
+        &[&cord.id],
+    )
+    .await;
     for actor in [owner, member] {
         for access in both {
             assert_eq!(

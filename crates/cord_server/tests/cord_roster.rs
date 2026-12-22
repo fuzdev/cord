@@ -40,8 +40,8 @@
 use std::sync::Arc;
 
 use crate::common::{
-    CordCallResult, CordDispatcher, Remover, account_of, add_member, create_cord, frames,
-    full_chain_db, seed_actor, with_params,
+    CordDispatcher, Remover, account_of, add_member, create_cord, frames, full_chain_db,
+    with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
@@ -52,7 +52,7 @@ use fuz_realtime::{
     ConnectionId, ConnectionReceiver, PendingPresenceHold, PresenceHeld, PresenceHoldAdmit,
     PresenceSnapshot,
 };
-use fuz_testing::{assert_rpc_ok, rpc_refusal};
+use fuz_testing::{RpcResult, assert_rpc_ok, query_scalar, rpc_refusal, seed_actor};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -84,7 +84,7 @@ impl World {
         connection: Option<ConnectionId>,
         method: &str,
         params: Value,
-    ) -> CordCallResult {
+    ) -> RpcResult {
         let params = with_params(params, json!({ "acting": actor }));
         self.perform(actor, credential_type, connection, method, params)
             .await
@@ -693,15 +693,12 @@ async fn scenario_a_purge_takes_the_rows(world: &World, cord: Uuid) {
     let count = |table: &'static str| {
         let pool = world.pool.clone();
         async move {
-            let client = pool.get().await.expect("pool.get");
-            let row = client
-                .query_one(
-                    &format!("SELECT count(*) FROM {table} WHERE actor_id = $1"),
-                    &[&purged],
-                )
-                .await
-                .expect("count");
-            row.get::<_, i64>(0)
+            query_scalar::<i64>(
+                &pool,
+                &format!("SELECT count(*) FROM {table} WHERE actor_id = $1"),
+                &[&purged],
+            )
+            .await
         }
     };
     assert_eq!(count("cord_presence").await, 1);

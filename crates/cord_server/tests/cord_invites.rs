@@ -23,9 +23,7 @@
 
 use std::sync::Arc;
 
-use crate::common::{
-    DB, Remover, accept, account_of, add_member, create_cord, mint, seed_actor, status_of,
-};
+use crate::common::{DB, Remover, accept, account_of, add_member, create_cord, mint, status_of};
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{
@@ -40,20 +38,17 @@ use cord_server::invite::sweep::cord_invite_end_pass;
 use cord_server::roles::CORD_SCOPE_KIND;
 use fuz_auth::AuditEmitter;
 use fuz_db::{ActionDb, Pool};
-use fuz_testing::in_tx;
+use fuz_testing::{execute_sql, in_tx, query_scalar, seed_actor};
 use uuid::Uuid;
 
 async fn cord_grant_count(pool: &Pool, cord_id: Uuid, actor_id: Uuid) -> i64 {
-    let client = pool.get().await.expect("pool.get");
-    client
-        .query_one(
-            "SELECT COUNT(*) FROM role_grant
+    query_scalar(
+        pool,
+        "SELECT COUNT(*) FROM role_grant
              WHERE scope_kind = $1 AND scope_id = $2 AND actor_id = $3 AND revoked_at IS NULL",
-            &[&CORD_SCOPE_KIND, &cord_id, &actor_id],
-        )
-        .await
-        .expect("count")
-        .get(0)
+        &[&CORD_SCOPE_KIND, &cord_id, &actor_id],
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -227,15 +222,12 @@ async fn scenario_accept_grants_one_role_and_one_use(
     assert!(accepted.role_grant_id.is_some());
     assert_eq!(cord_grant_count(pool, cord.id, guest).await, 1);
     {
-        let client = pool.get().await.expect("pool.get");
-        let granted_by: Option<Uuid> = client
-            .query_one(
-                "SELECT granted_by FROM role_grant WHERE id = $1",
-                &[&accepted.role_grant_id.unwrap()],
-            )
-            .await
-            .expect("grant")
-            .get(0);
+        let granted_by: Option<Uuid> = query_scalar(
+            pool,
+            "SELECT granted_by FROM role_grant WHERE id = $1",
+            &[&accepted.role_grant_id.unwrap()],
+        )
+        .await;
         assert_eq!(granted_by, Some(owner), "the link's minter granted it");
     }
 
@@ -303,16 +295,12 @@ async fn scenario_a_revoked_link(pool: &Pool, cord: &CordRow, owner: Uuid, third
 /// Expiry follows the database clock. Returns the link's id.
 async fn scenario_an_expired_link(pool: &Pool, cord: &CordRow, owner: Uuid, third: Uuid) -> Uuid {
     let (expiring, expiring_id) = mint(pool, cord.id, owner, Some(60), None, false).await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE cord_invite SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
-                &[&expiring_id],
-            )
-            .await
-            .expect("backdate");
-    }
+    execute_sql(
+        pool,
+        "UPDATE cord_invite SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+        &[&expiring_id],
+    )
+    .await;
     assert_eq!(status_of(pool, &expiring).await, CordInviteStatus::Expired);
     assert!(matches!(
         accept(pool, &expiring, third).await,
@@ -356,16 +344,12 @@ async fn scenario_a_deleted_cord_takes_its_links(
     third: Uuid,
 ) {
     let (orphan, _) = mint(pool, cord.id, owner, None, None, false).await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE cell SET deleted_at = NOW() WHERE id = $1",
-                &[&cord.id],
-            )
-            .await
-            .expect("soft-delete the cord");
-    }
+    execute_sql(
+        pool,
+        "UPDATE cell SET deleted_at = NOW() WHERE id = $1",
+        &[&cord.id],
+    )
+    .await;
     assert!(
         matches!(
             accept(pool, &orphan, third).await,
@@ -373,16 +357,8 @@ async fn scenario_a_deleted_cord_takes_its_links(
         ),
         "a link to a deleted cord is unknown"
     );
-    let client = pool.get().await.expect("pool.get");
-    client
-        .execute("DELETE FROM cell WHERE id = $1", &[&cord.id])
-        .await
-        .expect("hard-delete the cord");
-    let left: i64 = client
-        .query_one("SELECT COUNT(*) FROM cord_invite", &[])
-        .await
-        .expect("count")
-        .get(0);
+    execute_sql(pool, "DELETE FROM cell WHERE id = $1", &[&cord.id]).await;
+    let left: i64 = query_scalar(pool, "SELECT COUNT(*) FROM cord_invite", &[]).await;
     assert_eq!(left, 0, "links cascade with their cord");
 }
 
@@ -399,15 +375,12 @@ async fn scenario_a_purged_minters_link_is_dead(pool: &Pool) {
         .await
         .expect("purge the minter");
     {
-        let client = pool.get().await.expect("pool.get");
-        let created_by: Option<Uuid> = client
-            .query_one(
-                "SELECT created_by FROM cord_invite WHERE id = $1",
-                &[&kept_id],
-            )
-            .await
-            .expect("row")
-            .get(0);
+        let created_by: Option<Uuid> = query_scalar(
+            pool,
+            "SELECT created_by FROM cord_invite WHERE id = $1",
+            &[&kept_id],
+        )
+        .await;
         assert_eq!(created_by, None);
     }
     assert!(matches!(
@@ -534,17 +507,13 @@ async fn scenario_a_deleted_minter_ends_at_use_then_by_the_sweep(pool: &Pool) {
     add_member(pool, cord.id, minter, CordRole::Steward).await;
     let (link, link_id) = mint(pool, cord.id, minter, None, None, false).await;
     let (host_link, _) = mint(pool, cord.id, host, None, None, false).await;
-    {
-        let client = pool.get().await.expect("pool.get");
-        client
-            .execute(
-                "UPDATE account SET deleted_at = NOW()
+    execute_sql(
+        pool,
+        "UPDATE account SET deleted_at = NOW()
                  WHERE id = (SELECT account_id FROM actor WHERE id = $1)",
-                &[&minter],
-            )
-            .await
-            .expect("soft-delete the minter");
-    }
+        &[&minter],
+    )
+    .await;
     assert_eq!(status_of(pool, &link).await, CordInviteStatus::Active);
     assert!(matches!(
         accept(pool, &link, guest).await,
