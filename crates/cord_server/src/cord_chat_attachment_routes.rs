@@ -94,9 +94,8 @@
     reason = "Err is the ready-to-return axum Response, the spine's REST handler idiom"
 )]
 
-use std::collections::HashSet;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -108,15 +107,15 @@ use futures::TryStreamExt;
 use fuz_auth::route_helpers::require_acting_actor;
 use fuz_auth::route_response::rate_limit_exceeded;
 use fuz_auth::{
-    AuthGate, CredentialGate, RateLimitReservation, RateLimiter, RateLimiterMode,
-    RateLimiterOptions, ResolvedAuth, credential_type_required_response, parse_acting_query,
-    try_reserve_optional,
+    AuthGate, CredentialGate, InFlightAccounts, InFlightClaim, RateLimitReservation, RateLimiter,
+    RateLimiterMode, RateLimiterOptions, ResolvedAuth, credential_type_required_response,
+    parse_acting_query, try_reserve_optional,
 };
 use fuz_crypto::ContentHash;
 use fuz_fact::{FactContent, FactError, FactStore, PutOptions, PutStreamOutcome};
 use fuz_http::{
     BodyCap, ClientIp, HeaderRead, RouteGroup, RouteParams, assert_known_query_keys, query_first,
-    read_content_type, read_query_pairs, rest_error_response,
+    read_content_length, read_content_type, read_query_pairs, rest_error_response,
 };
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -272,32 +271,16 @@ impl UploadReservation<'_> {
 /// `UPLOADS_IN_FLIGHT_MAX` across the process. Clones share them.
 #[derive(Clone, Debug)]
 pub struct CordAttachmentUploadCapacity {
-    accounts: Arc<Mutex<HashSet<Uuid>>>,
+    accounts: InFlightAccounts,
     uploads: Arc<Semaphore>,
 }
 
 impl Default for CordAttachmentUploadCapacity {
     fn default() -> Self {
         Self {
-            accounts: Arc::default(),
+            accounts: InFlightAccounts::default(),
             uploads: Arc::new(Semaphore::new(UPLOADS_IN_FLIGHT_MAX)),
         }
-    }
-}
-
-/// An account's one upload in flight, given back when dropped.
-#[derive(Debug)]
-struct AccountClaim {
-    accounts: Arc<Mutex<HashSet<Uuid>>>,
-    account_id: Uuid,
-}
-
-impl Drop for AccountClaim {
-    fn drop(&mut self) {
-        self.accounts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.account_id);
     }
 }
 
@@ -306,7 +289,7 @@ impl Drop for AccountClaim {
 /// future included.
 #[derive(Debug)]
 struct UploadSlot {
-    _claim: AccountClaim,
+    _claim: InFlightClaim,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -315,7 +298,7 @@ impl CordAttachmentUploadCapacity {
     /// account has an upload in flight, `503` with `Retry-After` while the
     /// process is at its bound.
     fn slot(&self, account_id: Uuid) -> Result<UploadSlot, Response> {
-        let claim = self.claim(account_id).ok_or_else(|| {
+        let claim = self.accounts.claim(account_id).ok_or_else(|| {
             rest_error_response(
                 StatusCode::TOO_MANY_REQUESTS,
                 ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY,
@@ -336,18 +319,6 @@ impl CordAttachmentUploadCapacity {
             _claim: claim,
             _permit: permit,
         })
-    }
-
-    /// Claim `account_id`'s one upload, `None` when it has one in flight.
-    fn claim(&self, account_id: Uuid) -> Option<AccountClaim> {
-        self.accounts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(account_id)
-            .then(|| AccountClaim {
-                accounts: Arc::clone(&self.accounts),
-                account_id,
-            })
     }
 }
 
@@ -565,11 +536,7 @@ async fn upload_gate(
         })?;
         actor.id
     };
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-    if declared.is_some_and(|declared| declared > CORD_ATTACHMENT_SIZE_MAX as u64) {
+    if read_content_length(headers).is_some_and(|size| size > CORD_ATTACHMENT_SIZE_MAX as u64) {
         return Err(fuz_http::payload_too_large_response());
     }
     Ok(actor_id)
@@ -1030,18 +997,6 @@ mod tests {
         );
         let disk = FactError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         assert!(!is_body_read_failure(&disk));
-    }
-
-    /// One upload per account at a time, given back when it ends.
-    #[test]
-    fn an_account_uploads_one_file_at_a_time() {
-        let capacity = CordAttachmentUploadCapacity::default();
-        let (ada, bea) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let claim = capacity.claim(ada).expect("the first");
-        assert!(capacity.claim(ada).is_none());
-        assert!(capacity.claim(bea).is_some());
-        drop(claim);
-        assert!(capacity.claim(ada).is_some());
     }
 
     #[test]
