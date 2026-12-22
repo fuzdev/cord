@@ -4,6 +4,7 @@ import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { Result } from '@fuzdev/fuz_util/result.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_CHAT_MESSAGE_MAX,
@@ -93,8 +94,6 @@ const create_held_api = () => {
 /** The space every state here is for. */
 const IDS = { cord_id: PORCH, space_id: HEARTH };
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 const open = async (page: Array<CordChatMessageJson> = [message(1)]) => {
 	const held = create_held_api();
 	held.set_page({ messages: page.toReversed(), has_more: false });
@@ -142,11 +141,11 @@ describe('CordChatState files', () => {
 		assert.ok(sent.ok);
 		assert.isTrue(sent.keep, 'the form keeps its text and files');
 		assert.deepEqual(chat.unsent, [], 'shown nowhere until it lands');
-		await settle();
+		await wait();
 		assert.strictEqual(creates.length, 0, 'waits for the uploads');
 
 		finish({ ok: true, attachments: [FILE] });
-		await settle();
+		await wait();
 		assert.deepEqual(creates[0]!.input, {
 			cord_id: PORCH,
 			space_id: HEARTH,
@@ -169,7 +168,7 @@ describe('CordChatState files', () => {
 		const { chat, creates } = await open();
 		const sent = chat.send(' \n ', uploaded);
 		assert.ok(sent.ok);
-		await settle();
+		await wait();
 		assert.strictEqual(creates[0]!.input.body, '');
 		assert.deepEqual(creates[0]!.input.attachments, [FILE]);
 	});
@@ -201,7 +200,7 @@ describe('CordChatState files', () => {
 		const words = held_files();
 		const with_words = chat.send('look', words.files);
 		words.finish({ ok: true, attachments: [] });
-		await settle();
+		await wait();
 		assert.deepEqual(creates[0]!.input, {
 			cord_id: PORCH,
 			space_id: HEARTH,
@@ -225,7 +224,7 @@ describe('CordChatState files', () => {
 	test('a failed create is sent again under the same nonce with the same hashes', async () => {
 		const { chat, creates } = await open();
 		const first = chat.send('look', uploaded);
-		await settle();
+		await wait();
 		creates[0]!.fail(rpc_error(ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD));
 		assert.deepEqual(await settled_of(first), {
 			ok: false,
@@ -236,7 +235,7 @@ describe('CordChatState files', () => {
 		assert.deepEqual(chat.unsent, [], 'no log entry to retry from: the form holds it');
 
 		const again = chat.send('look', uploaded);
-		await settle();
+		await wait();
 		assert.strictEqual(creates.length, 2);
 		assert.strictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
 		assert.deepEqual(creates[1]!.input.attachments, creates[0]!.input.attachments);
@@ -247,7 +246,7 @@ describe('CordChatState files', () => {
 	test('a create the connection lost, found pushed meanwhile, settles as sent', async () => {
 		const { chat, creates } = await open();
 		const sent = chat.send('look', uploaded);
-		await settle();
+		await wait();
 		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: mine_with_file(message(2, 'look')) });
 		creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 		assert.deepEqual(await settled_of(sent), { ok: true });
@@ -260,7 +259,7 @@ describe('CordChatState files', () => {
 	test('a create the connection lost, not found, settles unknown', async () => {
 		const { chat, creates } = await open();
 		const sent = chat.send('look', uploaded);
-		await settle();
+		await wait();
 		creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 		assert.deepEqual(await settled_of(sent), {
 			ok: false,
@@ -279,10 +278,10 @@ describe('CordChatState files', () => {
 			draft.submit((text) => chat.send(text, uploaded)),
 			'no second submit while it sends'
 		);
-		await settle();
+		await wait();
 		creates[0]!.answer(mine_with_file(message(2, 'look')));
-		await settle();
-		await settle();
+		await wait();
+		await wait();
 		assert.isFalse(draft.pending);
 		assert.strictEqual(draft.text, '');
 	});
@@ -291,10 +290,10 @@ describe('CordChatState files', () => {
 		const { chat, creates } = await open();
 		const draft = new CordTextDraft({ text: 'look' });
 		draft.submit((text) => chat.send(text, uploaded));
-		await settle();
+		await wait();
 		creates[0]!.fail(rpc_error(ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD));
-		await settle();
-		await settle();
+		await wait();
+		await wait();
 		assert.isFalse(draft.pending);
 		assert.strictEqual(draft.text, 'look');
 		assert.strictEqual(draft.refusal, CORD_ATTACHMENT_REUPLOAD_MESSAGE);
@@ -307,7 +306,7 @@ describe('CordChatState files', () => {
 		chat.dispose();
 		finish({ ok: true, attachments: [FILE] });
 		assert.strictEqual((await settled_of(sent)).ok, false);
-		await settle();
+		await wait();
 		assert.strictEqual(creates.length, 0);
 	});
 
@@ -335,10 +334,10 @@ describe('CordChatState files', () => {
 		const { chat, creates } = await open();
 		const draft = new CordTextDraft({ text: 'look' });
 		draft.submit((text) => chat.send(text, uploaded));
-		await settle();
+		await wait();
 		creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
-		await settle();
-		await settle();
+		await wait();
+		await wait();
 		assert.strictEqual(draft.refusal, CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE);
 		draft.landed('look');
 		assert.strictEqual(draft.text, '');

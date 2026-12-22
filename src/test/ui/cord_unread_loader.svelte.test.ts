@@ -1,6 +1,7 @@
 import { assert, describe, test } from 'vitest';
 import { rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import { ERROR_CORD_NOT_FOUND } from '#lib/cord_action_specs.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
@@ -10,9 +11,6 @@ import { FakeTimers } from './fake_timers.ts';
 
 const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
 const BARN = 'c0000000-0000-4000-8000-000000000002' as Uuid;
-
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** A loader whose loads the test answers, with what it applied and dropped. */
 const create = (again: () => boolean = () => false) => {
@@ -62,7 +60,7 @@ describe('CordUnreadLoader', () => {
 		loader.sync();
 		assert.strictEqual(loads.length, 1);
 		loads[0]!.answer('one');
-		await settle();
+		await wait();
 		assert.deepEqual(applied, [[PORCH, 'one', []]]);
 		subscribe(2);
 		assert.strictEqual(loads.length, 2);
@@ -74,12 +72,12 @@ describe('CordUnreadLoader', () => {
 		assert.isTrue(loader.hear(PORCH, 'a'));
 		assert.isFalse(loader.hear(BARN, 'x'));
 		loads[0]!.answer('one');
-		await settle();
+		await wait();
 		loader.hear(PORCH, 'b');
 		loader.load(PORCH);
 		loader.hear(PORCH, 'c');
 		loads[1]!.answer('two');
-		await settle();
+		await wait();
 		assert.deepEqual(applied, [
 			[PORCH, 'one', ['a']],
 			[PORCH, 'two', ['c']]
@@ -93,10 +91,10 @@ describe('CordUnreadLoader', () => {
 		loader.load(PORCH, true);
 		assert.strictEqual(loads.length, 1);
 		loads[0]!.answer('one');
-		await settle();
+		await wait();
 		assert.strictEqual(loads.length, 2);
 		loads[1]!.answer('two');
-		await settle();
+		await wait();
 		assert.strictEqual(loads.length, 2);
 	});
 
@@ -105,10 +103,10 @@ describe('CordUnreadLoader', () => {
 		const { loads, subscribe } = create(() => answers.shift()!);
 		subscribe(1);
 		loads[0]!.answer('one');
-		await settle();
+		await wait();
 		assert.strictEqual(loads.length, 2);
 		loads[1]!.answer('two');
-		await settle();
+		await wait();
 		assert.strictEqual(loads.length, 2);
 	});
 
@@ -116,13 +114,13 @@ describe('CordUnreadLoader', () => {
 		const { timers, inputs, loader, loads, subscribe } = create();
 		subscribe(1);
 		loads[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		loader.load(PORCH);
 		assert.strictEqual(loads.length, 1, 'an ask waits for the try');
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(loads.length, 2);
 		loads[1]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		inputs.visibility.visible = false;
 		loader.sync();
 		inputs.visibility.visible = true;
@@ -136,7 +134,7 @@ describe('CordUnreadLoader', () => {
 		subscribe(1);
 		subscribe(2);
 		loads[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		assert.strictEqual(loads.length, 2);
 	});
 
@@ -144,7 +142,7 @@ describe('CordUnreadLoader', () => {
 		const { timers, loads, subscribe } = create();
 		subscribe(1);
 		loads[0]!.fail(rpc_error(ERROR_CORD_NOT_FOUND));
-		await settle();
+		await wait();
 		assert.strictEqual(timers.pending_count, 0);
 	});
 
@@ -156,7 +154,7 @@ describe('CordUnreadLoader', () => {
 		assert.deepEqual(dropped, [[PORCH]]);
 		assert.isFalse(loader.has(PORCH));
 		loads[0]!.answer('late');
-		await settle();
+		await wait();
 		assert.strictEqual(applied.length, 0);
 	});
 
@@ -167,7 +165,7 @@ describe('CordUnreadLoader', () => {
 		assert.strictEqual(loads.length, 2);
 		loads[0]!.answer('old');
 		loads[1]!.answer('new');
-		await settle();
+		await wait();
 		assert.deepEqual(applied, [[PORCH, 'new', []]]);
 	});
 });

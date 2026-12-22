@@ -4,6 +4,7 @@ import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { is } from '@fuzdev/fuz_schema/schema.ts';
 import { FUZ_APP_TEXTS_EN } from '@fuzdev/fuz_app/ui/fuz_app_texts.ts';
 import { to_request_error, type RequestError } from '@fuzdev/fuz_app/ui/request_error.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_INVITE_TOKEN_LENGTH_MAX,
@@ -957,7 +958,7 @@ describe('CordJoinState', () => {
 			() => new Promise<boolean>((resolve) => (finish_signup = resolve))
 		);
 		// let redeem settle, leaving the flow waiting on signup
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await wait();
 		assert.isTrue(state.newcomer_running);
 		const second = await state.join_as_newcomer('newcomer', password, password, () => {
 			throw new Error('no second signup expected');

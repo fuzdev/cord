@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_CHAT_UNREAD_COUNT_MAX,
@@ -57,9 +58,6 @@ const create_held_api = () => {
 	return { api, lists, sets };
 };
 
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 const unread_json = (
 	space_id: Uuid,
 	last_seq: number,
@@ -101,7 +99,7 @@ const loaded = async (spaces: Array<CordChatUnreadJson>) => {
 	state.inputs.subscribed = new Map([[PORCH, 1]]);
 	state.read.sync();
 	state.lists[0]!.answer(spaces);
-	await settle();
+	await wait();
 	return state;
 };
 
@@ -140,7 +138,7 @@ describe('CordChatReadState loading', () => {
 		);
 		assert.strictEqual(read.read_seq(HEARTH), null);
 		lists[0]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(TABLE, 0, 0, 0)]);
-		await settle();
+		await wait();
 		assert.deepEqual(read.get(HEARTH), {
 			cord_id: PORCH,
 			space_id: HEARTH,
@@ -166,7 +164,7 @@ describe('CordChatReadState loading', () => {
 		read.sync();
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 7);
 	});
 
@@ -180,7 +178,7 @@ describe('CordChatReadState loading', () => {
 		assert.strictEqual(lists.length, 2);
 		// another tab read meanwhile
 		lists[1]!.answer([unread_json(HEARTH, 5, 5, 0)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 0);
 		assert.ok(!read.cord_has_unread(PORCH));
 	});
@@ -193,10 +191,10 @@ describe('CordChatReadState loading', () => {
 		read.sync();
 		assert.strictEqual(lists.length, 2, 'one at a time');
 		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3, 'then once more');
 		lists[2]!.answer([unread_json(HEARTH, 7, 2, 5)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 5);
 		assert.strictEqual(lists.length, 3);
 	});
@@ -217,7 +215,7 @@ describe('CordChatReadState loading', () => {
 		read.reset();
 		assert.strictEqual(read.get(HEARTH), undefined);
 		lists[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.get(HEARTH), undefined, 'the earlier account’s answer is dropped');
 	});
 
@@ -226,7 +224,7 @@ describe('CordChatReadState loading', () => {
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		lists[1]!.fail(rpc_error('internal_error'));
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 3);
 	});
 
@@ -235,23 +233,23 @@ describe('CordChatReadState loading', () => {
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		lists[1]!.fail(rpc_error('internal_error'));
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.fail(rpc_error('internal_error'));
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(lists.length, 3, 'the wait doubled');
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(lists.length, 4);
 		lists[3]!.answer([unread_json(HEARTH, 9, 2, 7)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 7);
 		assert.strictEqual(timers.pending_count, 0);
 		// and starts over
 		read.reload(PORCH);
 		lists[4]!.fail(rpc_error('internal_error'));
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(lists.length, 6);
 	});
@@ -260,7 +258,7 @@ describe('CordChatReadState loading', () => {
 		const { read, lists, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		const fail_last = async (): Promise<void> => {
 			lists.at(-1)!.fail(rpc_error('internal_error'));
-			await settle();
+			await wait();
 		};
 		read.reload(PORCH);
 		// asked again by a push while it's on its way, it still waits once failed
@@ -297,7 +295,7 @@ describe('CordChatReadState loading', () => {
 			const state = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 			state.read.reload(PORCH);
 			state.lists[1]!.fail(error);
-			await settle();
+			await wait();
 			return state;
 		};
 		const reset = await failed(rpc_error('internal_error'));
@@ -320,7 +318,7 @@ describe('CordChatReadState loading', () => {
 		inputs.cord_ids = [];
 		read.sync();
 		lists[1]!.fail(rpc_error('internal_error'));
-		await settle();
+		await wait();
 		assert.strictEqual(timers.pending_count, 0);
 	});
 });
@@ -364,10 +362,10 @@ describe('CordChatReadState pushes', () => {
 		// written while the socket was down, so only the load on its way counts it
 		push(read, to_deleted(message(6)));
 		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer([unread_json(HEARTH, 6, 2, 3)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 3);
 		assert.strictEqual(lists.length, 3);
 	});
@@ -381,7 +379,7 @@ describe('CordChatReadState pushes', () => {
 		assert.strictEqual(read.unread(HEARTH), 5);
 		// the server read before 7 committed, after 6
 		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
-		await settle();
+		await wait();
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [7, 5]);
 	});
 
@@ -401,10 +399,10 @@ describe('CordChatReadState pushes', () => {
 		push(read, message(1, LOFT));
 		// the server read before the space was made
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3)]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 1, 0, 1)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(LOFT), 1);
 	});
 
@@ -416,10 +414,10 @@ describe('CordChatReadState pushes', () => {
 		read.sync();
 		read.ensure_space(PORCH, LOFT);
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3)]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 0, 0, 0)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.read_seq(LOFT), 0);
 	});
 
@@ -428,7 +426,7 @@ describe('CordChatReadState pushes', () => {
 		push(read, message(1, LOFT));
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 1, 0, 1)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(LOFT), 1);
 	});
 
@@ -448,7 +446,7 @@ describe('CordChatReadState pushes', () => {
 		push(read, to_deleted(message(4)));
 		assert.strictEqual(lists.length, 2, 'counted by the load');
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 2)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 2);
 		push(read, message(6));
 		push(read, to_deleted(message(6)));
@@ -478,7 +476,7 @@ describe('CordChatReadState pushes', () => {
 		assert.strictEqual(lists.length, 2);
 		assert.deepEqual(lists[1]!.input, { cord_id: PORCH });
 		lists[1]!.answer([unread_json(HEARTH, 3, 1, 2)]);
-		await settle();
+		await wait();
 		assert.isUndefined(read.get(TABLE), 'closed to the reader, so gone');
 		assert.strictEqual(read.unread(HEARTH), 2);
 		assert.isFalse(read.cord_has_unread(BARN));
@@ -491,10 +489,10 @@ describe('CordChatReadState pushes', () => {
 		read.reload(PORCH);
 		assert.strictEqual(lists.length, 1);
 		lists[0]!.answer([unread_json(HEARTH, 1, 0, 1)]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2, 'the load on its way may predate the change');
 		lists[1]!.answer([]);
-		await settle();
+		await wait();
 		assert.isUndefined(read.get(HEARTH));
 	});
 
@@ -519,14 +517,14 @@ describe('CordChatReadState marking read', () => {
 			[{ cord_id: PORCH, space_id: HEARTH, seq: 4 }]
 		);
 		sets[0]!.answer(4);
-		await settle();
+		await wait();
 		assert.deepEqual(
 			sets.map((s) => s.input.seq),
 			[4, 6]
 		);
 		assert.strictEqual(read.read_seq(HEARTH), 4);
 		sets[1]!.answer(6);
-		await settle();
+		await wait();
 		assert.strictEqual(sets.length, 2);
 		assert.strictEqual(read.read_seq(HEARTH), 6);
 	});
@@ -535,7 +533,7 @@ describe('CordChatReadState marking read', () => {
 		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 9);
 		sets[0]!.answer(9);
-		await settle();
+		await wait();
 		assert.deepEqual(read.get(HEARTH), {
 			cord_id: PORCH,
 			space_id: HEARTH,
@@ -552,10 +550,10 @@ describe('CordChatReadState marking read', () => {
 		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 5);
 		sets[0]!.answer(5);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([unread_json(HEARTH, 9, 5, 4)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 4);
 	});
 
@@ -565,14 +563,14 @@ describe('CordChatReadState marking read', () => {
 		read.sync();
 		read.mark_read(PORCH, HEARTH, 9);
 		sets[0]!.answer(9);
-		await settle();
+		await wait();
 		// read before the mark landed; a load once more follows it
 		lists[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
-		await settle();
+		await wait();
 		assert.deepEqual([read.read_seq(HEARTH), read.unread(HEARTH)], [9, 0]);
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer([unread_json(HEARTH, 9, 9, 0)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.unread(HEARTH), 0);
 	});
 
@@ -580,7 +578,7 @@ describe('CordChatReadState marking read', () => {
 		const { read, sets } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 5);
 		sets[0]!.fail(rpc_error('rate_limited'));
-		await settle();
+		await wait();
 		assert.strictEqual(sets.length, 1, 'not retried on its own');
 		assert.strictEqual(read.read_seq(HEARTH), 2);
 		read.mark_read(PORCH, HEARTH, 5);
@@ -596,13 +594,13 @@ describe('CordChatReadState marking read', () => {
 		read.mark_read(PORCH, HEARTH, 5);
 		read.mark_read(PORCH, HEARTH, 7);
 		sets[0]!.fail(rpc_error('rate_limited'));
-		await settle();
+		await wait();
 		assert.deepEqual(
 			sets.map((s) => s.input.seq),
 			[5, 7]
 		);
 		sets[1]!.answer(7);
-		await settle();
+		await wait();
 		assert.strictEqual(read.read_seq(HEARTH), 7);
 	});
 
@@ -612,7 +610,7 @@ describe('CordChatReadState marking read', () => {
 		read.mark_read(PORCH, HEARTH, 15);
 		// the server's newest is 9: short of the 12 asked, but 15 was asked since
 		sets[0]!.answer(9);
-		await settle();
+		await wait();
 		assert.deepEqual(
 			sets.map((s) => s.input.seq),
 			[12, 15]
@@ -625,10 +623,10 @@ describe('CordChatReadState marking read', () => {
 		push(read, message(10));
 		read.mark_read(PORCH, HEARTH, 10);
 		sets[0]!.answer(9);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 1, 'the mark through 10 answers for it');
 		sets[1]!.answer(10);
-		await settle();
+		await wait();
 		assert.deepEqual([read.read_seq(HEARTH), read.unread(HEARTH)], [10, 0]);
 		assert.strictEqual(lists.length, 1);
 	});
@@ -640,7 +638,7 @@ describe('CordChatReadState marking read', () => {
 		inputs.cord_ids = [BARN];
 		read.sync();
 		sets[0]!.answer(9);
-		await settle();
+		await wait();
 		assert.strictEqual(sets.length, 1, 'no marker held, so nothing more is sent');
 		read.mark_read(PORCH, HEARTH, 10);
 		read.mark_read(PORCH, LOFT, 1);
@@ -652,13 +650,13 @@ describe('CordChatReadState marking read', () => {
 		read.mark_read(PORCH, HEARTH, 5);
 		read.mark_read(PORCH, HEARTH, 9);
 		sets[0]!.answer(5);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 1, 'the mark through 9 would answer for it');
 		sets[1]!.fail(rpc_error('rate_limited'));
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2, 'it won’t, so the counts load');
 		lists[1]!.answer([unread_json(HEARTH, 9, 5, 4)]);
-		await settle();
+		await wait();
 		assert.deepEqual([read.read_seq(HEARTH), read.unread(HEARTH)], [5, 4]);
 	});
 
@@ -666,7 +664,7 @@ describe('CordChatReadState marking read', () => {
 		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 12);
 		sets[0]!.answer(9);
-		await settle();
+		await wait();
 		assert.strictEqual(sets.length, 1);
 		assert.strictEqual(read.unread(HEARTH), 0);
 		assert.strictEqual(lists.length, 1);
@@ -714,13 +712,13 @@ describe('CordChatReadState mentions', () => {
 		push(read, naming(to_edited(message(4)), ME));
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3, 1)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.mentions(HEARTH), 1);
 		// an edit dropping the name: the space counts a mention, maybe this one
 		push(read, to_edited(to_edited(message(4))));
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3, 0)]);
-		await settle();
+		await wait();
 		assert.strictEqual(read.mentions(HEARTH), 0);
 		// read already, or the reader's own: nothing
 		push(read, naming(to_edited(message(2)), ME));
@@ -732,7 +730,7 @@ describe('CordChatReadState mentions', () => {
 		const { read, sets } = await loaded([unread_json(HEARTH, 9, 2, 7, 3)]);
 		read.mark_read(PORCH, HEARTH, 9);
 		sets[0]!.answer(9);
-		await settle();
+		await wait();
 		assert.strictEqual(read.mentions(HEARTH), 0);
 		assert.ok(!read.cord_has_mention(PORCH));
 	});

@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	ERROR_CORD_LAST_OWNER,
@@ -104,7 +105,7 @@ describe('CordMembersState', () => {
 		const changing = state.set_role(BOB, 'cord_steward');
 		assert.isTrue(state.role_changing(BOB));
 		// the call is done, and the reload is waiting
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await wait();
 		assert.isFalse(state.role_set.loading(BOB));
 		assert.isTrue(state.list.loading);
 		assert.isTrue(state.role_changing(BOB), 'pending until the list shows the change');
@@ -141,7 +142,7 @@ describe('CordMembersState', () => {
 		});
 		await state.fetch(CORD_ID);
 		const removing = state.remove_member(BOB);
-		await new Promise((resolve) => setTimeout(resolve, 0));
+		await wait();
 		assert.isFalse(state.remove.loading(BOB));
 		assert.isTrue(state.removing(BOB));
 		assert.isFalse(await state.remove_member(BOB));

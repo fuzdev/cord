@@ -14,7 +14,6 @@ import {
 } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 import {
 	PresenceSetIdsOutput,
-	PresenceWatchOutput,
 	type PresenceWatchEndedParams
 } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 import { create_presence_rpc, type PresenceRpc } from '@fuzdev/fuz_app/actions/presence_rpc.ts';
@@ -55,7 +54,9 @@ import {
 	WAIT_MS,
 	type Caller,
 	type Fixture,
-	ws_target
+	ws_target,
+	settle,
+	subscribe
 } from './cord_cross_helpers.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CordChatState } from '#lib/ui/cord_chat_state.svelte.ts';
@@ -112,28 +113,12 @@ const send = async (
 		)
 	);
 
-/** Subscribe `socket` to `cord_ids` (`presence_watch`), answering the cords subscribed. */
-const subscribe = async (
+/** Subscribe `socket` to `cord_ids`, answering the cords subscribed. */
+const subscribe_ids = async (
 	socket: WsTransportClient,
 	cord_ids: Array<string>
 ): Promise<Array<string>> =>
-	parse_or_throw(
-		PresenceWatchOutput,
-		await socket.request('presence_watch', { set_ids: cord_ids }, { timeout_ms: WAIT_MS })
-	).snapshots.map((snapshot) => snapshot.set_id);
-
-/**
- * A round trip on `socket` (an unwatch of a cord it never named), so every
- * frame the server queued for it before is in its `messages` when this
- * returns: a socket's frames arrive in order.
- */
-const settle = async (socket: WsTransportClient): Promise<void> => {
-	await socket.request(
-		'presence_unwatch',
-		{ set_ids: [crypto.randomUUID()] },
-		{ timeout_ms: WAIT_MS }
-	);
-};
+	(await subscribe(socket, cord_ids)).snapshots.map((snapshot) => snapshot.set_id);
 
 /** The `cord_chat_event` params `socket` has heard so far. */
 const chat_events = (socket: WsTransportClient): Array<CordChatEventParams> =>
@@ -208,8 +193,8 @@ describe("a cord's presence set over the WebSocket", () => {
 		const sockets = [await open_socket(ada), await open_socket(bea)];
 		const [ada_socket, bea_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
-			assert.deepEqual(await subscribe(ada_socket, [cord.id]), [cord.id]);
-			assert.deepEqual(await subscribe(bea_socket, [cord.id, cord.id]), [cord.id]);
+			assert.deepEqual(await subscribe_ids(ada_socket, [cord.id]), [cord.id]);
+			assert.deepEqual(await subscribe_ids(bea_socket, [cord.id, cord.id]), [cord.id]);
 
 			const message = await send(fixture, ada, cord.id, table, 'hello, table, @bea', 'n-hello');
 			// the push carries the message whole, its mentions included
@@ -251,7 +236,7 @@ describe("a cord's presence set over the WebSocket", () => {
 		const sockets = [await open_socket(ada), await open_socket(bea)];
 		try {
 			for (const socket of sockets) {
-				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+				assert.deepEqual(await subscribe_ids(socket, [cord.id]), [cord.id]);
 			}
 			const message = await send(fixture, ada, cord.id, table, 'any takers?');
 			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
@@ -302,7 +287,7 @@ describe("a cord's presence set over the WebSocket", () => {
 		const sockets = [await open_socket(ada), await open_socket(fixture)];
 		try {
 			for (const socket of sockets) {
-				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+				assert.deepEqual(await subscribe_ids(socket, [cord.id]), [cord.id]);
 			}
 			const message = await send(fixture, ada, cord.id, table, 'a first try');
 			const target = { cord_id: cord.id, space_id: table, message_id: message.id };
@@ -353,7 +338,7 @@ describe("a cord's presence set over the WebSocket", () => {
 		const sockets = [await open_socket(ada), await open_socket(fixture)];
 		try {
 			for (const socket of sockets) {
-				assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+				assert.deepEqual(await subscribe_ids(socket, [cord.id]), [cord.id]);
 			}
 			const where = { cord_id: cord.id, space_id: board as Uuid };
 			const start = async () =>
@@ -490,12 +475,12 @@ describe("a cord's presence set over the WebSocket", () => {
 		await join_cord(fixture, ours.id, ada);
 		const socket = await open_socket(ada);
 		try {
-			assert.deepEqual(await subscribe(socket, [theirs.id, ours.id, crypto.randomUUID()]), [
+			assert.deepEqual(await subscribe_ids(socket, [theirs.id, ours.id, crypto.randomUUID()]), [
 				ours.id
 			]);
 			// a cord is one set: its id in any but the canonical form names none
 			assert.deepEqual(
-				await subscribe(socket, [ours.id.toUpperCase(), ours.id.replaceAll('-', '')]),
+				await subscribe_ids(socket, [ours.id.toUpperCase(), ours.id.replaceAll('-', '')]),
 				[]
 			);
 			// nobody hears what's written in the cord left out
@@ -575,7 +560,7 @@ describe("a cord's presence set over the WebSocket", () => {
 			await settle(bea_socket);
 			assert.deepEqual(chat_events(bea_socket), []);
 			// and can't come back in
-			assert.deepEqual(await subscribe(bea_socket, [cord.id]), []);
+			assert.deepEqual(await subscribe_ids(bea_socket, [cord.id]), []);
 		} finally {
 			await close_all(sockets);
 		}
@@ -800,7 +785,7 @@ describe("a cord's presence set over the WebSocket", () => {
 		await join_cord(fixture, cord.id, bea);
 		const socket = await open_socket(bea);
 		try {
-			assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+			assert.deepEqual(await subscribe_ids(socket, [cord.id]), [cord.id]);
 			const first = await send(fixture, ada, cord.id, table, 'a first try');
 			const own = await send(fixture, bea, cord.id, table, 'mine');
 			const bea_actor = own.author_id;
@@ -880,7 +865,7 @@ describe("a cord's presence set over the WebSocket", () => {
 		await join_cord(fixture, cord.id, bea);
 		const socket = await open_socket(bea);
 		try {
-			assert.deepEqual(await subscribe(socket, [cord.id]), [cord.id]);
+			assert.deepEqual(await subscribe_ids(socket, [cord.id]), [cord.id]);
 			const message = await send(fixture, ada, cord.id, table, 'any takers?');
 			const own = await send(fixture, bea, cord.id, table, 'me');
 			const bea_actor = own.author_id!;

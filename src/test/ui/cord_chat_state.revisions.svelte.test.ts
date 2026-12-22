@@ -3,6 +3,7 @@ import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts'
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
@@ -92,9 +93,6 @@ const create_held_api = () => {
 
 /** The space every state here is for. */
 const IDS = { cord_id: PORCH, space_id: HEARTH };
-
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /**
  * Open `HEARTH` with its newest page `page`, its cord subscribed as of
@@ -209,7 +207,7 @@ describe('CordChatState revisions', () => {
 		const page = Array.from({ length: 10 }, (_, i) => message(60 - i));
 		held.lists[0]!.answer({ messages: page, has_more: true });
 		await fetched;
-		await settle();
+		await wait();
 		assert.deepEqual(
 			chat.messages.map((e) => e.message.seq),
 			[51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61],
@@ -263,7 +261,7 @@ describe('CordChatState revisions', () => {
 		// the page was read before the delete committed, and answers after its push
 		push(chat, to_deleted(message(4)));
 		held.lists[1]!.answer({ messages: [message(4), message(3), message(2)], has_more: true });
-		await settle();
+		await wait();
 		assert.strictEqual(chat.opened_at, 'divider');
 		assert.strictEqual(entry_of(chat, 4).body, '');
 		assert.isNotNull(entry_of(chat, 4).message.deleted_at);
@@ -516,7 +514,7 @@ describe('CordChatState deleting', () => {
 			for (let i = 0; i < turns; i++) await Promise.resolve();
 			chat.dispose();
 			const { messages } = chat;
-			await settle();
+			await wait();
 			assert.strictEqual(chat.messages, messages, `closed ${turns} turns after the answers`);
 		}
 	});
@@ -558,7 +556,7 @@ describe('CordChatState after a reconnect', () => {
 			],
 			has_more: false
 		});
-		await settle();
+		await wait();
 		assert.deepEqual(bodies(chat), ['m10 again', '', 'm12', 'm13', 'm14']);
 		assert.isNotNull(entry_of(chat, 11).message.deleted_at);
 		assert.deepEqual(entry_of(chat, 12).message.reactions, reactions);
@@ -576,7 +574,7 @@ describe('CordChatState after a reconnect', () => {
 		assert.isTrue(chat.start_edit(entry_of(chat, 2).key));
 		reconnect(chat, 2);
 		lists[1]!.answer({ messages: [message(1), to_deleted(message(2, ME))], has_more: false });
-		await settle();
+		await wait();
 		assert.isNull(chat.editing);
 	});
 
@@ -584,16 +582,16 @@ describe('CordChatState after a reconnect', () => {
 		const { chat, lists } = await open([message(4), message(3), message(2), message(1)], false, 1);
 		reconnect(chat, 2);
 		lists[1]!.answer({ messages: [message(1), message(2)], has_more: true });
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3, 'a page that changed nothing is not the last');
 		assert.strictEqual(lists[2]!.input.after_seq, 2);
 		// pushed while the page that predates it is on its way
 		push(chat, to_deleted(message(3)));
 		lists[2]!.answer({ messages: [message(3), message(4), message(5)], has_more: true });
-		await settle();
+		await wait();
 		assert.strictEqual(lists[3]!.input.after_seq, 5);
 		lists[3]!.answer({ messages: [], has_more: true });
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 4, 'an empty page ends it');
 		assert.deepEqual(bodies(chat), ['m1', 'm2', '', 'm4', 'm5']);
 	});
@@ -606,13 +604,13 @@ describe('CordChatState after a reconnect', () => {
 		);
 		reconnect(chat, 2);
 		lists[1]!.answer({ messages: [message(1), message(2)], has_more: true });
-		await settle();
+		await wait();
 		lists[2]!.fail(down());
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(lists[3]!.input.after_seq, 2);
 		lists[3]!.fail(down());
-		await settle();
+		await wait();
 		reconnect(chat, 3);
 		assert.strictEqual(lists[4]!.input.after_seq, 0, 'the first page may have changed since');
 	});
@@ -622,12 +620,12 @@ describe('CordChatState after a reconnect', () => {
 		assert.isNull(chat.catching_up.error);
 		reconnect(chat, 2);
 		lists[1]!.fail(down());
-		await settle();
+		await wait();
 		assert.ok(chat.catching_up.error);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.ok(chat.catching_up.error, 'still said while it’s tried again');
 		lists[2]!.answer({ messages: [message(1)], has_more: false });
-		await settle();
+		await wait();
 		assert.isNull(chat.catching_up.error);
 	});
 
@@ -637,13 +635,13 @@ describe('CordChatState after a reconnect', () => {
 		timers.advance(CORD_CHAT_GAP_GRACE);
 		assert.strictEqual(lists[1]!.input.after_seq, 2);
 		lists[1]!.answer({ messages: [message(3), message(4)], has_more: false });
-		await settle();
+		await wait();
 		reconnect(chat, 2);
 		lists[2]!.answer({
 			messages: [message(1), message(2), message(3), message(4)],
 			has_more: false
 		});
-		await settle();
+		await wait();
 		push(chat, message(6));
 		timers.advance(CORD_CHAT_GAP_GRACE);
 		assert.strictEqual(lists[3]!.input.after_seq, 4, 'nor once it has been');
@@ -653,7 +651,7 @@ describe('CordChatState after a reconnect', () => {
 		const { chat, lists, timers } = await open([message(1)], false, 1);
 		reconnect(chat, 2);
 		lists[1]!.fail(down());
-		await settle();
+		await wait();
 		push(chat, message(3));
 		timers.advance(CORD_CHAT_GAP_GRACE);
 		assert.strictEqual(lists.length, 2);
@@ -661,7 +659,7 @@ describe('CordChatState after a reconnect', () => {
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY - CORD_CHAT_GAP_GRACE);
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer({ messages: [message(1), message(2), message(3)], has_more: false });
-		await settle();
+		await wait();
 		assert.deepEqual(bodies(chat), ['m1', 'm2', 'm3']);
 		assert.strictEqual(timers.pending_count, 0);
 	});
@@ -673,7 +671,7 @@ describe('CordChatState after a reconnect', () => {
 		assert.strictEqual(lists[2]!.input.after_seq, 2, 'the window without it');
 		// read before a delete no push brought
 		lists[1]!.answer({ messages: [message(2), message(1)], has_more: false });
-		await settle();
+		await wait();
 		assert.strictEqual(lists[3]!.input.before_seq, 3);
 		lists[3]!.answer({ messages: [message(2), to_deleted(message(1))], has_more: false });
 		await loading;
@@ -692,7 +690,7 @@ describe('CordChatState after a reconnect', () => {
 		await again;
 		chat.set_subscribed(2);
 		lists[3]!.fail(down());
-		await settle();
+		await wait();
 		const refetch = chat.fetch();
 		lists[4]!.answer({ messages: [message(4), message(3)], has_more: true });
 		await refetch;
@@ -703,9 +701,9 @@ describe('CordChatState after a reconnect', () => {
 		const { chat, lists } = await open([message(3), message(2), message(1)], false, 1);
 		reconnect(chat, 2);
 		lists[1]!.answer({ messages: [message(1), message(2)], has_more: true });
-		await settle();
+		await wait();
 		lists[2]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
-		await settle();
+		await wait();
 		chat.resume();
 		assert.strictEqual(lists[3]!.input.after_seq, 0, 'not from the page refused');
 	});
@@ -726,7 +724,7 @@ describe('CordChatState after a reconnect', () => {
 		push(chat, message(4));
 		timers.advance(CORD_CHAT_GAP_GRACE);
 		lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
-		await settle();
+		await wait();
 		chat.resume();
 		assert.strictEqual(
 			lists[2]!.input.after_seq,

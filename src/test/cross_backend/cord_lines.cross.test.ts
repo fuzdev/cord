@@ -3,10 +3,7 @@ import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import type { TestAccount } from '@fuzdev/fuz_app/testing/test_app.ts';
 import { ERROR_CREDENTIAL_TYPE_REQUIRED } from '@fuzdev/fuz_app/http/error_schemas.ts';
-import {
-	is_notification_with,
-	is_response_for
-} from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
+import { is_notification_with } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import {
 	create_admitted_ws_transport,
 	type WsTransportClient
@@ -34,7 +31,9 @@ import {
 	open_socket,
 	setup_test,
 	WAIT_MS,
-	ws_target
+	ws_target,
+	settle,
+	request_frame
 } from './cord_cross_helpers.ts';
 import {
 	CORD_TEST_ICE_URLS,
@@ -60,13 +59,6 @@ import {
  * every room too).
  */
 
-let next_id = 0;
-
-/** A JSON-RPC error frame, as the socket answers a refused request. */
-interface ErrorFrame {
-	error?: { code: number; data?: { reason?: string } };
-}
-
 /**
  * Open a socket on `account`'s API token, outside a browser context (no
  * `Origin`, no cookie), as a CLI client's would.
@@ -86,18 +78,6 @@ const join = async (socket: WsTransportClient, room_id: string): Promise<RoomJoi
 		RoomJoinOutput,
 		await socket.request('room_join', { room_id }, { timeout_ms: WAIT_MS })
 	);
-
-/** Send `method` over `socket` and read the answer's frame, a refusal or not. */
-const request_frame = async (
-	socket: WsTransportClient,
-	method: string,
-	params: unknown
-): Promise<ErrorFrame> => {
-	const id = `frame_${++next_id}`;
-	const response = socket.wait_for<ErrorFrame>(is_response_for(id), WAIT_MS);
-	await socket.send({ jsonrpc: '2.0', id, method, params });
-	return response;
-};
 
 /** Assert `socket`'s `method` with `params` is refused with `reason`. */
 const assert_room_refused = async (
@@ -359,13 +339,6 @@ describe('a cord line over the WebSocket', () => {
 					(p) => p.cord_id === cord.id
 				)
 			).length;
-		// a round trip, so every frame queued for `socket` before it has arrived
-		const settle = (socket: WsTransportClient) =>
-			socket.request(
-				'presence_unwatch',
-				{ set_ids: [crypto.randomUUID()] },
-				{ timeout_ms: WAIT_MS }
-			);
 		try {
 			const subscribed = await ada_seat.request(
 				'presence_watch',

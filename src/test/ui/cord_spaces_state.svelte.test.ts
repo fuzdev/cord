@@ -3,6 +3,7 @@ import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_KIND_MOUNTS_ALL,
@@ -74,9 +75,6 @@ const create_held_lists = () => {
 		});
 	return { answers, cord_space_list };
 };
-
-/** Lets a load the state started on its own settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('CordSpacesState', () => {
 	test('fetch loads a cord’s spaces, which answer only for that cord', async () => {
@@ -269,7 +267,7 @@ describe('CordSpacesState', () => {
 			[LOFT]
 		);
 		lists.answers[2]!([space(LOFT, 'loft')]);
-		await settle();
+		await wait();
 		assert.deepEqual(
 			state.loaded_spaces(PORCH)?.map((s) => s.id),
 			[LOFT]
@@ -302,7 +300,7 @@ describe('CordSpacesState', () => {
 			"That space is gone, or isn't open to you."
 		);
 		// the reload the refusal started
-		await settle();
+		await wait();
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
 	});
 
@@ -325,7 +323,7 @@ describe('CordSpacesState', () => {
 		await stale;
 		assert.strictEqual(state.get_space(PORCH, HEARTH)?.name, 'den');
 		lists.answers[2]!([space(HEARTH, 'den')]);
-		await settle();
+		await wait();
 		assert.strictEqual(state.get_space(PORCH, HEARTH)?.name, 'den');
 	});
 
@@ -362,7 +360,7 @@ describe('CordSpacesState', () => {
 		await stale;
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
 		lists.answers[2]!([]);
-		await settle();
+		await wait();
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
 	});
 
@@ -469,7 +467,7 @@ describe('CordSpacesState', () => {
 		assert.deepEqual(calls, [`list:${PORCH}`]);
 		refusal = rpc_error(ERROR_CORD_SPACE_NOT_FOUND);
 		assert.isFalse(await state.set_restricted(HEARTH, true));
-		await settle();
+		await wait();
 		assert.deepEqual(calls, [`list:${PORCH}`, `list:${PORCH}`]);
 	});
 
@@ -546,7 +544,7 @@ describe('CordSpacesState', () => {
 		const reloads = [state.reload(PORCH), state.reload(PORCH), state.reload(PORCH)];
 		assert.strictEqual(held.answers.length, 2, 'one load on its way');
 		held.answers[1]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
-		await settle();
+		await wait();
 		assert.strictEqual(held.answers.length, 3, 'one more for the rest of the burst');
 		held.answers[2]!([space(HEARTH, 'hearth')]);
 		await Promise.all(reloads);
@@ -588,7 +586,7 @@ describe('CordSpacesState', () => {
 		/** Let the first wait's length pass, and a load it let go be asked for. */
 		const advance = async (timers: FakeTimers): Promise<void> => {
 			timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-			await settle();
+			await wait();
 		};
 
 		test('answers whether the space is still shown, by a load of the list', async () => {
@@ -607,12 +605,12 @@ describe('CordSpacesState', () => {
 		test('tries a failed load again on a backoff, its error staying until one succeeds', async () => {
 			const { state, lists, timers, shown } = await open();
 			lists[1]!.fail(rpc_error('internal_error'));
-			await settle();
+			await wait();
 			await advance(timers);
 			assert.strictEqual(lists.length, 3);
 			assert.isNotNull(state.list_error_for(PORCH));
 			lists[2]!.fail(rpc_error('internal_error'));
-			await settle();
+			await wait();
 			await advance(timers);
 			assert.strictEqual(lists.length, 3, 'the wait doubled');
 			await advance(timers);
@@ -625,7 +623,7 @@ describe('CordSpacesState', () => {
 			const { state, lists, timers, shown } = await open();
 			void state.fetch(PORCH);
 			lists[1]!.answer([space(HEARTH, 'hearth')]);
-			await settle();
+			await wait();
 			await advance(timers);
 			assert.strictEqual(lists.length, 4);
 			lists[3]!.answer([]);
@@ -635,14 +633,14 @@ describe('CordSpacesState', () => {
 		test('ends as its asker closes, the account changes, or the state moves to another cord', async () => {
 			const closing = await open();
 			closing.lists[1]!.fail(rpc_error('internal_error'));
-			await settle();
+			await wait();
 			closing.closed.abort();
 			assert.isFalse(await closing.shown);
 			assert.strictEqual(closing.timers.pending_count, 0);
 
 			const switching = await open();
 			switching.lists[1]!.fail(rpc_error('internal_error'));
-			await settle();
+			await wait();
 			switching.state.reset();
 			// the next account opens the same cord
 			void switching.state.fetch(PORCH);
@@ -659,7 +657,7 @@ describe('CordSpacesState', () => {
 		test('another cord’s error doesn’t stay as the state moves to it', async () => {
 			const { state, lists, closed } = await open();
 			lists[1]!.fail(rpc_error('internal_error'));
-			await settle();
+			await wait();
 			closed.abort();
 			void state.fetch(YARD);
 			assert.isNull(state.list_error_for(YARD));

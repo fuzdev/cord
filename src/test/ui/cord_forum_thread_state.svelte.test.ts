@@ -3,6 +3,7 @@ import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts'
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_FORUM_POST_LIST_LIMIT_MAX,
@@ -130,9 +131,6 @@ const create_held_api = () => {
 	return { api, lists, creates };
 };
 
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 /** The `seq`s of posts, by their ids. */
 const seqs = (ids: ReadonlyArray<Uuid> = []): Array<number> =>
 	ids.map((post_id) => Number(post_id.slice(-12)));
@@ -174,14 +172,14 @@ describe('CordForumThreadState loading', () => {
 			limit: 2
 		});
 		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], true);
-		await settle();
+		await wait();
 		// one page in, nothing shows
 		assert.isFalse(state.loaded);
 		assert.strictEqual(state.tree.posts.size, 0);
 		assert.strictEqual(state.opening, null);
 		assert.strictEqual(lists[1]!.input.after_seq, 2);
 		lists[1]!.answer([post(3, 2, 2), post(4, 3, 3)], true);
-		await settle();
+		await wait();
 		assert.isFalse(state.loaded);
 		assert.strictEqual(lists[2]!.input.after_seq, 4);
 		lists[2]!.answer([post(5, 4, 4)], false);
@@ -207,7 +205,7 @@ describe('CordForumThreadState loading', () => {
 		});
 		const fetched = state.fetch();
 		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], true);
-		await settle();
+		await wait();
 		lists[1]!.answer([post(3, 1, 1)], false);
 		await fetched;
 		assert.deepEqual(pages, [
@@ -228,7 +226,7 @@ describe('CordForumThreadState loading', () => {
 		const state = new CordForumThreadState({ api, ...IDS });
 		const fetched = state.fetch();
 		lists[0]!.answer([post(1, null, 0)], true);
-		await settle();
+		await wait();
 		lists[1]!.answer([], true);
 		await fetched;
 		assert.isTrue(state.loaded);
@@ -341,7 +339,7 @@ describe('CordForumThreadState catching up', () => {
 			limit: CORD_FORUM_POST_LIST_LIMIT_MAX
 		});
 		lists[1]!.answer([post(3, 1, 1)], true, thread_at(3, 4, { changed_seq: 6 }));
-		await settle();
+		await wait();
 		// taken in as it arrives, waiting
 		assert.isFalse(state.tree.posts.has(id(3)));
 		assert.strictEqual(state.waiting_count, 1);
@@ -365,7 +363,7 @@ describe('CordForumThreadState catching up', () => {
 		const state = new CordForumThreadState({ api, ...IDS, page_size: 1 });
 		const fetched = state.fetch();
 		lists[0]!.answer([post(1, null, 0)], true, thread_at(1, 2, { changed_seq: 5 }));
-		await settle();
+		await wait();
 		lists[1]!.answer([post(2, 1, 1)], false, thread_at(1, 2, { changed_seq: 7 }));
 		await fetched;
 		void state.catch_up();
@@ -774,7 +772,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 		state.reply(id(1), 'hello');
 		assert.strictEqual(creates[1]!.input.nonce, 'nonce2');
 		creates[0]!.answer(post(2, 1, 1, { nonce: 'nonce1' }));
-		await settle();
+		await wait();
 		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2]);
 	});
 
@@ -796,7 +794,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 		push(post(3, 1, 1, { nonce: 'elsewhere' }), thread_at(2, 3));
 		assert.strictEqual(state.waiting_count, 2);
 		assert.strictEqual(state.tree.posts.size, 1);
-		const raced = await Promise.race([sent.ok && sent.settled, settle().then(() => 'pending')]);
+		const raced = await Promise.race([sent.ok && sent.settled, wait().then(() => 'pending')]);
 		assert.strictEqual(raced, 'pending');
 	});
 
@@ -837,7 +835,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 		assert.deepEqual(landed, []);
 		// the second keeps its own nonce
 		creates[1]!.fail(lost());
-		await settle();
+		await wait();
 		state.reply(id(1), 'hello again');
 		assert.strictEqual(creates[2]!.input.nonce, 'nonce2');
 	});
@@ -880,7 +878,7 @@ describe('CordForumThreadState following the subscription', () => {
 		assert.strictEqual(lists.length, 2);
 		state.set_subscribed(2);
 		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(1, 2));
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2, 'asked for once');
 		assert.strictEqual(state.waiting_count, 1);
 	});
@@ -903,10 +901,10 @@ describe('CordForumThreadState following the subscription', () => {
 		state.set_subscribed(2);
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([], false);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 		lists[2]!.answer([], false);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 	});
 
@@ -917,7 +915,7 @@ describe('CordForumThreadState following the subscription', () => {
 		for (let tries = 2; tries < 10; tries++) {
 			assert.strictEqual(lists.length, tries);
 			lists[tries - 1]!.fail(lost());
-			await settle();
+			await wait();
 			assert.ok(state.catching_up.error);
 			timers.advance(delay - 1);
 			assert.strictEqual(lists.length, tries, 'not before its delay');
@@ -926,7 +924,7 @@ describe('CordForumThreadState following the subscription', () => {
 			delay = Math.min(delay * 2, CORD_CATCH_UP_RETRY_DELAY_MAX);
 		}
 		lists.at(-1)!.answer([], false);
-		await settle();
+		await wait();
 		assert.isNull(state.catching_up.error);
 		const { length } = lists;
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX * 2);
@@ -937,7 +935,7 @@ describe('CordForumThreadState following the subscription', () => {
 		const { state, lists, timers, gone, push } = await open_live([post(1, null, 0)]);
 		state.set_subscribed(1);
 		lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
-		await settle();
+		await wait();
 		assert.strictEqual(gone.count, 1);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX * 2);
 		state.set_subscribed(2);
@@ -966,7 +964,7 @@ describe('CordForumThreadState following the subscription', () => {
 		const { state, lists, timers } = await open_live([post(1, null, 0)]);
 		state.set_subscribed(1);
 		lists[1]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
-		await settle();
+		await wait();
 		assert.isTrue(state.not_found);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
 		state.set_subscribed(2);
@@ -983,7 +981,7 @@ describe('CordForumThreadState following the subscription', () => {
 		assert.isTrue(lists[1]!.signal?.aborted);
 		const { thread, tree } = state;
 		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(2, 3));
-		await settle();
+		await wait();
 		push(post(4, 1, 1, by_bea), thread_at(3, 4));
 		state.set_subscribed(2);
 		assert.strictEqual(state.thread, thread);
@@ -1013,7 +1011,7 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 		assert.strictEqual(lists.length, 2);
 		assert.strictEqual(lists[1]!.method, 'cord_forum_post_change_list');
 		lists[1]!.answer([post(4, 1, 1, by_bea), post(5, 1, 1, by_bea)], false, thread_at(3, 5));
-		await settle();
+		await wait();
 		assert.strictEqual(state.waiting_count, 2);
 		assert.deepEqual(seqs(state.show_waiting()), [4, 5]);
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 4);
@@ -1036,7 +1034,7 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(9, 2));
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
 		push(post(2, 1, 1, by_bea), thread_at(9, 2));
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
@@ -1058,7 +1056,7 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer([post(2, 1, 1, by_bea), post(3, 2, 2, by_bea)], false, thread_at(2, 3));
-		await settle();
+		await wait();
 		assert.strictEqual(state.waiting_count, 2);
 	});
 
@@ -1068,7 +1066,7 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 		push(post(3, 1, 1, by_bea), thread_at(2, 3));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
 		lists[1]!.fail(lost());
-		await settle();
+		await wait();
 		push(post(4, 1, 1, by_bea), thread_at(3, 4));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
 		push(post(5, 1, 1, by_bea), thread_at(4, 5));
@@ -1081,7 +1079,7 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 			false,
 			thread_at(4, 5)
 		);
-		await settle();
+		await wait();
 		assert.strictEqual(state.waiting_count, 4);
 		assert.strictEqual(state.thread?.reply_count, 4);
 	});
@@ -1110,7 +1108,7 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 		const { state, lists, timers } = await open_live([post(1, null, 0)]);
 		const caught = state.catch_up();
 		lists[1]!.answer([post(2, 1, 1, by_bea)], true, thread_at(2, 3));
-		await settle();
+		await wait();
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 2);
 		lists[2]!.answer([post(3, 1, 1, by_bea)], false, thread_at(2, 3));
 		await caught;

@@ -6,6 +6,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import adapter from '@sveltejs/adapter-static';
 import { execSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { svelte_preprocess_mdz } from '@fuzdev/mdz/svelte_preprocess_mdz.ts';
 import { svelte_preprocess_fuz_code } from '@fuzdev/fuz_code/svelte_preprocess_fuz_code.ts';
@@ -111,6 +112,7 @@ export default defineConfig(({ mode }) => {
 						include: ['src/test/**/*.test.ts'],
 						exclude: ['src/test/**/*.cross.test.ts'],
 						setupFiles: ['./src/test/log_off.ts', './src/test/logged_error_gate.ts'],
+						maxWorkers: Math.max(1, Math.ceil(availableParallelism() / 2)),
 						sequence: { groupOrder: 1 }
 					}
 				},

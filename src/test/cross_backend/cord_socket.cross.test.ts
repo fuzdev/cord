@@ -1,12 +1,10 @@
 import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
-import { is_response_for } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
-import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
 
 import { CordCreateOutput, CordListOutput, ERROR_CORD_NOT_FOUND } from '#lib/cord_action_specs.ts';
 import { CORD_OWNER } from '#lib/cord_roles.ts';
-import { call, create_cord, setup_test, ws_target } from './cord_cross_helpers.ts';
+import { call, create_cord, setup_test, ws_target, request_frame } from './cord_cross_helpers.ts';
 
 /**
  * cord's verbs over `/api/ws`, the transport the frontend prefers while its
@@ -17,23 +15,6 @@ import { call, create_cord, setup_test, ws_target } from './cord_cross_helpers.t
  * revocation — is fuz_app's spine suites' (`spine_suites.cross.test.ts`),
  * and the close when a session expires is its `credential_deadline` suite.
  */
-
-/** A JSON-RPC error frame, as the socket answers a refused request. */
-interface ErrorFrame {
-	error: { code: number; data?: { reason?: string } };
-}
-
-/** Send a request whose answer may be an error, and read the frame. */
-const request_frame = async (
-	socket: WsTransportClient,
-	id: string,
-	method: string,
-	params: unknown
-): Promise<unknown> => {
-	const response = socket.wait_for(is_response_for(id));
-	await socket.send({ jsonrpc: '2.0', id, method, params });
-	return response;
-};
 
 describe('cord verbs over the WebSocket', () => {
 	test('a session socket carries cord writes and reads', async () => {
@@ -65,11 +46,9 @@ describe('cord verbs over the WebSocket', () => {
 		// the guest's socket acts as the guest: the cord is masked as missing
 		const socket = await open_session_ws(ws_target, guest, { admitted: false });
 		try {
-			const frame = (await request_frame(socket, 'get', 'cord_get', {
-				cord_id: cord.id
-			})) as ErrorFrame;
-			assert.strictEqual(frame.error.data?.reason, ERROR_CORD_NOT_FOUND);
-			assert.strictEqual(frame.error.code, over_http.error?.code);
+			const frame = await request_frame(socket, 'cord_get', { cord_id: cord.id });
+			assert.strictEqual(frame.error?.data?.reason, ERROR_CORD_NOT_FOUND);
+			assert.strictEqual(frame.error?.code, over_http.error?.code);
 		} finally {
 			await socket.close();
 		}

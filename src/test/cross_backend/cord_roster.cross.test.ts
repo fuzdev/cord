@@ -12,8 +12,7 @@ import {
 	PresenceHoldLostParams,
 	PresenceJoinedParams,
 	PresenceLeftParams,
-	PresenceSetIdsOutput,
-	PresenceWatchOutput
+	PresenceSetIdsOutput
 } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 
 import {
@@ -36,7 +35,9 @@ import {
 	open_socket,
 	setup_test,
 	WAIT_MS,
-	type Fixture
+	type Fixture,
+	settle,
+	subscribe
 } from './cord_cross_helpers.ts';
 
 /**
@@ -58,16 +59,6 @@ import {
  * Each test starts from a fresh keeper and no cords (`_testing_reset`, which
  * drops every hold and watch too).
  */
-
-/** Watch `cord_ids`' sets from `socket`, answering the whole output. */
-const subscribe = async (
-	socket: WsTransportClient,
-	cord_ids: Array<string>
-): Promise<PresenceWatchOutput> =>
-	parse_or_throw(
-		PresenceWatchOutput,
-		await socket.request('presence_watch', { set_ids: cord_ids }, { timeout_ms: WAIT_MS })
-	);
 
 /** Hold `cord_ids`' sets from `socket`, answering the cords held. */
 const hold = async (socket: WsTransportClient, cord_ids: Array<string>): Promise<Array<string>> =>
@@ -93,15 +84,6 @@ const presence_set = async (
 	params: unknown
 ): Promise<CordPresenceSetOutput> =>
 	expect_output(await call(fixture, caller, 'cord_presence_set', params), CordPresenceSetOutput);
-
-/**
- * A round trip on `socket` (a release of a cord it never named), so every
- * frame the server queued for it before is in its `messages` when this
- * returns: a socket's frames arrive in order.
- */
-const settle = async (socket: WsTransportClient): Promise<void> => {
-	await release(socket, [crypto.randomUUID()]);
-};
 
 /** The params of each frame `socket` has heard with `method`. */
 const heard = (socket: WsTransportClient, method: string): Array<unknown> =>

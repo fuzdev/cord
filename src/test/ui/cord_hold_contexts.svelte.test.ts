@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import { CORD_HOLD_CONTEXT_IDS_MAX, type CordHoldContextJson } from '#lib/cord_action_specs.ts';
 import { CordHoldContexts } from '#lib/ui/cord_hold_contexts.svelte.ts';
@@ -13,8 +14,6 @@ type Api = ThrowingApi<FrontendActionsApi>;
 
 const CORD = '11111111-1111-4111-8111-111111111111' as Uuid;
 const THREAD = '33333333-3333-4333-8333-333333333333' as Uuid;
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 /** A reply's context: its thread's title and its parent. */
 const reply_context = (
@@ -62,13 +61,13 @@ describe('CordHoldContexts', () => {
 		assert.isUndefined(contexts.context(reply.id));
 		contexts.ensure([reply, edit]);
 		contexts.ensure([reply, edit]);
-		await settle();
+		await wait();
 		assert.deepEqual(contexts.context(reply.id), reply_context(reply.id, parent));
 		assert.isNull(contexts.context(edit.id), 'one the server leaves out is about nothing written');
 		// a hold first heard of later is read alone
 		const later = create_forum_hold(3, parent, THREAD);
 		contexts.ensure([reply, edit, later]);
-		await settle();
+		await wait();
 		assert.deepEqual(asked, [[reply.id, edit.id], [later.id]]);
 	});
 
@@ -80,7 +79,7 @@ describe('CordHoldContexts', () => {
 		contexts.ensure([message, thread]);
 		contexts.set_subscribed(2);
 		contexts.retry();
-		await settle();
+		await wait();
 		assert.deepEqual(asked, [], 'neither is read, nor read again');
 		for (const hold of [message, thread]) {
 			assert.isNull(contexts.context(hold.id));
@@ -94,7 +93,7 @@ describe('CordHoldContexts', () => {
 		);
 		const { contexts, asked } = create_contexts(() => Promise.resolve({ contexts: [] }));
 		contexts.ensure(holds);
-		await settle();
+		await wait();
 		assert.deepEqual(
 			asked.map((ids) => ids.length),
 			[CORD_HOLD_CONTEXT_IDS_MAX, 1]
@@ -112,16 +111,16 @@ describe('CordHoldContexts', () => {
 				: Promise.resolve({ contexts: [reply_context(reply.id, parent)] })
 		);
 		contexts.ensure([reply]);
-		await settle();
+		await wait();
 		assert.isTrue(contexts.failed(reply.id));
 		assert.isUndefined(contexts.context(reply.id));
 		// shown again, a failed one isn't read on its own
 		contexts.ensure([reply]);
-		await settle();
+		await wait();
 		assert.strictEqual(asked.length, 1);
 		fail = false;
 		contexts.retry();
-		await settle();
+		await wait();
 		assert.isFalse(contexts.failed(reply.id));
 		assert.deepEqual(contexts.context(reply.id), reply_context(reply.id, parent));
 	});
@@ -135,13 +134,13 @@ describe('CordHoldContexts', () => {
 		);
 		contexts.set_subscribed(1);
 		contexts.ensure([reply]);
-		await settle();
+		await wait();
 		contexts.set_subscribed(1);
 		contexts.set_subscribed(null);
 		assert.strictEqual(asked.length, 1, 'the same subscription, or none, reads nothing');
 		body = 'second';
 		contexts.set_subscribed(2);
-		await settle();
+		await wait();
 		assert.strictEqual(asked.length, 2);
 		assert.strictEqual(contexts.context(reply.id)?.answers?.body, 'second');
 	});
@@ -157,11 +156,11 @@ describe('CordHoldContexts', () => {
 		);
 		contexts.set_subscribed(1);
 		contexts.ensure([reply]);
-		await settle();
+		await wait();
 		assert.isTrue(contexts.failed(reply.id));
 		fail = false;
 		contexts.set_subscribed(2);
-		await settle();
+		await wait();
 		assert.deepEqual(asked, [[reply.id], [reply.id]]);
 		assert.isFalse(contexts.failed(reply.id));
 		assert.deepEqual(contexts.context(reply.id), reply_context(reply.id, parent));
@@ -190,14 +189,14 @@ describe('CordHoldContexts', () => {
 			})
 		);
 		contexts.ensure([reply, edit, message]);
-		await settle();
+		await wait();
 		asked.length = 0;
 		contexts.note_post(id(99));
 		contexts.note_post(null, { id: THREAD, title: 'the porch' });
 		assert.deepEqual(asked, [], 'an unrelated post, or a title as read, reads nothing');
 		contexts.note_post(parent);
 		contexts.note_post(null, { id: THREAD, title: 'renamed' });
-		await settle();
+		await wait();
 		assert.deepEqual(asked, [[reply.id], [reply.id, edit.id]]);
 	});
 
@@ -214,13 +213,13 @@ describe('CordHoldContexts', () => {
 		contexts.set_subscribed(1);
 		contexts.ensure([reply]);
 		resolvers[0]!('first');
-		await settle();
+		await wait();
 		contexts.set_subscribed(2);
 		contexts.set_subscribed(3);
 		resolvers[2]!('newest');
-		await settle();
+		await wait();
 		resolvers[1]!('older');
-		await settle();
+		await wait();
 		assert.strictEqual(contexts.context(reply.id)?.answers?.body, 'newest');
 		contexts.dispose();
 		contexts.set_subscribed(4);
@@ -246,7 +245,7 @@ describe('CordHoldContexts', () => {
 		contexts.ensure([reply, failing]);
 		contexts.dispose();
 		for (const settle_one of settlers) settle_one();
-		await settle();
+		await wait();
 		assert.strictEqual(settlers.length, 2);
 		assert.isUndefined(contexts.context(reply.id), 'an answer after dispose sets nothing');
 		assert.isFalse(contexts.failed(failing.id), 'a failure after dispose marks nothing');

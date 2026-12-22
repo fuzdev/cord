@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	ERROR_CORD_HOLD_CHANGED,
@@ -59,8 +60,6 @@ const create_held_lists = () => {
 		});
 	return { lists, cord_hold_list };
 };
-
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const create_state = (api: Partial<Api>, timers = new FakeTimers()) =>
 	new CordHoldsState({ api: create_stub_api<Api>(api), timers });
@@ -156,7 +155,7 @@ describe('CordHoldsState', () => {
 		const third = create_chat_hold(3);
 		state.receive(push(third));
 		held.lists[1]!.resolve([first]);
-		await settle();
+		await wait();
 		assert.deepEqual(
 			state.shown.map((h) => h.body),
 			['m1', 'm3']
@@ -180,7 +179,7 @@ describe('CordHoldsState', () => {
 		assert.lengthOf(state.shown, 1);
 		state.set_subscribed(1);
 		held.lists[1]!.resolve([]);
-		await settle();
+		await wait();
 		assert.deepEqual(state.shown, []);
 	});
 
@@ -200,7 +199,7 @@ describe('CordHoldsState', () => {
 		held.lists[1]!.resolve([]);
 		held.lists[2]!.resolve([pushed]);
 		await refetched;
-		await settle();
+		await wait();
 		assert.deepEqual(
 			state.shown.map((h) => h.body),
 			['m1']
@@ -220,7 +219,7 @@ describe('CordHoldsState', () => {
 		held.lists[2]!.resolve([hold]);
 		await refetched;
 		held.lists[1]!.resolve([]);
-		await settle();
+		await wait();
 		assert.deepEqual(
 			state.shown.map((h) => h.body),
 			['m1']
@@ -238,7 +237,7 @@ describe('CordHoldsState', () => {
 		// read without it, as when its space is hidden from the reader
 		state.set_subscribed(1);
 		held.lists[1]!.resolve([]);
-		await settle();
+		await wait();
 		assert.deepEqual(state.shown, []);
 		state.receive(push(hold));
 		assert.deepEqual(state.shown, []);
@@ -261,7 +260,7 @@ describe('CordHoldsState', () => {
 		await fetched;
 		state.set_subscribed(1);
 		held.lists[1]!.resolve([]);
-		await settle();
+		await wait();
 		// a read begun, which lists it waiting; then it's withdrawn
 		const again = state.fetch(CORD);
 		state.receive(push(gone(hold, 'withdrawn')));
@@ -280,7 +279,7 @@ describe('CordHoldsState', () => {
 		await fetched;
 		state.set_subscribed(1);
 		held.lists[1]!.resolve([]);
-		await settle();
+		await wait();
 		const again = state.fetch(CORD);
 		state.receive(push(refuse(hold)));
 		held.lists[2]!.resolve([hold]);
@@ -447,9 +446,8 @@ describe('CordHoldsState', () => {
 		assert.strictEqual(state.get(refused.id)?.state, 'waiting');
 		assert.strictEqual(sent.at(-1)?.title, 'a title');
 		const lost = state.update(expired.id, 'gone', rules);
-		assert.isTrue(lost.ok);
-		if (lost.ok)
-			assert.deepEqual(await lost.settled, { ok: true, gone: true }, 'its words went nowhere');
+		assert.ok(lost.ok);
+		assert.deepEqual(await lost.settled, { ok: true, gone: true }, 'its words went nowhere');
 		assert.isUndefined(state.shown.find((h) => h.id === expired.id));
 		assert.deepEqual(state.update(expired.id, 'more', rules), {
 			ok: false,
@@ -503,7 +501,7 @@ describe('CordHoldsState', () => {
 			cord_error_text(state.hold_approve.error(hold.id), CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS),
 			'It changed since you read it. It shows as it is now, to look over again.'
 		);
-		await settle();
+		await wait();
 		assert.strictEqual(lists, 2);
 		assert.strictEqual(state.get(hold.id)?.body, 'changed');
 		assert.isTrue(await state.approve(state.get(hold.id)!));
@@ -554,7 +552,7 @@ describe('CordHoldsState', () => {
 			cord_error_text(state.hold_refuse.error(hold.id), CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS),
 			'It changed since you read it. It shows as it is now, to look over again.'
 		);
-		await settle();
+		await wait();
 		assert.strictEqual(lists, 2);
 		assert.deepEqual(
 			state.open.map((h) => [h.state, h.revision]),
@@ -574,7 +572,7 @@ describe('CordHoldsState', () => {
 		assert.isNull(state.cord_id);
 		assert.deepEqual(state.shown, []);
 		held.lists[1]!.resolve([create_chat_hold(2)]);
-		await settle();
+		await wait();
 		assert.deepEqual(state.shown, []);
 		assert.isNull(state.loaded_cord_id);
 	});

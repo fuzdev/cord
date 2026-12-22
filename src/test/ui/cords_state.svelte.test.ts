@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	ERROR_CORD_APPROVAL_FORBIDDEN,
@@ -71,7 +72,7 @@ describe('CordsState', () => {
 		resolvers[0]!({ cords: [] });
 		resolvers[1]!({ cords: [cord('the porch')] });
 		await refreshing;
-		await new Promise((r) => setTimeout(r));
+		await wait();
 		assert.isTrue(state.list.succeeded);
 		assert.deepEqual(
 			state.cords.map((c) => c.name),

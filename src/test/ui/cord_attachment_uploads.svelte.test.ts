@@ -1,5 +1,6 @@
 import { assert, describe, test } from 'vitest';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_ATTACHMENT_MAX,
@@ -79,9 +80,6 @@ const create_object_urls = () => {
 	};
 };
 
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 const create = () => {
 	const held = create_held_transport();
 	const urls = create_object_urls();
@@ -117,14 +115,14 @@ describe('CordAttachmentUploads', () => {
 		assert.isTrue(uploads.uploading);
 
 		requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		assert.strictEqual(requests.length, 2);
 		assert.strictEqual(requests[1]!.request.name, 'b.png');
 		assert.deepEqual(statuses(uploads), ['uploaded', 'uploading']);
 		assert.strictEqual(uploads.files[0]!.hash, HASH_A);
 
 		requests[1]!.answer({ body: { hash: HASH_B, size: 3 } });
-		await settle();
+		await wait();
 		assert.deepEqual(statuses(uploads), ['uploaded', 'uploaded']);
 		assert.isFalse(uploads.uploading);
 	});
@@ -137,7 +135,7 @@ describe('CordAttachmentUploads', () => {
 		requests[0]!.request.on_progress(1000);
 		assert.strictEqual(uploads.files[0]!.loaded, 1000);
 		requests[0]!.answer({ body: { hash: HASH_A, size: 1000 } });
-		await settle();
+		await wait();
 		assert.strictEqual(uploads.files[0]!.loaded, 1000);
 	});
 
@@ -199,7 +197,7 @@ describe('CordAttachmentUploads', () => {
 		assert.strictEqual(requests[1]!.request.name, 'b.pdf');
 		// the aborted upload's late answer changes nothing
 		requests[0]!.fail(new DOMException('aborted', 'AbortError'));
-		await settle();
+		await wait();
 		assert.deepEqual(statuses(uploads), ['uploading']);
 	});
 
@@ -207,7 +205,7 @@ describe('CordAttachmentUploads', () => {
 		const { uploads, requests, timers } = create();
 		uploads.add([source('a.pdf'), source('b.pdf')]);
 		requests[0]!.answer({ status: 429, body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY } });
-		await settle();
+		await wait();
 		assert.deepEqual(statuses(uploads), ['waiting', 'queued']);
 		assert.isFalse(uploads.failed);
 		assert.isTrue(uploads.uploading, 'still on its way');
@@ -221,13 +219,13 @@ describe('CordAttachmentUploads', () => {
 
 		// the wait grows while the server stays busy
 		requests[1]!.answer({ status: 429, body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY } });
-		await settle();
+		await wait();
 		timers.advance(CORD_ATTACHMENT_BUSY_RETRY_DELAY * 2 - 1);
 		assert.strictEqual(requests.length, 2);
 		timers.advance(1);
 		assert.strictEqual(requests.length, 3);
 		requests[2]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		assert.deepEqual(statuses(uploads), ['uploaded', 'uploading']);
 	});
 
@@ -239,7 +237,7 @@ describe('CordAttachmentUploads', () => {
 			body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY },
 			retry_after: 5
 		});
-		await settle();
+		await wait();
 		assert.deepEqual(statuses(uploads), ['waiting']);
 		timers.advance(4_999);
 		assert.strictEqual(requests.length, 1);
@@ -252,7 +250,7 @@ describe('CordAttachmentUploads', () => {
 		uploads.add([source('a.pdf')]);
 		for (let i = 0; i < 8; i++) {
 			requests[i]!.answer({ status: 429, body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY } });
-			await settle();
+			await wait();
 			timers.advance(CORD_ATTACHMENT_BUSY_RETRY_DELAY_MAX);
 		}
 		assert.strictEqual(requests.length, 9);
@@ -262,7 +260,7 @@ describe('CordAttachmentUploads', () => {
 		const { uploads, requests, timers } = create();
 		uploads.add([source('a.pdf'), source('b.pdf')]);
 		requests[0]!.answer({ status: 429, body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY } });
-		await settle();
+		await wait();
 		uploads.remove(uploads.files[0]!.key);
 		assert.strictEqual(timers.pending_count, 0);
 		assert.strictEqual(requests.length, 2);
@@ -303,7 +301,7 @@ describe('CordAttachmentUploads', () => {
 			const { uploads, requests } = create();
 			uploads.add([source('a.pdf'), source('b.pdf')]);
 			requests[0]!.answer(answer);
-			await settle();
+			await wait();
 			assert.deepEqual(statuses(uploads), ['failed', 'uploading'], JSON.stringify(answer));
 			assert.isTrue(uploads.failed);
 			const text = words(uploads, 0);
@@ -317,10 +315,10 @@ describe('CordAttachmentUploads', () => {
 		const { uploads, requests } = create();
 		uploads.add([source('a.pdf'), source('b.pdf')]);
 		requests[0]!.answer({ status: 429, body: { error: 'rate_limit_exceeded', retry_after: 30 } });
-		await settle();
+		await wait();
 		assert.deepEqual(uploads.files[0]!.error, { kind: 'rate_limited', retry_after: 30 });
 		requests[1]!.fail(new TypeError('network'));
-		await settle();
+		await wait();
 		assert.strictEqual(uploads.files[1]!.error?.kind, 'connection');
 	});
 
@@ -328,12 +326,12 @@ describe('CordAttachmentUploads', () => {
 		const { uploads, requests } = create();
 		uploads.add([source('a.pdf')]);
 		requests[0]!.answer({ status: 0 });
-		await settle();
+		await wait();
 		uploads.retry(uploads.files[0]!.key);
 		assert.deepEqual(statuses(uploads), ['uploading']);
 		assert.isNull(uploads.files[0]!.error);
 		requests[1]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		assert.deepEqual(statuses(uploads), ['uploaded']);
 	});
 
@@ -344,10 +342,10 @@ describe('CordAttachmentUploads', () => {
 			let answered: unknown = null;
 			void uploads.ready().then((r) => (answered = r));
 			requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-			await settle();
+			await wait();
 			assert.isNull(answered, 'one still on its way');
 			requests[1]!.answer({ body: { hash: HASH_B, size: 3 } });
-			await settle();
+			await wait();
 			assert.deepEqual(answered, {
 				ok: true,
 				attachments: [
@@ -371,11 +369,11 @@ describe('CordAttachmentUploads', () => {
 			let answered: unknown = null;
 			void uploads.ready().then((r) => (answered = r));
 			requests[0]!.answer({ status: 429, body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY } });
-			await settle();
+			await wait();
 			assert.isNull(answered);
 			timers.advance(CORD_ATTACHMENT_BUSY_RETRY_DELAY);
 			requests[1]!.answer({ body: { hash: HASH_A, size: 3 } });
-			await settle();
+			await wait();
 			assert.deepEqual(answered, {
 				ok: true,
 				attachments: [{ hash: HASH_A, name: 'a.pdf', content_type: 'application/pdf' }]
@@ -387,7 +385,7 @@ describe('CordAttachmentUploads', () => {
 			uploads.add([source('a.pdf'), source('b.pdf')]);
 			const ready = uploads.ready();
 			requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-			await settle();
+			await wait();
 			uploads.remove(uploads.files[1]!.key);
 			assert.deepEqual(await ready, {
 				ok: true,
@@ -402,7 +400,7 @@ describe('CordAttachmentUploads', () => {
 		const nonce = uploads.take_nonce('look');
 		assert.strictEqual(uploads.take_nonce('look'), nonce);
 		requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		// a retry of the create waits on nothing and uploads nothing again
 		assert.deepEqual(await uploads.ready(), {
 			ok: true,
@@ -431,7 +429,7 @@ describe('CordAttachmentUploads', () => {
 		assert.strictEqual(requests.length, 1, 'b waits for a');
 		assert.deepEqual(statuses(uploads), ['uploading', 'queued']);
 		requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		assert.strictEqual(requests.length, 2);
 	});
 
@@ -440,16 +438,16 @@ describe('CordAttachmentUploads', () => {
 		uploads.add([source('a.pdf'), source('b.pdf')]);
 		const busy = { status: 429, body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY } };
 		requests[0]!.answer(busy);
-		await settle();
+		await wait();
 		timers.advance(CORD_ATTACHMENT_BUSY_RETRY_DELAY);
 		requests[1]!.answer(busy);
-		await settle();
+		await wait();
 		timers.advance(CORD_ATTACHMENT_BUSY_RETRY_DELAY * 2);
 		requests[2]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		// b, busy: back to the first wait
 		requests[3]!.answer(busy);
-		await settle();
+		await wait();
 		timers.advance(CORD_ATTACHMENT_BUSY_RETRY_DELAY - 1);
 		assert.strictEqual(requests.length, 4);
 		timers.advance(1);
@@ -464,7 +462,7 @@ describe('CordAttachmentUploads', () => {
 			body: { error: ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY },
 			retry_after: 0
 		});
-		await settle();
+		await wait();
 		timers.advance(CORD_ATTACHMENT_BUSY_RETRY_DELAY - 1);
 		assert.strictEqual(requests.length, 1, 'no instant retry');
 		timers.advance(1);
@@ -491,7 +489,7 @@ describe('CordAttachmentUploads', () => {
 		const nonce = uploads.take_nonce('look');
 		assert.strictEqual(uploads.peek_nonce, nonce);
 		requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		assert.isNull(uploads.landed('another'));
 		assert.strictEqual(uploads.files.length, 1);
 		assert.strictEqual(uploads.landed(nonce), 'look', 'the text that send carried');
@@ -504,16 +502,16 @@ describe('CordAttachmentUploads', () => {
 		uploads.add([source('a.pdf'), source('b.pdf')]);
 		const nonce = uploads.take_nonce('look');
 		requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		requests[1]!.answer({ body: { hash: HASH_B, size: 3 } });
-		await settle();
+		await wait();
 		uploads.reupload();
 		assert.deepEqual(statuses(uploads), ['uploading', 'queued']);
 		assert.isNull(uploads.files[0]!.hash);
 		assert.isTrue(uploads.uploading);
 		const ready = uploads.ready();
 		requests[2]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		requests[3]!.answer({ body: { hash: HASH_B, size: 3 } });
 		assert.deepEqual(await ready, {
 			ok: true,
@@ -530,7 +528,7 @@ describe('CordAttachmentUploads', () => {
 		uploads.add([source('a.pdf')]);
 		const nonce = uploads.take_nonce('look');
 		requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		uploads.add([source('b.pdf')]);
 		assert.isNull(uploads.peek_nonce, 'the form changed: the nonce is retired');
 		assert.isNull(uploads.landed(nonce), 'the first message landing lets nothing go');
@@ -546,7 +544,7 @@ describe('CordAttachmentUploads', () => {
 		uploads.add([source('a.pdf'), source('b.pdf')]);
 		const nonce = uploads.take_nonce('look');
 		requests[0]!.answer({ body: { hash: HASH_A, size: 3 } });
-		await settle();
+		await wait();
 		uploads.remove(uploads.files[1]!.key);
 		assert.isNull(uploads.landed(nonce));
 		assert.strictEqual(uploads.files.length, 1);

@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	ERROR_CORD_NOT_FOUND,
@@ -190,8 +191,6 @@ describe('CordPageState', () => {
 });
 
 describe('CordPageState.ensure_actors', () => {
-	const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 	/**
 	 * The porch open with a list of `loaded`, its later member lists answered by
 	 * hand, in call order.
@@ -216,11 +215,11 @@ describe('CordPageState.ensure_actors', () => {
 									username: `user_${id[0]}`
 								}))
 							});
-							return settle();
+							return wait();
 						},
 						fail: () => {
 							reject(new Error('unreachable'));
-							return settle();
+							return wait();
 						}
 					});
 				})
@@ -238,29 +237,29 @@ describe('CordPageState.ensure_actors', () => {
 		assert.strictEqual(name(BEA), 'a former member');
 		cord_page.ensure_actors(PORCH_ID, [ALICE, BEA]);
 		assert.strictEqual(name(BEA), 'someone');
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 		await lists[1]!.answer([ALICE, BEA]);
 		assert.strictEqual(name(BEA), 'user_b');
 		cord_page.ensure_actors(PORCH_ID, [ALICE, BEA]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 	});
 
 	test('one no load finds is a former member, asked for once', async () => {
 		const { cord_page, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		await lists[1]!.answer([ALICE]);
 		assert.strictEqual(name(BEA), 'a former member');
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
 		cord_page.ensure_actors(PORCH_ID, [BEA, BEA]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 		// and another is still looked for
 		cord_page.ensure_actors(PORCH_ID, [BEA, CYD]);
 		assert.strictEqual(name(BEA), 'a former member');
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 	});
 
@@ -268,11 +267,11 @@ describe('CordPageState.ensure_actors', () => {
 		const { cord_page, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
 		cord_page.ensure_actors(PORCH_ID, [BEA, CYD]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 		// read before he joined, so it says nothing of him
 		cord_page.ensure_actors(PORCH_ID, [BEA, CYD, DOV]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 		await lists[1]!.answer([ALICE, BEA, CYD]);
 		assert.strictEqual(name(BEA), 'user_b');
@@ -280,14 +279,14 @@ describe('CordPageState.ensure_actors', () => {
 		assert.strictEqual(lists.length, 3);
 		await lists[2]!.answer([ALICE, BEA, CYD, DOV]);
 		assert.strictEqual(name(DOV), 'user_d');
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 	});
 
 	test('a purged account, the viewer, and members held ask for nothing', async () => {
 		const { cord_page, lists } = await open_porch([BEA]);
 		cord_page.ensure_actors(PORCH_ID, [null, ALICE, BEA]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 1);
 	});
 
@@ -295,7 +294,7 @@ describe('CordPageState.ensure_actors', () => {
 		const { cord_page, lists, name } = await open_porch();
 		const fetched = cord_page.fetch_members(PORCH_ID);
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 		await lists[1]!.answer([ALICE, BEA]);
 		await fetched;
@@ -317,7 +316,7 @@ describe('CordPageState.ensure_actors', () => {
 	test('a load that another supersedes is read again', async () => {
 		const { cord_page, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		void cord_page.members_state.fetch(PORCH_ID);
 		await lists[1]!.answer([ALICE, BEA]);
 		assert.strictEqual(name(BEA), 'someone');
@@ -332,7 +331,7 @@ describe('CordPageState.ensure_actors', () => {
 	test('one named again while a load for them runs is answered by it', async () => {
 		const { cord_page, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
 		await lists[1]!.answer([ALICE]);
 		assert.strictEqual(name(BEA), 'a former member');
@@ -342,7 +341,7 @@ describe('CordPageState.ensure_actors', () => {
 	test('a cord moved on from isn’t loaded over the next one', async () => {
 		const { cord_page, route, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		route.cord_id = YARD_ID;
 		void cord_page.fetch_members(YARD_ID);
 		await lists[2]!.answer([ALICE]);
@@ -382,13 +381,13 @@ describe('CordPageState.ensure_actors', () => {
 	test('a failed load isn’t tried again until someone’s named again', async () => {
 		const { cord_page, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		await lists[1]!.fail();
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2);
 		assert.strictEqual(name(BEA), 'someone');
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 		await lists[2]!.answer([ALICE, BEA]);
 		assert.strictEqual(name(BEA), 'user_b');
@@ -397,7 +396,7 @@ describe('CordPageState.ensure_actors', () => {
 	test('a cord moved off and back is looked up afresh, once', async () => {
 		const { cord_page, route, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		route.cord_id = YARD_ID;
 		await cord_page.cord_state.fetch(YARD_ID);
 		void cord_page.fetch_members(YARD_ID);
@@ -420,7 +419,7 @@ describe('CordPageState.ensure_actors', () => {
 	test('a former member of one cord is looked up afresh in the next', async () => {
 		const { cord_page, route, lists, name } = await open_porch();
 		cord_page.ensure_actors(PORCH_ID, [BEA]);
-		await settle();
+		await wait();
 		await lists[1]!.answer([ALICE]);
 		assert.strictEqual(name(BEA), 'a former member');
 		route.cord_id = YARD_ID;
@@ -429,7 +428,7 @@ describe('CordPageState.ensure_actors', () => {
 		await lists[2]!.answer([ALICE]);
 		cord_page.ensure_actors(YARD_ID, [BEA]);
 		assert.strictEqual(name(BEA), 'someone');
-		await settle();
+		await wait();
 		await lists[3]!.answer([ALICE, BEA]);
 		assert.strictEqual(name(BEA), 'user_b');
 	});

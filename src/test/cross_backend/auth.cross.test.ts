@@ -1,7 +1,5 @@
 import { assert, describe, test } from 'vitest';
 import { inject_backend_handle } from '@fuzdev/fuz_app/testing/cross_backend/provided_context.ts';
-import { default_cross_process_setup } from '@fuzdev/fuz_app/testing/cross_backend/setup.ts';
-import { cross_rpc_call } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
 import { SPINE_SSE_PATH } from '@fuzdev/fuz_app/testing/cross_backend/spine_surface_constants.ts';
 import { DEFAULT_TEST_PASSWORD } from '@fuzdev/fuz_app/testing/test_credentials.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
@@ -12,7 +10,7 @@ import {
 } from '@fuzdev/fuz_app/http/error_schemas.ts';
 
 import { CORD_SESSION_COOKIE_NAME } from './cord_backend_config.ts';
-import { json_post } from './cord_cross_helpers.ts';
+import { json_post, call, setup_test } from './cord_cross_helpers.ts';
 
 /**
  * cord's auth checks the shared spine suites (`spine_suites.cross.test.ts`)
@@ -26,8 +24,7 @@ import { json_post } from './cord_cross_helpers.ts';
  */
 
 const handle = inject_backend_handle();
-const setup_test = default_cross_process_setup(handle);
-const { rpc_path, bootstrap } = handle.config;
+const { bootstrap } = handle.config;
 
 /** The response's flat REST error string, or `undefined`. */
 const read_error = async (res: Response): Promise<unknown> => {
@@ -77,13 +74,7 @@ describe('invite minting', () => {
 	test('a member cannot mint invites', async () => {
 		const fixture = await setup_test();
 		const member = await fixture.create_account({ username: 'member' });
-		const res = await cross_rpc_call(
-			fixture.fresh_transport(),
-			rpc_path,
-			'invite_create',
-			{ username: 'friend' },
-			member.create_session_headers()
-		);
+		const res = await call(fixture, member, 'invite_create', { username: 'friend' });
 		assert.ok(!res.ok);
 		assert.strictEqual(res.error?.code, JSONRPC_ERROR_CODES.forbidden);
 	});
@@ -101,22 +92,10 @@ describe('admin RPC gate', () => {
 			['app_settings_get', undefined]
 		];
 		for (const [method, params] of calls) {
-			const as_keeper = await cross_rpc_call(
-				fixture.transport,
-				rpc_path,
-				method,
-				params,
-				fixture.create_session_headers()
-			);
+			const as_keeper = await call(fixture, fixture, method, params);
 			assert.ok(as_keeper.ok, `keeper ${method}: ${JSON.stringify(as_keeper.error)}`);
 
-			const as_member = await cross_rpc_call(
-				fixture.fresh_transport(),
-				rpc_path,
-				method,
-				params,
-				member.create_session_headers()
-			);
+			const as_member = await call(fixture, member, method, params);
 			assert.ok(!as_member.ok, `member ${method} must be refused`);
 			assert.strictEqual(as_member.error?.code, JSONRPC_ERROR_CODES.forbidden, method);
 		}

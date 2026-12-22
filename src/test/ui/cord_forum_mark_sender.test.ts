@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_FORUM_READ_SEQS_MAX,
@@ -28,9 +29,6 @@ const path = (thread: number, space = 1): CordForumThreadPath => ({
 	space_id: to_row_id(space),
 	thread_id: to_row_id(100 + thread)
 });
-
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const create = () => {
 	const timers = new FakeTimers();
@@ -73,14 +71,14 @@ describe('CordForumMarkSender', () => {
 		timers.advance(CORD_FORUM_MARK_INTERVAL * 5);
 		assert.strictEqual(calls.length, 1);
 		calls[0]!.answer();
-		await settle();
+		await wait();
 		assert.deepEqual(sent, [path(1).thread_id]);
 		timers.advance(CORD_FORUM_MARK_INTERVAL - 1);
 		assert.strictEqual(calls.length, 1);
 		timers.advance(1);
 		assert.deepEqual(calls[1]!.input, { ...path(1), seqs: [4] });
 		calls[1]!.answer();
-		await settle();
+		await wait();
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		assert.deepEqual(calls[2]!.input, { ...path(2), seqs: [5] });
 	});
@@ -92,7 +90,7 @@ describe('CordForumMarkSender', () => {
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		assert.strictEqual(calls[0]!.input.seqs.length, CORD_FORUM_READ_SEQS_MAX);
 		calls[0]!.answer();
-		await settle();
+		await wait();
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		assert.deepEqual(calls[1]!.input.seqs, [CORD_FORUM_READ_SEQS_MAX + 1]);
 	});
@@ -110,7 +108,7 @@ describe('CordForumMarkSender', () => {
 			[[3], [4], [5]]
 		);
 		for (const call of calls) call.answer();
-		await settle();
+		await wait();
 		assert.strictEqual(timers.pending_count, 0);
 	});
 
@@ -119,7 +117,7 @@ describe('CordForumMarkSender', () => {
 		sender.add(path(1), [3]);
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		calls[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		sender.add(path(1), [4]);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY - 1);
 		assert.strictEqual(calls.length, 1);
@@ -127,7 +125,7 @@ describe('CordForumMarkSender', () => {
 		assert.deepEqual(new Set(calls[1]!.input.seqs), new Set([3, 4]));
 		assert.deepEqual(sent, []);
 		calls[1]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(calls.length, 2, 'each wait is longer');
 		sender.flush();
@@ -142,16 +140,16 @@ describe('CordForumMarkSender', () => {
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		sender.add(path(1), [6]);
 		calls[0]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
-		await settle();
+		await wait();
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		assert.deepEqual(calls[1]!.input, { ...path(2), seqs: [4] });
 		sender.add(path(1), [7]);
 		calls[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
-		await settle();
+		await wait();
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		assert.deepEqual(calls[2]!.input, { ...path(3, 2), seqs: [5] });
 		calls[2]!.answer();
-		await settle();
+		await wait();
 		assert.strictEqual(timers.pending_count, 0);
 	});
 
@@ -175,11 +173,11 @@ describe('CordForumMarkSender', () => {
 		sender.reset();
 		sender.add(path(2), [5]);
 		calls[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		timers.advance(CORD_FORUM_MARK_INTERVAL);
 		assert.deepEqual(calls[1]!.input, { ...path(2), seqs: [5] });
 		calls[1]!.answer();
-		await settle();
+		await wait();
 		assert.deepEqual(sent, [path(2).thread_id]);
 		assert.strictEqual(timers.pending_count, 0);
 	});

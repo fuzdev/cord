@@ -22,6 +22,8 @@ import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 import { is_response_for } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
+import { PresenceWatchOutput } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 
 import {
 	CordApprovalSetOutput,
@@ -202,7 +204,49 @@ export const close_all = async (sockets: Array<WsTransportClient>): Promise<void
 	await Promise.all(sockets.map((socket) => socket.close()));
 };
 
-let next_rpc_id = 0;
+/**
+ * A round trip on `socket` (an unwatch of a cord it never named), so every
+ * frame the server queued for it before is in its `messages` when this
+ * returns: a socket's frames arrive in order.
+ */
+export const settle = async (socket: WsTransportClient): Promise<void> => {
+	await socket.request(
+		'presence_unwatch',
+		{ set_ids: [crypto.randomUUID()] },
+		{ timeout_ms: WAIT_MS }
+	);
+};
+
+/** Subscribe `socket` to `cord_ids` (`presence_watch`), answering the snapshots. */
+export const subscribe = async (
+	socket: WsTransportClient,
+	cord_ids: Array<string>
+): Promise<PresenceWatchOutput> =>
+	parse_or_throw(
+		PresenceWatchOutput,
+		await socket.request('presence_watch', { set_ids: cord_ids }, { timeout_ms: WAIT_MS })
+	);
+
+/** An answer's frame: a `result`, or a refusal's `error`. */
+export interface ResponseFrame {
+	result?: unknown;
+	error?: { code: number; message?: string; data?: { reason?: string } };
+}
+
+let next_frame_id = 0;
+
+/** Send `method` over `socket` and read the answer's frame, a refusal or not. */
+export const request_frame = async (
+	socket: WsTransportClient,
+	method: string,
+	params: unknown,
+	timeout_ms = WAIT_MS
+): Promise<ResponseFrame> => {
+	const id = `frame_${++next_frame_id}`;
+	const response = socket.wait_for<ResponseFrame>(is_response_for(id), timeout_ms);
+	await socket.send({ jsonrpc: '2.0', id, method, params });
+	return response;
+};
 
 /**
  * `method` over `socket`, throwing a refusal as its JSON-RPC error object,
@@ -215,12 +259,7 @@ export const request_rpc = async (
 	params: unknown,
 	timeout_ms = WAIT_MS
 ): Promise<unknown> => {
-	const id = `rpc_${++next_rpc_id}`;
-	await socket.send({ jsonrpc: '2.0', id, method, params });
-	const frame: { result?: unknown; error?: { message?: string } } = await socket.wait_for(
-		is_response_for(id),
-		timeout_ms
-	);
+	const frame = await request_frame(socket, method, params, timeout_ms);
 	if (frame.error !== undefined) {
 		throw Object.assign(new Error(frame.error.message ?? method), frame.error);
 	}

@@ -7,7 +7,6 @@ import {
 	is_notification_with
 } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
 import type { WsTransportClient } from '@fuzdev/fuz_app/testing/transports/ws_transport.ts';
-import { PresenceWatchOutput } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
 
 import {
 	assert_refused,
@@ -21,7 +20,9 @@ import {
 	setup_test,
 	WAIT_MS,
 	type Caller,
-	type Fixture
+	type Fixture,
+	settle,
+	subscribe
 } from './cord_cross_helpers.ts';
 import {
 	CordApprovalSetOutput,
@@ -114,25 +115,6 @@ const hold_params = (h: CordHoldJson) => ({
 	space_id: h.space_id,
 	hold_id: h.id
 });
-
-/**
- * A round trip on `socket`, so every frame queued for it before is in its
- * `messages` when this returns.
- */
-const settle = async (socket: WsTransportClient): Promise<void> => {
-	await socket.request(
-		'presence_unwatch',
-		{ set_ids: [crypto.randomUUID()] },
-		{ timeout_ms: WAIT_MS }
-	);
-};
-
-const subscribe = async (socket: WsTransportClient, cord_id: string): Promise<void> => {
-	parse_or_throw(
-		PresenceWatchOutput,
-		await socket.request('presence_watch', { set_ids: [cord_id] }, { timeout_ms: WAIT_MS })
-	);
-};
 
 /** The `cord_hold_event` params `socket` has heard so far. */
 const hold_events = (socket: WsTransportClient): Array<CordHoldEventParams> =>
@@ -316,7 +298,7 @@ describe('approval', () => {
 			WsTransportClient
 		];
 		try {
-			for (const socket of sockets) await subscribe(socket, cord.id);
+			for (const socket of sockets) await subscribe(socket, [cord.id]);
 			const held = await hold(fixture, ada, cord.id, nook, 'just us');
 			for (const socket of [owner_socket, ada_socket, cyd_socket]) {
 				await socket.wait_for(
@@ -396,7 +378,7 @@ describe('approval', () => {
 		if (held.outcome !== 'waiting') assert.fail('the edit waits');
 		const sockets = [await open_socket(fixture), await open_socket(ada)];
 		try {
-			for (const socket of sockets) await subscribe(socket, cord.id);
+			for (const socket of sockets) await subscribe(socket, [cord.id]);
 			await approval(false);
 			const written = expect_output(await edit('v2'), CordChatMessageUpdateOutput);
 			assert.strictEqual(written.outcome, 'written');
@@ -503,7 +485,7 @@ describe('approval', () => {
 			}
 		};
 		try {
-			for (const socket of sockets) await subscribe(socket, cord.id);
+			for (const socket of sockets) await subscribe(socket, [cord.id]);
 			// the kind's edit answers the message as it stands
 			const held = await edit('changed');
 			if (held.outcome !== 'waiting') assert.fail('the edit waits');
@@ -557,7 +539,7 @@ describe('approval in a forum', () => {
 		const sockets = [await open_socket(fixture), await open_socket(ada)];
 		const [owner_socket, ada_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
-			for (const socket of sockets) await subscribe(socket, cord.id);
+			for (const socket of sockets) await subscribe(socket, [cord.id]);
 			const nonce = crypto.randomUUID();
 			const held = to_hold(
 				expect_output(
@@ -763,7 +745,7 @@ describe('approval in a forum', () => {
 		});
 		const sockets = [await open_socket(ada)];
 		try {
-			for (const socket of sockets) await subscribe(socket, cord.id);
+			for (const socket of sockets) await subscribe(socket, [cord.id]);
 			expect_output(
 				await call(fixture, fixture, 'cord_hold_approve', {
 					...hold_params(retitled),
@@ -799,7 +781,7 @@ describe('approval in a forum', () => {
 		const sockets = [await open_socket(fixture), await open_socket(ada)];
 		const [owner_socket, ada_socket] = sockets as [WsTransportClient, WsTransportClient];
 		try {
-			for (const socket of sockets) await subscribe(socket, cord.id);
+			for (const socket of sockets) await subscribe(socket, [cord.id]);
 			const read = await hold(fixture, ada, cord.id, table, 'the first words');
 			const changed = expect_output(
 				await call(fixture, ada, 'cord_hold_update', {
@@ -913,7 +895,7 @@ describe('approval in a forum', () => {
 			}
 		};
 		try {
-			for (const socket of sockets) await subscribe(socket, cord.id);
+			for (const socket of sockets) await subscribe(socket, [cord.id]);
 			assert.isTrue(await posts_wait(ada));
 
 			// the cord's switch off: ada's posts no longer wait

@@ -1,4 +1,5 @@
 import { assert, describe, test } from 'vitest';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_CATCH_UP_RETRY_DELAY,
@@ -34,23 +35,20 @@ const create_held = () => {
 	return { catch_up, reads, timers, stopped, view };
 };
 
-/** Lets a read's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 describe('CordCatchUp', () => {
 	test('a success starts the backoff over', async () => {
 		const { catch_up, reads, timers } = create_held();
 		void catch_up.run();
 		reads[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		assert.isTrue(catch_up.retrying);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.isFalse(catch_up.retrying);
 		reads[1]!.done();
-		await settle();
+		await wait();
 		void catch_up.run();
 		reads[2]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(reads.length, 4);
 	});
@@ -59,11 +57,11 @@ describe('CordCatchUp', () => {
 		const { catch_up, reads, timers } = create_held();
 		void catch_up.run();
 		reads[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		void catch_up.run();
 		assert.strictEqual(timers.pending_count, 0);
 		reads[1]!.done();
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
 		assert.strictEqual(reads.length, 2);
 	});
@@ -73,13 +71,13 @@ describe('CordCatchUp', () => {
 		catch_up.set_subscribed(1);
 		void catch_up.run();
 		reads[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		assert.strictEqual(reads.length, 1);
 		assert.isTrue(catch_up.retrying);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		catch_up.set_subscribed(2);
 		reads[1]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		assert.strictEqual(reads.length, 3);
 	});
 
@@ -89,15 +87,15 @@ describe('CordCatchUp', () => {
 		assert.isNull(reads[0]!.missed_since, 'no subscription');
 		catch_up.set_subscribed(1);
 		reads[0]!.done();
-		await settle();
+		await wait();
 		assert.strictEqual(reads[1]!.missed_since, 1);
 		reads[1]!.done();
-		await settle();
+		await wait();
 		void catch_up.run();
 		assert.isNull(reads[2]!.missed_since, 'covered');
 		// nothing reached the view while its space was gone, subscribed or not
 		reads[2]!.fail(GONE);
-		await settle();
+		await wait();
 		catch_up.resume();
 		assert.strictEqual(reads[3]!.missed_since, 1);
 	});
@@ -107,14 +105,14 @@ describe('CordCatchUp', () => {
 		catch_up.set_subscribed(1);
 		catch_up.stop();
 		reads[0]!.done();
-		await settle();
+		await wait();
 		catch_up.resume();
 		assert.strictEqual(reads[1]!.missed_since, 1);
 		// nor when they start again before it ends
 		catch_up.stop();
 		catch_up.resume();
 		reads[1]!.done();
-		await settle();
+		await wait();
 		assert.strictEqual(reads[2]!.missed_since, 1);
 	});
 
@@ -122,7 +120,7 @@ describe('CordCatchUp', () => {
 		const { catch_up, reads, timers, stopped } = create_held();
 		catch_up.set_subscribed(1);
 		reads[0]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		catch_up.stop();
 		assert.strictEqual(timers.pending_count, 0);
 		await catch_up.run();
@@ -132,7 +130,7 @@ describe('CordCatchUp', () => {
 		catch_up.covered(1);
 		assert.strictEqual(reads.length, 2);
 		reads[1]!.fail(GONE);
-		await settle();
+		await wait();
 		assert.deepEqual(stopped, [GONE]);
 		assert.strictEqual(timers.pending_count, 0);
 		catch_up.resume();
@@ -143,10 +141,10 @@ describe('CordCatchUp', () => {
 		const { catch_up, reads, timers, view } = create_held();
 		catch_up.set_subscribed(1);
 		reads[0]!.done();
-		await settle();
+		await wait();
 		void catch_up.run();
 		reads[1]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		assert.strictEqual(timers.pending_count, 1);
 		catch_up.reset();
 		assert.strictEqual(timers.pending_count, 0);
@@ -154,14 +152,14 @@ describe('CordCatchUp', () => {
 		catch_up.covered(null);
 		assert.strictEqual(reads.length, 3);
 		reads[2]!.fail(new Error('lost'));
-		await settle();
+		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(reads.length, 4, 'at the first delay again');
 		view.ready = false;
 		catch_up.reset();
 		assert.isTrue(reads[3]!.signal.aborted);
 		reads[3]!.fail(new Error('aborted'));
-		await settle();
+		await wait();
 		assert.strictEqual(timers.pending_count, 0);
 		assert.isNull(catch_up.slot.error);
 	});

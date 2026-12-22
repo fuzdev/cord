@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	ERROR_CORD_MEMBER_NOT_FOUND,
@@ -57,8 +58,6 @@ const create_held_api = () => {
 	return { api, lists, changes };
 };
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 const restricted = (...actor_ids: Array<Uuid>): CordSpaceMemberListOutput => ({
 	restricted: true,
 	actor_ids
@@ -79,7 +78,7 @@ const loaded = async (output: CordSpaceMemberListOutput = restricted(BEA)) => {
 	const audience = new CordSpaceAudienceState({ api: held.api });
 	audience.ensure(PORCH, HEARTH);
 	held.lists[0]!.answer(output);
-	await settle();
+	await wait();
 	return { ...held, audience };
 };
 
@@ -96,11 +95,11 @@ describe('CordSpaceAudienceState', () => {
 		const { audience, lists } = await loaded();
 		void audience.fetch(PORCH, HEARTH);
 		lists[1]!.fail(rpc_error('rate_limited'));
-		await settle();
+		await wait();
 		assert.isDefined(audience.get(HEARTH));
 		void audience.fetch(PORCH, HEARTH);
 		lists[2]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
-		await settle();
+		await wait();
 		assert.isUndefined(audience.get(HEARTH));
 	});
 
@@ -113,7 +112,7 @@ describe('CordSpaceAudienceState', () => {
 		];
 		assert.strictEqual(lists.length, 2, 'one round on its way');
 		lists[1]!.answer(restricted(BEA));
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3, 'one more round for the rest of the burst');
 		lists[2]!.answer(restricted(DEE));
 		await Promise.all(reloads);
@@ -147,12 +146,12 @@ describe('CordSpaceAudienceState', () => {
 		const audience = new CordSpaceAudienceState({ api: held.api });
 		audience.ensure(PORCH, HEARTH);
 		held.lists[0]!.fail(rpc_error('rate_limited'));
-		await settle();
+		await wait();
 		assert.isUndefined(audience.get(HEARTH));
 		void audience.reload_cord(PORCH);
 		assert.strictEqual(held.lists.length, 2, 'not stuck');
 		held.lists[1]!.answer(restricted(BEA));
-		await settle();
+		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA]);
 	});
 
@@ -161,7 +160,7 @@ describe('CordSpaceAudienceState', () => {
 		const audience = new CordSpaceAudienceState({ api: held.api });
 		audience.ensure(PORCH, HEARTH);
 		held.lists[0]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
-		await settle();
+		await wait();
 		await audience.reload_cord(PORCH);
 		assert.strictEqual(held.lists.length, 1);
 	});
@@ -186,14 +185,14 @@ describe('CordSpaceAudienceState', () => {
 		const { audience, lists } = await loaded();
 		audience.ensure(BARN, LOFT);
 		lists[1]!.answer(restricted());
-		await settle();
+		await wait();
 		void audience.reload_cord(PORCH);
 		assert.deepEqual(
 			lists.slice(2).map((l) => l.input.space_id),
 			[HEARTH]
 		);
 		lists[2]!.answer(restricted(BEA, DEE));
-		await settle();
+		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
 	});
 
@@ -238,7 +237,7 @@ describe('CordSpaceAudienceState', () => {
 		await first;
 		assert.strictEqual(lists.length, 2, 'loaded again');
 		lists[1]!.answer(restricted(DEE));
-		await settle();
+		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [DEE]);
 	});
 
@@ -247,7 +246,7 @@ describe('CordSpaceAudienceState', () => {
 		void audience.fetch(PORCH, HEARTH);
 		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
 		lists[1]!.answer(restricted(BEA)); // read before the add
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 2, 'not asked again: the change’s answer holds the list');
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA]);
 		changes[0]!.answer(restricted(BEA, DEE));
@@ -266,7 +265,7 @@ describe('CordSpaceAudienceState', () => {
 		assert.isFalse(await second);
 		assert.strictEqual(lists.length, 2, 'the list loads again after the overlap');
 		lists[1]!.answer(restricted(BEA, DEE));
-		await settle();
+		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE], 'the first change stands');
 		assert.isTrue(audience.is_listed(HEARTH, BEA), 'the failed removal goes back');
 	});
@@ -278,10 +277,10 @@ describe('CordSpaceAudienceState', () => {
 		changes[0]!.answer(restricted(BEA, DEE));
 		await added;
 		lists[1]!.answer(restricted(BEA)); // read before the add
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3, 'asked again');
 		lists[2]!.answer(restricted(BEA, DEE));
-		await settle();
+		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
 	});
 
@@ -316,7 +315,7 @@ describe('CordSpaceAudienceState', () => {
 		void audience.fetch(PORCH, HEARTH);
 		audience.reset();
 		lists[1]!.answer(restricted(DEE));
-		await settle();
+		await wait();
 		assert.isUndefined(audience.get(HEARTH));
 	});
 });

@@ -3,6 +3,7 @@ import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts'
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
@@ -106,9 +107,6 @@ const create_held_api = () => {
 	});
 	return { api, lists, creates };
 };
-
-/** Lets an answer's continuation settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const titles = (state: CordForumThreadsState): Array<string> => state.threads.map((t) => t.title);
 
@@ -223,7 +221,7 @@ describe('CordForumThreadsState listing', () => {
 		void state.load_more();
 		assert.strictEqual(lists.length, 2);
 		lists[1]!.answer({ threads: [], has_more: false });
-		await settle();
+		await wait();
 		await state.load_more();
 		assert.strictEqual(lists.length, 2);
 	});
@@ -557,7 +555,7 @@ describe('CordForumThreadsState telling new threads from new replies', () => {
 		const state = new CordForumThreadsState({ api, cord_id: PORCH, space_id: GARDEN });
 		const fetched = state.fetch('activity');
 		lists[0]!.answer({ threads: [thread(2, { pinned: true })], has_more: true });
-		await settle();
+		await wait();
 		assert.isFalse(state.loaded, 'not shown until it knows what was there');
 		assert.deepEqual(lists[1]!.input, {
 			cord_id: PORCH,
@@ -581,7 +579,7 @@ describe('CordForumThreadsState telling new threads from new replies', () => {
 		// the new order's first page needs no other read
 		void state.fetch('new');
 		lists[3]!.answer({ threads: [thread(2, { pinned: true })], has_more: true });
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 4);
 		state.dispose();
 	});
@@ -901,11 +899,11 @@ describe('CordForumThreadsState catching up', () => {
 			threads: [bumped(2, 13, 1, { changed_seq: 13 }), bumped(8, 14, 2, { changed_seq: 14 })],
 			has_more: true
 		});
-		await settle();
+		await wait();
 		// on from the last thread answered
 		assert.strictEqual(lists[2]!.input.after_changed_seq, 14);
 		lists[2]!.answer({ threads: [thread(15)], has_more: false, last_change: 16 });
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 		assert.deepEqual(titles(state), ['t9', 't8']);
 		assert.strictEqual(state.threads[1]!.reply_count, 2);
@@ -950,15 +948,15 @@ describe('CordForumThreadsState catching up', () => {
 		state.set_subscribed(1);
 		assert.strictEqual(lists[1]!.input.after_changed_seq, 9, 'not past the push');
 		lists[1]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
-		await settle();
+		await wait();
 		assert.ok(state.catching_up.error);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
 		assert.strictEqual(lists[2]!.input.after_changed_seq, 9, 'nor past a failed read');
 		lists[2]!.answer({ threads: [thread(10), thread(11)], has_more: true });
-		await settle();
+		await wait();
 		assert.strictEqual(lists[3]!.input.after_changed_seq, 11);
 		lists[3]!.answer({ threads: [thread(12)], has_more: false });
-		await settle();
+		await wait();
 		assert.isNull(state.catching_up.error);
 		assert.deepEqual(changed(state), [12, 11, 10]);
 		void state.catch_up();
@@ -1003,7 +1001,7 @@ describe('CordForumThreadsState catching up', () => {
 		const { state, lists, gone } = await open_live([thread(1)], false);
 		state.set_subscribed(1);
 		lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
-		await settle();
+		await wait();
 		state.set_subscribed(2);
 		assert.strictEqual(lists.length, 2);
 		assert.strictEqual(gone.count, 1);
@@ -1016,11 +1014,11 @@ describe('CordForumThreadsState catching up', () => {
 		state.set_subscribed(1);
 		void state.fetch('new');
 		lists[1]!.answer({ threads: [thread(5)], has_more: false });
-		await settle();
+		await wait();
 		assert.deepEqual(changed(state), []);
 		// the new order's page was read under that subscription
 		lists[2]!.answer({ threads: [thread(5), thread(1)], has_more: false });
-		await settle();
+		await wait();
 		assert.strictEqual(lists.length, 3);
 	});
 
@@ -1030,7 +1028,7 @@ describe('CordForumThreadsState catching up', () => {
 		state.dispose();
 		assert.isTrue(lists[1]!.signal?.aborted);
 		lists[1]!.answer({ threads: [thread(6)], has_more: false });
-		await settle();
+		await wait();
 		push(state, thread(7), { nonce: 'theirs', author_id: BEA });
 		assert.deepEqual(titles(state), ['t1']);
 		assert.deepEqual(changed(state), []);
@@ -1044,7 +1042,7 @@ describe('CordForumThreadsState catching up', () => {
 		failed.lists[1]!.fail(
 			rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable)
 		);
-		await settle();
+		await wait();
 		assert.strictEqual(failed.timers.pending_count, 1);
 		failed.state.dispose();
 		assert.strictEqual(failed.timers.pending_count, 0);
@@ -1065,7 +1063,7 @@ describe('CordForumThreadsState listing this tab’s own threads', () => {
 		state.start_thread('a title', 'hello');
 		assert.strictEqual(creates[1]!.input.nonce, 'nonce2');
 		creates[0]!.answer({ outcome: 'written', thread: started, post: opening(started, 'nonce1') });
-		await settle();
+		await wait();
 		assert.deepEqual(titles(state), ['t2', 't4', 't3']);
 	});
 

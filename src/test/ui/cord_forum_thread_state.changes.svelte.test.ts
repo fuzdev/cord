@@ -3,6 +3,7 @@ import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts'
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_FORUM_POST_MAX,
@@ -128,7 +129,6 @@ const open = async (
 	return { state, updates, deletes, thread_updates, push, gone: () => gone, held_holds };
 };
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const lost = () => rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable);
 
 describe('CordForumThreadState editing', () => {
@@ -239,7 +239,7 @@ describe('CordForumThreadState editing', () => {
 			thread: thread_at(1, 2, { title: 'a new title', changed_seq: 3 }),
 			post: post(1, null, { revision: 1, changed_seq: 3 })
 		});
-		await settle();
+		await wait();
 		assert.strictEqual(state.thread?.title, 'a new title');
 		state.start_edit(id(1));
 		state.save_edit('new words', 'a new title');
