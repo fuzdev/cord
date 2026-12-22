@@ -8,7 +8,10 @@
 //! with tables of its own brings a namespace of its own ([`CordKindSchema`]),
 //! which runs only while the binary mounts the kind.
 //!
-//! Forward-only: append new entries and never edit one that has shipped.
+//! Forward-only: append new entries and don't edit one that has shipped.
+//! While no instance holds people's data, an entry may instead be rewritten in
+//! place, and each database that ran it is wiped.
+//!
 //! Every statement is idempotent (`IF NOT EXISTS`, `IF EXISTS`, or an
 //! `UPDATE` that a rerun finds done), so a partly migrated database
 //! converges. `CORD_FORUM_CHANGE_SCHEMA` is the one exception, since it moves

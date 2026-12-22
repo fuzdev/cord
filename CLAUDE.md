@@ -161,8 +161,9 @@ The rules someone editing elsewhere would break.
 - **`seq` orders, never time.** A `created_at` is its transaction's start, so
   it can sort a later commit earlier (`cord_space_counter_queries.rs`,
   `migrations.rs`).
-- **Migrations are append-only**, and each one fences a rollback past it
-  (`migrations.rs`).
+- **Migrations are append-only**, except that an entry may be rewritten, and
+  every database that ran it wiped, while no instance holds people's data.
+  Each one fences a rollback past it (`migrations.rs`).
 
 ### What's pushed
 
@@ -245,9 +246,9 @@ for an id it masks, a seeder in `tests/id_seeding.rs` and
 `src/test/cord_action_specs.test.ts`; words for new reasons in
 `ui/cord_errors.ts`; `gro gen`; then a cross test.
 
-**A cord table**: append a `Migration` in `migrations.rs` (never edit one
-that has shipped); give it a `*_COLUMNS` const and register it in
-`CORD_COLUMN_PROJECTIONS`, which the `columns.rs` guard checks and
+**A cord table**: append a `Migration` in `migrations.rs` (its module doc
+says when a shipped one may be rewritten); give it a `*_COLUMNS` const and
+register it in `CORD_COLUMN_PROJECTIONS`, which the `columns.rs` guard checks and
 `_testing_reset` truncates by; regenerate `expected_schema.json` with
 `UPDATE_SCHEMA_READY=1`. A table only one kind uses goes in the kind's
 namespace and registry instead.
