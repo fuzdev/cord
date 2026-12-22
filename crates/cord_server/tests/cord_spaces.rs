@@ -28,8 +28,8 @@
 )]
 
 use crate::common::{
-    CordDispatcher, DB, Remover, account_of, add_member, assert_refused, commit_once_waited_on,
-    create_cord, held_tx, purge_second, seed_actor, with_params,
+    CordDispatcher, DB, Remover, account_of, add_member, assert_refused, cell_list_shows,
+    commit_once_waited_on, create_cord, held_tx, purge_second, seed_actor, with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
@@ -42,10 +42,8 @@ use cord_server::cord_space_queries::{
     query_cord_spaces,
 };
 use fuz_auth::ROLE_ADMIN;
-use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
-use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
-use fuz_cell::cell_queries::{CellListParams, query_cell_get, query_cell_list};
+use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
 use fuz_db::{ActionDb, Pool};
 use fuz_testing::{grant_role, in_tx, until_blocked_by, until_lock_waiters_or};
@@ -115,29 +113,6 @@ async fn names(pool: &Pool, cord_id: Uuid) -> Vec<String> {
         .into_iter()
         .map(|s| s.name)
         .collect()
-}
-
-/// Whether the spine's visibility-filtered `cell_list` shows `cell_id` to an
-/// actor holding their active role grants.
-async fn cell_list_shows(pool: &Pool, actor_id: Uuid, cell_id: Uuid) -> bool {
-    let client = pool.get().await.expect("pool.get");
-    let grants = query_role_grant_find_active_for_actor(&client, &actor_id)
-        .await
-        .expect("grants");
-    let ids = [cell_id];
-    let params = CellListParams {
-        ids: Some(&ids),
-        caller: CellCaller::for_actor(
-            actor_id,
-            grants.iter().map(|g| (g.role.as_str(), g.scope_id)),
-        ),
-        limit: 10,
-        ..CellListParams::default()
-    };
-    !query_cell_list(&client, &params)
-        .await
-        .expect("cell_list")
-        .is_empty()
 }
 
 /// The cord and the people in and around it.

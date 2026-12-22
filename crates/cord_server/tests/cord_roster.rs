@@ -40,8 +40,8 @@
 use std::sync::Arc;
 
 use crate::common::{
-    CordCallResult, CordDispatcher, Remover, account_of, add_member, create_cord, full_chain_db,
-    seed_actor, with_params,
+    CordCallResult, CordDispatcher, Remover, account_of, add_member, create_cord, frames,
+    full_chain_db, seed_actor, with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_authz::CordRole;
@@ -143,15 +143,6 @@ impl World {
 /// The cords a presence verb answered, by their sets.
 fn ids(answered: &Value) -> Vec<Uuid> {
     serde_json::from_value(answered["set_ids"].clone()).expect("cords' set ids")
-}
-
-/// Every frame queued on `receiver` so far, parsed.
-fn frames(receiver: &mut ConnectionReceiver) -> Vec<Value> {
-    let mut frames = Vec::new();
-    while let Ok(frame) = receiver.try_recv() {
-        frames.push(serde_json::from_str(frame.as_str()).expect("a JSON frame"));
-    }
-    frames
 }
 
 /// The params of each frame with `method`.

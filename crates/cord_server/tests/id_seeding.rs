@@ -21,18 +21,14 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
-use cord_server::cord_kinds::CordKinds;
-use cord_server::cord_sets::CordSets;
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::roles::{CORD_OWNER, CORD_STEWARD};
-use cord_server::router::{cord_backend_spec, cord_server_action_specs};
-use fuz_testing::{
-    IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions, TestEngine,
-    TestingDbOptions,
-};
+use cord_server::router::cord_backend_spec;
+use fuz_testing::{IdSeededWorld, IdSeeder, IdSeedingAccount, IdSeedingContext, IdSeedingOptions};
 use serde_json::{Value, json};
+
+use crate::common::{backend_specs, full_chain_db};
 
 type World<'c> = Pin<Box<dyn Future<Output = IdSeededWorld> + Send + 'c>>;
 
@@ -552,34 +548,11 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
 #[tokio::test]
 async fn cord_passes_id_seeding() {
     let spec = cord_backend_spec(&CordKindMounts::ALL.schemas()).expect("the spec builds");
-    let db = TestingDbOptions {
-        suite: "cord_id_seeding",
-        migrations: spec.migration_namespaces,
-        setup_sql: None,
-        engine: TestEngine::Any,
-    }
-    .open()
-    .await;
+    let db = full_chain_db().await;
     let backend = fuz_testing::census_app_backend(&spec, &db);
     fuz_testing::assert_id_seeding(
         &backend,
-        |backend| {
-            let sets = CordSets::new(Arc::clone(&backend.realtime));
-            let kinds = CordKinds::new(
-                CordKindMounts::ALL,
-                Arc::clone(&backend.realtime),
-                fuz_actions::room::IceEnv::default(),
-                &sets,
-            );
-            cord_server_action_specs(
-                Arc::clone(&backend.audit_emitter),
-                backend.connection_closer(),
-                None,
-                &kinds,
-                &sets,
-            )
-            .expect("the specs build")
-        },
+        backend_specs,
         &IdSeedingOptions {
             seeders: CORD_ID_SEEDERS,
             ..IdSeedingOptions::default()

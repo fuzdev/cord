@@ -9,49 +9,17 @@
 //! Its scenarios run in order from one test function, over a database of
 //! its own (`crate::common::DB`).
 
-#![expect(
-    clippy::expect_used,
-    reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
-)]
-
-use crate::common::{DB, account_of, seed_actor};
+use crate::common::{DB, account_of, cell_list_shows, seed_actor};
 use cord_server::cord_queries::{
     CORD_CELL_KIND, CORD_STAMPED_GRANTS, query_cord_admin_list, query_cord_create, query_cord_get,
     query_cord_rename, query_cords_by_ids,
 };
 use cord_server::roles::{CORD_MEMBER, CORD_OWNER, CORD_SCOPE_KIND};
-use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
 use fuz_auth::query_create_role_grant;
-use fuz_cell::cell_access_sql::CellCaller;
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
-use fuz_cell::cell_queries::{CellListParams, query_cell_get, query_cell_list};
+use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
-use fuz_db::Pool;
 use uuid::Uuid;
-
-/// Whether the spine's visibility-filtered `cell_list` shows `cord_id` to an
-/// actor holding its active role grants — admin only through a global admin
-/// grant among them.
-async fn cell_list_shows(pool: &Pool, actor_id: Uuid, cord_id: Uuid) -> bool {
-    let client = pool.get().await.expect("pool.get");
-    let grants = query_role_grant_find_active_for_actor(&client, &actor_id)
-        .await
-        .expect("grants");
-    let ids = [cord_id];
-    let params = CellListParams {
-        ids: Some(&ids),
-        caller: CellCaller::for_actor(
-            actor_id,
-            grants.iter().map(|g| (g.role.as_str(), g.scope_id)),
-        ),
-        limit: 10,
-        ..CellListParams::default()
-    };
-    !query_cell_list(&client, &params)
-        .await
-        .expect("cell_list")
-        .is_empty()
-}
 
 #[tokio::test]
 async fn cords_are_structural_cells_governed_by_role_grants() {

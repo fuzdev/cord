@@ -59,8 +59,8 @@
 
 use crate::common::{
     CordCallResult, CordDispatcher, DB, Remover, account_of, add_member, commit_once_waited_on,
-    create_cord, full_chain_db, held_tx, postgres_full_chain_db, purge_first, purge_second,
-    seed_actor, with_params,
+    create_cord, full_chain_db, held_tx, mentions, postgres_full_chain_db, purge_first,
+    purge_second, seed_actor, sorted, with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
@@ -2409,17 +2409,6 @@ async fn reply_saying(
             .await,
     )["post"]
         .clone()
-}
-
-/// The actor ids of a post's `mentions`.
-fn mentions(post: &Value) -> Vec<Uuid> {
-    serde_json::from_value(post["mentions"].clone()).expect("mentions")
-}
-
-/// `ids`, sorted, as the server answers mentions.
-fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
-    ids.sort_unstable();
-    ids
 }
 
 /// The actors `post`'s mention rows name, sorted.

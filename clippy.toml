@@ -1,6 +1,10 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+# Every `$HOME` lookup goes through `fuz_sys::home_dir`, which refuses an empty
+# or relative home; std's own reads an empty `HOME` as unset and substitutes
+# the password database's home.
+#
 # The request-reads census: a handler reads its query through
 # `fuz_http::read_query_pairs` over axum's `RawQuery`, and its path params
 # through `fuz_http::RouteParams` — the spine's strict readers, which refuse an
@@ -12,6 +16,7 @@ allow-panic-in-tests = true
 # (`fuz_testing`'s `assert_*` census checks, run by
 # `cord_server/tests/request_reads_census.rs`) pins each spelling.
 disallowed-methods = [
+    { path = "std::env::home_dir", reason = "use fuz_sys::home_dir: it refuses an empty or relative HOME" },
     { path = "form_urlencoded::parse", reason = "a lossy query read: use fuz_http::read_query_pairs over RawQuery" },
     { path = "url::Url::query_pairs", reason = "a lossy query read: use fuz_http::read_query_pairs over RawQuery" },
 ]

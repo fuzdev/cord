@@ -3,18 +3,11 @@
 //! access is checked. The TS in-process census holds cord's declared surface
 //! to the same rule, and the manifest parity test holds the two columns equal.
 
-use std::sync::Arc;
+use fuz_testing::assert_id_access_census;
 
-use cord_server::router::cord_server_action_specs;
-use fuz_auth::{AuditEmitter, ConnectionCloser, NoopConnectionCloser};
-use fuz_testing::{assert_id_access_census, unreachable_pool};
+use crate::common::detached_specs;
 
 #[test]
 fn cord_passes_the_id_access_census() {
-    let audit = Arc::new(AuditEmitter::new(unreachable_pool(), Arc::default()));
-    let closer: Arc<dyn ConnectionCloser> = Arc::new(NoopConnectionCloser);
-    let (kinds, rooms) = crate::common::detached();
-    assert_id_access_census(
-        &cord_server_action_specs(audit, closer, None, &kinds, &rooms).expect("the specs build"),
-    );
+    assert_id_access_census(&detached_specs());
 }

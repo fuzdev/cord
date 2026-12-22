@@ -36,7 +36,7 @@ fn fixture_path(name: &str) -> PathBuf {
 
 #[tokio::test]
 async fn committed_expected_schema_matches_fresh_bootstrap() {
-    // the base chain every mount set runs, on a freshly reset schema
+    // the base chain every mount set runs
     let pool = DB.open().await;
     assert_expected_schema_fixture(&pool, &fixture_path("expected_schema.json")).await;
 }

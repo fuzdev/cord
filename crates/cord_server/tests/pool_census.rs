@@ -5,13 +5,11 @@
 //! before its first answer. The spine's specs take
 //! `fuz_testing::SPINE_POOL_CENSUS_INPUTS`, cord's the `inputs` below.
 
-use std::sync::Arc;
-
-use cord_server::cord_kinds::CordKinds;
-use cord_server::cord_sets::CordSets;
 use cord_server::cord_space_queries::CordKindMounts;
-use cord_server::router::{cord_backend_spec, cord_server_action_specs};
-use fuz_testing::{PoolCensusOptions, TestEngine, TestingDbOptions};
+use cord_server::router::cord_backend_spec;
+use fuz_testing::PoolCensusOptions;
+
+use crate::common::{backend_specs, full_chain_db};
 
 /// Cord's own specs that wait on the pool's one client, `(method, reason)`.
 /// Empty: every one answers.
@@ -205,35 +203,12 @@ fn inputs() -> Vec<(&'static str, serde_json::Value)> {
 #[tokio::test]
 async fn cord_passes_the_pool_census() {
     let spec = cord_backend_spec(&CordKindMounts::ALL.schemas()).expect("the spec builds");
-    let db = TestingDbOptions {
-        suite: "cord_pool_census",
-        migrations: spec.migration_namespaces,
-        setup_sql: None,
-        engine: TestEngine::Any,
-    }
-    .open()
-    .await;
+    let db = full_chain_db().await;
     let backend = fuz_testing::census_app_backend(&spec, &db);
     let inputs = inputs();
     fuz_testing::assert_pool_census(
         &backend,
-        |backend| {
-            let sets = CordSets::new(Arc::clone(&backend.realtime));
-            let kinds = CordKinds::new(
-                CordKindMounts::ALL,
-                Arc::clone(&backend.realtime),
-                fuz_actions::room::IceEnv::default(),
-                &sets,
-            );
-            cord_server_action_specs(
-                Arc::clone(&backend.audit_emitter),
-                backend.connection_closer(),
-                None,
-                &kinds,
-                &sets,
-            )
-            .expect("the specs build")
-        },
+        backend_specs,
         &PoolCensusOptions {
             exemptions: CORD_POOL_CENSUS_EXEMPTIONS,
             inputs: &inputs,

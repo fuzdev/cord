@@ -53,7 +53,7 @@
 use std::time::Duration;
 
 use crate::common::{
-    CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
+    CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord, frames,
     full_chain_db, held_tx, seed_actor,
 };
 use axum::http::StatusCode;
@@ -285,15 +285,6 @@ async fn a_batch_of_set_ids_is_bounded_by_the_spines_cap() {
         }
         world.connections.remove_connection(connection);
     }
-}
-
-/// Every frame queued on `receiver` so far, parsed.
-fn frames(receiver: &mut ConnectionReceiver) -> Vec<Value> {
-    let mut frames = Vec::new();
-    while let Ok(frame) = receiver.try_recv() {
-        frames.push(serde_json::from_str(frame.as_str()).expect("a JSON frame"));
-    }
-    frames
 }
 
 /// The `cord_chat_event` params among `frames`.

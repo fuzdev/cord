@@ -71,17 +71,13 @@ use cord_server::runtime::extra_upkeep;
 use fuz_auth::invite_queries::{
     query_create_invite, query_invite_claim_unscoped, query_invite_find_unclaimed_match_for_update,
 };
-use fuz_auth::{
-    AuditEmitter, AuditLogEvent, ConnectionCloseTarget, ConnectionCloser,
-    CreateRoleGrantOfferInput, ROLE_ADMIN, query_role_grant_offer_create,
-};
+use fuz_auth::{AuditEmitter, AuditLogEvent, ROLE_ADMIN};
 use fuz_cell::CellError;
 use fuz_db::tokio_postgres::error::SqlState;
 use fuz_db::{ActionDb, Pool};
-use fuz_http::Upkeep;
 use fuz_testing::{
-    RecordingConnectionCloser, grant_role, grant_scoped_role, in_tx, until_blocked_by,
-    until_lock_waiters, until_lock_waiters_or,
+    grant_role, grant_scoped_role, in_tx, until_blocked_by, until_lock_waiters,
+    until_lock_waiters_or,
 };
 use uuid::Uuid;
 
@@ -1806,10 +1802,9 @@ async fn scenario_the_expiry_sweep(pool: &Pool, cord: &CordRow, admin: Uuid) {
     ));
 }
 
-/// The upkeep tasks' startup passes run both sweeps, the invite sweep and
-/// the spine's auth cleanup, through the emitter and the closer they're
-/// handed (the auth cleanup closes the expired session it deletes, and not
-/// the account's live one), and cancelling the token ends them.
+/// Cord's own upkeep ([`extra_upkeep`]): the invite sweep's startup pass runs
+/// through the emitter it's handed, and cancelling the token ends every task.
+/// The spine's auth cleanup, which runs beside it, is `fuz_auth`'s to test.
 async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
     const TIMEOUT: Duration = Duration::from_secs(30);
     // what the invite sweep releases: a link expired past the grace
@@ -1818,40 +1813,6 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
     redeem(pool, &link, "unkept").await.expect("redeem");
     backdate(pool, link_id, grace + 1).await;
     assert!(signup_admits(pool, "unkept").await);
-    // what the auth cleanup audits: a role-grant offer already expired
-    let recipient = seed_actor(pool, "upkeep_recipient").await;
-    let offer = {
-        let client = pool.get().await.expect("pool.get");
-        query_role_grant_offer_create(
-            &client,
-            CreateRoleGrantOfferInput {
-                from_actor_id: admin,
-                to_account_id: account_of(pool, recipient).await,
-                to_actor_id: None,
-                role: "upkeep_role".to_owned(),
-                scope_kind: None,
-                scope_id: None,
-                message: None,
-                expires_at: std::time::SystemTime::now() - Duration::from_secs(3600),
-            },
-        )
-        .await
-        .expect("create offer")
-    };
-
-    // what the auth cleanup deletes and closes: a session already expired,
-    // beside a live one on the same account
-    pool.get()
-        .await
-        .expect("pool.get")
-        .execute(
-            "INSERT INTO auth_session (id, account_id, expires_at) VALUES
-               ('upkeep-expired', $1, NOW() - INTERVAL '1 hour'),
-               ('upkeep-live', $1, NOW() + INTERVAL '1 hour')",
-            &[&account_of(pool, recipient).await],
-        )
-        .await
-        .expect("seed sessions");
 
     let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
     let (tx, mut audited) = tokio::sync::mpsc::unbounded_channel::<Arc<AuditLogEvent>>();
@@ -1860,75 +1821,44 @@ async fn scenario_the_upkeep_tasks(pool: &Pool, cord: &CordRow, admin: Uuid) {
         let _ = tx.send(event);
         Box::pin(async {})
     }));
-    let recording = Arc::new(RecordingConnectionCloser::default());
-    let connection_closer: Arc<dyn ConnectionCloser> =
-        Arc::<RecordingConnectionCloser>::clone(&recording);
     let shutdown = fuz_http::CancellationToken::new();
-    // the spine's cleanup as its serve duties spawn it, beside cord's sweep as
-    // `extra_upkeep` builds it
-    let mut tasks = vec![
-        fuz_auth::AuthCleanup {
-            options: fuz_auth::AuthCleanupOptions {
-                pool: pool.clone(),
-                audit: Arc::clone(&audit),
-                connection_closer,
-                audit_retention: fuz_auth::DEFAULT_AUDIT_RETENTION,
-            },
-            interval: fuz_auth::DEFAULT_AUTH_CLEANUP_INTERVAL,
-        }
-        .spawn(shutdown.clone()),
-    ];
     // the facts directory the orphan-temp sweeper watches: a fresh one, so
     // its startup pass finds nothing
     let facts_dir = fuz_testing::TestDir::new("cord_upkeep_facts");
-    tasks.extend(
-        extra_upkeep(
-            pool.clone(),
-            Arc::clone(&audit),
-            CordInviteSweepSchedule::Every {
-                interval: CORD_INVITE_SWEEP_INTERVAL,
-            },
-            CordChatAttachmentSweepSchedule::Every {
-                interval: CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL,
-            },
-            facts_dir.path().to_path_buf(),
-        )
-        .into_iter()
-        .map(|task| task(shutdown.clone())),
-    );
+    let tasks: Vec<_> = extra_upkeep(
+        pool.clone(),
+        Arc::clone(&audit),
+        CordInviteSweepSchedule::Every {
+            interval: CORD_INVITE_SWEEP_INTERVAL,
+        },
+        CordChatAttachmentSweepSchedule::Every {
+            interval: CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL,
+        },
+        facts_dir.path().to_path_buf(),
+    )
+    .into_iter()
+    .map(|task| task(shutdown.clone()))
+    .collect();
     assert_eq!(
         tasks.len(),
-        4,
-        "the auth cleanup, the orphan-temp sweeper, the attachment sweep, and the invite sweep"
+        3,
+        "the orphan-temp sweeper, the attachment sweep, and the invite sweep"
     );
 
-    // each task's startup pass audits what it swept, in either order
-    let (mut invite_expired, mut offer_expired) = (None, None);
-    while invite_expired.is_none() || offer_expired.is_none() {
-        let event = tokio::time::timeout(TIMEOUT, audited.recv())
-            .await
-            .expect("both startup passes audit what they swept")
-            .expect("the listener is registered");
-        let metadata = event.metadata.clone().expect("metadata");
-        if event.event_type == CORD_INVITE_EXPIRE_AUDIT_EVENT
-            && metadata["invite_id"] == serde_json::json!(link_id)
-        {
-            invite_expired = Some(metadata["invite_id"].clone());
-        } else if event.event_type == "role_grant_offer_expire"
-            && metadata["offer_id"] == serde_json::json!(offer.id)
-        {
-            offer_expired = Some(metadata["offer_id"].clone());
+    // the invite sweep's startup pass audits the link it expired
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let event = audited.recv().await.expect("the listener is registered");
+            if event.event_type == CORD_INVITE_EXPIRE_AUDIT_EVENT
+                && event.metadata.as_ref().expect("metadata")["invite_id"]
+                    == serde_json::json!(link_id)
+            {
+                break;
+            }
         }
-    }
-    assert_eq!(invite_expired, Some(serde_json::json!(link_id)));
-    assert_eq!(offer_expired, Some(serde_json::json!(offer.id)));
-    // the auth cleanup sweeps sessions before it audits offers, so its
-    // session close has run by the time the offer's audit arrives
-    assert_eq!(
-        recording.closed(),
-        [ConnectionCloseTarget::Session("upkeep-expired".to_owned())],
-        "the auth cleanup closes the expired session it deleted, and only that"
-    );
+    })
+    .await
+    .expect("the startup pass audits the expired link");
     assert!(!signup_admits(pool, "unkept").await);
     // each tick runs the end pass before the expiry pass, so the demoted
     // minter's link (`scenario_a_demoted_minter_ends_the_link`) has ended

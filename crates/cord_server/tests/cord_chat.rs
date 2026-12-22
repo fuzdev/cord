@@ -71,8 +71,8 @@
 
 use crate::common::{
     CordDispatcher, Remover, account_of, add_member, commit_once_waited_on, create_cord,
-    full_chain_db, held_tx, mint, postgres_full_chain_db, purge_first, purge_second, redeem,
-    seed_actor, tables_waited_on, with_params,
+    full_chain_db, held_tx, mentions, mint, postgres_full_chain_db, purge_first, purge_second,
+    redeem, seed_actor, sorted, tables_waited_on, with_params,
 };
 use axum::http::StatusCode;
 use cord_server::cord_actions::ERROR_CORD_NOT_FOUND;
@@ -1664,17 +1664,6 @@ async fn scenario_a_restricted_space_mentions_its_viewers(
     let edited =
         assert_rpc_ok(world.edit(owner, cord, space, &sent, names).await)["message"].clone();
     assert_eq!(mentions(&edited), sorted(vec![member, steward]));
-}
-
-/// The actor ids of a message's `mentions`.
-fn mentions(message: &Value) -> Vec<Uuid> {
-    serde_json::from_value(message["mentions"].clone()).expect("mentions")
-}
-
-/// `ids`, sorted, as the server answers mentions.
-fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
-    ids.sort_unstable();
-    ids
 }
 
 /// How many mention rows `message` has.

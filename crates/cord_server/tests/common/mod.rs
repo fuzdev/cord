@@ -42,8 +42,12 @@ use cord_server::router::{
 };
 use fuz_actions::perform_action::{PerformActionInput, PerformActionOptions, perform_action};
 use fuz_actions::room::IceEnv;
+use fuz_actions::server::AppBackend;
 use fuz_actions::{ActionOutput, ActionSpec};
 use fuz_auth::CredentialType;
+use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
+use fuz_cell::cell_access_sql::CellCaller;
+use fuz_cell::cell_queries::{CellListParams, query_cell_list};
 use fuz_db::{Pool, col, iso8601_timestamp_expr, qualify_columns};
 use fuz_http::JsonrpcError;
 use fuz_realtime::{
@@ -93,7 +97,6 @@ async fn open_full_chain(engine: TestEngine) -> TestDb {
 }
 
 /// Assert `result` was refused with an error matching `pattern` (a variant).
-// `allow`, not `expect`: as for `dead_code` above.
 macro_rules! assert_refused {
     ($result:expr, $pattern:pat $(,)?) => {
         match $result {
@@ -103,7 +106,6 @@ macro_rules! assert_refused {
     };
 }
 
-// `allow`, not `expect`: as for `dead_code` above; only some binaries call it.
 pub(crate) use assert_refused;
 
 /// Every kind mounted and the cord sets, over a registry no socket serves,
@@ -276,6 +278,75 @@ pub fn specs_over(pool: &Pool, kinds: &CordKinds, sets: &CordSets) -> Vec<Action
     .expect("the specs build")
 }
 
+/// `cordd`'s specs with every kind and the sets mounted, over an unreachable
+/// pool: for a test that reads the specs and dispatches nothing.
+pub fn detached_specs() -> Vec<ActionSpec> {
+    let (kinds, sets) = detached();
+    specs_over(&fuz_testing::unreachable_pool(), &kinds, &sets)
+}
+
+/// `cordd`'s specs with every kind and the sets mounted, over `backend`.
+pub fn backend_specs(backend: &AppBackend) -> Vec<ActionSpec> {
+    let sets = CordSets::new(Arc::clone(&backend.realtime));
+    let kinds = CordKinds::new(
+        CordKindMounts::ALL,
+        Arc::clone(&backend.realtime),
+        IceEnv::default(),
+        &sets,
+    );
+    cord_server_action_specs(
+        Arc::clone(&backend.audit_emitter),
+        backend.connection_closer(),
+        None,
+        &kinds,
+        &sets,
+    )
+    .expect("the specs build")
+}
+
+/// Whether the spine's visibility-filtered `cell_list` shows `cell_id` to an
+/// actor holding their active role grants.
+pub async fn cell_list_shows(pool: &Pool, actor_id: Uuid, cell_id: Uuid) -> bool {
+    let client = pool.get().await.expect("pool.get");
+    let grants = query_role_grant_find_active_for_actor(&client, &actor_id)
+        .await
+        .expect("grants");
+    let ids = [cell_id];
+    let params = CellListParams {
+        ids: Some(&ids),
+        caller: CellCaller::for_actor(
+            actor_id,
+            grants.iter().map(|g| (g.role.as_str(), g.scope_id)),
+        ),
+        limit: 10,
+        ..CellListParams::default()
+    };
+    !query_cell_list(&client, &params)
+        .await
+        .expect("cell_list")
+        .is_empty()
+}
+
+/// Every frame queued on `receiver` so far, parsed.
+pub fn frames(receiver: &mut ConnectionReceiver) -> Vec<Value> {
+    let mut frames = Vec::new();
+    while let Ok(frame) = receiver.try_recv() {
+        frames.push(serde_json::from_str(frame.as_str()).expect("a JSON frame"));
+    }
+    frames
+}
+
+/// The actor ids of a post's `mentions`.
+pub fn mentions(post: &Value) -> Vec<Uuid> {
+    serde_json::from_value(post["mentions"].clone()).expect("mentions")
+}
+
+/// `ids`, sorted, as the server answers mentions.
+pub fn sorted(mut ids: Vec<Uuid>) -> Vec<Uuid> {
+    ids.sort_unstable();
+    ids
+}
+
 /// `params` with `extra`'s fields over its own, both objects.
 pub fn with_params(mut params: Value, extra: Value) -> Value {
     if let (Some(params), Value::Object(extra)) = (params.as_object_mut(), extra) {
@@ -286,7 +357,6 @@ pub fn with_params(mut params: Value, extra: Value) -> Value {
 
 /// Hold a transaction open on `$pool` as `$tx`, and its backend's pid as
 /// `$pid` when named.
-// `allow`, not `expect`: as for `dead_code` above.
 macro_rules! held_tx {
     ($pool:expr, $tx:ident) => {
         let mut client = $pool.get().await.expect("pool.get");
@@ -298,7 +368,6 @@ macro_rules! held_tx {
     };
 }
 
-// `allow`, not `expect`: as for `dead_code` above; only some binaries call it.
 pub(crate) use held_tx;
 
 /// Wait until `waiting` waits on a lock `held` holds, commit `held`, and

@@ -527,16 +527,9 @@ async fn sweep_link(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use fuz_testing::unreachable_pool;
 
-    /// A pool whose every checkout fails fast (nothing listens on port 1).
-    fn unreachable_pool() -> Pool {
-        fuz_db::create_pool(
-            "postgres://127.0.0.1:1/cord_unreachable",
-            &fuz_db::PoolOptions::default(),
-        )
-        .expect("the pool is lazy")
-    }
+    use super::*;
 
     #[tokio::test]
     async fn a_pass_without_a_database_logs_and_releases_nothing() {
