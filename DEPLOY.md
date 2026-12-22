@@ -155,9 +155,9 @@ The host's env file and TLS certificate aren't in it: zap makes both again
 from `zap.ts` and your `.env.production`, so keep that file somewhere safe
 too.
 
-The newest 7 of each kind are kept. Each one holds all of chat's files again,
-so with a week of nightlies and a few deploys the backups take many times the
-space of `~/.cord/facts`. A backup refuses to start with less than 1 GiB
+The newest 3 of each kind are kept, so [copy one off the host](#a-copy-off-the-host)
+to keep it longer. Each one holds all of chat's files again, so together the
+backups take several times the space of `~/.cord/facts`. A backup refuses to start with less than 1 GiB
 free. That check doesn't count the backup's own size, so keep free at least the
 size of `~/.cord/facts` and the database together, plus 1 GiB: a backup that
 fills the disk can stop PostgreSQL. A refused backup stops deploys too; since
@@ -165,8 +165,8 @@ old backups are removed only after a new one succeeds, make room by hand
 (`du -sh ~/app/shared/backups/*`).
 
 A deleted message, and its files, stay in the backups that caught them until
-those are removed: about a week for a nightly, seven deploys for a `predeploy`
-one, and until you remove it for a copy you took off the host. A file whose
+those are removed: about three days for a nightly, three deploys for a
+`predeploy` one, and until you remove it for a copy you took off the host. A file whose
 message was deleted while the backup ran can be missing from it.
 
 A failed nightly shows only on the host, so look now and then:
@@ -254,7 +254,8 @@ newer release.
 
 **To undo a deploy whose migrations ran**, restore the `predeploy` backup taken
 before the first attempt that migrated: a retry's own backup already holds
-the migrated database, and only the newest 7 are kept. Before the restore's
+the migrated database, and only the newest 3 are kept, so a third retry removes
+the one you need. Before the restore's
 last line (`start cordd`), `current` must name the release that was live before
 that attempt. A deploy that failed its health check usually has put it back
 already; look, and point it there if not:

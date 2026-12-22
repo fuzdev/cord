@@ -590,7 +590,7 @@ export default (zap: ZapBuilder): void => {
 				// Per kind, fewer than the recipe's 14: every backup archives all of
 				// chat's files again, on the disk PostgreSQL shares, and a deleted
 				// message lives on in each one until it's pruned.
-				keep: 7,
+				keep: 3,
 				// Above the recipe's 256, since PostgreSQL stops when its disk fills.
 				// Checked once, before the backup starts, and it doesn't count the
 				// backup's own size: chat's files can still fill the disk PostgreSQL
