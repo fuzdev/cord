@@ -313,7 +313,8 @@ following the ecosystem's commit conventions.
   in `src/test/ui/cord_fixtures.ts`, `src/test/rust_cases.ts` reads a table
   of cases out of the Rust sources, and a test fails on any error it logs
   without declaring it (`src/test/logged_error_gate.ts`). State classes run
-  over fuz_app's `create_stub_api`, the socket over
+  over fuz_app's `create_stub_api`, most calls a test answers by hand through
+  `hold_calls` (`held_calls_test_helpers.ts`), the socket over
   `src/test/ui/socket_clients.ts`, timers over `fake_timers.ts`, and
   `cord_error_text.ts` words a slot's failure.
 - **Database** (`cargo test --workspace`): each database test on an

@@ -2,7 +2,6 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
-import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
@@ -11,10 +10,7 @@ import {
 	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
-	type CordChatMessageJson,
-	type CordChatMessageListOutput,
-	type CordChatSentOutput,
-	type CordHoldJson
+	type CordChatMessageJson
 } from '#lib/cord_action_specs.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import {
@@ -33,102 +29,40 @@ import {
 } from '#lib/ui/cord_errors.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
-import { create_chat_hold, create_chat_message, to_deleted, to_edited } from './cord_fixtures.ts';
+import {
+	ADA,
+	entry_of,
+	HEARTH,
+	IDS,
+	ME,
+	message,
+	open_chat,
+	PORCH,
+	push,
+	to_written
+} from './cord_chat_state_test_helpers.ts';
+import { create_chat_hold, to_deleted, to_edited } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 import { cord_error_text } from './cord_error_text.ts';
 
-const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
-const HEARTH = '22222222-2222-4222-8222-222222222222' as Uuid;
-const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
-/** The signed-in actor, whose messages are this tab's own. */
-const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
-
-/** A message of `HEARTH` numbered `seq`. */
-const message = (seq: number, author_id: Uuid | null = ADA): CordChatMessageJson =>
-	create_chat_message(seq, { space_id: HEARTH, author_id });
-
 type Api = ThrowingApi<FrontendActionsApi>;
-type ListInput = Parameters<Api['cord_chat_message_list']>[0];
-type UpdateInput = Parameters<Api['cord_chat_message_update']>[0];
-type DeleteInput = Parameters<Api['cord_chat_message_delete']>[0];
-
-interface Held<I> {
-	input: I;
-	answer: (message: CordChatMessageJson) => void;
-	/** Answers it as waiting for approval (an update's alone). */
-	wait?: (hold: CordHoldJson) => void;
-	fail: (error: unknown) => void;
-}
 
 /** A chat API whose answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists: Array<{
-		input: ListInput;
-		answer: (output: CordChatMessageListOutput) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const updates: Array<Held<UpdateInput>> = [];
-	const deletes: Array<Held<DeleteInput>> = [];
-	const api = create_stub_api<Api>({
-		cord_chat_message_list: (input: ListInput) =>
-			new Promise<CordChatMessageListOutput>((resolve, reject) => {
-				lists.push({ input, answer: resolve, fail: reject });
-			}),
-		cord_chat_message_update: (input: UpdateInput) =>
-			new Promise<CordChatSentOutput>((resolve, reject) => {
-				updates.push({
-					input,
-					answer: (m) => resolve({ outcome: 'written', message: m }),
-					wait: (hold) => resolve({ outcome: 'waiting', hold }),
-					fail: reject
-				});
-			}),
-		cord_chat_message_delete: (input: DeleteInput) =>
-			new Promise<{ message: CordChatMessageJson }>((resolve, reject) => {
-				deletes.push({ input, answer: (m) => resolve({ message: m }), fail: reject });
-			})
-	});
-	return { api, lists, updates, deletes };
+	const lists = hold_calls(['cord_chat_message_list']);
+	const updates = hold_calls(['cord_chat_message_update']);
+	const deletes = hold_calls(['cord_chat_message_delete']);
+	return {
+		api: create_stub_api<Api>({ ...lists.methods, ...updates.methods, ...deletes.methods }),
+		lists: lists.calls,
+		updates: updates.calls,
+		deletes: deletes.calls
+	};
 };
 
-/** The space every state here is for. */
-const IDS = { cord_id: PORCH, space_id: HEARTH };
-
-/**
- * Open `HEARTH` with its newest page `page`, its cord subscribed as of
- * `since` before the page was asked for (`null`: not subscribed).
- */
-const open = async (
-	page: Array<CordChatMessageJson>,
-	has_more = false,
-	since: number | null = null
-) => {
-	const held = create_held_api();
-	const timers = new FakeTimers();
-	const held_holds: Array<CordHoldJson> = [];
-	const chat = new CordChatState({
-		api: held.api,
-		...IDS,
-		timers,
-		get_self_actor_id: () => ME,
-		on_held: (hold) => held_holds.push(hold)
-	});
-	chat.set_subscribed(since);
-	const fetched = chat.fetch();
-	held.lists[0]!.answer({ messages: page, has_more });
-	await fetched;
-	return { ...held, chat, timers, held_holds };
-};
-
-const push = (chat: CordChatState, m: CordChatMessageJson): void =>
-	chat.receive({ cord_id: PORCH, space_id: HEARTH, message: m });
-
-/** The entry for `seq`. */
-const entry_of = (chat: CordChatState, seq: number): CordChatMessageEntry => {
-	const entry = chat.messages.find((e) => e.message.seq === seq);
-	assert.ok(entry, `seq ${seq}`);
-	return entry;
-};
+const open = (page: Array<CordChatMessageJson>, has_more = false, since?: number | null) =>
+	open_chat(create_held_api(), page, has_more, since);
 
 describe('CordChatState revisions', () => {
 	test('a higher revision replaces the copy held, keeping its key', async () => {
@@ -316,7 +250,11 @@ describe('CordChatState revisions', () => {
 
 describe('CordChatState editing', () => {
 	test('only your own sent message that stands opens for editing', async () => {
-		const { chat } = await open([to_deleted(message(3, ME)), message(2, ME), message(1)]);
+		const { chat } = await open([
+			to_deleted(message(3, { author_id: ME })),
+			message(2, { author_id: ME }),
+			message(1)
+		]);
 		assert.isFalse(chat.start_edit(entry_of(chat, 1).key), "someone else's");
 		assert.isFalse(chat.start_edit(entry_of(chat, 3).key), 'deleted');
 		assert.isFalse(chat.start_edit('local:1'), 'not one');
@@ -328,7 +266,7 @@ describe('CordChatState editing', () => {
 	});
 
 	test('a save is not optimistic: the message keeps its text until the answer, then takes its row', async () => {
-		const { chat, updates } = await open([message(1, ME)]);
+		const { chat, updates } = await open([message(1, { author_id: ME })]);
 		chat.start_edit(entry_of(chat, 1).key);
 		const sent = chat.save_edit('  m1, better  ');
 		assert.ok(sent.ok);
@@ -341,7 +279,7 @@ describe('CordChatState editing', () => {
 		assert.strictEqual(entry_of(chat, 1).body, 'm1', 'unchanged while on its way');
 		assert.isTrue(chat.message_update.loading(message(1).id));
 		assert.isNotNull(chat.editing, 'still open');
-		updates[0]!.answer(to_edited(message(1, ME), 'm1, better'));
+		updates[0]!.answer(to_written(to_edited(message(1, { author_id: ME }), 'm1, better')));
 		assert.deepEqual(await sent.settled, { ok: true });
 		assert.strictEqual(entry_of(chat, 1).body, 'm1, better');
 		assert.isNotNull(entry_of(chat, 1).message.edited_at);
@@ -349,7 +287,7 @@ describe('CordChatState editing', () => {
 	});
 
 	test('a save that waits for approval closes, the message as it stands, its hold handed over', async () => {
-		const { chat, updates, held_holds } = await open([message(1, ME)]);
+		const { chat, updates, held_holds } = await open([message(1, { author_id: ME })]);
 		chat.start_edit(entry_of(chat, 1).key);
 		const sent = chat.save_edit('new words');
 		assert.ok(sent.ok);
@@ -361,7 +299,7 @@ describe('CordChatState editing', () => {
 			edits_id: message(1).id,
 			body: 'new words'
 		});
-		updates[0]!.wait!(hold);
+		updates[0]!.answer({ outcome: 'waiting', hold });
 		assert.deepEqual(await sent.settled, { ok: true });
 		assert.isNull(chat.editing);
 		assert.strictEqual(entry_of(chat, 1).body, 'm1');
@@ -369,7 +307,7 @@ describe('CordChatState editing', () => {
 	});
 
 	test('a refused save stays open with the words for why', async () => {
-		const { chat, updates } = await open([message(1, ME)]);
+		const { chat, updates } = await open([message(1, { author_id: ME })]);
 		chat.start_edit(entry_of(chat, 1).key);
 		const sent = chat.save_edit('new words');
 		assert.ok(sent.ok);
@@ -383,7 +321,7 @@ describe('CordChatState editing', () => {
 	});
 
 	test('a save the connection lost on its way is unknown, and safe to save again', async () => {
-		const { chat, updates } = await open([message(1, ME)]);
+		const { chat, updates } = await open([message(1, { author_id: ME })]);
 		chat.start_edit(entry_of(chat, 1).key);
 		const sent = chat.save_edit('new words');
 		assert.ok(sent.ok);
@@ -394,7 +332,7 @@ describe('CordChatState editing', () => {
 	});
 
 	test('a blank save, one over the cap, and one for no open edit are refused, sending nothing', async () => {
-		const { chat, updates } = await open([message(1, ME)]);
+		const { chat, updates } = await open([message(1, { author_id: ME })]);
 		assert.deepEqual(chat.save_edit('words'), { ok: false, message: CORD_CHAT_EDIT_GONE_MESSAGE });
 		chat.start_edit(entry_of(chat, 1).key);
 		assert.deepEqual(chat.save_edit(' \n '), { ok: false, message: CORD_CHAT_EDIT_EMPTY_MESSAGE });
@@ -407,7 +345,7 @@ describe('CordChatState editing', () => {
 	});
 
 	test('an unchanged save just closes the edit', async () => {
-		const { chat, updates } = await open([message(1, ME)]);
+		const { chat, updates } = await open([message(1, { author_id: ME })]);
 		chat.start_edit(entry_of(chat, 1).key);
 		const sent = chat.save_edit(' m1 ');
 		assert.ok(sent.ok);
@@ -417,21 +355,24 @@ describe('CordChatState editing', () => {
 	});
 
 	test('an edit open on a message deleted meanwhile closes', async () => {
-		const { chat } = await open([message(1, ME)]);
+		const { chat } = await open([message(1, { author_id: ME })]);
 		chat.start_edit(entry_of(chat, 1).key);
-		push(chat, to_edited(message(1, ME)));
+		push(chat, to_edited(message(1, { author_id: ME })));
 		assert.isNotNull(chat.editing, 'an edit from elsewhere leaves it open');
-		push(chat, to_deleted(to_edited(message(1, ME))));
+		push(chat, to_deleted(to_edited(message(1, { author_id: ME }))));
 		assert.isNull(chat.editing);
 	});
 
 	test("a save answered after the edit closed doesn't close another opened since", async () => {
-		const { chat, updates } = await open([message(2, ME), message(1, ME)]);
+		const { chat, updates } = await open([
+			message(2, { author_id: ME }),
+			message(1, { author_id: ME })
+		]);
 		chat.start_edit(entry_of(chat, 1).key);
 		const sent = chat.save_edit('one');
 		assert.ok(sent.ok);
 		chat.start_edit(entry_of(chat, 2).key);
-		updates[0]!.answer(to_edited(message(1, ME), 'one'));
+		updates[0]!.answer(to_written(to_edited(message(1, { author_id: ME }), 'one')));
 		await sent.settled;
 		assert.strictEqual(entry_of(chat, 1).body, 'one');
 		assert.strictEqual(chat.editing, entry_of(chat, 2).key);
@@ -449,7 +390,7 @@ describe('CordChatState deleting', () => {
 		});
 		assert.isTrue(chat.message_delete.loading(message(1).id));
 		assert.strictEqual(entry_of(chat, 1).body, 'm1', 'not optimistic');
-		deletes[0]!.answer(to_deleted(message(1), false));
+		deletes[0]!.answer({ message: to_deleted(message(1), false) });
 		assert.isTrue(await done);
 		assert.deepEqual(
 			[entry_of(chat, 1).body, entry_of(chat, 1).message.deleted_by_author],
@@ -488,15 +429,18 @@ describe('CordChatState deleting', () => {
 	});
 
 	test('an edit and a delete answered after the page closed change nothing', async () => {
-		const { chat, updates, deletes } = await open([message(2, ME), message(1, ME)]);
+		const { chat, updates, deletes } = await open([
+			message(2, { author_id: ME }),
+			message(1, { author_id: ME })
+		]);
 		const first = entry_of(chat, 1);
 		chat.start_edit(first.key);
 		const saved = chat.save_edit('better');
 		const removed = chat.delete_message(entry_of(chat, 2).key);
 		const { messages } = chat;
 		chat.dispose();
-		updates[0]!.answer(to_edited(message(1, ME), 'better'));
-		deletes[0]!.answer(to_deleted(message(2, ME)));
+		updates[0]!.answer(to_written(to_edited(message(1, { author_id: ME }), 'better')));
+		deletes[0]!.answer({ message: to_deleted(message(2, { author_id: ME })) });
 		assert.isFalse(saved.ok && (await saved.settled).ok);
 		assert.isFalse(await removed);
 		assert.strictEqual(chat.messages, messages);
@@ -505,12 +449,15 @@ describe('CordChatState deleting', () => {
 	test('an edit and a delete whose answers land as the page closes change nothing', async () => {
 		// the page can close between an answer and what it would change
 		for (let turns = 0; turns < 6; turns++) {
-			const { chat, updates, deletes } = await open([message(2, ME), message(1, ME)]);
+			const { chat, updates, deletes } = await open([
+				message(2, { author_id: ME }),
+				message(1, { author_id: ME })
+			]);
 			chat.start_edit(entry_of(chat, 1).key);
 			chat.save_edit('better');
 			void chat.delete_message(entry_of(chat, 2).key);
-			updates[0]!.answer(to_edited(message(1, ME), 'better'));
-			deletes[0]!.answer(to_deleted(message(2, ME)));
+			updates[0]!.answer(to_written(to_edited(message(1, { author_id: ME }), 'better')));
+			deletes[0]!.answer({ message: to_deleted(message(2, { author_id: ME })) });
 			for (let i = 0; i < turns; i++) await Promise.resolve();
 			chat.dispose();
 			const { messages } = chat;
@@ -570,10 +517,13 @@ describe('CordChatState after a reconnect', () => {
 	});
 
 	test('an edit open on a message found deleted closes', async () => {
-		const { chat, lists } = await open([message(2, ME), message(1)], false, 1);
+		const { chat, lists } = await open([message(2, { author_id: ME }), message(1)], false, 1);
 		assert.isTrue(chat.start_edit(entry_of(chat, 2).key));
 		reconnect(chat, 2);
-		lists[1]!.answer({ messages: [message(1), to_deleted(message(2, ME))], has_more: false });
+		lists[1]!.answer({
+			messages: [message(1), to_deleted(message(2, { author_id: ME }))],
+			has_more: false
+		});
 		await wait();
 		assert.isNull(chat.editing);
 	});

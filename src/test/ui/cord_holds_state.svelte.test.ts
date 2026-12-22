@@ -21,6 +21,7 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { cord_error_text } from './cord_error_text.ts';
 import { create_chat_hold, create_chat_message } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 type Api = ThrowingApi<FrontendActionsApi>;
 
@@ -49,17 +50,8 @@ const refuse = (hold: CordHoldJson): CordHoldJson => ({
 const push = (hold: CordHoldJson) => ({ cord_id: hold.cord_id, space_id: hold.space_id, hold });
 
 /** Lists answered by hand, in call order. */
-const create_held_lists = () => {
-	const lists: Array<{
-		resolve: (holds: Array<CordHoldJson>) => void;
-		reject: (error: unknown) => void;
-	}> = [];
-	const cord_hold_list = () =>
-		new Promise<{ holds: Array<CordHoldJson> }>((resolve, reject) => {
-			lists.push({ resolve: (holds) => resolve({ holds }), reject });
-		});
-	return { lists, cord_hold_list };
-};
+const hold_lists = () =>
+	hold_calls(['cord_hold_list'], (holds: Array<CordHoldJson>) => ({ holds }));
 
 const create_state = (api: Partial<Api>, timers = new FakeTimers()) =>
 	new CordHoldsState({ api: create_stub_api<Api>(api), timers });
@@ -141,20 +133,20 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a new subscription reads again, dropping what it lacks unless pushed meanwhile', async () => {
-		const held = create_held_lists();
+		const held = hold_lists();
 		const timers = new FakeTimers();
-		const state = create_state({ cord_hold_list: held.cord_hold_list }, timers);
+		const state = create_state(held.methods, timers);
 		const first = create_chat_hold(1);
 		const second = create_chat_hold(2);
 		const fetched = state.fetch(CORD);
-		held.lists[0]!.resolve([first, second]);
+		held.calls[0]!.answer([first, second]);
 		await fetched;
 		state.set_subscribed(1);
-		assert.lengthOf(held.lists, 2);
+		assert.lengthOf(held.calls, 2);
 		// pushed while the read is on its way, which may predate it
 		const third = create_chat_hold(3);
 		state.receive(push(third));
-		held.lists[1]!.resolve([first]);
+		held.calls[1]!.answer([first]);
 		await wait();
 		assert.deepEqual(
 			state.shown.map((h) => h.body),
@@ -169,35 +161,35 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a read drops an approved hold still awaiting its message', async () => {
-		const held = create_held_lists();
-		const state = create_state({ cord_hold_list: held.cord_hold_list });
+		const held = hold_lists();
+		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
-		held.lists[0]!.resolve([hold]);
+		held.calls[0]!.answer([hold]);
 		await fetched;
 		state.receive(push(gone(hold, 'approved')));
 		assert.lengthOf(state.shown, 1);
 		state.set_subscribed(1);
-		held.lists[1]!.resolve([]);
+		held.calls[1]!.answer([]);
 		await wait();
 		assert.deepEqual(state.shown, []);
 	});
 
 	test('overlapping reads each keep what was pushed while they were on their way', async () => {
-		const held = create_held_lists();
-		const state = create_state({ cord_hold_list: held.cord_hold_list });
+		const held = hold_lists();
+		const state = create_state(held.methods);
 		const fetched = state.fetch(CORD);
-		held.lists[0]!.resolve([]);
+		held.calls[0]!.answer([]);
 		await fetched;
 		// a catch-up read, then a fetch of the loaded cord, both on their way
 		state.set_subscribed(1);
 		const refetched = state.fetch(CORD);
-		assert.lengthOf(held.lists, 3);
+		assert.lengthOf(held.calls, 3);
 		const pushed = create_chat_hold(1);
 		state.receive(push(pushed));
 		// the catch-up predates the push, the fetch lists it
-		held.lists[1]!.resolve([]);
-		held.lists[2]!.resolve([pushed]);
+		held.calls[1]!.answer([]);
+		held.calls[2]!.answer([pushed]);
 		await refetched;
 		await wait();
 		assert.deepEqual(
@@ -207,18 +199,18 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a read answered after one begun later is too old to take', async () => {
-		const held = create_held_lists();
-		const state = create_state({ cord_hold_list: held.cord_hold_list });
+		const held = hold_lists();
+		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
-		held.lists[0]!.resolve([]);
+		held.calls[0]!.answer([]);
 		await fetched;
 		state.set_subscribed(1);
 		const refetched = state.fetch(CORD);
 		// the later read lists the hold first, and the earlier one, lacking it, lands after
-		held.lists[2]!.resolve([hold]);
+		held.calls[2]!.answer([hold]);
 		await refetched;
-		held.lists[1]!.resolve([]);
+		held.calls[1]!.answer([]);
 		await wait();
 		assert.deepEqual(
 			state.shown.map((h) => h.body),
@@ -227,23 +219,23 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a hold a read dropped comes back when a later read lists it, never from a push', async () => {
-		const held = create_held_lists();
+		const held = hold_lists();
 		const timers = new FakeTimers();
-		const state = create_state({ cord_hold_list: held.cord_hold_list }, timers);
+		const state = create_state(held.methods, timers);
 		const hold = create_chat_hold(1);
 		const first = state.fetch(CORD);
-		held.lists[0]!.resolve([hold]);
+		held.calls[0]!.answer([hold]);
 		await first;
 		// read without it, as when its space is hidden from the reader
 		state.set_subscribed(1);
-		held.lists[1]!.resolve([]);
+		held.calls[1]!.answer([]);
 		await wait();
 		assert.deepEqual(state.shown, []);
 		state.receive(push(hold));
 		assert.deepEqual(state.shown, []);
 		// and listed again, as when the space is shown to them again
 		const again = state.fetch(CORD);
-		held.lists[2]!.resolve([hold]);
+		held.calls[2]!.answer([hold]);
 		await again;
 		assert.deepEqual(
 			state.shown.map((h) => h.body),
@@ -252,37 +244,37 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a withdrawal pushed while a read that lists the hold again is on its way stays', async () => {
-		const held = create_held_lists();
-		const state = create_state({ cord_hold_list: held.cord_hold_list });
+		const held = hold_lists();
+		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
-		held.lists[0]!.resolve([hold]);
+		held.calls[0]!.answer([hold]);
 		await fetched;
 		state.set_subscribed(1);
-		held.lists[1]!.resolve([]);
+		held.calls[1]!.answer([]);
 		await wait();
 		// a read begun, which lists it waiting; then it's withdrawn
 		const again = state.fetch(CORD);
 		state.receive(push(gone(hold, 'withdrawn')));
-		held.lists[2]!.resolve([hold]);
+		held.calls[2]!.answer([hold]);
 		await again;
 		assert.deepEqual(state.shown, []);
 		assert.deepEqual(state.open, []);
 	});
 
 	test('a refusal pushed while a read that lists the hold again is on its way shows refused', async () => {
-		const held = create_held_lists();
-		const state = create_state({ cord_hold_list: held.cord_hold_list });
+		const held = hold_lists();
+		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
-		held.lists[0]!.resolve([hold]);
+		held.calls[0]!.answer([hold]);
 		await fetched;
 		state.set_subscribed(1);
-		held.lists[1]!.resolve([]);
+		held.calls[1]!.answer([]);
 		await wait();
 		const again = state.fetch(CORD);
 		state.receive(push(refuse(hold)));
-		held.lists[2]!.resolve([hold]);
+		held.calls[2]!.answer([hold]);
 		await again;
 		assert.deepEqual(
 			state.shown.map((h) => h.state),
@@ -292,13 +284,13 @@ describe('CordHoldsState', () => {
 
 	test('a hold a verb found gone shows again when a later read lists it', async () => {
 		const hold = create_chat_hold(1, { author_id: OTHER_AUTHOR });
-		const held = create_held_lists();
+		const held = hold_lists();
 		const state = create_state({
-			cord_hold_list: held.cord_hold_list,
+			...held.methods,
 			cord_hold_approve: () => Promise.reject(rpc_error(ERROR_CORD_HOLD_NOT_FOUND))
 		});
 		const fetched = state.fetch(CORD);
-		held.lists[0]!.resolve([hold]);
+		held.calls[0]!.answer([hold]);
 		await fetched;
 		// no longer the caller's to decide: not found
 		assert.isFalse(await state.approve(hold));
@@ -307,7 +299,7 @@ describe('CordHoldsState', () => {
 		state.receive(push(hold));
 		assert.deepEqual(state.open, []);
 		const again = state.fetch(CORD);
-		held.lists[1]!.resolve([hold]);
+		held.calls[1]!.answer([hold]);
 		await again;
 		assert.deepEqual(
 			state.open.map((h) => h.id),
@@ -316,12 +308,12 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a read as a decider lists others’ holds, and again after a read as a member', async () => {
-		const held = create_held_lists();
-		const state = create_state({ cord_hold_list: held.cord_hold_list });
+		const held = hold_lists();
+		const state = create_state(held.methods);
 		const own = create_chat_hold(1);
 		const others = create_chat_hold(2, { author_id: OTHER_AUTHOR });
 		const as_member = state.fetch(CORD);
-		held.lists[0]!.resolve([own]);
+		held.calls[0]!.answer([own]);
 		await as_member;
 		assert.deepEqual(
 			state.open.map((h) => h.body),
@@ -329,21 +321,21 @@ describe('CordHoldsState', () => {
 		);
 		// promoted: the layout reads again
 		const promoted = state.fetch(CORD);
-		held.lists[1]!.resolve([own, others]);
+		held.calls[1]!.answer([own, others]);
 		await promoted;
 		assert.deepEqual(
 			state.open.map((h) => h.body),
 			['m1', 'm2']
 		);
 		const demoted = state.fetch(CORD);
-		held.lists[2]!.resolve([own]);
+		held.calls[2]!.answer([own]);
 		await demoted;
 		assert.deepEqual(
 			state.open.map((h) => h.body),
 			['m1']
 		);
 		const promoted_again = state.fetch(CORD);
-		held.lists[3]!.resolve([own, others]);
+		held.calls[3]!.answer([own, others]);
 		await promoted_again;
 		assert.deepEqual(
 			state.open.map((h) => h.body),
@@ -561,17 +553,17 @@ describe('CordHoldsState', () => {
 	});
 
 	test('reset forgets the cord and its holds, and a read on its way lands nowhere', async () => {
-		const held = create_held_lists();
-		const state = create_state({ cord_hold_list: held.cord_hold_list });
+		const held = hold_lists();
+		const state = create_state(held.methods);
 		const first = state.fetch(CORD);
-		held.lists[0]!.resolve([create_chat_hold(1)]);
+		held.calls[0]!.answer([create_chat_hold(1)]);
 		await first;
 		assert.lengthOf(state.shown, 1);
 		state.set_subscribed(1);
 		state.reset();
 		assert.isNull(state.cord_id);
 		assert.deepEqual(state.shown, []);
-		held.lists[1]!.resolve([create_chat_hold(2)]);
+		held.calls[1]!.answer([create_chat_hold(2)]);
 		await wait();
 		assert.deepEqual(state.shown, []);
 		assert.isNull(state.loaded_cord_id);

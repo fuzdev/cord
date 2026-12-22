@@ -19,9 +19,9 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
 import { to_row_id } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type SetInput = Parameters<Api['cord_forum_read_set']>[0];
 
 const CORD = 'c0000000-0000-4000-8000-000000000001' as Uuid;
 const path = (thread: number, space = 1): CordForumThreadPath => ({
@@ -32,15 +32,10 @@ const path = (thread: number, space = 1): CordForumThreadPath => ({
 
 const create = () => {
 	const timers = new FakeTimers();
-	const calls: Array<{ input: SetInput; answer: () => void; fail: (e: unknown) => void }> = [];
+	const { calls, methods } = hold_calls(['cord_forum_read_set'], () => ({ ok: true }) as const);
 	const sent: Array<Uuid> = [];
 	const sender = new CordForumMarkSender({
-		api: create_stub_api<Api>({
-			cord_forum_read_set: (input: SetInput) =>
-				new Promise<{ ok: true }>((resolve, reject) => {
-					calls.push({ input, answer: () => resolve({ ok: true }), fail: reject });
-				})
-		}),
+		api: create_stub_api<Api>(methods),
 		on_sent: (p) => sent.push(p.thread_id),
 		timers
 	});

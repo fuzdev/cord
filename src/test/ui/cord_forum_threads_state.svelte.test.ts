@@ -10,7 +10,6 @@ import {
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordForumPostJson,
-	type CordForumThreadCreateOutput,
 	type CordForumThreadJson,
 	type CordForumThreadListOutput,
 	type CordHoldJson
@@ -35,6 +34,7 @@ import {
 	to_row_id as id
 } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const GARDEN = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -51,9 +51,6 @@ const opening = (t: CordForumThreadJson, nonce: string): CordForumPostJson =>
 	create_opening_post(t, { author_id: ADA, nonce });
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type ListInput = Parameters<Api['cord_forum_thread_list']>[0];
-type ChangeListInput = Parameters<Api['cord_forum_thread_change_list']>[0];
-type CreateInput = Parameters<Api['cord_forum_thread_create']>[0];
 
 /** A page as a test answers it: `last_change` the newest of its threads' when left out. */
 type HeldPage = Omit<CordForumThreadListOutput, 'unread' | 'last_change'> & {
@@ -66,46 +63,21 @@ type HeldPage = Omit<CordForumThreadListOutput, 'unread' | 'last_change'> & {
  * (`cord_forum_thread_change_list`) in one list, and the creates.
  */
 const create_held_api = () => {
-	const lists: Array<{
-		method: 'cord_forum_thread_list' | 'cord_forum_thread_change_list';
-		input: Partial<ListInput & ChangeListInput>;
-		signal: AbortSignal | undefined;
-		/** Answers the page, nothing on it unread. */
-		answer: (output: HeldPage) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const creates: Array<{
-		input: CreateInput;
-		answer: (output: CordForumThreadCreateOutput) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const read =
-		(method: 'cord_forum_thread_list' | 'cord_forum_thread_change_list') =>
-		(input: ListInput | ChangeListInput, options?: { signal?: AbortSignal }) =>
-			new Promise<CordForumThreadListOutput>((resolve, reject) => {
-				lists.push({
-					method,
-					input,
-					signal: options?.signal,
-					answer: ({ threads, has_more, last_change }) =>
-						resolve({
-							threads,
-							has_more,
-							unread: [],
-							last_change: last_change ?? Math.max(0, ...threads.map((t) => t.changed_seq))
-						}),
-					fail: reject
-				});
-			});
-	const api = create_stub_api<Api>({
-		cord_forum_thread_list: read('cord_forum_thread_list'),
-		cord_forum_thread_change_list: read('cord_forum_thread_change_list'),
-		cord_forum_thread_create: (input: CreateInput) =>
-			new Promise<CordForumThreadCreateOutput>((resolve, reject) => {
-				creates.push({ input, answer: resolve, fail: reject });
-			})
-	});
-	return { api, lists, creates };
+	const lists = hold_calls(
+		['cord_forum_thread_list', 'cord_forum_thread_change_list'],
+		({ threads, has_more, last_change }: HeldPage) => ({
+			threads,
+			has_more,
+			unread: [],
+			last_change: last_change ?? Math.max(0, ...threads.map((t) => t.changed_seq))
+		})
+	);
+	const creates = hold_calls(['cord_forum_thread_create']);
+	return {
+		api: create_stub_api<Api>({ ...lists.methods, ...creates.methods }),
+		lists: lists.calls,
+		creates: creates.calls
+	};
 };
 
 const titles = (state: CordForumThreadsState): Array<string> => state.threads.map((t) => t.title);
@@ -897,11 +869,12 @@ describe('CordForumThreadsState catching up', () => {
 		});
 		lists[1]!.answer({
 			threads: [bumped(2, 13, 1, { changed_seq: 13 }), bumped(8, 14, 2, { changed_seq: 14 })],
-			has_more: true
+			has_more: true,
+			last_change: 16
 		});
 		await wait();
-		// on from the last thread answered
-		assert.strictEqual(lists[2]!.input.after_changed_seq, 14);
+		// on from the last thread answered, not from the newest change there is
+		assert.include(lists[2]!.input, { after_changed_seq: 14 });
 		lists[2]!.answer({ threads: [thread(15)], has_more: false, last_change: 16 });
 		await wait();
 		assert.strictEqual(lists.length, 3);
@@ -910,7 +883,7 @@ describe('CordForumThreadsState catching up', () => {
 		assert.deepEqual(changed(state), [15], 'not the old one further down');
 		// the next reads on from where the whole read was caught up to
 		void state.catch_up();
-		assert.strictEqual(lists[3]!.input.after_changed_seq, 16);
+		assert.include(lists[3]!.input, { after_changed_seq: 16 });
 	});
 
 	test('a later page’s change number is past the first one’s, so it isn’t read on from', async () => {
@@ -919,7 +892,7 @@ describe('CordForumThreadsState catching up', () => {
 		lists[1]!.answer({ threads: [thread(4)], has_more: false, last_change: 12 });
 		await more;
 		void state.catch_up();
-		assert.strictEqual(lists[2]!.input.after_changed_seq, 9);
+		assert.include(lists[2]!.input, { after_changed_seq: 9 });
 	});
 
 	test('a missed edit, lock, and delete change rows where they stand, and a pin waits', async () => {
@@ -946,21 +919,21 @@ describe('CordForumThreadsState catching up', () => {
 		const { state, lists, timers } = await open_live([thread(9), thread(8)], true);
 		push(state, thread(11), { nonce: 'theirs', author_id: BEA });
 		state.set_subscribed(1);
-		assert.strictEqual(lists[1]!.input.after_changed_seq, 9, 'not past the push');
+		assert.include(lists[1]!.input, { after_changed_seq: 9 }, 'not past the push');
 		lists[1]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 		await wait();
 		assert.ok(state.catching_up.error);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-		assert.strictEqual(lists[2]!.input.after_changed_seq, 9, 'nor past a failed read');
+		assert.include(lists[2]!.input, { after_changed_seq: 9 }, 'nor past a failed read');
 		lists[2]!.answer({ threads: [thread(10), thread(11)], has_more: true });
 		await wait();
-		assert.strictEqual(lists[3]!.input.after_changed_seq, 11);
+		assert.include(lists[3]!.input, { after_changed_seq: 11 });
 		lists[3]!.answer({ threads: [thread(12)], has_more: false });
 		await wait();
 		assert.isNull(state.catching_up.error);
 		assert.deepEqual(changed(state), [12, 11, 10]);
 		void state.catch_up();
-		assert.strictEqual(lists[4]!.input.after_changed_seq, 12);
+		assert.include(lists[4]!.input, { after_changed_seq: 12 });
 	});
 
 	test('its authors are named, the waiting ones among them', async () => {

@@ -13,10 +13,7 @@ import {
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
-	type CordChatMessageJson,
-	type CordChatMessageListOutput,
-	type CordChatSentOutput,
-	type CordHoldJson
+	type CordChatMessageJson
 } from '#lib/cord_action_specs.ts';
 import {
 	CORD_CHAT_GAP_GRACE,
@@ -42,18 +39,25 @@ import {
 	CORD_SOCKET_WAIT_TIMEOUT_REASON
 } from '#lib/ui/cord_errors.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
-import type { CordTextSent, CordTextSettled } from '#lib/ui/cord_text_draft.svelte.ts';
+import type { CordTextSettled } from '#lib/ui/cord_text_draft.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
-import { create_chat_hold, create_chat_message } from './cord_fixtures.ts';
+import {
+	HEARTH,
+	IDS,
+	ME,
+	message,
+	open_chat,
+	PORCH,
+	push,
+	settled_of,
+	to_written
+} from './cord_chat_state_test_helpers.ts';
+import { create_chat_hold } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
-const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
-const HEARTH = '22222222-2222-4222-8222-222222222222' as Uuid;
 const YARD = '33333333-3333-4333-8333-333333333333' as Uuid;
-const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
-/** The signed-in actor, whose messages are this tab's own. */
-const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
 /** Someone else in the cord. */
 const MAL = '55555555-5555-4555-8555-555555555555' as Uuid;
 
@@ -64,52 +68,22 @@ const mine = (m: CordChatMessageJson, nonce: string): CordChatMessageJson => ({
 	nonce
 });
 
-/** A message of `space_id` numbered `seq`, by ada. */
-const message = (seq: number, space_id: Uuid = HEARTH, body = `m${seq}`): CordChatMessageJson =>
-	create_chat_message(seq, { space_id, author_id: ADA, body });
-
 /** `count` messages ending at `newest`, newest first, as a page answers them. */
-const newest_first = (newest: number, count: number, space_id: Uuid = HEARTH) =>
-	Array.from({ length: count }, (_, i) => message(newest - i, space_id)).filter((m) => m.seq >= 1);
+const newest_first = (newest: number, count: number) =>
+	Array.from({ length: count }, (_, i) => message(newest - i)).filter((m) => m.seq >= 1);
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type ListInput = Parameters<Api['cord_chat_message_list']>[0];
-type CreateInput = Parameters<Api['cord_chat_message_create']>[0];
 
 /** A chat API whose list and create answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists: Array<{
-		input: ListInput;
-		signal: AbortSignal | undefined;
-		answer: (output: CordChatMessageListOutput) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const creates: Array<{
-		input: CreateInput;
-		answer: (message: CordChatMessageJson) => void;
-		wait: (hold: CordHoldJson) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const api = create_stub_api<Api>({
-		cord_chat_message_list: (input: ListInput, options?: { signal?: AbortSignal }) =>
-			new Promise<CordChatMessageListOutput>((resolve, reject) => {
-				lists.push({ input, signal: options?.signal, answer: resolve, fail: reject });
-			}),
-		cord_chat_message_create: (input: CreateInput) =>
-			new Promise<CordChatSentOutput>((resolve, reject) => {
-				creates.push({
-					input,
-					answer: (message) => resolve({ outcome: 'written', message }),
-					wait: (hold) => resolve({ outcome: 'waiting', hold }),
-					fail: reject
-				});
-			})
-	});
-	return { api, lists, creates };
+	const lists = hold_calls(['cord_chat_message_list']);
+	const creates = hold_calls(['cord_chat_message_create']);
+	return {
+		api: create_stub_api<Api>({ ...lists.methods, ...creates.methods }),
+		lists: lists.calls,
+		creates: creates.calls
+	};
 };
-
-/** The space every state here is for. */
-const IDS = { cord_id: PORCH, space_id: HEARTH };
 
 /** The `seq`s of the messages loaded, in order. */
 const seqs = (chat: CordChatState): Array<number> => chat.messages.map((e) => e.message.seq);
@@ -118,41 +92,8 @@ const seqs = (chat: CordChatState): Array<number> => chat.messages.map((e) => e.
 const log_shape = (chat: CordChatState): Array<number | string> =>
 	chat.entries.map((e) => (e.kind === 'message' ? (e.message?.seq ?? `unsent:${e.body}`) : e.kind));
 
-/**
- * Open `HEARTH` with its newest page `page`, its cord subscribed as of
- * `since` before the page was asked for (`null`: not subscribed).
- */
-const open = async (
-	page: Array<CordChatMessageJson>,
-	has_more: boolean,
-	since: number | null = null
-) => {
-	const held = create_held_api();
-	const timers = new FakeTimers();
-	const held_holds: Array<CordHoldJson> = [];
-	const chat = new CordChatState({
-		api: held.api,
-		...IDS,
-		timers,
-		get_self_actor_id: () => ME,
-		on_held: (hold) => held_holds.push(hold)
-	});
-	chat.set_subscribed(since);
-	const fetched = chat.fetch();
-	held.lists[0]!.answer({ messages: page, has_more });
-	await fetched;
-	return { ...held, chat, timers, held_holds };
-};
-
-/** A push of `message` to `HEARTH`. */
-const push = (chat: CordChatState, m: CordChatMessageJson): void =>
-	chat.receive({ cord_id: PORCH, space_id: m.space_id, message: m });
-
-/** How a text `send` took will settle. */
-const settled_of = (sent: CordTextSent) => {
-	assert.ok(sent.ok, 'taken');
-	return sent.settled;
-};
+const open = (page: Array<CordChatMessageJson>, has_more: boolean, since?: number | null) =>
+	open_chat(create_held_api(), page, has_more, since);
 
 describe('CordChatState', () => {
 	describe('paging', () => {
@@ -329,7 +270,7 @@ describe('CordChatState', () => {
 			assert.isTrue(pending.own);
 			assert.strictEqual(chat.joined_from, 2, 'your own send is announced');
 
-			creates[0]!.answer(message(3, HEARTH, 'hello there'));
+			creates[0]!.answer(to_written(message(3, { body: 'hello there' })));
 			assert.deepEqual(await settled_of(sent), { ok: true });
 			assert.deepEqual(log_shape(chat), [1, 2, 3]);
 			const joined = chat.messages[2]!;
@@ -344,7 +285,7 @@ describe('CordChatState', () => {
 			const sent = chat.send('hold on');
 			const { nonce } = creates[0]!.input;
 			const hold = create_chat_hold(9, { space_id: HEARTH, body: 'hold on', nonce });
-			creates[0]!.wait(hold);
+			creates[0]!.answer({ outcome: 'waiting', hold });
 			assert.deepEqual(await settled_of(sent), { ok: true });
 			assert.deepEqual(log_shape(chat), [1, 2]);
 			assert.deepEqual(chat.unsent, []);
@@ -354,7 +295,7 @@ describe('CordChatState', () => {
 		test('a send past messages not loaded holds the gap, then reads it in', async () => {
 			const { chat, creates, lists, timers } = await open([message(2), message(1)], false);
 			const sent = chat.send('hi');
-			creates[0]!.answer(message(6, HEARTH, 'hi'));
+			creates[0]!.answer(to_written(message(6, { body: 'hi' })));
 			await settled_of(sent);
 			assert.deepEqual(log_shape(chat), [1, 2, 6], 'held back');
 			assert.isTrue(chat.gaps_held);
@@ -374,7 +315,7 @@ describe('CordChatState', () => {
 		test('a gap a read couldn’t fill is marked', async () => {
 			const { chat, creates, lists, timers } = await open([message(2), message(1)], false);
 			const sent = chat.send('hi');
-			creates[0]!.answer(message(6, HEARTH, 'hi'));
+			creates[0]!.answer(to_written(message(6, { body: 'hi' })));
 			await settled_of(sent);
 			timers.advance(CORD_CHAT_GAP_GRACE);
 			lists[1]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
@@ -393,7 +334,7 @@ describe('CordChatState', () => {
 			await settled_of(first);
 			assert.strictEqual(creates.length, 2, 'a failure lets the next go too');
 			assert.strictEqual(creates[1]!.input.body, 'two');
-			creates[1]!.answer(message(2, HEARTH, 'two'));
+			creates[1]!.answer(to_written(message(2, { body: 'two' })));
 			await settled_of(second);
 			assert.deepEqual(log_shape(chat), [1, 2, 'unsent:one']);
 		});
@@ -402,9 +343,9 @@ describe('CordChatState', () => {
 			const { chat, creates, lists } = await open([message(1)], false);
 			const sent = chat.send('hi');
 			const refreshed = chat.fetch();
-			lists[1]!.answer({ messages: [message(2, HEARTH, 'hi'), message(1)], has_more: false });
+			lists[1]!.answer({ messages: [message(2, { body: 'hi' }), message(1)], has_more: false });
 			await refreshed;
-			creates[0]!.answer(message(2, HEARTH, 'hi'));
+			creates[0]!.answer(to_written(message(2, { body: 'hi' })));
 			await settled_of(sent);
 			assert.deepEqual(log_shape(chat), [1, 2]);
 			assert.isTrue(chat.messages[1]!.own);
@@ -418,10 +359,10 @@ describe('CordChatState', () => {
 		test('a sent message a refresh brings in again stays your own', async () => {
 			const { chat, creates, lists } = await open([message(1)], false);
 			const sent = chat.send('hi');
-			creates[0]!.answer(message(2, HEARTH, 'hi'));
+			creates[0]!.answer(to_written(message(2, { body: 'hi' })));
 			await settled_of(sent);
 			const refreshed = chat.fetch();
-			lists[1]!.answer({ messages: [message(2, HEARTH, 'hi'), message(1)], has_more: false });
+			lists[1]!.answer({ messages: [message(2, { body: 'hi' }), message(1)], has_more: false });
 			await refreshed;
 			assert.deepEqual(log_shape(chat), [1, 2]);
 			assert.isTrue(chat.messages[1]!.own);
@@ -483,7 +424,7 @@ describe('CordChatState', () => {
 			const sent = landed.chat.send('hi');
 			const { messages, unsent } = landed.chat;
 			landed.chat.dispose();
-			landed.creates[0]!.answer(message(2, HEARTH, 'hi'));
+			landed.creates[0]!.answer(to_written(message(2, { body: 'hi' })));
 			assert.deepEqual(await settled_of(sent), { ok: true }, 'it did go through');
 			assert.strictEqual(landed.chat.messages, messages);
 			assert.strictEqual(landed.chat.unsent, unsent);
@@ -537,7 +478,7 @@ describe('CordChatState', () => {
 			const { chat } = await open([message(2), message(1)], false);
 			push(chat, message(3));
 			push(chat, message(3));
-			push(chat, message(1, YARD));
+			push(chat, message(1, { space_id: YARD }));
 			chat.receive({ cord_id: YARD, space_id: HEARTH, message: message(4) });
 			assert.deepEqual(log_shape(chat), [1, 2, 3], 'once each, only this space’s');
 			assert.isFalse(chat.messages[2]!.own);
@@ -549,13 +490,13 @@ describe('CordChatState', () => {
 			const sent = chat.send('hi');
 			const pending_key = chat.unsent[0]!.key;
 			const { nonce } = creates[0]!.input;
-			const written = mine(message(2, HEARTH, 'hi'), nonce);
+			const written = mine(message(2, { body: 'hi' }), nonce);
 			push(chat, written);
 			assert.deepEqual(log_shape(chat), [1, 2], 'settled by its nonce');
 			assert.strictEqual(chat.messages[1]!.key, pending_key);
 			assert.strictEqual(chat.messages[1]!.status, 'sent');
 			assert.isTrue(chat.messages[1]!.own);
-			creates[0]!.answer(written);
+			creates[0]!.answer(to_written(written));
 			assert.deepEqual(await settled_of(sent), { ok: true });
 			assert.deepEqual(log_shape(chat), [1, 2], 'the answer merges nothing new');
 			assert.strictEqual(chat.messages[1]!.key, pending_key);
@@ -565,7 +506,7 @@ describe('CordChatState', () => {
 			const { chat, creates } = await open([message(1)], false);
 			const sent = chat.send('hi');
 			const { nonce } = creates[0]!.input;
-			push(chat, mine(message(2, HEARTH, 'hi'), nonce));
+			push(chat, mine(message(2, { body: 'hi' }), nonce));
 			creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 			assert.deepEqual(await settled_of(sent), { ok: true });
 			assert.deepEqual(log_shape(chat), [1, 2]);
@@ -586,7 +527,7 @@ describe('CordChatState', () => {
 			assert.strictEqual(creates.length, 2);
 			assert.deepEqual(creates[1]!.input, creates[0]!.input, 'the same body and nonce');
 			// the server answers the message the first send wrote
-			creates[1]!.answer(mine(message(2, HEARTH, 'hi'), creates[0]!.input.nonce));
+			creates[1]!.answer(to_written(mine(message(2, { body: 'hi' }), creates[0]!.input.nonce)));
 			assert.deepEqual(await retried, { ok: true });
 			assert.deepEqual(log_shape(chat), [1, 2]);
 			assert.strictEqual(chat.messages[1]!.key, key);
@@ -666,7 +607,7 @@ describe('CordChatState', () => {
 			await settled_of(sent);
 			chat.set_subscribed(1);
 			lists[1]!.answer({
-				messages: [mine(message(2, HEARTH, 'hi'), creates[0]!.input.nonce)],
+				messages: [mine(message(2, { body: 'hi' }), creates[0]!.input.nonce)],
 				has_more: false
 			});
 			await wait();
@@ -728,11 +669,11 @@ describe('CordChatState', () => {
 			const { chat, creates } = await open([message(1)], false);
 			const sent = chat.send('mine');
 			const { nonce } = creates[0]!.input;
-			push(chat, { ...message(2, HEARTH, 'forged'), author_id: MAL, nonce });
+			push(chat, { ...message(2, { body: 'forged' }), author_id: MAL, nonce });
 			assert.deepEqual(log_shape(chat), [1, 2, 'unsent:mine'], 'a separate message');
 			assert.isFalse(chat.messages[1]!.own);
 			assert.strictEqual(chat.unsent[0]!.status, 'pending', 'yours is still on its way');
-			creates[0]!.answer(mine(message(3, HEARTH, 'mine'), nonce));
+			creates[0]!.answer(to_written(mine(message(3, { body: 'mine' }), nonce)));
 			assert.deepEqual(await settled_of(sent), { ok: true });
 			assert.deepEqual(log_shape(chat), [1, 2, 3]);
 			assert.isTrue(chat.messages[2]!.own);
@@ -744,7 +685,7 @@ describe('CordChatState', () => {
 			creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 			await settled_of(sent);
 			push(chat, {
-				...message(2, HEARTH, 'forged'),
+				...message(2, { body: 'forged' }),
 				author_id: MAL,
 				nonce: creates[0]!.input.nonce
 			});
@@ -762,7 +703,7 @@ describe('CordChatState', () => {
 			held.lists[0]!.answer({ messages: [message(1)], has_more: false });
 			await fetched;
 			chat.send('hi');
-			push(chat, mine(message(2, HEARTH, 'hi'), held.creates[0]!.input.nonce));
+			push(chat, mine(message(2, { body: 'hi' }), held.creates[0]!.input.nonce));
 			assert.deepEqual(log_shape(chat), [1, 2, 'unsent:hi']);
 			assert.isFalse(chat.messages[1]!.own);
 		});
@@ -979,7 +920,7 @@ describe('CordChatState', () => {
 				'pending',
 				'd still queued'
 			);
-			creates[1]!.answer(message(2, HEARTH, 'c'));
+			creates[1]!.answer(to_written(message(2, { body: 'c' })));
 			assert.deepEqual(await settled_of(c), { ok: true });
 			assert.strictEqual(creates.length, 3, 'd went out after c');
 		});
@@ -991,7 +932,7 @@ describe('CordChatState', () => {
 			assert.strictEqual(timers.pending_count, 1, 'the margin');
 			chat.dispose();
 			assert.strictEqual(timers.pending_count, 0);
-			creates[0]!.answer(message(2, HEARTH, 'one'));
+			creates[0]!.answer(to_written(message(2, { body: 'one' })));
 			await wait();
 		});
 
@@ -1052,7 +993,7 @@ describe('CordChatState', () => {
 			assert.strictEqual(creates.length, 1, 'held through the margin');
 			timers.advance(CORD_CHAT_SEND_STALL_MARGIN);
 			assert.strictEqual(creates.length, 2, 'the first stopped holding it');
-			creates[1]!.answer(message(2, HEARTH, 'two'));
+			creates[1]!.answer(to_written(message(2, { body: 'two' })));
 			assert.deepEqual(await settled_of(second), { ok: true });
 
 			// written together, the queued one's deadline comes with the first's
@@ -1065,14 +1006,14 @@ describe('CordChatState', () => {
 				message: CORD_CHAT_MESSAGE_DEADLINE_MESSAGE
 			});
 			assert.strictEqual(creates.length, 3, 'it never went out late');
-			creates[2]!.answer(message(3, HEARTH, 'three'));
+			creates[2]!.answer(to_written(message(3, { body: 'three' })));
 			assert.deepEqual(await settled_of(third), { ok: true });
 		});
 
 		test('an answered send leaves no deadline behind', async () => {
 			const { chat, creates, timers } = await open([message(1)], false);
 			const sent = chat.send('one');
-			creates[0]!.answer(mine(message(2, HEARTH, 'one'), creates[0]!.input.nonce));
+			creates[0]!.answer(to_written(mine(message(2, { body: 'one' }), creates[0]!.input.nonce)));
 			await settled_of(sent);
 			assert.strictEqual(timers.pending_count, 0);
 		});
@@ -1114,7 +1055,7 @@ describe('CordChatState', () => {
 				status: 'failed',
 				message: CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE
 			});
-			creates[0]!.answer(message(2, HEARTH, 'one'));
+			creates[0]!.answer(to_written(message(2, { body: 'one' })));
 			await wait();
 			assert.strictEqual(creates.length, 1);
 			assert.strictEqual(timers.pending_count, 0);

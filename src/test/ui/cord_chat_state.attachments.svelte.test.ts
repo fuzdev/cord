@@ -2,7 +2,6 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
-import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { Result } from '@fuzdev/fuz_util/result.ts';
 import { wait } from '@fuzdev/fuz_util/async.ts';
 
@@ -11,8 +10,7 @@ import {
 	ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
 	type CordChatAttachmentInput,
 	type CordChatMessageJson,
-	type CordChatMessageListOutput,
-	type CordChatMessageUpdateOutput
+	type CordChatMessageListOutput
 } from '#lib/cord_action_specs.ts';
 import { CordChatState, type CordChatSendFiles } from '#lib/ui/cord_chat_state.svelte.ts';
 import {
@@ -24,26 +22,27 @@ import {
 	CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE,
 	CORD_SOCKET_LOST_REASON
 } from '#lib/ui/cord_errors.ts';
-import { CordTextDraft, type CordTextSent } from '#lib/ui/cord_text_draft.svelte.ts';
+import { CordTextDraft } from '#lib/ui/cord_text_draft.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
-import { create_chat_message } from './cord_fixtures.ts';
+import {
+	HEARTH,
+	IDS,
+	ME,
+	message,
+	PORCH,
+	settled_of,
+	to_written
+} from './cord_chat_state_test_helpers.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
-const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
-const HEARTH = '22222222-2222-4222-8222-222222222222' as Uuid;
-const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
-/** The signed-in actor. */
-const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
 const NONCE = 'files-nonce';
 const FILE: CordChatAttachmentInput = {
 	hash: `blake3:${'a'.repeat(64)}` as CordChatAttachmentInput['hash'],
 	name: 'cat.png',
 	content_type: 'image/png'
 };
-
-const message = (seq: number, body = `m${seq}`): CordChatMessageJson =>
-	create_chat_message(seq, { space_id: HEARTH, author_id: ADA, body });
 
 /** `m` as the signed-in actor wrote it with `FILE`, under `NONCE`. */
 const mine_with_file = (m: CordChatMessageJson): CordChatMessageJson => ({
@@ -54,45 +53,24 @@ const mine_with_file = (m: CordChatMessageJson): CordChatMessageJson => ({
 });
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type CreateInput = Parameters<Api['cord_chat_message_create']>[0];
-type UpdateInput = Parameters<Api['cord_chat_message_update']>[0];
 
+/** A chat API whose lists answer the page set, its creates and edits answered by hand. */
 const create_held_api = () => {
-	const creates: Array<{
-		input: CreateInput;
-		answer: (message: CordChatMessageJson) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const updates: Array<{
-		input: UpdateInput;
-		answer: (message: CordChatMessageJson) => void;
-	}> = [];
+	const creates = hold_calls(['cord_chat_message_create'], to_written);
+	const updates = hold_calls(['cord_chat_message_update'], to_written);
 	let page: CordChatMessageListOutput = { messages: [], has_more: false };
 	const api = create_stub_api<Api>({
-		cord_chat_message_list: () => Promise.resolve(page),
-		cord_chat_message_create: (input: CreateInput) =>
-			new Promise((resolve, reject) => {
-				creates.push({
-					input,
-					answer: (m) => resolve({ outcome: 'written', message: m }),
-					fail: reject
-				});
-			}),
-		cord_chat_message_update: (input: UpdateInput) =>
-			new Promise<CordChatMessageUpdateOutput>((resolve) => {
-				updates.push({ input, answer: (m) => resolve({ outcome: 'written', message: m }) });
-			})
+		...creates.methods,
+		...updates.methods,
+		cord_chat_message_list: () => Promise.resolve(page)
 	});
 	return {
 		api,
-		creates,
-		updates,
+		creates: creates.calls,
+		updates: updates.calls,
 		set_page: (p: CordChatMessageListOutput) => (page = p)
 	};
 };
-
-/** The space every state here is for. */
-const IDS = { cord_id: PORCH, space_id: HEARTH };
 
 const open = async (page: Array<CordChatMessageJson> = [message(1)]) => {
 	const held = create_held_api();
@@ -128,11 +106,6 @@ const uploaded: CordChatSendFiles = {
 	ready: () => Promise.resolve({ ok: true, attachments: [FILE] })
 };
 
-const settled_of = (sent: CordTextSent) => {
-	assert.ok(sent.ok, 'taken');
-	return sent.settled;
-};
-
 describe('CordChatState files', () => {
 	test('a send with files keeps the form, waits for them, then creates with them', async () => {
 		const { chat, creates } = await open();
@@ -153,7 +126,7 @@ describe('CordChatState files', () => {
 			nonce: NONCE,
 			attachments: [FILE]
 		});
-		creates[0]!.answer(mine_with_file(message(2, 'look')));
+		creates[0]!.answer(mine_with_file(message(2, { body: 'look' })));
 		assert.deepEqual(await sent.settled, { ok: true });
 		assert.deepEqual(
 			chat.messages.map((e) => [e.message.seq, e.own, e.message.attachments.length]),
@@ -207,7 +180,7 @@ describe('CordChatState files', () => {
 			body: 'look',
 			nonce: NONCE
 		});
-		creates[0]!.answer({ ...message(2, 'look'), author_id: ME, nonce: NONCE });
+		creates[0]!.answer({ ...message(2, { body: 'look' }), author_id: ME, nonce: NONCE });
 		await settled_of(with_words);
 
 		const blank = held_files();
@@ -239,7 +212,7 @@ describe('CordChatState files', () => {
 		assert.strictEqual(creates.length, 2);
 		assert.strictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
 		assert.deepEqual(creates[1]!.input.attachments, creates[0]!.input.attachments);
-		creates[1]!.answer(mine_with_file(message(2, 'look')));
+		creates[1]!.answer(mine_with_file(message(2, { body: 'look' })));
 		assert.deepEqual(await settled_of(again), { ok: true });
 	});
 
@@ -247,7 +220,11 @@ describe('CordChatState files', () => {
 		const { chat, creates } = await open();
 		const sent = chat.send('look', uploaded);
 		await wait();
-		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: mine_with_file(message(2, 'look')) });
+		chat.receive({
+			cord_id: PORCH,
+			space_id: HEARTH,
+			message: mine_with_file(message(2, { body: 'look' }))
+		});
 		creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 		assert.deepEqual(await settled_of(sent), { ok: true });
 		assert.deepEqual(
@@ -279,7 +256,7 @@ describe('CordChatState files', () => {
 			'no second submit while it sends'
 		);
 		await wait();
-		creates[0]!.answer(mine_with_file(message(2, 'look')));
+		creates[0]!.answer(mine_with_file(message(2, { body: 'look' })));
 		await wait();
 		await wait();
 		assert.isFalse(draft.pending);
@@ -323,7 +300,7 @@ describe('CordChatState files', () => {
 		});
 		await chat.fetch();
 		assert.deepEqual(landed, [], 'someone else’s isn’t');
-		const own = mine_with_file(message(2, 'look'));
+		const own = mine_with_file(message(2, { body: 'look' }));
 		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: own });
 		assert.deepEqual(landed, [NONCE]);
 		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: { ...own, revision: 1 } });
@@ -350,7 +327,7 @@ describe('CordChatState files', () => {
 
 	describe('editing', () => {
 		test('a message carrying files may be left with no words', async () => {
-			const own = mine_with_file(message(1, 'look'));
+			const own = mine_with_file(message(1, { body: 'look' }));
 			const { chat, updates } = await open([own]);
 			const key = chat.messages[0]!.key;
 			assert.isTrue(chat.start_edit(key));
@@ -369,7 +346,7 @@ describe('CordChatState files', () => {
 		});
 
 		test('one carrying none may not', async () => {
-			const own = { ...message(1, 'look'), author_id: ME };
+			const own = { ...message(1, { body: 'look' }), author_id: ME };
 			const { chat, updates } = await open([own]);
 			chat.start_edit(chat.messages[0]!.key);
 			assert.deepEqual(chat.save_edit('  '), { ok: false, message: CORD_CHAT_EDIT_EMPTY_MESSAGE });

@@ -6,7 +6,6 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import {
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
 	type CordChatMessageJson,
-	type CordChatMessageListOutput,
 	type CordReactionEmoji,
 	type CordChatReactionJson,
 	type CordChatReactionOutput
@@ -14,31 +13,33 @@ import {
 import {
 	CORD_CHAT_HELD_PUSHES_MAX,
 	CordChatState,
-	to_cord_chat_reaction_key,
-	type CordChatMessageEntry
+	to_cord_chat_reaction_key
 } from '#lib/ui/cord_chat_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
-import { create_chat_message, to_deleted, to_edited, to_row_id } from './cord_fixtures.ts';
+import {
+	ADA,
+	entry_of,
+	HEARTH,
+	IDS,
+	ME,
+	message,
+	open_chat,
+	PORCH,
+	push
+} from './cord_chat_state_test_helpers.ts';
+import { to_deleted, to_edited, to_row_id } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
-const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
-const HEARTH = '22222222-2222-4222-8222-222222222222' as Uuid;
 const STOOP = '33333333-3333-4333-8333-333333333333' as Uuid;
-const ADA = '44444444-4444-4444-8444-444444444444' as Uuid;
 const BEA = '55555555-5555-4555-8555-555555555555' as Uuid;
-/** The signed-in actor. */
-const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
 
 const THUMBS: CordReactionEmoji = '\u{1F44D}';
 const HEART: CordReactionEmoji = '\u{2764}\u{FE0F}';
 
 /** The id of `HEARTH`'s message numbered `seq`. */
 const id_of = (seq: number): Uuid => to_row_id(seq, HEARTH);
-
-/** A message of `HEARTH` numbered `seq`. */
-const message = (seq: number, author_id: Uuid | null = ADA): CordChatMessageJson =>
-	create_chat_message(seq, { space_id: HEARTH, author_id });
 
 /** `m` with `reactions` at `reaction_revision`. */
 const reacted = (
@@ -55,70 +56,28 @@ const snapshot = (
 ): CordChatReactionOutput => ({ message_id: id_of(seq), seq, reaction_revision, reactions });
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type ListInput = Parameters<Api['cord_chat_message_list']>[0];
-type ReactionInput = Parameters<Api['cord_chat_reaction_add']>[0];
-
-interface HeldReaction {
-	method: 'add' | 'remove';
-	input: ReactionInput;
-	answer: (output: CordChatReactionOutput) => void;
-	fail: (error: unknown) => void;
-}
 
 /** A chat API whose answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists: Array<{
-		input: ListInput;
-		answer: (output: CordChatMessageListOutput) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const reactions: Array<HeldReaction> = [];
-	const held_reaction =
-		(method: 'add' | 'remove') =>
-		(input: ReactionInput): Promise<CordChatReactionOutput> =>
-			new Promise((resolve, reject) => {
-				reactions.push({ method, input, answer: resolve, fail: reject });
-			});
+	const lists = hold_calls(['cord_chat_message_list']);
+	const reactions = hold_calls(['cord_chat_reaction_add', 'cord_chat_reaction_remove']);
 	const api = create_stub_api<Api>({
-		cord_chat_message_list: (input: ListInput) =>
-			new Promise<CordChatMessageListOutput>((resolve, reject) => {
-				lists.push({ input, answer: resolve, fail: reject });
-			}),
+		...lists.methods,
+		...reactions.methods,
 		// a send stays on its way
-		cord_chat_message_create: () => new Promise(() => {}),
-		cord_chat_reaction_add: held_reaction('add'),
-		cord_chat_reaction_remove: held_reaction('remove')
+		cord_chat_message_create: () => new Promise(() => {})
 	});
-	return { api, lists, reactions };
+	return { api, lists: lists.calls, reactions: reactions.calls };
 };
-
-/** The space every state here is for. */
-const IDS = { cord_id: PORCH, space_id: HEARTH };
 
 const create_chat = (api: Api) =>
 	new CordChatState({ api, ...IDS, timers: new FakeTimers(), get_self_actor_id: () => ME });
 
-/** Open `HEARTH` with its newest page `page`. */
-const open = async (page: Array<CordChatMessageJson>, has_more = false) => {
-	const held = create_held_api();
-	const chat = create_chat(held.api);
-	const fetched = chat.fetch();
-	held.lists[0]!.answer({ messages: page, has_more });
-	await fetched;
-	return { ...held, chat };
-};
-
-const push = (chat: CordChatState, m: CordChatMessageJson): void =>
-	chat.receive({ cord_id: PORCH, space_id: HEARTH, message: m });
+const open = (page: Array<CordChatMessageJson>, has_more = false) =>
+	open_chat(create_held_api(), page, has_more);
 
 const push_reactions = (chat: CordChatState, s: CordChatReactionOutput): void =>
 	chat.receive_reactions({ cord_id: PORCH, space_id: HEARTH, ...s });
-
-const entry_of = (chat: CordChatState, seq: number): CordChatMessageEntry => {
-	const entry = chat.messages.find((e) => e.message.seq === seq);
-	assert.ok(entry, `seq ${seq}`);
-	return entry;
-};
 
 const ONE = [{ emoji: THUMBS, actor_ids: [ADA] }];
 const TWO = [{ emoji: THUMBS, actor_ids: [ADA, BEA] }];
@@ -310,7 +269,7 @@ describe('CordChatState react', () => {
 		const { chat, reactions } = await open([message(1)]);
 		const done = chat.react(entry_of(chat, 1).key, THUMBS);
 		assert.strictEqual(reactions.length, 1);
-		assert.strictEqual(reactions[0]!.method, 'add');
+		assert.strictEqual(reactions[0]!.method, 'cord_chat_reaction_add');
 		assert.deepEqual(reactions[0]!.input, {
 			cord_id: PORCH,
 			space_id: HEARTH,
@@ -327,7 +286,7 @@ describe('CordChatState react', () => {
 	test('takes back a reaction you have', async () => {
 		const { chat, reactions } = await open([reacted(message(1), 1, THREE)]);
 		const done = chat.react(entry_of(chat, 1).key, HEART);
-		assert.strictEqual(reactions[0]!.method, 'remove');
+		assert.strictEqual(reactions[0]!.method, 'cord_chat_reaction_remove');
 		reactions[0]!.answer(snapshot(1, 2, TWO));
 		await done;
 		assert.deepEqual(entry_of(chat, 1).message.reactions, TWO);

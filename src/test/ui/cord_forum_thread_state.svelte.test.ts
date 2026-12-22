@@ -11,7 +11,6 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordForumPostCreateOutput,
 	type CordForumPostJson,
-	type CordForumPostListOutput,
 	type CordForumThreadJson,
 	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
@@ -40,6 +39,7 @@ import {
 	to_row_id as id
 } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const GARDEN = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -74,9 +74,12 @@ const THREAD_JSON = create_forum_thread(1, {
 });
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type ListInput = Parameters<Api['cord_forum_post_list']>[0];
-type ChangeListInput = Parameters<Api['cord_forum_post_change_list']>[0];
-type CreateInput = Parameters<Api['cord_forum_post_create']>[0];
+
+/** The answer to a reply that needed no approval. */
+const to_written = (post: CordForumPostJson): CordForumPostCreateOutput => ({
+	outcome: 'written',
+	post
+});
 
 /**
  * An API whose answers the test gives by hand, in call order: the reads, a
@@ -85,50 +88,22 @@ type CreateInput = Parameters<Api['cord_forum_post_create']>[0];
  * `last_change` as its thread's `changed_seq`, and the creates.
  */
 const create_held_api = () => {
-	const lists: Array<{
-		method: 'cord_forum_post_list' | 'cord_forum_post_change_list';
-		input: Partial<ListInput & ChangeListInput>;
-		signal: AbortSignal | undefined;
-		answer: (
-			posts: Array<CordForumPostJson>,
-			has_more: boolean,
-			thread?: CordForumThreadJson
-		) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const creates: Array<{
-		input: CreateInput;
-		answer: (post: CordForumPostJson) => void;
-		answer_output: (output: CordForumPostCreateOutput) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const read =
-		(method: 'cord_forum_post_list' | 'cord_forum_post_change_list') =>
-		(input: ListInput | ChangeListInput, options?: { signal?: AbortSignal }) =>
-			new Promise<CordForumPostListOutput>((resolve, reject) => {
-				lists.push({
-					method,
-					input,
-					signal: options?.signal,
-					answer: (posts, has_more, thread = THREAD_JSON) =>
-						resolve({ thread, posts, has_more, unread: [], last_change: thread.changed_seq }),
-					fail: reject
-				});
-			});
-	const api = create_stub_api<Api>({
-		cord_forum_post_list: read('cord_forum_post_list'),
-		cord_forum_post_change_list: read('cord_forum_post_change_list'),
-		cord_forum_post_create: (input: CreateInput) =>
-			new Promise<CordForumPostCreateOutput>((resolve, reject) => {
-				creates.push({
-					input,
-					answer: (p) => resolve({ outcome: 'written', post: p }),
-					answer_output: resolve,
-					fail: reject
-				});
-			})
-	});
-	return { api, lists, creates };
+	const lists = hold_calls(
+		['cord_forum_post_list', 'cord_forum_post_change_list'],
+		(posts: Array<CordForumPostJson>, has_more: boolean, thread = THREAD_JSON) => ({
+			thread,
+			posts,
+			has_more,
+			unread: [],
+			last_change: thread.changed_seq
+		})
+	);
+	const creates = hold_calls(['cord_forum_post_create']);
+	return {
+		api: create_stub_api<Api>({ ...lists.methods, ...creates.methods }),
+		lists: lists.calls,
+		creates: creates.calls
+	};
 };
 
 /** The `seq`s of posts, by their ids. */
@@ -177,11 +152,11 @@ describe('CordForumThreadState loading', () => {
 		assert.isFalse(state.loaded);
 		assert.strictEqual(state.tree.posts.size, 0);
 		assert.strictEqual(state.opening, null);
-		assert.strictEqual(lists[1]!.input.after_seq, 2);
+		assert.include(lists[1]!.input, { after_seq: 2 });
 		lists[1]!.answer([post(3, 2, 2), post(4, 3, 3)], true);
 		await wait();
 		assert.isFalse(state.loaded);
-		assert.strictEqual(lists[2]!.input.after_seq, 4);
+		assert.include(lists[2]!.input, { after_seq: 4 });
 		lists[2]!.answer([post(5, 4, 4)], false);
 		await fetched;
 		assert.isTrue(state.loaded);
@@ -344,7 +319,7 @@ describe('CordForumThreadState catching up', () => {
 		assert.isFalse(state.tree.posts.has(id(3)));
 		assert.strictEqual(state.waiting_count, 1);
 		// on from the last change answered, not the page's newest
-		assert.strictEqual(lists[2]!.input.after_changed_seq, 3);
+		assert.include(lists[2]!.input, { after_changed_seq: 3 });
 		lists[2]!.answer([post(4, 3, 2)], false, thread_at(3, 4, { changed_seq: 6 }));
 		await caught;
 		// a change list moves no page cursor
@@ -355,7 +330,7 @@ describe('CordForumThreadState catching up', () => {
 		assert.strictEqual(state.waiting_count, 0);
 		// the next reads past what the whole read was caught up to
 		void state.catch_up();
-		assert.strictEqual(lists[3]!.input.after_changed_seq, 6);
+		assert.include(lists[3]!.input, { after_changed_seq: 6 });
 	});
 
 	test('the first page’s change number is the one read on from, a later page’s past changes to it', async () => {
@@ -367,7 +342,7 @@ describe('CordForumThreadState catching up', () => {
 		lists[1]!.answer([post(2, 1, 1)], false, thread_at(1, 2, { changed_seq: 7 }));
 		await fetched;
 		void state.catch_up();
-		assert.strictEqual(lists[2]!.input.after_changed_seq, 5);
+		assert.include(lists[2]!.input, { after_changed_seq: 5 });
 	});
 
 	test('a missed edit, delete, and lock land in place by a catch-up, with nothing waiting', async () => {
@@ -392,11 +367,11 @@ describe('CordForumThreadState catching up', () => {
 	test('an own reply doesn’t move the tail, so what others wrote before it loads', async () => {
 		const { state, lists, creates } = await open([post(1, null, 0), post(2, 1, 1)]);
 		const sent = state.reply(id(1), 'mine');
-		creates[0]!.answer(post(5, 1, 1));
+		creates[0]!.answer(to_written(post(5, 1, 1)));
 		if (sent.ok) await sent.settled;
 		assert.strictEqual(state.tree.loaded_through_seq, 2);
 		const caught = state.catch_up();
-		assert.strictEqual(lists[1]!.input.after_changed_seq, THREAD_JSON.changed_seq);
+		assert.include(lists[1]!.input, { after_changed_seq: THREAD_JSON.changed_seq });
 		lists[1]!.answer([post(3, 2, 2), post(4, 1, 1), post(5, 1, 1)], false);
 		await caught;
 		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2, 5]);
@@ -414,7 +389,7 @@ describe('CordForumThreadState catching up', () => {
 		assert.strictEqual(lists.length, 1);
 		state.set_visible(true);
 		assert.strictEqual(lists.length, 2);
-		assert.strictEqual(lists[1]!.input.after_changed_seq, 1);
+		assert.include(lists[1]!.input, { after_changed_seq: 1 });
 	});
 
 	test('reads nothing before the thread has loaded, or while a read is on its way', async () => {
@@ -461,7 +436,7 @@ describe('CordForumThreadState replying', () => {
 			body: 'deep',
 			nonce: 'nonce1'
 		});
-		creates[0]!.answer(post(4, 3, 3));
+		creates[0]!.answer(to_written(post(4, 3, 3)));
 		const settled = sent.ok ? await sent.settled : null;
 		assert.isTrue(settled?.ok);
 		assert.strictEqual(settled?.ok && settled.post?.id, id(4));
@@ -472,7 +447,7 @@ describe('CordForumThreadState replying', () => {
 		const { state, creates, held_holds } = await open([post(1, null, 0), post(2, 1, 1)]);
 		const sent = state.reply(id(2), 'hello');
 		const hold = create_forum_hold(1, id(2), THREAD, { nonce: 'nonce1' });
-		creates[0]!.answer_output({ outcome: 'waiting', hold });
+		creates[0]!.answer({ outcome: 'waiting', hold });
 		const settled = sent.ok ? await sent.settled : null;
 		assert.deepEqual(settled, { ok: true, post: null });
 		assert.deepEqual(held_holds, [hold]);
@@ -498,7 +473,7 @@ describe('CordForumThreadState replying', () => {
 		assert.notStrictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
 		const retry = state.reply(id(2), 'hello');
 		assert.strictEqual(creates[2]!.input.nonce, creates[0]!.input.nonce);
-		creates[2]!.answer(post(3, 2, 2));
+		creates[2]!.answer(to_written(post(3, 2, 2)));
 		if (retry.ok) await retry.settled;
 		state.reply(id(2), 'hello');
 		assert.notStrictEqual(creates[3]!.input.nonce, creates[0]!.input.nonce);
@@ -511,7 +486,7 @@ describe('CordForumThreadState replying', () => {
 		const landed = await open([post(1, null, 0)]);
 		const sent = landed.state.reply(id(1), 'hello');
 		landed.state.dispose();
-		landed.creates[0]!.answer(post(8, 1, 1));
+		landed.creates[0]!.answer(to_written(post(8, 1, 1)));
 		const settled = sent.ok ? await sent.settled : null;
 		assert.isTrue(settled?.ok);
 		assert.isFalse(landed.state.tree.posts.has(id(8)));
@@ -771,7 +746,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 		// landed, the same words are a new reply, the answer still on its way
 		state.reply(id(1), 'hello');
 		assert.strictEqual(creates[1]!.input.nonce, 'nonce2');
-		creates[0]!.answer(post(2, 1, 1, { nonce: 'nonce1' }));
+		creates[0]!.answer(to_written(post(2, 1, 1, { nonce: 'nonce1' })));
 		await wait();
 		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2]);
 	});
@@ -779,7 +754,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 	test('the answer first: the push adds nothing', async () => {
 		const { state, push, creates, landed } = await open_live([post(1, null, 0)]);
 		const sent = state.reply(id(1), 'hello');
-		creates[0]!.answer(post(2, 1, 1, { nonce: 'nonce1' }));
+		creates[0]!.answer(to_written(post(2, 1, 1, { nonce: 'nonce1' })));
 		if (sent.ok) await sent.settled;
 		push(post(2, 1, 1, { nonce: 'nonce1' }), thread_at(1, 2));
 		assert.strictEqual(state.waiting_count, 0);
@@ -855,7 +830,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 		const mine = post(2, 1, 1, { nonce: 'nonce1' });
 		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: thread_at(1, 2), post: mine });
 		assert.strictEqual(state.waiting_count, 1);
-		creates[0]!.answer(mine);
+		creates[0]!.answer(to_written(mine));
 		if (sent.ok) await sent.settled;
 		assert.strictEqual(state.waiting_count, 0);
 		assert.isTrue(state.tree.posts.has(id(2)));
@@ -1047,7 +1022,7 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 	test('a reply held without its parent is read for, though an own reply not yet counted makes up the number', async () => {
 		const { state, push, lists, creates, timers } = await open_live([post(1, null, 0)]);
 		const sent = state.reply(id(1), 'hello');
-		creates[0]!.answer(post(4, 1, 1, { nonce: 'nonce1' }));
+		creates[0]!.answer(to_written(post(4, 1, 1, { nonce: 'nonce1' })));
 		if (sent.ok) await sent.settled;
 		// 2 was lost, and 3 answers it
 		push(post(3, 2, 2, by_bea), thread_at(2, 3));

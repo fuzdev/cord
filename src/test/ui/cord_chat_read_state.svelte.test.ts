@@ -8,9 +8,7 @@ import {
 	CORD_CHAT_UNREAD_COUNT_MAX,
 	ERROR_CORD_NOT_FOUND,
 	type CordChatMessageJson,
-	type CordChatReadSetOutput,
-	type CordChatUnreadJson,
-	type CordChatUnreadListOutput
+	type CordChatUnreadJson
 } from '#lib/cord_action_specs.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
 import { CordChatReadState, format_cord_chat_unread } from '#lib/ui/cord_chat_read_state.svelte.ts';
@@ -18,6 +16,7 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 
 import { create_chat_message, to_deleted, to_edited } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
 const BARN = 'c0000000-0000-4000-8000-000000000002' as Uuid;
@@ -30,32 +29,18 @@ const ME = '66666666-6666-4666-8666-666666666666' as Uuid;
 const MAL = '55555555-5555-4555-8555-555555555555' as Uuid;
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type ListInput = Parameters<Api['cord_chat_unread_list']>[0];
-type SetInput = Parameters<Api['cord_chat_read_set']>[0];
 
 /** A read API whose answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists: Array<{
-		input: ListInput;
-		answer: (spaces: Array<CordChatUnreadJson>) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const sets: Array<{
-		input: SetInput;
-		answer: (read_seq: number) => void;
-		fail: (error: unknown) => void;
-	}> = [];
-	const api = create_stub_api<Api>({
-		cord_chat_unread_list: (input: ListInput) =>
-			new Promise<CordChatUnreadListOutput>((resolve, reject) => {
-				lists.push({ input, answer: (spaces) => resolve({ spaces }), fail: reject });
-			}),
-		cord_chat_read_set: (input: SetInput) =>
-			new Promise<CordChatReadSetOutput>((resolve, reject) => {
-				sets.push({ input, answer: (read_seq) => resolve({ read_seq }), fail: reject });
-			})
-	});
-	return { api, lists, sets };
+	const lists = hold_calls(['cord_chat_unread_list'], (spaces: Array<CordChatUnreadJson>) => ({
+		spaces
+	}));
+	const sets = hold_calls(['cord_chat_read_set'], (read_seq: number) => ({ read_seq }));
+	return {
+		api: create_stub_api<Api>({ ...lists.methods, ...sets.methods }),
+		lists: lists.calls,
+		sets: sets.calls
+	};
 };
 
 const unread_json = (

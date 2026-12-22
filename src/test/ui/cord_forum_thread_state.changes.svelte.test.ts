@@ -10,12 +10,9 @@ import {
 	ERROR_CORD_FORUM_POST_FORBIDDEN,
 	ERROR_CORD_FORUM_THREAD_LOCKED,
 	ERROR_CORD_SPACE_NOT_FOUND,
-	type CordForumPostDeleteOutput,
 	type CordForumPostJson,
 	type CordForumPostListOutput,
-	type CordForumPostUpdateOutput,
 	type CordForumThreadJson,
-	type CordForumThreadUpdateOutput,
 	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
 import { CordForumThreadState } from '#lib/ui/cord_forum_thread_state.svelte.ts';
@@ -36,6 +33,7 @@ import {
 	to_row_id as id
 } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const GARDEN = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -77,29 +75,15 @@ const thread_at = (
 const DELETED = { body: '', deleted_at: '2026-01-01T00:00:03Z' };
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type UpdateInput = Parameters<Api['cord_forum_post_update']>[0];
-type DeleteInput = Parameters<Api['cord_forum_post_delete']>[0];
-type ThreadUpdateInput = Parameters<Api['cord_forum_thread_update']>[0];
-
-/** A held call: its input, and how the test answers it. */
-interface Held<I, O> {
-	input: I;
-	answer: (output: O) => void;
-	fail: (error: unknown) => void;
-}
 
 /** A state signed in as ada on fake timers, `posts` loaded as one page, its writes answered by hand. */
 const open = async (
 	posts: Array<CordForumPostJson>,
 	thread: CordForumThreadJson = thread_at(posts.length - 1, posts.at(-1)?.seq ?? 1)
 ) => {
-	const updates: Array<Held<UpdateInput, CordForumPostUpdateOutput>> = [];
-	const deletes: Array<Held<DeleteInput, CordForumPostDeleteOutput>> = [];
-	const thread_updates: Array<Held<ThreadUpdateInput, CordForumThreadUpdateOutput>> = [];
-	const hold =
-		<I, O>(list: Array<Held<I, O>>) =>
-		(input: I) =>
-			new Promise<O>((resolve, reject) => list.push({ input, answer: resolve, fail: reject }));
+	const updates = hold_calls(['cord_forum_post_update']);
+	const deletes = hold_calls(['cord_forum_post_delete']);
+	const thread_updates = hold_calls(['cord_forum_thread_update']);
 	let gone = 0;
 	const held_holds: Array<CordHoldJson> = [];
 	const api = create_stub_api<Api>({
@@ -111,9 +95,9 @@ const open = async (
 				unread: [],
 				last_change: thread.changed_seq
 			}),
-		cord_forum_post_update: hold(updates),
-		cord_forum_post_delete: hold(deletes),
-		cord_forum_thread_update: hold(thread_updates)
+		...updates.methods,
+		...deletes.methods,
+		...thread_updates.methods
 	});
 	const state = new CordForumThreadState({
 		api,
@@ -126,7 +110,15 @@ const open = async (
 	await state.fetch();
 	const push = (p: CordForumPostJson | null, t: CordForumThreadJson): void =>
 		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: t, post: p });
-	return { state, updates, deletes, thread_updates, push, gone: () => gone, held_holds };
+	return {
+		state,
+		updates: updates.calls,
+		deletes: deletes.calls,
+		thread_updates: thread_updates.calls,
+		push,
+		gone: () => gone,
+		held_holds
+	};
 };
 
 const lost = () => rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable);

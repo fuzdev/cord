@@ -19,6 +19,7 @@ import {
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { cord_error_text } from './cord_error_text.ts';
 import { create_space } from './cord_fixtures.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
 const BARN = 'c0000000-0000-4000-8000-000000000002' as Uuid;
@@ -29,33 +30,16 @@ const BEA = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' as Uuid;
 const DEE = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' as Uuid;
 
 type Api = ThrowingApi<FrontendActionsApi>;
-type ListInput = Parameters<Api['cord_space_member_list']>[0];
-type ChangeInput = Parameters<Api['cord_space_member_add']>[0];
-
-interface Held<I> {
-	input: I;
-	answer: (output: CordSpaceMemberListOutput) => void;
-	fail: (error: unknown) => void;
-}
 
 /** A list API whose answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists: Array<Held<ListInput>> = [];
-	const changes: Array<Held<ChangeInput> & { method: 'add' | 'remove' }> = [];
-	const held =
-		<I>(into: Array<Held<I>>, extra: object = {}) =>
-		(input: I) =>
-			new Promise<CordSpaceMemberListOutput>((resolve, reject) => {
-				into.push({ input, answer: resolve, fail: reject, ...extra });
-			});
-	const api = create_stub_api<Api>({
-		cord_space_member_list: held(lists),
-		cord_space_member_add: (input: ChangeInput) =>
-			held(changes as Array<Held<ChangeInput>>, { method: 'add' })(input),
-		cord_space_member_remove: (input: ChangeInput) =>
-			held(changes as Array<Held<ChangeInput>>, { method: 'remove' })(input)
-	});
-	return { api, lists, changes };
+	const lists = hold_calls(['cord_space_member_list']);
+	const changes = hold_calls(['cord_space_member_add', 'cord_space_member_remove']);
+	return {
+		api: create_stub_api<Api>({ ...lists.methods, ...changes.methods }),
+		lists: lists.calls,
+		changes: changes.calls
+	};
 };
 
 const restricted = (...actor_ids: Array<Uuid>): CordSpaceMemberListOutput => ({
@@ -199,7 +183,7 @@ describe('CordSpaceAudienceState', () => {
 	test('a change shows as made while on its way, and takes the list it answers', async () => {
 		const { audience, changes } = await loaded();
 		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
-		assert.strictEqual(changes[0]!.method, 'add');
+		assert.strictEqual(changes[0]!.method, 'cord_space_member_add');
 		assert.deepEqual(changes[0]!.input, { cord_id: PORCH, space_id: HEARTH, actor_ids: [DEE] });
 		assert.isTrue(audience.is_listed(HEARTH, DEE), 'shown as made');
 		assert.isTrue(audience.change.loading(to_cord_space_change_key(HEARTH, DEE)));
@@ -212,7 +196,7 @@ describe('CordSpaceAudienceState', () => {
 	test('a refused change goes back, keeping its words', async () => {
 		const { audience, changes } = await loaded();
 		const removed = audience.set_listed(PORCH, HEARTH, BEA, false);
-		assert.strictEqual(changes[0]!.method, 'remove');
+		assert.strictEqual(changes[0]!.method, 'cord_space_member_remove');
 		assert.isFalse(audience.is_listed(HEARTH, BEA));
 		changes[0]!.fail(rpc_error(ERROR_CORD_MEMBER_NOT_FOUND));
 		assert.isFalse(await removed);

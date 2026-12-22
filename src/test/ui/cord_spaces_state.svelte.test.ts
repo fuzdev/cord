@@ -22,6 +22,7 @@ import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { cord_error_text } from './cord_error_text.ts';
 import { create_space } from './cord_fixtures.ts';
 import { FakeTimers } from './fake_timers.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const PORCH = '11111111-1111-4111-8111-111111111111' as Uuid;
 const YARD = '22222222-2222-4222-8222-222222222222' as Uuid;
@@ -66,15 +67,9 @@ const create_spaces_api = (initial: Record<string, Array<CordSpaceJson>>) => {
 	return { api, calls };
 };
 
-/** A list API whose answers the test gives by hand, one per call, in call order. */
-const create_held_lists = () => {
-	const answers: Array<(spaces: Array<CordSpaceJson>) => void> = [];
-	const cord_space_list = () =>
-		new Promise<{ spaces: Array<CordSpaceJson> }>((resolve) => {
-			answers.push((spaces) => resolve({ spaces }));
-		});
-	return { answers, cord_space_list };
-};
+/** Lists answered by hand, in call order. */
+const hold_lists = () =>
+	hold_calls(['cord_space_list'], (spaces: Array<CordSpaceJson>) => ({ spaces }));
 
 describe('CordSpacesState', () => {
 	test('fetch loads a cord’s spaces, which answer only for that cord', async () => {
@@ -246,27 +241,27 @@ describe('CordSpacesState', () => {
 	});
 
 	test('a create that lands while a load runs reloads, so the older load can’t drop the new space', async () => {
-		const lists = create_held_lists();
+		const lists = hold_lists();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: lists.cord_space_list,
+				...lists.methods,
 				cord_space_create: () => Promise.resolve({ space: space(LOFT, 'loft') })
 			})
 		});
 		const first = state.fetch(PORCH);
-		lists.answers[0]!([]);
+		lists.calls[0]!.answer([]);
 		await first;
 		const stale = state.fetch(PORCH); // reads the list before the create
 		assert.ok(await state.create_space('line', 'loft'));
-		assert.strictEqual(lists.answers.length, 3, 'the create started a reload');
-		lists.answers[1]!([]); // the stale answer, without the loft
+		assert.strictEqual(lists.calls.length, 3, 'the create started a reload');
+		lists.calls[1]!.answer([]); // the stale answer, without the loft
 		await stale;
 		assert.deepEqual(
 			state.loaded_spaces(PORCH)?.map((s) => s.id),
 			[LOFT]
 		);
-		lists.answers[2]!([space(LOFT, 'loft')]);
+		lists.calls[2]!.answer([space(LOFT, 'loft')]);
 		await wait();
 		assert.deepEqual(
 			state.loaded_spaces(PORCH)?.map((s) => s.id),
@@ -305,24 +300,24 @@ describe('CordSpacesState', () => {
 	});
 
 	test('a rename that lands while a load runs reloads, so the older load can’t undo it', async () => {
-		const lists = create_held_lists();
+		const lists = hold_lists();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: lists.cord_space_list,
+				...lists.methods,
 				cord_space_update: () => Promise.resolve({ space: space(HEARTH, 'den') })
 			})
 		});
 		const first = state.fetch(PORCH);
-		lists.answers[0]!([space(HEARTH, 'hearth')]);
+		lists.calls[0]!.answer([space(HEARTH, 'hearth')]);
 		await first;
 		const stale = state.fetch(PORCH); // reads the list before the rename
 		assert.isTrue(await state.rename_space(HEARTH, 'den'));
-		assert.strictEqual(lists.answers.length, 3, 'the rename started a reload');
-		lists.answers[1]!([space(HEARTH, 'hearth')]); // the stale answer, with the old name
+		assert.strictEqual(lists.calls.length, 3, 'the rename started a reload');
+		lists.calls[1]!.answer([space(HEARTH, 'hearth')]); // the stale answer, with the old name
 		await stale;
 		assert.strictEqual(state.get_space(PORCH, HEARTH)?.name, 'den');
-		lists.answers[2]!([space(HEARTH, 'den')]);
+		lists.calls[2]!.answer([space(HEARTH, 'den')]);
 		await wait();
 		assert.strictEqual(state.get_space(PORCH, HEARTH)?.name, 'den');
 	});
@@ -342,24 +337,24 @@ describe('CordSpacesState', () => {
 	});
 
 	test('a delete that lands while a load runs reloads, so the older load can’t bring it back', async () => {
-		const lists = create_held_lists();
+		const lists = hold_lists();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: lists.cord_space_list,
+				...lists.methods,
 				cord_space_delete: () => Promise.resolve({ ok: true })
 			})
 		});
 		const first = state.fetch(PORCH);
-		lists.answers[0]!([space(HEARTH, 'hearth')]);
+		lists.calls[0]!.answer([space(HEARTH, 'hearth')]);
 		await first;
 		const stale = state.fetch(PORCH); // reads the list before the delete
 		assert.isTrue(await state.delete_space(HEARTH));
-		assert.strictEqual(lists.answers.length, 3, 'the delete started a reload');
-		lists.answers[1]!([space(HEARTH, 'hearth')]); // the stale answer, with the hearth
+		assert.strictEqual(lists.calls.length, 3, 'the delete started a reload');
+		lists.calls[1]!.answer([space(HEARTH, 'hearth')]); // the stale answer, with the hearth
 		await stale;
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
-		lists.answers[2]!([]);
+		lists.calls[2]!.answer([]);
 		await wait();
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
 	});
@@ -504,24 +499,22 @@ describe('CordSpacesState', () => {
 	});
 
 	test('reload loads the cord the state holds again, superseding a load on its way, and leaves another cord alone', async () => {
-		const held = create_held_lists();
+		const held = hold_lists();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
-			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: held.cord_space_list
-			})
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>(held.methods)
 		});
 		const first = state.fetch(PORCH);
-		held.answers[0]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		held.calls[0]!.answer([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
 		await first;
 		void state.reload(YARD);
-		assert.strictEqual(held.answers.length, 1, 'another cord’s change loads nothing');
+		assert.strictEqual(held.calls.length, 1, 'another cord’s change loads nothing');
 		const older = state.refresh(PORCH);
 		const newer = state.reload(PORCH);
-		assert.strictEqual(held.answers.length, 3, 'reload doesn’t wait on the load on its way');
-		held.answers[2]!([space(HEARTH, 'hearth')]);
+		assert.strictEqual(held.calls.length, 3, 'reload doesn’t wait on the load on its way');
+		held.calls[2]!.answer([space(HEARTH, 'hearth')]);
 		await newer;
-		held.answers[1]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		held.calls[1]!.answer([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
 		await older;
 		assert.deepEqual(
 			state.spaces.map((s) => s.id),
@@ -531,49 +524,39 @@ describe('CordSpacesState', () => {
 	});
 
 	test('a burst of reloads loads at most twice, the second after the first', async () => {
-		const held = create_held_lists();
+		const held = hold_lists();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
-			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: held.cord_space_list
-			})
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>(held.methods)
 		});
 		const first = state.fetch(PORCH);
-		held.answers[0]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		held.calls[0]!.answer([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
 		await first;
 		const reloads = [state.reload(PORCH), state.reload(PORCH), state.reload(PORCH)];
-		assert.strictEqual(held.answers.length, 2, 'one load on its way');
-		held.answers[1]!([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
+		assert.strictEqual(held.calls.length, 2, 'one load on its way');
+		held.calls[1]!.answer([space(HEARTH, 'hearth'), space(YARD, 'yard')]);
 		await wait();
-		assert.strictEqual(held.answers.length, 3, 'one more for the rest of the burst');
-		held.answers[2]!([space(HEARTH, 'hearth')]);
+		assert.strictEqual(held.calls.length, 3, 'one more for the rest of the burst');
+		held.calls[2]!.answer([space(HEARTH, 'hearth')]);
 		await Promise.all(reloads);
-		assert.strictEqual(held.answers.length, 3, 'and no more');
+		assert.strictEqual(held.calls.length, 3, 'and no more');
 		assert.deepEqual(
 			state.spaces.map((s) => s.id),
 			[HEARTH]
 		);
 		void state.reload(PORCH);
-		assert.strictEqual(held.answers.length, 4, 'a later push starts afresh');
+		assert.strictEqual(held.calls.length, 4, 'a later push starts afresh');
 	});
 
 	describe('recheck_space', () => {
 		/** A state holding `PORCH`'s hearth, whose next loads the test answers. */
 		const open = async () => {
-			const lists: Array<{
-				answer: (spaces: Array<CordSpaceJson>) => void;
-				fail: (error: unknown) => void;
-			}> = [];
+			const { calls: lists, methods } = hold_lists();
 			const timers = new FakeTimers();
 			const state = new CordSpacesState({
 				mounts: CORD_KIND_MOUNTS_ALL,
 				timers,
-				api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-					cord_space_list: () =>
-						new Promise<{ spaces: Array<CordSpaceJson> }>((resolve, reject) => {
-							lists.push({ answer: (spaces) => resolve({ spaces }), fail: reject });
-						})
-				})
+				api: create_stub_api<ThrowingApi<FrontendActionsApi>>(methods)
 			});
 			const first = state.fetch(PORCH);
 			lists[0]!.answer([space(HEARTH, 'hearth')]);
