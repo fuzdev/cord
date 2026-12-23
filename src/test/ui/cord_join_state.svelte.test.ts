@@ -864,7 +864,7 @@ describe('CordJoinState', () => {
 			Promise.resolve(false)
 		);
 		assert.deepEqual(outcome, { kind: 'signup_failed' });
-		// the page's effect previews again once the flow ends
+		// the page's effect previews again once the flow ends without joining
 		await state.fetch_preview(null);
 		assert.strictEqual(state.preview.data?.status, 'exhausted');
 		assert.deepEqual(view_of(state), { kind: 'newcomer', cord: CORD }, 'the form stays');

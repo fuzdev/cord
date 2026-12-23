@@ -249,9 +249,10 @@ export class CordSpacesState {
 	}
 
 	/**
-	 * Add a space to the cord the state is for, at the end of the list, open
-	 * to everyone in the cord, or with `audience`, restricted to the members
-	 * it names and the cord's owners and stewards.
+	 * Add a space to the cord the state is for, at the end of the list
+	 * unless a read lists it already, open to everyone in the cord, or with
+	 * `audience`, restricted to the members it names and the cord's owners and
+	 * stewards.
 	 *
 	 * @returns the new space; `undefined` when adding failed (the error is on
 	 *   `create`), and with no error in the cases the module doc tells or when

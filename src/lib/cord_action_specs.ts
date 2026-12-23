@@ -206,7 +206,10 @@ export const ERROR_CORD_APPROVAL_FORBIDDEN = 'cord_approval_forbidden';
 export const ERROR_CORD_HOLD_NOT_FOUND = 'cord_hold_not_found';
 /** Error reason: nobody decides their own post. */
 export const ERROR_CORD_HOLD_OWN = 'cord_hold_own';
-/** Error reason: the waiting post changed since the decider read it: new words, or another decision. */
+/**
+ * Error reason: the held post changed since the decider read it, such as by its
+ * author's new words or another decider's refusal.
+ */
 export const ERROR_CORD_HOLD_CHANGED = 'cord_hold_changed';
 /**
  * Error reason: the waiting post can't be written for its author any more, such

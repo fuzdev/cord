@@ -21,10 +21,10 @@
 	 * The tab's count stays what waits. A hold whose space is gone, or whose
 	 * author has left, isn't shown, as the server drops it.
 	 *
-	 * What a hold is about is read for what's shown, in one batch, as the page
-	 * opens, as a hold is first heard of, and on each new subscription; a
-	 * kind's push about a post or thread some context shows reads that context
-	 * again, so words taken down don't stay up here.
+	 * What a hold is about is read for what's shown, in batches, as the page
+	 * opens, as a hold is first heard of, and on each new subscription after the
+	 * first; a kind's push about a post some context shows, or with a new title
+	 * for its thread, reads that context again, so words taken down don't stay up here.
 	 *
 	 * The page keeps its posts' open edits (`CordHoldEditDrafts`), since a
 	 * post moves between sections as it's declined or sent again: one being
@@ -124,7 +124,7 @@
 	$effect(() => {
 		if (cord_id) contexts?.set_subscribed(subscriptions?.subscribed_since(cord_id) ?? null);
 	});
-	// a post or thread some context shows changed: that context is read again
+	// a post some context shows changed, or its thread's title: that context is read again
 	$effect(() => {
 		const current = contexts;
 		if (!current || !subscriptions) return;

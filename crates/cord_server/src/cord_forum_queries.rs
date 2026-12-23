@@ -214,15 +214,15 @@
 //! mentioned actors, whose accounts they hold. An edit replaces the post's
 //! rows and a delete drops them, and either could deadlock with a purge of a
 //! mentioned account without a lock first: one name mentions every live actor
-//! of its account, so a post holds several rows of that account, which the
-//! drop takes in key order and the purge's cascade actor by actor, in an order
-//! of its own. So each, under the counter, reads the accounts of the actors
-//! the post's rows name and locks them `FOR KEY SHARE` in id order before it
-//! takes its change number, the edit once it knows it will write, after
-//! dropping the post's held edit, the delete before it writes anything; as a
-//! chat edit and delete do under their message's row. Under the counter the
-//! rows only shrink (every write to them holds it; a purge only deletes), so
-//! the set read is the set replaced or dropped.
+//! of its account who sees the space, so a post may hold several rows of that
+//! account, which the drop takes in key order and the purge's cascade actor by
+//! actor, in an order of its own. So each, under the counter, reads the
+//! accounts of the actors the post's rows name and locks them `FOR KEY SHARE`
+//! in id order before it takes its change number, the edit once it knows it
+//! will write, after dropping the post's held edit, the delete before it writes
+//! anything; as a chat edit and delete do under their message's row. Under the
+//! counter the rows only shrink (every write to them holds it; a purge only
+//! deletes), so the set read is the set replaced or dropped.
 //!
 //! A purge of one of those accounts can't be the writer's, held since the
 //! first step, nor the post's author's, which this post can't mention (no post

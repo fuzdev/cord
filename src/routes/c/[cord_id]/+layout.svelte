@@ -219,7 +219,7 @@
 			for (const stop of stops) stop();
 		};
 	});
-	/** What the viewer can read that waits or was refused, less what's dropped and not yet read again. */
+	/** The open holds in the spaces and by the members known (`to_cord_holds_known`). */
 	const known_holds = $derived.by(() => {
 		if (!holds || !loaded_cord_id || holds.loaded_cord_id !== loaded_cord_id) return [];
 		const spaces = spaces_state.loaded_spaces(loaded_cord_id) ?? [];

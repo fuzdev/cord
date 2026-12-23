@@ -72,33 +72,31 @@
 //! **Mentions.** A message's body may name members by `@username`
 //! (`crate::cord_text` §Mentions reads the names). The server resolves them
 //! ([`crate::cord_mention_queries`]) as the message is written, against the
-//! cord's live members then: each name reaches every live actor of its
-//! account in the cord, an unknown name, a former member's, a purged one's,
-//! or a soft-deleted account's reaches no one, and nothing a body names
-//! refuses the message. The author's own account is never mentioned, none of
-//! its actors, since a name is the person who wrote it. Past
-//! [`crate::cord_mention_queries::CORD_MENTION_MAX`] actors, in the body's
-//! order, the later names reach no one. What's
-//! resolved is stored as `cord_chat_mention` rows and answered with the
-//! message as its `mentions` (sorted actor ids), so a later rule of who may
-//! mention whom lands in one place. The body stays plain text. An edit
-//! resolves its new body afresh against the members then, replacing the
-//! rows; an edit whose body and resolved mentions both match the message's
-//! changes nothing, while the same body reaching a different set (a member
-//! who has joined, or one mentioned who has gone, since) is a change
-//! (written; where it waits, the body alone decides, § Approval). A
-//! mention an edit adds to a message past a reader's marker counts as one
-//! for them; one before it doesn't, as the message is read. A delete drops
-//! the rows with the revisions, and a purge of a mentioned actor takes
-//! theirs. The unread list counts, per space, the messages past the
-//! reader's marker that mention them, capped as the unread count is; no row
-//! is of the reader's own message or a deleted one, so the mentions are
-//! among the unread, and the count, read in a statement of its own, is
-//! clamped to the unread count, so a message committing between the two
-//! reads never makes it more.
+//! cord's live members then who may see the space: each name reaches every live
+//! actor of its account in the cord who may see the space, an unknown name, a
+//! former member's, a purged one's, or a soft-deleted account's reaches no one,
+//! and nothing a body names refuses the message. The author's own account is
+//! never mentioned, none of its actors, since a name is the person who wrote
+//! it. Past [`crate::cord_mention_queries::CORD_MENTION_MAX`] actors, in the
+//! body's order, the later names reach no one. What's resolved is stored as
+//! `cord_chat_mention` rows and answered with the message as its `mentions`
+//! (sorted actor ids), so a later rule of who may mention whom lands in one
+//! place. The body stays plain text. An edit resolves its new body afresh,
+//! replacing the rows; an edit whose body and resolved mentions both match the
+//! message's changes nothing, while the same body reaching a different set (a
+//! member who has joined, or one mentioned who has gone, since) is a change
+//! (written; where it waits, the body alone decides, § Approval). A mention an
+//! edit adds to a message past a reader's marker counts as one for them; one
+//! before it doesn't, as the message is read. A delete drops the rows with the
+//! revisions, and a purge of a mentioned actor takes theirs. The unread list
+//! counts, per space, the messages past the reader's marker that mention them,
+//! capped as the unread count is; no row is of the reader's own message or a
+//! deleted one, so the mentions are among the unread, and the count, read in a
+//! statement of its own, is clamped to the unread count, so a message
+//! committing between the two reads never makes it more.
 //!
-//! **Reactions.** Any live member may react to a live message with one of
-//! [`CORD_REACTION_EMOJIS`], and take their reaction back
+//! **Reactions.** Any live member who sees the space may react to a live
+//! message with one of [`CORD_REACTION_EMOJIS`], and take their reaction back
 //! ([`query_cord_chat_reaction_set`]): one `cord_chat_reaction` row per
 //! message, actor, and emoji. Each change bumps the message's
 //! `reaction_revision`, apart from `revision`, so a reader holding two
@@ -106,14 +104,14 @@
 //! actor has, or removing one they don't, changes nothing. A deleted message
 //! takes none and gives none up ([`CordChatError::MessageNotFound`]). Every
 //! read that answers a message answers its reactions too, each palette emoji
-//! someone reacted with, in the palette's order, its actors in the order
-//! they reacted (the row's `created_at`, then id). An edit leaves them alone.
-//! A delete drops them, bumping `reaction_revision` when it dropped any, so
-//! a late snapshot can't bring them back. A purge of a reactor takes their
-//! rows without bumping it: no message changes, and a reader keeps the purged
-//! actor's reaction until its next page or change of that message. A member
-//! who leaves or is removed keeps their reactions, as their messages stay.
-//! Reactions are never unread and never counted.
+//! someone reacted with, in the palette's order, its actors in the order they
+//! reacted (the row's `created_at`, then id). An edit leaves them alone. A
+//! delete drops them, bumping `reaction_revision` when it dropped any, so a
+//! late snapshot can't bring them back. A purge of a reactor takes their rows
+//! without bumping it: no message changes, and a reader may keep the purged
+//! actor's reaction until the message's reactions next change or the space is
+//! opened again. A member who leaves or is removed keeps their reactions, as
+//! their messages stay. Reactions are never unread and never counted.
 //!
 //! **Approval.** Where approval is asked ([`crate::cord_approval`]), a
 //! member's create and edit wait: a create is held with its nonce and files,
@@ -148,22 +146,22 @@
 //! inserts.
 //!
 //! The mentions are resolved as [`crate::cord_mention_queries`] §Locks says:
-//! the accounts of the members the body names, at most
-//! [`crate::cord_mention_queries::CORD_MENTION_MAX`] actors' worth, locked
-//! `FOR KEY SHARE` in id order. So a purge of a mentioned member is waited
-//! out, and the read then finds them gone and mentions no one, or waits for
-//! the create to commit, after which its cascade takes the new mention row.
-//! The step adds no edge: `FOR KEY SHARE` conflicts only with a purge's `FOR
-//! UPDATE` and its delete (the spine's revoke and last-admin guard take `FOR
-//! NO KEY UPDATE`, and a ban `FOR KEY SHARE`, none of which conflict); the
-//! step comes before the counter, so a create never waits on an account while
-//! holding the counter; and a purge holding a mentioned account needs nothing
-//! a create holds by then (the author's account and the other named ones, key
-//! share, which it doesn't write): the counter not at all, and the new
-//! message's rows only once the create commits. The mention rows' inserts
-//! take foreign-key `KEY SHARE` locks on the mentioned actors, whose accounts
-//! are already held, on the new message, and on the space's cell, which a
-//! space delete's `FOR NO KEY UPDATE` doesn't conflict with.
+//! the accounts of the named members who may see the space, at most
+//! [`crate::cord_mention_queries::CORD_MENTION_MAX`] actors' worth, locked `FOR
+//! KEY SHARE` in id order. So a purge of a mentioned member is waited out, and
+//! the read then finds them gone and mentions no one, or waits for the create
+//! to commit, after which its cascade takes the new mention row. The step adds
+//! no edge: `FOR KEY SHARE` conflicts only with a purge's `FOR UPDATE` and its
+//! delete (the spine's revoke and last-admin guard take `FOR NO KEY UPDATE`,
+//! and a ban `FOR KEY SHARE`, none of which conflict); the step comes before
+//! the counter, so a create never waits on an account while holding the
+//! counter; and a purge holding a mentioned account needs nothing a create
+//! holds by then (the author's account and the other named ones, key share,
+//! which it doesn't write): the counter not at all, and the new message's rows
+//! only once the create commits. The mention rows' inserts take foreign-key
+//! `KEY SHARE` locks on the mentioned actors, whose accounts are already held,
+//! on the new message, and on the space's cell, which a space delete's `FOR NO
+//! KEY UPDATE` doesn't conflict with.
 //!
 //! An edit, a delete, or a reaction takes the counter to change a message,
 //! then the message's row `FOR NO KEY UPDATE`, by its id and space, and
@@ -186,41 +184,41 @@
 //! create does, before the counter and the message's row. Then, holding the
 //! message's row, and only once it will write, it locks `FOR KEY SHARE`, in id
 //! order, the accounts of the actors the message's mention rows name, before
-//! it replaces those rows. Without that step it could deadlock with a purge
-//! of a mentioned account: one name mentions every live actor of its account,
-//! so the message holds several rows of that account, which the edit's delete
-//! takes in key order while the purge's cascade takes them actor by actor, in
-//! an order of its own. Under the row lock those rows only shrink (every verb
-//! that writes them holds the row; a purge only deletes), so the set read is
-//! the set replaced. A purge of one of those accounts that holds it first is
-//! waited out while the edit holds the message's row, which that purge doesn't
-//! write (the message is its live author's, whose account the edit holds, and
-//! no message mentions its author's account), nor anything else the edit holds
-//! by then: the message's held edit, dropped or, approving, taken already, is
-//! its author's alone, and an approval holds its decider's account from its
-//! first step. One that comes after waits at the account until the edit
-//! commits, its cascade then finding the rows replaced. Only the mention rows'
-//! accounts: an edit leaves the reactions alone, so a reactor's purge never
-//! meets it. No edge is added: `FOR KEY SHARE` meets only a purge.
+//! it replaces those rows. Without that step it could deadlock with a purge of
+//! a mentioned account: one name mentions every live actor of its account who
+//! sees the space, so the message may hold several rows of that account, which
+//! the edit's delete takes in key order while the purge's cascade takes them
+//! actor by actor, in an order of its own. Under the row lock those rows only
+//! shrink (every verb that writes them holds the row; a purge only deletes), so
+//! the set read is the set replaced. A purge of one of those accounts that
+//! holds it first is waited out while the edit holds the message's row, which
+//! that purge doesn't write (the message is its live author's, whose account
+//! the edit holds, and no message mentions its author's account), nor anything
+//! else the edit holds by then: the message's held edit, dropped or, approving,
+//! taken already, is its author's alone, and an approval holds its decider's
+//! account from its first step. One that comes after waits at the account until
+//! the edit commits, its cascade then finding the rows replaced. Only the
+//! mention rows' accounts: an edit leaves the reactions alone, so a reactor's
+//! purge never meets it. No edge is added: `FOR KEY SHARE` meets only a purge.
 //!
 //! A delete drops rows from two tables a purge's cascade deletes from too, a
 //! message's mentions and its reactions (an actor may be both, the author may
-//! have reacted, and an account with several actors has a row for each), so it
-//! locks their accounts first and never meets a purge there midway. After the
-//! gate it reads the author's account with no lock and locks it `FOR KEY
+//! have reacted, and an account with several actors may have several rows), so
+//! it locks their accounts first and never meets a purge there midway. After
+//! the gate it reads the author's account with no lock and locks it `FOR KEY
 //! SHARE`, before the counter: a purge of the author, which writes the
 //! message's row, is waited out holding nothing it needs, or waits at the
-//! account. Then, holding the message's row, it locks `FOR KEY SHARE`, in id order, the
-//! accounts of every actor with a mention or reaction row on the message,
-//! before it drops either. Under the row lock those rows only shrink (every
-//! verb that writes them holds the row; a purge only deletes), so the set
-//! read is the set dropped. A purge of one of those accounts that holds it
-//! first is waited out while the delete holds the row, which that purge
-//! doesn't write (the author's account is held already, so it's another's);
-//! one that comes after waits at the account until the delete commits, its
-//! cascade then finding the rows gone. No edge is added: `FOR KEY SHARE`
-//! meets only a purge. It drops the message's attachment rows too, which need
-//! no account: no purge's cascade reaches them.
+//! account. Then, holding the message's row, it locks `FOR KEY SHARE`, in id
+//! order, the accounts of every actor with a mention or reaction row on the
+//! message, before it drops either. Under the row lock those rows only shrink
+//! (every verb that writes them holds the row; a purge only deletes), so the
+//! set read is the set dropped. A purge of one of those accounts that holds it
+//! first is waited out while the delete holds the row, which that purge doesn't
+//! write (the author's account is held already, so it's another's); one that
+//! comes after waits at the account until the delete commits, its cascade then
+//! finding the rows gone. No edge is added: `FOR KEY SHARE` meets only a purge.
+//! It drops the message's attachment rows too, which need no account: no
+//! purge's cascade reaches them.
 //!
 //! A reaction inserts or deletes only its own actor's row on the message,
 //! after the row lock; the insert's foreign-key `KEY SHARE` locks fall on the

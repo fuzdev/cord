@@ -24,7 +24,7 @@
 	}: {
 		/** Each emoji someone reacted with, in the palette's order, with who did, in the order they did. */
 		reactions: ReadonlyArray<{ emoji: CordReactionEmoji; actor_ids: ReadonlyArray<Uuid> }>;
-		/** An actor as the log names them, "you" for your own. */
+		/** An actor as the app names them, "you" for your own. */
 		actor_name: (actor_id: Uuid) => CordActorName;
 		/** The signed-in actor, whose reactions show pressed. */
 		self_actor_id: Uuid | null;

@@ -20,8 +20,8 @@
 //!   or joiners alone has nothing to show.
 //! - **Mentions**: an `@username` in a text names an account
 //!   ([`cord_text_mention_usernames`]); the text stays plain, and what a
-//!   mention reaches is the reader's to decide (a chat message's are
-//!   resolved against its cord's members as it's written).
+//!   mention reaches is the reader's to decide (a chat message's are resolved
+//!   against its cord's members who see the space as it's written).
 //!
 //! ## Mentions
 //!

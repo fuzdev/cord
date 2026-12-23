@@ -64,8 +64,6 @@
 		refocus_add_button = false;
 	});
 
-	// a new space opens in the preview tab, by its URL, unless the form was
-	// cancelled or the route has moved on while the create ran
 	// who a restricted space can be kept to: the plain members, since the
 	// owners and stewards always see it
 	const choosable = $derived(
@@ -74,6 +72,8 @@
 			: null
 	);
 
+	// a new space opens in the preview tab, by its URL, unless the form was
+	// cancelled or the route has moved on while the create ran
 	const add_space = async (
 		kind: CordSpaceKind,
 		name: string,

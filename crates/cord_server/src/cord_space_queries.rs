@@ -148,8 +148,8 @@ const CORD_SPACE_CELL_COLUMNS: [&str; 4] = ["id", "parent_id", "data", "created_
 pub enum CordSpaceKind {
     /// A live room: voice, video, screenshare, and text that isn't kept.
     Line,
-    /// Messages kept in order, read and written by the cord's members
-    /// ([`crate::cord_chat_queries`]).
+    /// Messages kept in order, read and written by the members who see the
+    /// space ([`crate::cord_chat_queries`]).
     Chat,
     /// For threads of posts, each thread a tree of replies below its opening
     /// post ([`crate::cord_forum_queries`]).

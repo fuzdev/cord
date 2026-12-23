@@ -169,11 +169,11 @@
 //! already deleted, as a forum's writes do before writing a deleted post. The
 //! mention rows a purge deletes are its actors': a write that inserts them
 //! holds their accounts, and an edit or a delete that drops them locks those
-//! accounts first, since one name mentions every actor of its account, and the
-//! drop and a purge's cascade would take that account's rows in orders of
-//! their own. A reply's foreign key to its parent waits out a purge of the
-//! parent's author, or makes it wait, holding nothing a purge takes. A lock of
-//! any stronger mode on an account keeps its place.
+//! accounts first, since one name mentions every live actor of its account who
+//! sees the space, and the drop and a purge's cascade would take that account's
+//! rows in orders of their own. A reply's foreign key to its parent waits out a
+//! purge of the parent's author, or makes it wait, holding nothing a purge
+//! takes. A lock of any stronger mode on an account keeps its place.
 //!
 //! **The approval switches** are read plainly under the counter, by every
 //! write that may wait ([`cord_space_write`] §Approval), and a flip never

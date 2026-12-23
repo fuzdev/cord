@@ -235,10 +235,11 @@ use crate::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use crate::cord_space_write::CordSpaceWriter;
 
 /// Error reason: the thread title is missing, not a string, empty, too long,
-/// or has a forbidden or misplaced character.
+/// has a forbidden or misplaced character, or is given for a post that has
+/// none: a reply or, in `cord_hold_update`, a held chat message.
 ///
-/// Every refusal of `title` on `cord_forum_thread_create`, and on
-/// `cord_forum_post_update`, where it's also one given for a reply.
+/// Every refusal of `title` on `cord_forum_thread_create`,
+/// `cord_forum_post_update`, and `cord_hold_update`.
 pub const ERROR_CORD_FORUM_THREAD_TITLE_INVALID: &str = "cord_forum_thread_title_invalid";
 
 /// Error reason: the post body is missing, not a string, blank, or too long

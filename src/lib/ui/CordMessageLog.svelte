@@ -3,9 +3,9 @@
 
 	/**
 	 * Where a message in a log stands: this tab's own `pending` on its way,
-	 * then `sent`, `failed` (refused, so it never went through), or `unknown`
-	 * (the connection dropped before the server answered). One from someone
-	 * else is `sent`.
+	 * then `sent`, `failed` (this try was refused, or never went out), or
+	 * `unknown` (the connection dropped before the server answered). One from
+	 * someone else is `sent`.
 	 */
 	export type CordMessageLogStatus = 'pending' | 'sent' | 'failed' | 'unknown';
 

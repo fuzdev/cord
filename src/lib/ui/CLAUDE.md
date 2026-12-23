@@ -5,7 +5,7 @@
 > clients.
 
 **This file is a map.** Each module's doc comment, a component's in its
-`<script module>`, holds its full behavior. The rules that reach past this
+`<script>`, holds its full behavior. The rules that reach past this
 directory are in the root `CLAUDE.md`.
 
 ## The app's state

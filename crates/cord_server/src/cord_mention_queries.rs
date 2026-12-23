@@ -3,16 +3,16 @@
 //!
 //! A body may name members by `@username` (`crate::cord_text` §Mentions
 //! reads the names). The server resolves them against the cord's live
-//! members then who may see the space (`query_cord_mention_resolve`):
-//! each name reaches every live actor of its account in the cord, an
-//! unknown name, a former member's, a purged one's, or a soft-deleted
-//! account's reaches no one, and nothing a body names refuses it. The
-//! author's own account is never mentioned, none of its actors, since a
-//! name is the person who wrote it. Past [`CORD_MENTION_MAX`] actors, in the
-//! body's order, the later names reach no one. Where the resolved actors are
-//! stored is the kind's (chat's `cord_chat_mention`,
-//! `crate::cord_chat_queries` §Mentions, and the forum's
-//! `cord_forum_mention`, `crate::cord_forum_queries` §Mentions).
+//! members then who may see the space (`query_cord_mention_resolve`): each name
+//! reaches every live actor of its account in the cord who may see the space,
+//! an unknown name, a former member's, a purged one's, or a soft-deleted
+//! account's reaches no one, and nothing a body names refuses it. The author's
+//! own account is never mentioned, none of its actors, since a name is the
+//! person who wrote it. Past [`CORD_MENTION_MAX`] actors, in the body's order,
+//! the later names reach no one. Where the resolved actors are stored is the
+//! kind's (chat's `cord_chat_mention`, `crate::cord_chat_queries` §Mentions,
+//! and the forum's `cord_forum_mention`, `crate::cord_forum_queries`
+//! §Mentions).
 //!
 //! **Narrowed to the audience.** The resolution reads who may see the space
 //! before the write's counter, and a change to who sees it that commits while
@@ -23,13 +23,14 @@
 //! under the counter reaches: no kind stores a mention of someone the space
 //! closed to meanwhile.
 //!
-//! **Locks.** The resolution reads the cord's live members among the names
-//! with no lock, then locks the accounts of the first [`CORD_MENTION_MAX`]
-//! of them, and only those, `FOR KEY SHARE` in id order, then reads those
-//! actors again under the locks, so one who left or was purged meanwhile
-//! drops. No one outside the cord is locked. A write calls it after its gate
-//! and any file check (`crate::cord_attachments` §Locks), and before it locks
-//! its space's counter ([`crate::cord_space_write`]).
+//! **Locks.** The resolution reads, with no lock, the cord's named live members
+//! who may see the space, then locks the accounts of the first
+//! [`CORD_MENTION_MAX`] of them, and only those, `FOR KEY SHARE` in id order,
+//! then reads those actors again under the locks, so one who left, lost the
+//! space, or was purged meanwhile drops. No one outside the cord is locked. A
+//! write calls it after its gate and any file check (`crate::cord_attachments`
+//! §Locks), and before it locks its space's counter
+//! ([`crate::cord_space_write`]).
 
 use deadpool_postgres::GenericClient;
 use fuz_cell::CellError;
@@ -77,11 +78,11 @@ impl CordMentionsResolved {
 /// the body's order, answered sorted, to be narrowed to the audience the
 /// write reads under its counter ([`CordMentionsResolved::within`]).
 ///
-/// Three statements: the cord's live members among the names, read with no
-/// lock; then the accounts of the first [`CORD_MENTION_MAX`] of them, and
-/// only those, locked `FOR KEY SHARE` in id order; then those actors read
-/// again under the locks, so one who left or was purged meanwhile drops. No
-/// one outside the cord is locked.
+/// Three statements: the named live members who may see the space, read with no
+/// lock; then the accounts of the first [`CORD_MENTION_MAX`] of them, and only
+/// those, locked `FOR KEY SHARE` in id order; then those actors read again
+/// under the locks, so one who left, lost the space, or was purged meanwhile
+/// drops. No one outside the cord is locked.
 ///
 /// # Errors
 ///

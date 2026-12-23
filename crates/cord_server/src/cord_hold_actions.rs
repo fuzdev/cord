@@ -129,8 +129,8 @@ use crate::cord_space_write::CordSpaceWriter;
 pub const ERROR_CORD_HOLD_NOT_FOUND: &str = "cord_hold_not_found";
 /// Error reason: nobody decides their own held post.
 pub const ERROR_CORD_HOLD_OWN: &str = "cord_hold_own";
-/// Error reason: the held post changed since the decider read it: its
-/// author's new words, or another decider's refusal.
+/// Error reason: the held post changed since the decider read it, such as by
+/// its author's new words or another decider's refusal.
 pub const ERROR_CORD_HOLD_CHANGED: &str = "cord_hold_changed";
 /// Error reason: the held post's author can no longer post there: they left
 /// the cord, were removed or banned, or can no longer see the space.

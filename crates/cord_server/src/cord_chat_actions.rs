@@ -1,32 +1,32 @@
 //! Cord's chat actions, mounted with the chat kind ([`CordChat`], on
 //! [`crate::cord_kinds::CordKinds`]).
 //!
-//! - `cord_chat_message_create`: any member of the cord, over a cookie
-//!   session only. Writes a message to a chat space, numbered next in the
-//!   space ([`crate::cord_chat_queries`]), and answers it; once it commits,
-//!   publishes it to the cord's presence set as [`CORD_CHAT_EVENT_METHOD`]
-//!   (`{cord_id, space_id, message}`, the message as the list answers it),
-//!   so every tab subscribed to the cord hears it, the author's included
-//!   ([`crate::cord_sets`]). It takes the client's `nonce`: a create
-//!   repeating a nonce its author already used in the space answers that
-//!   message and publishes nothing. The body's `@username`s are resolved
-//!   against the cord's members as it's written and answered as the
-//!   message's `mentions`, actor ids, sorted
-//!   ([`crate::cord_chat_queries`] §Mentions); output only, no input names
-//!   them. Every message answered or pushed carries its `reactions` and
-//!   `reaction_revision` too (§Reactions there), and its `attachments`, the
-//!   files it carries (`{ordinal, name, content_type, size}`, by ordinal;
-//!   [`crate::cord_chat_attachment_queries`]). A create may name up to
-//!   [`CORD_ATTACHMENT_MAX`] files the upload route stored
+//! - `cord_chat_message_create`: any member who sees the space, over a cookie
+//!   session only. Writes a message to a chat space, numbered next in the space
+//!   ([`crate::cord_chat_queries`]), and answers it; once it commits, publishes
+//!   it to the cord's presence set as [`CORD_CHAT_EVENT_METHOD`] (`{cord_id,
+//!   space_id, message}`, the message as the list answers it), so every tab
+//!   subscribed to the cord hears it, the author's included, or, in a
+//!   restricted space, only its viewers' tabs ([`crate::cord_sets`] §Restricted
+//!   spaces). It takes the client's `nonce`: a create repeating a nonce its
+//!   author already used in the space answers that message and publishes
+//!   nothing. The body's `@username`s are resolved against the cord's members
+//!   who see the space as it's written and answered as the message's
+//!   `mentions`, actor ids, sorted ([`crate::cord_chat_queries`] §Mentions);
+//!   output only, no input names them. Every message answered or pushed carries
+//!   its `reactions` and `reaction_revision` too (§Reactions there), and its
+//!   `attachments`, the files it carries (`{ordinal, name, content_type,
+//!   size}`, by ordinal; [`crate::cord_chat_attachment_queries`]). A create may
+//!   name up to [`CORD_ATTACHMENT_MAX`] files the upload route stored
 //!   (`attachments`, each `{hash, name, content_type}`), each one its author
 //!   holds, else `cord_chat_attachment_not_held`; with one, the body may be
-//!   blank, kept as `''`. Not audited: a message is the record of itself,
-//!   with its author.
-//! - `cord_chat_message_list`: any member, any credential. A page of a chat
-//!   space's messages by their `seq`: the newest first, below `before_seq`
-//!   when given, or, given `after_seq`, the ones after it oldest first (a
-//!   reader catching up), below `before_seq` too when both are given; with
-//!   `has_more` saying whether more lie past the page's last message in
+//!   blank, kept as `''`. Not audited: a message is the record of itself, with
+//!   its author.
+//! - `cord_chat_message_list`: any member who sees the space, any credential. A
+//!   page of a chat space's messages by their `seq`: the newest first, below
+//!   `before_seq` when given, or, given `after_seq`, the ones after it oldest
+//!   first (a reader catching up), below `before_seq` too when both are given;
+//!   with `has_more` saying whether more lie past the page's last message in
 //!   that direction. At most `limit` messages
 //!   ([`CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT`] when absent, at most
 //!   [`CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`]).
@@ -55,28 +55,27 @@
 //!   delete it, and anyone else is refused as for a live one. Audited as
 //!   [`CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT`] only when the deleter isn't the
 //!   author, with ids and never the body.
-//! - `cord_chat_reaction_add` and `cord_chat_reaction_remove`: any member,
-//!   over a cookie session only. Add or take back the caller's reaction to a
-//!   live message, `emoji` one of the palette
-//!   ([`crate::cord_reactions::CORD_REACTION_EMOJIS`], anything else
-//!   refused at params with no reason, as the twin's picklist does), bumping
-//!   the message's `reaction_revision`; each answers `{message_id, seq,
-//!   reaction_revision, reactions}`, the message's whole set as it now
-//!   stands, and publishes it with `cord_id` and `space_id` as
-//!   [`CORD_CHAT_REACTION_EVENT_METHOD`]. A reaction the caller has, added
-//!   again, or one they don't, removed, changes and publishes nothing and
-//!   answers the set as it stands. A deleted message is
-//!   `cord_chat_message_not_found` to both. Not audited, and never unread.
-//! - `cord_chat_read_set`: any member, any credential. Moves the caller's
-//!   read marker in a chat space forward to `seq`, never past the space's
-//!   newest message, and answers it as stored (`read_seq`); a marker already
-//!   past `seq` stays. Private to the caller, so not audited.
+//! - `cord_chat_reaction_add` and `cord_chat_reaction_remove`: any member who
+//!   sees the space, over a cookie session only. Add or take back the caller's
+//!   reaction to a live message, `emoji` one of the palette
+//!   ([`crate::cord_reactions::CORD_REACTION_EMOJIS`], anything else refused at
+//!   params with no reason, as the twin's picklist does), bumping the message's
+//!   `reaction_revision`; each answers `{message_id, seq, reaction_revision,
+//!   reactions}`, the message's whole set as it now stands, and publishes it
+//!   with `cord_id` and `space_id` as [`CORD_CHAT_REACTION_EVENT_METHOD`]. A
+//!   reaction the caller has, added again, or one they don't, removed, changes
+//!   and publishes nothing and answers the set as it stands. A deleted message
+//!   is `cord_chat_message_not_found` to both. Not audited, and never unread.
+//! - `cord_chat_read_set`: any member who sees the space, any credential. Moves
+//!   the caller's read marker in a chat space forward to `seq`, never past the
+//!   space's newest message, and answers it as stored (`read_seq`); a marker
+//!   already past `seq` stays. Private to the caller, so not audited.
 //! - `cord_chat_unread_list`: any member, any credential. For each live chat
-//!   space of a cord, its newest `seq` (`last_seq`), the caller's marker
-//!   (`read_seq`, `0` with none), how many messages past it someone else
+//!   space of a cord they see, its newest `seq` (`last_seq`), the caller's
+//!   marker (`read_seq`, `0` with none), how many messages past it someone else
 //!   wrote and nobody deleted (`unread`, at most
-//!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]), and how many
-//!   of those mention the caller (`mentions`, under the same cap).
+//!   [`crate::cord_chat_queries::CORD_CHAT_UNREAD_COUNT_MAX`]), and how many of
+//!   those mention the caller (`mentions`, under the same cap).
 //!
 //! **Approval.** Where approval is asked ([`crate::cord_approval`]), a
 //! member's create and edit wait for an owner's or steward's approval
@@ -97,14 +96,14 @@
 //! the delete, and the reaction verbs a message too; the unread list names the
 //! cord. Anyone outside the cord gets `cord_not_found`, as for a cord that
 //! doesn't exist, before any space is looked up; a member naming a space that
-//! isn't a live chat space of that cord (a missing, deleted, or other cord's
-//! space, or a line) gets `cord_space_not_found`, and one naming a message the
-//! space doesn't hold gets `cord_chat_message_not_found`. The request's
-//! role-grant snapshot answers `cord_not_found` early; each verb then passes
-//! the gate pair every chat read and write goes through, which reads membership
-//! afresh ([`crate::cord_space_gate::query_cord_space_for_member`], and
-//! [`crate::cord_space_gate::query_cord_spaces_for_member`] for the
-//! unread list).
+//! isn't a live chat space of the cord they see gets `cord_space_not_found`,
+//! and one naming a message the space doesn't hold gets
+//! `cord_chat_message_not_found`. The request's role-grant snapshot answers
+//! `cord_not_found` early; each verb then passes the gate pair every chat read
+//! and write goes through, which reads membership afresh
+//! ([`crate::cord_space_gate::query_cord_space_for_member`], and
+//! [`crate::cord_space_gate::query_cord_spaces_for_member`] for the unread
+//! list).
 //!
 //! **Credentials.** A message goes out in its author's name to everyone in the
 //! space, so create and edit take a cookie session only
@@ -184,8 +183,8 @@ pub const ERROR_CORD_CHAT_ATTACHMENT_INVALID: &str = "cord_chat_attachment_inval
 /// store doesn't have; the two read the same.
 pub const ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD: &str = "cord_chat_attachment_not_held";
 
-/// Error reason: no message of the chat space has that id, or, for an edit,
-/// it's deleted.
+/// Error reason: no message of the chat space has that id, or, for an edit or a
+/// reaction, it's deleted.
 pub const ERROR_CORD_CHAT_MESSAGE_NOT_FOUND: &str = "cord_chat_message_not_found";
 
 /// Error reason: the message isn't the caller's to edit, or its author's
@@ -199,8 +198,8 @@ pub const ERROR_CORD_CHAT_MESSAGE_FORBIDDEN: &str = "cord_chat_message_forbidden
 /// create isn't.
 pub const CORD_CHAT_MESSAGE_DELETE_AUDIT_EVENT: &str = "cord_chat_message_delete";
 
-/// The notification a chat message's create publishes to its cord's
-/// presence set: `{cord_id, space_id, message}`. The TS twin is
+/// The notification a chat message written, edited, or deleted publishes to its
+/// cord's presence set: `{cord_id, space_id, message}`. The TS twin is
 /// `cord_chat_event_action_spec` in `cord_action_specs.ts`.
 pub const CORD_CHAT_EVENT_METHOD: &str = "cord_chat_event";
 

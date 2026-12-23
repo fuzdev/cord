@@ -609,9 +609,9 @@ CREATE TABLE IF NOT EXISTS cord_chat_revision (
 /// `cord_chat_mention`: who each message mentions, one row per message and
 /// mentioned actor ([`crate::cord_chat_queries`] §Mentions).
 ///
-/// - Written with the message from its body's `@username`s, resolved
-///   against the cord's live members then, and rewritten by an edit; a
-///   delete drops the message's rows.
+/// - Written with the message from its body's `@username`s, resolved against
+///   the cord's live members who see the space then, and rewritten by an edit;
+///   a delete drops the message's rows.
 /// - `space_id` and `seq` repeat the message's, so a reader's count of what
 ///   mentions them past their marker is a scan of the
 ///   `(actor_id, space_id, seq)` index alone.
