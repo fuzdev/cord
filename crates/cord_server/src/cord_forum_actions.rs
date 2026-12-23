@@ -236,7 +236,9 @@ use crate::cord_space_write::CordSpaceWriter;
 
 /// Error reason: the thread title is missing, not a string, empty, too long,
 /// has a forbidden or misplaced character, or is given for a post that has
-/// none: a reply or, in `cord_hold_update`, a held chat message.
+/// none.
+///
+/// A reply has none, nor, in `cord_hold_update`, does a held chat message.
 ///
 /// Every refusal of `title` on `cord_forum_thread_create`,
 /// `cord_forum_post_update`, and `cord_hold_update`.
