@@ -69,6 +69,19 @@ describe('cord_text_trim', () => {
 		assert.strictEqual(cord_text_trim('\u200Bhi'), '\u200Bhi');
 		assert.strictEqual(cord_text_trim('a\n\nb'), 'a\n\nb');
 	});
+
+	test('takes a text of only white space, or none, to the empty string', () => {
+		assert.strictEqual(cord_text_trim(' \n\uFEFF\u3000'), '');
+		assert.strictEqual(cord_text_trim(''), '');
+	});
+
+	test('takes time linear in a run of white space inside the text', () => {
+		// rescanning the run from each of its characters takes seconds here
+		const text = `a${' '.repeat(60_000)}b`;
+		const start = performance.now();
+		assert.strictEqual(cord_text_trim(text), text);
+		assert.isBelow(performance.now() - start, 500);
+	});
 });
 
 describe('cord_text_length', () => {

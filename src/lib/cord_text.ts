@@ -77,10 +77,18 @@ export const is_cord_text_invisible_char = (c: string): boolean => {
 
 const WHITE_SPACE_PATTERN = /^\p{White_Space}$/u;
 
-const TRIM_PATTERN = /^[\p{White_Space}\u{FEFF}]+|[\p{White_Space}\u{FEFF}]+$/gu;
+const TRIM_CHAR_PATTERN = /^[\p{White_Space}\u{FEFF}]$/u;
 
 /** `text` without white space or U+FEFF at either end; the twin of the server's `cord_text_trim`. */
-export const cord_text_trim = (text: string): string => text.replace(TRIM_PATTERN, '');
+export const cord_text_trim = (text: string): string => {
+	// scanned in from each end, since a `+$` pattern takes quadratic time on a
+	// long run inside the text; every character trimmed is one UTF-16 unit
+	let start = 0;
+	let end = text.length;
+	while (start < end && TRIM_CHAR_PATTERN.test(text[start]!)) start++;
+	while (end > start && TRIM_CHAR_PATTERN.test(text[end - 1]!)) end--;
+	return text.slice(start, end);
+};
 
 /** `text`'s length in code points; the twin of the server's `cord_text_length`. */
 export const cord_text_length = (text: string): number => {
