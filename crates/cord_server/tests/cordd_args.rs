@@ -5,47 +5,13 @@
 //! stderr — a blank `PORT` among them. None of these needs a database or
 //! binds a port.
 
-#![expect(
-    clippy::expect_used,
-    reason = "test helpers outside `#[test]` fns panic on a failed setup or check"
-)]
+use fuz_testing::{assert_strict_server_argv, refused_server_start};
 
-use std::process::{Command, Output};
-
-fn cordd(args: &[&str], env: &[(&str, &str)]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cordd"))
-        .args(args)
-        .env_clear()
-        .envs(env.iter().copied())
-        .output()
-        .expect("spawn cordd")
-}
+const CORDD: &str = env!("CARGO_BIN_EXE_cordd");
 
 #[test]
-fn help_prints_usage_and_exits_zero() {
-    for flag in ["--help", "-h"] {
-        let out = cordd(&[flag], &[]);
-        assert_eq!(out.status.code(), Some(0), "{flag}");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.starts_with("Usage: cordd [command]"),
-            "{flag}: {stdout}"
-        );
-    }
-}
-
-#[test]
-fn an_unknown_argument_refuses_to_start() {
-    for args in [&["strat"][..], &["--port", "1"], &["start", "extra"]] {
-        let out = cordd(args, &[]);
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("Usage: cordd [command]"),
-            "{args:?}: {stderr}"
-        );
-        assert!(out.stdout.is_empty(), "{args:?}: nothing on stdout");
-    }
+fn keeps_the_strict_server_command_line() {
+    assert_strict_server_argv(CORDD, "cordd");
 }
 
 #[test]
@@ -62,9 +28,7 @@ fn a_config_error_exits_two_with_the_env_hint() {
             "error: invalid configuration: PORT: ",
         ),
     ] {
-        let out = cordd(args, env);
-        assert_eq!(out.status.code(), Some(2), "{args:?} {env:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = refused_server_start(CORDD, args, env);
         assert!(stderr.contains(error), "{args:?} {env:?}: {stderr}");
         assert!(
             stderr.contains("hint: see .env.development.example"),

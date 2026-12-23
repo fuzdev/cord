@@ -1,21 +1,13 @@
-//! `testing_cordd`: the test-mode cord server, **never shipped**.
+//! `testing_cordd`: the test-mode cord server, **never shipped**: the
+//! [`fuz_testing`] crate doc has what keeps it out of production.
 //!
 //! It runs the production composition root through
 //! [`cord_server::runtime::run_app`], swapping in
 //! [`fuz_testing::TestingArgon2idHasher`] (fast, weak argon2 parameters) and
 //! folding in the `_testing_reset` action through the
 //! `extra_action_specs_factory` seam, so the production `cordd` graph never
-//! links `fuz_testing`. Three guardrails keep it out of production:
-//!
-//! 1. The `testing_` binary-name prefix marks it unshippable, and is what
-//!    exempts it, by name, from the release audit below.
-//! 2. `cargo xtask check-release` asserts no production binary reaches
-//!    `fuz_testing` or `fuz_audit` through a runtime dependency; this is a
-//!    separate crate, so `cord_server` takes `fuz_testing` only as a
-//!    dev-dependency for its database suites, an edge that never reaches
-//!    `cordd`.
-//! 3. `TestingArgon2idHasher::new` logs `WARN: test-mode argon2 hasher active`,
-//!    and the disabled rate limiters print their own banner.
+//! links `fuz_testing`: `cord_server` takes it only as a dev-dependency, for
+//! its tests.
 //!
 //! Its fact store, chat's files, is kept under the daemon-token directory
 //! (`{dir}/facts`), the run's own.
@@ -68,11 +60,10 @@ use cord_server::router::cord_migration_namespaces;
 use cord_server::runtime::{
     CordFactsDir, ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint,
 };
-use fuz_actions::server::{ServerInvocation, StartCommand, server_invocation};
+use fuz_actions::server::{StartCommand, server_invocation};
 use fuz_testing::{
-    ResetStateFn, projection_tables, require_daemon_token_from_env,
-    testing_action_manifest_factory, testing_spine_run_options, testing_standard_specs,
-    truncate_reset_state,
+    ResetStateFn, projection_tables, testing_action_manifest_factory, testing_server_start,
+    testing_spine_run_options, testing_standard_specs, truncate_reset_state,
 };
 
 /// The env var naming the directory the daemon token is written under
@@ -186,20 +177,16 @@ async fn main() -> ExitCode {
         Err(e) => return fuz_sys::cli::report_failure(&e, None, 2),
     };
 
-    if invocation == ServerInvocation::DbStatus {
-        return fuz_db::status::run_db_status_cli(&cord_migration_namespaces(&kinds.schemas()))
-            .await;
-    }
-
-    // Always-visible sentinel, whatever the log filter.
-    eprintln!("testing_cordd starting (test-mode argon2 active)");
-
-    // Mint the daemon token, the keeper channel `_testing_reset` rides.
-    // `fuz_testing` is its sole producer; it's static for the process
-    // lifetime (the harness reads it once at spawn).
-    let daemon_token_state = match require_daemon_token_from_env(DAEMON_TOKEN_DIR_ENV).await {
+    let daemon_token_state = match testing_server_start(
+        "testing_cordd",
+        invocation,
+        &cord_migration_namespaces(&kinds.schemas()),
+        DAEMON_TOKEN_DIR_ENV,
+    )
+    .await
+    {
         Ok(state) => state,
-        Err(e) => return fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code()),
+        Err(exit) => return exit,
     };
 
     // the fact store's files go under the daemon-token directory, the run's

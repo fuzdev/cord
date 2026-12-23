@@ -770,14 +770,17 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), publish(&sets, other_cord))
             .await
             .expect("another cord's publish is not fenced");
-        let publishing = tokio::spawn({
-            let sets = sets.clone();
-            async move { publish(&sets, cord_id).await }
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!publishing.is_finished(), "the removal holds the fence");
+        // a publish waits on nothing but the fence, so one poll tells
+        let mut publishing = std::pin::pin!(publish(&sets, cord_id));
+        assert!(
+            futures::poll!(publishing.as_mut()).is_pending(),
+            "the removal holds the fence"
+        );
         assert_eq!(effects.run_revocations(), 1);
-        assert_eq!(publishing.await.expect("joined"), 1);
+        let published = tokio::time::timeout(Duration::from_secs(5), publishing)
+            .await
+            .expect("the revocation lets the fence go");
+        assert_eq!(published, 1);
         assert_eq!(methods(&mut gone_rx), ["presence_watch_ended"]);
         assert_eq!(methods(&mut stays_rx), ["cord_test_event"]);
     }

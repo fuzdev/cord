@@ -527,7 +527,7 @@ async fn sweep_link(
 
 #[cfg(test)]
 mod tests {
-    use fuz_testing::unreachable_pool;
+    use fuz_testing::{LogCapture, unreachable_pool};
 
     use super::*;
 
@@ -542,14 +542,29 @@ mod tests {
 
     #[tokio::test]
     async fn the_sweep_survives_an_outage_and_stops_on_shutdown() {
+        let logs = LogCapture::start();
         let pool = unreachable_pool();
         let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
         let shutdown = CancellationToken::new();
         let sweep =
             spawn_cord_invite_sweep(pool, audit, Duration::from_millis(10), shutdown.clone());
-        // several failing passes, then shutdown
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!sweep.is_finished(), "an outage doesn't end the sweep");
+        // each tick's last pass logs its failure, so a later tick's shows the
+        // sweep went on past an outage
+        let mut failed_ticks = 0;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while failed_ticks < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                failed_ticks += logs
+                    .take_at(tracing::Level::WARN)
+                    .iter()
+                    .filter(|event| {
+                        event.message == "cord invite hold pass: no database connection"
+                    })
+                    .count();
+            }
+        })
+        .await
+        .expect("an outage doesn't end the sweep");
         shutdown.cancel();
         tokio::time::timeout(Duration::from_secs(10), sweep)
             .await

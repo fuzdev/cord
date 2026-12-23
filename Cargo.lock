@@ -1867,7 +1867,6 @@ dependencies = [
  "cord_server",
  "fuz_actions",
  "fuz_cell",
- "fuz_db",
  "fuz_fact",
  "fuz_http",
  "fuz_sys",
