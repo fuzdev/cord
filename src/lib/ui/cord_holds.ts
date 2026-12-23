@@ -1,58 +1,30 @@
 /**
- * The rules for posts held for approval (`CordHoldJson`), apart from the
- * page: which copy of a hold wins, which holds show, and where each shows,
- * and the words a held post is marked with. `CordHoldsState`
- * (`cord_holds_state.svelte.ts`) keeps the holds by these rules, and the
- * views place them.
+ * The rules for posts held for approval (`CordHoldJson`): which copy of a
+ * hold wins, which holds show and where, and the words a held post is marked
+ * with. `CordHoldsState` (`cord_holds_state.svelte.ts`) keeps the holds by
+ * these rules.
  *
  * **Merging.** Pushes and reads arrive in any order, so of two copies of a
  * hold the one with the higher `revision` wins, and nothing else is weighed
- * (`to_merged_cord_hold`): the server moves it on every change, a refusal,
- * an approval, and a withdrawal or drop included, so two copies at one
- * revision are one change's, alike. A gone copy (`approved`, `withdrawn`)
- * carries no words, and every gone copy is newer than any with words, so one
- * that wins over a copy with words keeps those words, and an approved one is
- * marked as still to be written (`awaiting_write`): its post shows as waiting
- * until the kind's own copy of it arrives, so it isn't gone from view before
- * its written post is there. The words kept are the newest this view had,
- * which are the approved ones unless a change in between never reached it;
- * the written copy replaces them either way.
+ * (`to_merged_cord_hold`). The server moves it on every change, so two copies
+ * at one revision are alike. A gone copy (`approved`, `withdrawn`) carries no
+ * words, so one that wins over a copy with words keeps those. An approved one
+ * then shows as waiting (`awaiting_write`) until the kind's own copy of its
+ * post arrives, or the hold is dropped. The words kept are the newest this
+ * view had, which may not be the ones approved when a change in between never
+ * reached it. The written copy replaces them either way.
  *
  * **Dropped.** A read is the whole list, so a hold it lacks is gone, and so
- * is one a verb finds gone: it's dropped (`dropped_as_of_read`), hidden
- * while its copy goes on merging by the rule, so no push shows it again. A
- * read begun after the drop that lists it again, as when the reader can see
- * its space again or reads as a decider again, shows it again, as whichever
- * copy the rule keeps (`to_merged_cord_hold`'s `read`): one withdrawn or
- * refused meanwhile stays so.
+ * is one a verb finds gone. It's hidden (`dropped_as_of_read`) while its copy
+ * goes on merging, so no push shows it again. Only a later read that lists it
+ * does (`CordHoldEntry.dropped_as_of_read`), as when the reader can see its
+ * space again. What shows then is the copy the merge rule keeps, so one
+ * withdrawn meanwhile stays hidden.
  *
  * **Written.** An approved post is written through its kind's ordinary
- * write, whose push carries the post with the hold's `nonce` (a create) or
- * the edited post (an edit), in either order with the hold's own push. A
- * kind's copy that answers a hold (`cord_hold_is_written_by`) marks it
- * `written`, and a written hold never shows again, whatever copy comes
- * after. A create is answered by its space, author, and nonce; an edit by
- * its post past the revision it was held over (`edits_revision`), since the
- * post's revision moves while an edit of it is held only as that edit is
- * approved: a written edit or a delete drops the hold, and an edit back to
- * the post's own words withdraws it, so an approval always writes.
- *
- * **Showing.** In the author's own views a hold shows while it waits, is
- * refused, or is approved and not yet written (`cord_hold_entry_shows`); on
- * the queue page only while it waits or is refused (`cord_hold_entry_open`).
- * A chat space shows its new messages at the end of the log and its edits
- * beside the messages they edit (`to_cord_chat_holds`); a forum its new
- * threads in a section of their own (`to_cord_forum_held_threads`) and in a
- * thread its replies under their parents and its edits beside their posts
- * (`to_cord_forum_thread_holds`). The queue groups them by space
- * (`to_cord_hold_groups`), in sections (`to_cord_hold_sections`): what waits,
- * others' then the viewer's own, then what wasn't approved.
- *
- * **What it's about.** The queue shows a hold beside what it's about
- * (`CordHoldContextJson`): a held edit's words as they stand, then the words
- * it would put in their place, the title in both when it changes one
- * (`cord_hold_edit_changes_title`); a held reply's parent, quoted short
- * (`to_cord_hold_quote`).
+ * write, whose push may arrive before or after the hold's own. A kind's copy
+ * that answers a hold (`cord_hold_is_written_by`) marks it `written`, and a
+ * written hold never shows again, whatever copy comes after.
  *
  * @module
  */
@@ -94,10 +66,10 @@ export const CORD_HOLD_QUOTE_LENGTH_MAX = 280;
 export const CORD_HOLD_QUOTE_LINES_MAX = 4;
 
 /**
- * `body` kept short to quote beside a held reply: its first
+ * `body` kept short to quote beside a held reply: at most its first
  * `CORD_HOLD_QUOTE_LINES_MAX` lines and `CORD_HOLD_QUOTE_LENGTH_MAX` code
- * points, cut at a space where one is near the end, with "…" where anything
- * was cut. Never the whole of a long post.
+ * points, then "…" when anything was cut. A cut for length falls at the last
+ * white space, unless that would leave less than about half.
  */
 export const to_cord_hold_quote = (body: string): string => {
 	const lines = body.split('\n');
@@ -131,8 +103,8 @@ export const CORD_HOLD_WAITING_MARK = 'waiting for approval';
 export const CORD_HOLD_REFUSED_MARK = 'not approved';
 
 /**
- * `seconds` as a reader says a span of time: whole days, else whole hours,
- * else whole minutes, one of each singular.
+ * `seconds` in words: in days or hours when it's a whole number of them, else
+ * in minutes, rounded.
  *
  * @param seconds - the span, from 60
  * @returns "30 days", "1 hour", "5 minutes"
@@ -168,24 +140,23 @@ export const is_cord_hold_gone = (state: CordHoldState): boolean =>
 export interface CordHoldEntry {
 	/** The newest copy; a gone one keeps the words of the copy it replaced, if any. */
 	hold: CordHoldJson;
-	/** Approved over a copy with words, so its post shows as waiting until it's written. */
+	/** Approved over a copy with words, so its post shows as waiting until it's written or dropped. */
 	awaiting_write: boolean;
 	/** Its kind's copy of the post it held has arrived: it never shows again. */
 	written: boolean;
 	/**
-	 * Set as a read lacks it, or a verb finds it gone: the number of that read,
-	 * or of the last read begun when the verb found it gone, whichever is
-	 * higher, counted as reads begin. It's hidden until a read of a higher
-	 * number lists it again; `null` while it isn't.
+	 * The number of the read it was dropped as of, reads being counted as they
+	 * begin: one that lacked it, or the last begun when a verb found it gone,
+	 * whichever is higher. It's hidden until a read with a higher number lists
+	 * it. `null` while it isn't dropped.
 	 */
 	dropped_as_of_read: number | null;
 }
 
 /**
  * The entry `incoming` makes of `held`, by the merge rule (the module doc), or
- * `null` when `held` stays as it is. A dropped hold stays dropped, whatever
- * copy a push brings; a read begun after the drop that lists it shows it
- * again, as whichever copy the merge rule keeps.
+ * `null` when `held` stays as it is. Only a `read` past `dropped_as_of_read`
+ * shows a dropped hold again.
  *
  * @param held - the entry kept, if any
  * @param incoming - a copy from a push, an answer, or a read
@@ -257,7 +228,10 @@ export const cord_hold_entry_shows = (entry: CordHoldEntry): boolean =>
 		entry.hold.state === 'refused' ||
 		(entry.hold.state === 'approved' && entry.awaiting_write));
 
-/** Whether an entry is still open to a decision or its author's change: waiting or refused. */
+/**
+ * Whether an entry is still open to a decision or its author's change:
+ * waiting or refused, and neither dropped nor written.
+ */
 export const cord_hold_entry_open = (entry: CordHoldEntry): boolean =>
 	!entry.written &&
 	entry.dropped_as_of_read === null &&
@@ -304,7 +278,7 @@ export const to_cord_forum_held_threads = (
 	holds: ReadonlyArray<CordHoldJson>
 ): Array<CordHoldJson> => holds.filter((h) => h.act === 'create' && h.parent_id === null);
 
-/** Where a thread's holds show: replies under their parents, edits by their posts. */
+/** Where a thread's holds show, by whether the post each is about is shown. */
 export interface CordForumThreadHolds {
 	/** Held replies by the post they answer, of the posts shown. */
 	replies: Map<Uuid, Array<CordHoldJson>>;
@@ -348,9 +322,8 @@ export interface CordHoldGroup {
 }
 
 /**
- * `holds` grouped by space, in `spaces`' order, each oldest first; a hold of
- * a space not among `spaces` (deleted, or of a kind not mounted) shows in
- * none.
+ * `holds` grouped by space, in `spaces`' order, each oldest first. A hold of
+ * a space not among `spaces`, such as a deleted one, shows in none.
  */
 export const to_cord_hold_groups = (
 	holds: ReadonlyArray<CordHoldJson>,
@@ -375,18 +348,15 @@ export interface CordHoldSections {
 	/** The viewer's own that wait. */
 	own: Array<CordHoldGroup>;
 	/**
-	 * What wasn't approved: a decider's of others' posts, then the viewer's
-	 * own, in each space.
+	 * What wasn't approved. In each space others' posts come first, for a
+	 * decider, then the viewer's own.
 	 */
 	not_approved: Array<CordHoldGroup>;
 }
 
 /**
- * The queue page's sections of `holds` (the ones it may show), for the actor
- * `self`, a decider when `deciding`, in `spaces`' order: what waits first,
- * others' and then their own, and below it what wasn't approved, others' and
- * their own together by space. A decider sees others'; everyone sees their
- * own.
+ * The queue page's sections of `holds`, for the actor `self`, each in
+ * `spaces`' order. Others' posts are left out unless `deciding`.
  */
 export const to_cord_hold_sections = (
 	holds: ReadonlyArray<CordHoldJson>,
@@ -459,10 +429,9 @@ export const to_cord_hold_target = (
 		: `${whose} waiting ${noun} from ${when}`;
 
 /**
- * `holds` less what's dropped without a push and not yet read again: a hold
- * of a space not in `space_ids` (deleted), or, once the members are known
- * (`is_member` not `null`), of an author no longer a member (left, removed,
- * or banned).
+ * `holds` less those of a space not in `space_ids` (such as a deleted one),
+ * and, once the members are known (`is_member` not `null`), those of an
+ * author no longer a member.
  */
 export const to_cord_holds_known = (
 	holds: ReadonlyArray<CordHoldJson>,
@@ -475,17 +444,18 @@ export const to_cord_holds_known = (
 export interface CordHoldEditRules {
 	/** The kind's longest post. */
 	max: number;
-	/** Whether its words may be blank: a new chat message that carries files. */
+	/** Whether its words may be blank, as a chat message's that carries files. */
 	allow_blank: boolean;
 	/** The title the form opens with, for a post that carries one; absent, the body's alone. */
 	title?: string;
 }
 
 /**
- * A held post's edit rules, by its space's kind and what the hold says: a
- * held thread's title, or a held edit's of an opening post. A view that
- * knows more widens them: `replaces`, the post a held edit is of, whose
- * files a chat edit keeps, so its words may be blank beside them.
+ * A held post's edit rules, by its space's kind.
+ *
+ * @param replaces - the post a held edit is of, once it's known. A chat edit
+ * keeps its message's files, so without it the edit of a message with files
+ * can't be blank
  */
 export const to_cord_hold_edit_rules = (
 	hold: CordHoldJson,

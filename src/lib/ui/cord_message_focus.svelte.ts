@@ -1,44 +1,26 @@
 /**
- * Where focus goes as a message's or a post's controls go away, shared by
- * chat's log (`CordChatSpace.svelte`) and a forum thread
- * (`CordForumThread.svelte`), and by a held post's controls
- * (`CordHoldControls.svelte`). Each sets up its effects as it's made,
- * so a component builds or calls it as it mounts.
- *
- * - **An edit** (`use_cord_edit_focus`) opens a form in its item's body. As it
- *   closes, saved or cancelled, focus that was in the form, or fell to the
- *   page's body as the form went, goes back to the item's edit button,
- *   marked `data-edit-key` with the item's key, or to `fallback` when that's
- *   gone too. Focus elsewhere stays.
- * - **A delete or a remove** (`CordDeleteFocus`) confirmed here takes its
- *   item's controls with it, the confirm's popover included, as the
- *   tombstone lands. Focus still in the item, or fallen to the page's body as
- *   the popover closed, goes to `focus_after` then, read before the update
- *   lands. A delete not confirmed here (a push, another tab's) moves nothing.
- * - **A held post decided, withdrawn, or dismissed** here
- *   (`plan_cord_hold_focus`) may take its item or the control pressed: focus
- *   goes on to the next item, else the group's heading, else the page's;
- *   a held edit withdrawn or dismissed, to its post's own controls.
- *
- * Neither has a rule a test without a page could check, so the browser
- * scripts check them.
+ * Where focus goes as a message's or a post's controls go away: as an edit
+ * closes (`use_cord_edit_focus`), as a confirmed delete lands
+ * (`CordDeleteFocus`), and as a held post is decided, withdrawn, or dismissed
+ * (`plan_cord_hold_focus`). Each moves only focus that was in the form, item,
+ * or post concerned, or that fell to the page's body. Focus elsewhere stays.
  *
  * @module
  */
 
-/** What `use_cord_edit_focus` needs. */
 export interface CordEditFocusOptions {
 	/** The key of the item open for editing, `null` with none. Reactive. */
 	get_editing: () => string | null;
 	/** The edit's form while it's open. */
 	get_form: () => HTMLElement | undefined;
-	/** Where focus goes when the edit button of the item `key` is gone too. */
+	/** Moves focus when the edit button of the item `key` is gone too. */
 	fallback: (key: string) => void;
 }
 
 /**
- * Send focus back to an item's edit button as its edit closes (the module
- * doc). Sets up effects, so a component calls it as it mounts.
+ * Send focus back to an item's edit button as its edit closes, saved or
+ * cancelled. The button is found by `data-edit-key`, set to the item's key.
+ * Sets up effects, so a component calls it as it mounts.
  */
 export const use_cord_edit_focus = (options: CordEditFocusOptions): void => {
 	const { get_editing, get_form, fallback } = options;
@@ -70,7 +52,6 @@ export const use_cord_edit_focus = (options: CordEditFocusOptions): void => {
 /** Whether an item stands, has been deleted, or isn't held at all. */
 export type CordDeleteFocusState = 'standing' | 'deleted' | 'missing';
 
-/** What `CordDeleteFocus` needs. */
 export interface CordDeleteFocusOptions {
 	/** Whether the item `key` stands, is deleted, or is gone. Reactive. */
 	get_state: (key: string) => CordDeleteFocusState;
@@ -80,7 +61,12 @@ export interface CordDeleteFocusOptions {
 	focus_after: (key: string) => void;
 }
 
-/** Focus out of an item's controls as a delete confirmed here lands. See the module doc. */
+/**
+ * Moves focus out of an item's controls as a delete confirmed here
+ * (`confirm`) lands and takes them with it. A delete from elsewhere (a push,
+ * another tab's) moves nothing, nor does an item that goes missing rather
+ * than deleted. Sets up effects, so a component builds it as it mounts.
+ */
 export class CordDeleteFocus {
 	/** The key of the item whose delete was confirmed here and hasn't landed; `null` with none. */
 	deleting: string | null = $state.raw(null);
@@ -127,11 +113,10 @@ const first_control = (el: Element): HTMLElement | null =>
 	el.querySelector<HTMLElement>('button') ?? el.querySelector<HTMLElement>('a[href]');
 
 /**
- * Plan where focus goes once a decision on a held post, or its withdrawal or
- * dismissal, started from the control `from` lands: its item, the `li`
- * holding it, may go or lose that control. Call the answer once the verb has
- * landed and the page has updated. Focus still in the item, or fallen to the
- * page's body, moves; focus elsewhere stays.
+ * Plan where focus goes once a held post's decision, withdrawal, or dismissal
+ * lands, since its item (the `li` around `from`) may go or lose the control
+ * pressed. Call this before the verb, and the function it answers once the
+ * verb has landed and the page has updated.
  *
  * With `own` (a withdrawal or a dismissal) the post the hold sits in, a
  * forum's `article.post` or else its `li`, may still be there: a written
@@ -141,6 +126,8 @@ const first_control = (el: Element): HTMLElement | null =>
  * item's first button (or link), else to the heading of the item's group
  * (the one before its list, or its section's), else to the page's
  * (`main h2`).
+ *
+ * @param from - the element holding the control pressed, or that control
  */
 export const plan_cord_hold_focus = (from: Element, own = false): (() => void) => {
 	const item = from.closest('li');

@@ -2,59 +2,29 @@
  * Reactive state for what waits for approval in one cord (`cord_hold_list`):
  * the holds the caller may read, every one for the cord's owners and
  * stewards and their own for anyone else, kept live, and the verbs on them.
+ * Copies of a hold merge, drop, and give way to the written post by
+ * `cord_holds.ts`'s rules.
  *
- * The `/c/[cord_id]` layout builds one, in a build that mounts chat or the
- * forum, and gives it by context (`cord_holds_state_context`), so the cord's
- * "waiting" tab, its page, and the spaces' own views share one copy, read
- * once as the cord opens. It follows the route's cord: `fetch` for another
- * forgets the last one's holds, and an answer or a push for a cord it has
- * moved off is dropped. `reset` forgets everything, as another account
- * signs in.
+ * It holds one cord at a time: `fetch` for another forgets the last one's
+ * holds, and an answer or a push for a cord it has moved off is dropped.
  *
- * **Live.** Every hold's change is pushed (`cord_hold_event`, to its author
- * and the cord's owners and stewards) and taken by `receive`; a send of this
- * tab's own that's answered `waiting` hands its hold over at once (`held`),
- * so it shows where the post would be before the push arrives. Copies merge
- * by `cord_holds.ts`'s rule. A post approved is written through its kind's
- * ordinary write, and the kind's push (a chat message's or a forum post's)
- * is handed over too (`note_written`), so the hold gives way to the written
- * post, in either order and with neither shown twice or not at all. A
- * push reaches the tab only while the cord is subscribed on the current
- * connection, so the holds are read again after each new subscription
- * (`set_subscribed`, `CordCatchUp`); a read is the whole list, so a hold it
- * lacks that wasn't pushed while it was on its way is gone (approved,
- * withdrawn, or erased, which pushes nothing), and an approved one whose post
- * hasn't arrived yet goes too. Each read counts the pushes heard while it's
- * on its way, so reads that overlap don't drop what one of them predates,
- * and a read answered after one begun later is too old to take. A hold a
- * read dropped, or a verb found gone, shows again only when a read begun
- * later lists it, as whichever copy `cord_holds.ts`'s rule keeps: as when
- * the caller can see its space again or decides in the cord again, the
- * cord's layout reading again as the caller's role there changes.
+ * **Live.** Beside the reads and the verbs' answers it takes every hold's
+ * pushes (`receive`), the answer to a send of this tab's own (`held`), so its
+ * hold shows before the push arrives, and the kinds' own pushes
+ * (`note_written`). A push reaches the tab only while the cord is subscribed
+ * on the current connection, so a new subscription reads the holds again,
+ * unless `fetch` began its read under it (`set_subscribed`). A read is the
+ * whole list, so a hold it lacks is dropped, unless it was pushed while the
+ * read was on its way. A read answered after one begun later is ignored.
  *
- * **What it shows.** `shown` is every hold that shows where its post would
- * be, for the author's own views (waiting, refused, or approved and not yet
- * written), and `open` the ones still open to a decision or a change, for the
- * queue page, whose waiting ones the cord's layout counts for the tab's
- * badge. What drops a hold without a push (a removal, a ban,
- * leaving, a space's delete) leaves it here until the next read, so a view
- * that shows holds filters by the spaces and members it knows; the cord's
- * layout reads again as the cord's spaces change.
+ * What drops a hold without a push (such as a ban or a space's delete) leaves
+ * it here until a read or a verb finds it gone, so a view filters by the
+ * spaces and members it knows (`to_cord_holds_known`).
  *
- * **The verbs.** `update` changes a hold's words, its author's (a refused
- * one's sends it again), answering as an edit form's send does
- * (`CordTextSent`), refusing at once what's blank, unless the post may be
- * empty, or too long (a held edit changed back to its post's own words is
- * answered withdrawn, and goes); `withdraw` withdraws one waiting or
- * dismisses one refused; `approve` and `refuse` decide one, the cord's
- * owners' and stewards', each at the `revision` held. Each runs on a slot
- * keyed by the hold's id (`hold_update`, `hold_withdraw`, `hold_approve`,
- * `hold_refuse`) and merges what it answers. Expiry pushes nothing, so
- * `cord_hold_not_found` answering any of them means the hold is gone: it's
- * dropped, and the slot keeps no error. A decision refused as
- * `cord_hold_changed` (new words, or another decider's decision, since the
- * copy held) reads the holds again, so what shows is what the decider would
- * decide next time; its error stays.
+ * **The verbs.** Each runs on a slot keyed by the hold's id and merges what it
+ * answers. `cord_hold_not_found` means the hold is gone, or no longer the
+ * caller's to act on: it's dropped, and the slot keeps no error. Expiry
+ * pushes nothing, so a verb can be the first to find a hold gone.
  *
  * `fetch`, `receive`, `held`, `note_written`, and `set_subscribed` read
  * nothing trackably, so a component may call them from an `$effect`.
@@ -103,7 +73,6 @@ import {
 } from './cord_holds.ts';
 import type { CordTextFailure, CordTextRefusal } from './cord_text_draft.svelte.ts';
 
-/** What `CordHoldsState` needs. */
 export interface CordHoldsStateOptions {
 	api: ThrowingApi<FrontendActionsApi>;
 	timers?: CordCatchUpTimers;
@@ -111,9 +80,9 @@ export interface CordHoldsStateOptions {
 
 /** How `update` checks a hold's new words. */
 export interface CordHoldUpdateRules {
-	/** The kind's longest post, in characters. */
+	/** The kind's longest post, in code points. */
 	max: number;
-	/** Whether the post may have no words: a chat message that carries files. */
+	/** Whether the post may have no words, as a chat message that carries files. */
 	allow_blank: boolean;
 	/** The new title, for a held thread or a held edit of an opening post; absent, it stays as held. */
 	title?: string;
@@ -136,9 +105,12 @@ export class CordHoldsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #catch_up: CordCatchUp;
 
-	/** The first read of the cord's holds. */
+	/** `fetch`'s read of the cord's holds. */
 	readonly list: AsyncSlot = new AsyncSlot();
-	/** A read again after a new subscription; a failure stays until one succeeds. */
+	/**
+	 * The reads after a new subscription, or after a decision on a hold that had
+	 * changed. A failed one is retried, its failure staying until one succeeds.
+	 */
 	readonly catching_up: AsyncSlot;
 	/** Changes to a hold's words, by its id. */
 	readonly hold_update: KeyedAsyncSlot<Uuid, CordHoldOutput> = new KeyedAsyncSlot();
@@ -149,14 +121,14 @@ export class CordHoldsState {
 	/** Refusals, by the hold's id. */
 	readonly hold_refuse: KeyedAsyncSlot<Uuid, CordHoldOutput> = new KeyedAsyncSlot();
 
-	/** The cord whose holds these are, `null` before the first fetch. */
+	/** The cord whose holds these are, `null` until a `fetch`. */
 	cord_id: Uuid | null = $state.raw(null);
 	/** The cord whose holds have been read, once a read has succeeded for it. */
 	loaded_cord_id: Uuid | null = $state.raw(null);
-	/** Every hold heard of in the cord, gone ones included, by id. */
+	/** Every hold heard of in the cord, gone and dropped ones included, by id. */
 	entries: ReadonlyMap<Uuid, CordHoldEntry> = $state.raw(new Map());
 
-	/** The holds that show where their post would be, oldest first (the module doc). */
+	/** The holds that show where their post would be (`cord_hold_entry_shows`), oldest first. */
 	readonly shown: ReadonlyArray<CordHoldJson> = $derived.by(() =>
 		this.#select(cord_hold_entry_shows)
 	);
@@ -190,9 +162,9 @@ export class CordHoldsState {
 	}
 
 	/**
-	 * Whether `post`, a kind's copy, is a new post held here by its author and
-	 * nonce, in any state: one of the caller's own, approved, which its view
-	 * shows at once as its own write rather than as someone else's. Untracked.
+	 * Whether a hold heard of here, in any state, is of the new post `post`: same
+	 * author and nonce. A decider's holds include others' posts, so check the
+	 * author before taking it as the viewer's own. Untracked.
 	 */
 	held_create(post: { author_id: Uuid | null; nonce: string }): boolean {
 		return untrack(() => {
@@ -215,7 +187,7 @@ export class CordHoldsState {
 	}
 
 	/**
-	 * Load the holds of `cord_id`, forgetting another cord's.
+	 * Load the holds of `cord_id`, forgetting another cord's (`reset`).
 	 *
 	 * @returns resolves once the read settles; its failure is on `list`
 	 */
@@ -235,7 +207,12 @@ export class CordHoldsState {
 		}
 	}
 
-	/** Forget every hold and the cord, as when another account signs in. Untracked. */
+	/**
+	 * Forget every hold and the cord, as when another account signs in. A verb
+	 * still on its way loses its answer: whatever the server did, `withdraw`
+	 * answers `true`, and `approve` and `refuse` answer `false`. An `update` that
+	 * landed settles as failed. Untracked.
+	 */
 	reset(): void {
 		untrack(() => {
 			this.cord_id = null;
@@ -295,7 +272,12 @@ export class CordHoldsState {
 		this.entries = entries;
 	}
 
-	/** Say whether the cord is subscribed on the current connection, by its token. Untracked. */
+	/**
+	 * Take the token of the cord's subscription on the current connection
+	 * (`CordSubscriptionsState.subscribed_since`), `null` without one. Once the
+	 * holds have loaded, a new token reads them again, unless `fetch` began its
+	 * read under it. Untracked.
+	 */
 	set_subscribed(since: number | null): void {
 		this.#catch_up.set_subscribed(since);
 	}
@@ -355,10 +337,7 @@ export class CordHoldsState {
 		this.entries = entries;
 	}
 
-	/**
-	 * Run a verb on the hold `hold`, on `slot`, merging its answer; a hold
-	 * not found is dropped, its slot keeping no error.
-	 */
+	/** Run a verb on `hold`, on `slot`, and take its answer (the module doc). */
 	async #act(
 		slot: KeyedAsyncSlot<Uuid, CordHoldOutput>,
 		hold: CordHoldJson,
@@ -377,11 +356,11 @@ export class CordHoldsState {
 	}
 
 	/**
-	 * Change the words of the caller's hold `hold_id`, checked by `rules`:
-	 * answers at once whether it took them, and settles once the server
-	 * answers. Not optimistic: the hold keeps its words until then. One gone
-	 * before its update arrived settles `ok`, with nothing left to edit, and
-	 * says so (`gone`), as its words went nowhere.
+	 * Change the words of the caller's hold `hold_id`, which sends a refused one
+	 * again. Refused at once when the hold is gone, or when the words are blank or
+	 * too long by `rules`. Not optimistic: the hold keeps its words until the
+	 * server answers. The words a waiting hold already has settle `ok` with
+	 * nothing sent. A held edit changed back to its post's own words is withdrawn.
 	 */
 	update(hold_id: Uuid, text: string, rules: CordHoldUpdateRules): CordHoldUpdateSent {
 		return untrack((): CordHoldUpdateSent => {
@@ -434,7 +413,8 @@ export class CordHoldsState {
 	 * Withdraw the caller's hold waiting, or dismiss one refused: its words
 	 * are erased.
 	 *
-	 * @returns whether it's gone; a failure is on `hold_withdraw`
+	 * @returns whether it's gone, `true` too when the server had no such hold for
+	 * the caller; a failure is on `hold_withdraw`
 	 */
 	async withdraw(hold: CordHoldJson): Promise<boolean> {
 		const cord_id = this.cord_id;
@@ -449,10 +429,12 @@ export class CordHoldsState {
 	}
 
 	/**
-	 * Approve a hold at the `revision` held. Refused as changed since, the
-	 * holds are read again.
+	 * Approve a hold at the `revision` of the copy given. When it has changed
+	 * since, as by new words or another decider's refusal, the server turns the
+	 * approval down (`cord_hold_changed`) and the holds are read again.
 	 *
-	 * @returns whether it was approved; a failure is on `hold_approve`
+	 * @returns whether it was approved; a failure is on `hold_approve`, except a
+	 * hold not found, which is dropped
 	 */
 	async approve(hold: CordHoldJson): Promise<boolean> {
 		return this.#decide(this.hold_approve, hold, (cord_id, signal) =>
@@ -464,10 +446,13 @@ export class CordHoldsState {
 	}
 
 	/**
-	 * Refuse a waiting hold at the `revision` held: its author keeps its words
-	 * a while. Refused as changed since, the holds are read again.
+	 * Refuse a waiting hold at the `revision` of the copy given: its author keeps
+	 * its words a while. When it has changed since, as by new words or another
+	 * decider's refusal, the server turns this one down (`cord_hold_changed`) and
+	 * the holds are read again.
 	 *
-	 * @returns whether it was refused; a failure is on `hold_refuse`
+	 * @returns whether it was refused; a failure is on `hold_refuse`, except a
+	 * hold not found, which is dropped
 	 */
 	async refuse(hold: CordHoldJson): Promise<boolean> {
 		return this.#decide(this.hold_refuse, hold, (cord_id, signal) =>

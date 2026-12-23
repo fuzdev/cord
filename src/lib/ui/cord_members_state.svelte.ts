@@ -9,8 +9,8 @@
  *
  * `fetch` reads no reactive state trackably, so a page may call it from an
  * `$effect` without the effect depending on what it writes. A response
- * for a cord the state has since moved off is dropped, and a write's
- * follow-up reload is skipped once the state has moved to another cord.
+ * for a cord the state has since moved off is dropped, so a write still on
+ * its way then answers `false` with no error, though it may have landed.
  *
  * @module
  */
@@ -46,7 +46,10 @@ export class CordMembersState {
 	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot();
 	readonly leave: AsyncSlot<CordLeaveOutput> = new AsyncSlot();
 
-	/** The cord whose members are loaded, or `null` before the first fetch. */
+	/**
+	 * The cord last fetched, its members loaded or not (`loaded_cord_id`); `null`
+	 * before the first fetch.
+	 */
 	cord_id: Uuid | null = $state.raw(null);
 	/**
 	 * The cord `members` came from, once a fetch has succeeded for it; `null`
@@ -54,13 +57,13 @@ export class CordMembersState {
 	 * members. A failed refresh keeps it, since the list it loaded stands.
 	 */
 	loaded_cord_id: Uuid | null = $state.raw(null);
-	/** The members, owners first, then by username. */
+	/** The members by role, owners first, then by username. */
 	members: Array<CordMemberJson> = $state.raw([]);
 
 	/** The newest fetch, settled once its list has loaded, failed, or been superseded. */
 	#fetching: Promise<unknown> = Promise.resolve();
 
-	// the members whose role change or removal is still running, through the
+	// the members whose role change, removal, or ban is still running, through the
 	// list reload after it, each with its call's own token: a call that ends
 	// after the state moved off its cord and back must not clear a newer
 	// call's entry for the same member
@@ -143,7 +146,8 @@ export class CordMembersState {
 
 	/**
 	 * Set a member's role, then reload the list (the order follows roles).
-	 * Does nothing while a change for that member is already running.
+	 * Does nothing, answering `false`, while a change for that member is already
+	 * running.
 	 *
 	 * @returns whether the change succeeded (the error is on `role_set`)
 	 */
@@ -166,8 +170,8 @@ export class CordMembersState {
 	}
 
 	/**
-	 * Remove a member, then reload the list. Does nothing while removing that
-	 * member is already running.
+	 * Remove a member, then reload the list. Does nothing, answering `false`,
+	 * while removing that member is already running.
 	 *
 	 * @returns whether the removal succeeded (the error is on `remove`)
 	 */
@@ -193,8 +197,8 @@ export class CordMembersState {
 	}
 
 	/**
-	 * Ban a member, which removes them, then reload the list. Does nothing
-	 * while banning that member is already running.
+	 * Ban a member, which removes them, then reload the list. Does nothing,
+	 * answering `false`, while banning that member is already running.
 	 *
 	 * @returns whether the ban succeeded (the error is on `ban`)
 	 */
@@ -215,7 +219,7 @@ export class CordMembersState {
 	}
 
 	/**
-	 * Leave the loaded cord.
+	 * Leave the cord last fetched (`cord_id`), its members loaded or not.
 	 *
 	 * @returns whether leaving succeeded (the error is on `leave`)
 	 */

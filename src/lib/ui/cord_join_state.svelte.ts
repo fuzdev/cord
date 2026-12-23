@@ -1,7 +1,6 @@
 /**
  * Reactive state for the join page, `/join#<token>`, and the pure pieces it
- * decides with: where the token comes from, which view to show for a
- * session and a preview, and the newcomer form's checks.
+ * decides with.
  *
  * The token rides in the URL fragment, which browsers never send to a
  * server, so it stays out of access logs and `Referer` headers, and `/join`
@@ -15,31 +14,9 @@
  * `/join#<token>` before the page drops it, which is why links carry an
  * expiry and can be revoked.
  *
- * The stored link's lifecycle:
- *
- * - A retry keeps the reserved username: the form shows it read-only, so a
- *   retry never spends another use on a new name. If redeem refuses the
- *   reserved name as taken or invalid, the reservation is gone, and the
- *   page drops it and opens the field again.
- * - While the page previews the link again after a failed attempt, the view
- *   keeps the last preview, so the form stays mounted with its input and
- *   error. A re-preview that fails for a reason that says nothing about the
- *   link (the network) keeps the view on the last preview with a quiet note
- *   (`to_cord_join_recheck_error`); a dead-link refusal ends it.
- * - A redemption answers only for whoever it reserved a username for:
- *   anyone signed out, or the account with that username (lowercased, as
- *   the spine compares them). Another account signed in on the tab gets its
- *   own view, and the stored redemption stays for the newcomer to come back
- *   to.
- * - The stored link is forgotten once it has done its job or can't do one
- *   (unless it holds a redemption for someone other than the signed-in
- *   account), and when `logout` runs, which also drops the redemption
- *   (`AccountSessions` runs it for its revokes of this session). A session
- *   ended another way, as by an expiry, doesn't forget it (see
- *   `CordAuthState.on_logout`).
- * - A restored redemption dies with a revoked link at once. On an expired
- *   link it lasts until redeem or accept refuses, since the preview can't
- *   show accept's grace.
+ * The stored link is forgotten once it has done its job or can't do one
+ * (`CordJoinState.forget`), and on logout (`CordJoinState.forget_on_logout`).
+ * A session that ends another way, as by an expiry, leaves it stored.
  *
  * @module
  */
@@ -188,14 +165,16 @@ export const is_dead_link_error = (e: unknown): boolean => {
  *
  * - `checking` — the token, session, or first preview for this identity is
  *   still loading (a re-preview shows the last one meanwhile)
- * - `dead` — no token, an unknown one, or a link that isn't active
+ * - `dead` — no usable token, or a link that can't bring in whoever is here
  * - `error` — the preview failed for a reason that says nothing about the
- *   link, with no earlier preview for this identity to show instead (a
- *   failed re-preview keeps showing the last one; see `to_cord_join_recheck_error`)
- * - `member` — signed in and already in the cord
- * - `join` — signed in, and the link admits them
+ *   link, with no earlier preview for this identity to show instead (see
+ *   `to_cord_join_recheck_error`)
+ * - `member` — signed in and already in the cord, even when the link has ended
+ * - `join` — signed in, and the link admits them, or holds their redemption
+ *   (`cord_join_redemption_applies`) and isn't revoked
  * - `newcomer` — signed out, and the link can bring someone new onto the
- *   instance, or already reserved them a username here
+ *   instance, or already reserved them a username here and isn't revoked; it
+ *   stays through the newcomer flow, which signs them in
  * - `sign_in` — signed out, and the link is for people who already have an
  *   account
  */
@@ -233,12 +212,14 @@ export interface CordJoinViewInput {
 	preview_error_data: unknown;
 	/** True once redeem or accept has refused the link as dead, whatever the preview said. */
 	dead: boolean;
-	/** True while the newcomer flow runs (redeem, signup, accept), which pins the newcomer view. */
+	/**
+	 * True while the newcomer flow runs (redeem, signup, accept), and still once
+	 * it has joined, which pins the newcomer view.
+	 */
 	newcomer_running: boolean;
 	/**
-	 * A newcomer's redemption of the link in this tab, if any. Only whoever
-	 * it reserved a username for is answered by it: signed out, or signed in
-	 * as that username.
+	 * A newcomer's redemption of the link in this tab, if any. It may not be for
+	 * whoever is here (`cord_join_redemption_applies`).
 	 */
 	redeemed: CordJoinRedeemed | null;
 }
@@ -259,7 +240,6 @@ export const cord_join_redemption_applies = (
 		(account_username !== null &&
 			account_username.toLowerCase() === redeemed.username.toLowerCase()));
 
-/** Decide the join page's view. Pure, so every branch is table-tested. */
 export const to_cord_join_view = (input: CordJoinViewInput): CordJoinView => {
 	// the newcomer view stays put from redeem through signup and accept, while
 	// the session changes under it
@@ -306,12 +286,9 @@ export const to_cord_join_view = (input: CordJoinViewInput): CordJoinView => {
 };
 
 /**
- * The note to show beside a view decided from an earlier preview because
- * the latest re-preview failed for a reason that says nothing about the
- * link (a flaky network), or `null`. The view keeps its form and input; the
- * note says the link couldn't be checked again just now.
- *
- * @returns the failure, or `null` when the view is current
+ * The failure of the latest re-preview, to note beside a view that still
+ * stands on an earlier preview because the failure says nothing about the
+ * link (a flaky network). `null` when there's no such failure.
  */
 export const to_cord_join_recheck_error = (input: CordJoinViewInput): RequestError | null => {
 	if (input.preview_status !== 'failure' || !input.preview) return null;
@@ -321,7 +298,6 @@ export const to_cord_join_recheck_error = (input: CordJoinViewInput): RequestErr
 	return input.preview_error;
 };
 
-/** The newcomer form's fields. */
 export type CordNewcomerField = 'username' | 'password' | 'password_confirm';
 
 /**
@@ -361,7 +337,7 @@ export const check_cord_newcomer_fields = (
  * - `dead` — the link can't be used
  * - `busy` — the flow is already running; this call did nothing
  * - `redeem_failed` — redeem failed for another reason (the network, a rate limit)
- * - `signup_failed` — signup refused; its reason is on the auth state's `verify_error`
+ * - `signup_failed` — signup failed; its reason is on the auth state's `verify_error`
  * - `accept_failed` — signed up and signed in, but joining failed; retry with `accept_invite`
  */
 export type CordNewcomerOutcome =
@@ -377,7 +353,6 @@ export type CordNewcomerOutcome =
 /** Signs up and in with a username and password; `AuthState.signup` fits. */
 export type CordJoinSignup = (username: string, password: string) => Promise<boolean>;
 
-/** What `CordJoinState` needs: the API, and where to keep the link across reloads. */
 export interface CordJoinStateOptions extends CordsStateOptions {
 	/** This tab's `sessionStorage` in the page; `null` (the default) keeps the link in memory only. */
 	storage?: CordJoinStorage | null;
@@ -445,13 +420,9 @@ export class CordJoinState {
 
 	/**
 	 * Forget the stored link and its redemption, once the link has done its
-	 * job or can't do one for whoever is here. A redemption held for another
-	 * username (someone else signed in on this tab) keeps the link stored,
-	 * for the newcomer to come back to. What's in memory stays for this
-	 * page's view.
-	 *
-	 * @param signed_in - whether an account is signed in
-	 * @param account_username - the signed-in account's username, `null` when signed out
+	 * job or can't do one for whoever is here. A redemption that isn't theirs
+	 * (`cord_join_redemption_applies`) keeps the link stored, for the newcomer
+	 * to come back to. What's in memory stays for this page's view.
 	 */
 	forget(signed_in: boolean, account_username: string | null): void {
 		if (
@@ -475,9 +446,10 @@ export class CordJoinState {
 
 	/**
 	 * Preview the link for `account_id` (`null` when signed out). Does nothing
-	 * without a usable token, or while the newcomer flow runs, which answers
-	 * for itself. The page calls this from an effect, which reads
-	 * `newcomer_running` here and so previews again when the flow ends.
+	 * without a usable token, or while `newcomer_running`, since the flow
+	 * answers for itself. It reads `token` and `newcomer_running` trackably, so
+	 * an `$effect` that calls it previews again when the flow ends without
+	 * joining.
 	 *
 	 * A preview for someone else is dropped first, so whatever the slot still
 	 * holds while this one loads is this identity's, and the view keeps
@@ -496,8 +468,8 @@ export class CordJoinState {
 	/**
 	 * Join the cord through the link, signed in.
 	 *
-	 * @returns the cord, or `undefined` when joining failed (the error is on
-	 *   `accept`, and a dead link sets `dead`)
+	 * @returns the cord, or `undefined` with no token or when joining failed
+	 *   (the error is on `accept`, and a dead link sets `dead`)
 	 */
 	async accept_invite(): Promise<CordJson | undefined> {
 		const token = this.token;
@@ -516,18 +488,12 @@ export class CordJoinState {
 	 * in), then accept. Running them together keeps short the window in which
 	 * the reserved username waits for its signup.
 	 *
-	 * Retrying after a failed signup redeems the same username again, which
-	 * the server answers without spending another use wherever accept would
-	 * still take it, within the reservation's hold
-	 * (`CORD_INVITE_REDEMPTION_HOLD_SECONDS`): once the link is used up, or
-	 * expired within the accept grace. Past the hold, on a link not yet
-	 * expired, the reservation lapses, and the retry reserves the username
-	 * afresh (`created: true`) if it's still free. The page's form holds the username read-only once reserved,
-	 * so a retry never spends a second use on a new name; a `username` refusal
-	 * of the reserved name (unavailable or invalid) means the reservation is
-	 * gone and someone else has the name, so it drops the redemption and the
-	 * field opens again. A link that
-	 * ended with its minter's authority is refused as revoked, a dead link.
+	 * After a failed signup, retry with the username already reserved
+	 * (`redeemed`): another one spends a second use of the link. The server
+	 * holds the reservation for `CORD_INVITE_REDEMPTION_HOLD_SECONDS`, and a
+	 * retry past that reserves the username afresh if it's still free. When the
+	 * server refuses the reserved username, `redeemed` is dropped, so the form
+	 * can offer another.
 	 */
 	async join_as_newcomer(
 		username: string,
@@ -553,8 +519,8 @@ export class CordJoinState {
 					reason === ERROR_CORD_INVITE_USERNAME_UNAVAILABLE ||
 					reason === ERROR_CORD_INVITE_USERNAME_INVALID
 				) {
-					// the server answers a waiting reservation before it checks the
-					// username, so this one no longer holds; the form frees the field
+					// the server looks for a waiting reservation before it says a name is
+					// taken, so this one no longer holds; the form frees the field
 					if (this.redeemed?.username === username.trim().toLowerCase()) {
 						this.redeemed = null;
 						save_cord_join(this.#storage, { token, redeemed: null });

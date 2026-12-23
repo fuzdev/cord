@@ -145,8 +145,8 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
 **What's live:**
 
 - A push reaches a tab only while its cord is subscribed on the current
-  connection, so a view reads again after each new subscription
-  (`CordCatchUp`, over `CordSubscriptionsState.subscribed_since`).
+  connection, so a view reads again after a new subscription its own load
+  didn't cover (`CordCatchUp`, over `CordSubscriptionsState.subscribed_since`).
 - A space's pushes come through `CordSubscriptionsState.listen`, the open
   page's, or `listen_all_spaces`, the root's. `cord_spaces_changed` reaches
   the root's `on_spaces_changed` (the unread counts), then

@@ -2,16 +2,8 @@
  * Mentions as a space's page shows them, chat's and a forum's alike. A
  * message's or a post's mentions are the server's (`mentions`, actor ids): an
  * `@username` in its body shows as a mention only when one of those is a
- * member here with that username, so a name it didn't reach (a stranger's, or
- * a member who has since gone) stays plain (`to_cord_mention_segments`, which
- * `CordMentionText` renders). One that names the reader is marked beside it
- * by its page.
- *
- * A space's forms offer the members who see it as an `@username` is typed
- * (`CordSpaceMentions.candidates`), once the member list loads: every member
- * for an open space, and for a restricted one, once its list loads, the
- * members on it and the cord's owners and stewards, since a mention reaches
- * only someone who sees the space.
+ * member here with that username, so any other name (a stranger's, or that of
+ * a member who has since gone) stays plain.
  *
  * @module
  */
@@ -34,9 +26,7 @@ export interface CordMentionSegment {
 
 /**
  * `body` as the runs a page shows: plain text, and each `@username`
- * (`cord_text_mentions`) whose name is in `usernames` as a mention. A name the
- * body doesn't mention (someone not in the cord, or no longer, or a purged
- * account's) stays plain, so only who it reached is marked.
+ * (`cord_text_mentions`) whose name is in `usernames` as a mention.
  *
  * @param usernames - the lowercased usernames of the actors it mentions
  * @returns the runs, whose texts join to `body`; `null` when nothing is marked
@@ -59,7 +49,6 @@ export const to_cord_mention_segments = (
 	return segments;
 };
 
-/** What `CordSpaceMentions` reads. */
 export interface CordSpaceMentionsOptions {
 	/** The cord's page: its members once loaded, and the signed-in actor. */
 	cord_page: {
@@ -93,8 +82,8 @@ export class CordSpaceMentions {
 	}
 
 	/**
-	 * `body` in runs, the members `mentions` names marked; `null` for one run,
-	 * as before the member list loads. Reactive.
+	 * `body` in runs, the members `mentions` names marked; `null` when nothing is
+	 * marked, or before the member list loads. Reactive.
 	 */
 	segments(body: string, mentions: ReadonlyArray<Uuid>): Array<CordMentionSegment> | null {
 		if (!this.#options.cord_page.members_loaded) return null;
@@ -108,9 +97,10 @@ export class CordSpaceMentions {
 	}
 
 	/**
-	 * The members to offer for an `@` being typed (the module doc): none until
-	 * the member list loads, or a restricted space's list does, and never
-	 * yourself. Reactive.
+	 * The members to offer for an `@` being typed (`to_cord_mention_candidates`),
+	 * of those who see the space, since a mention reaches no one else, and never
+	 * yourself. None until the member list loads, nor until a restricted space's
+	 * own list does, which this asks for when it isn't held. Reactive.
 	 */
 	candidates(query: string): Array<CordMentionCandidate> {
 		const { cord_page, audience, get_space } = this.#options;

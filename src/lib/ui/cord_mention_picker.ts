@@ -10,7 +10,7 @@
  *   profile link's `/@` open nothing, as the server reads no mention there.
  * - **What it replaces**: the `@` and the whole run, the part after the caret
  *   included, so picking with the caret mid-word replaces the word.
- * - **Who it offers**: the cord's members, one per username, never yourself,
+ * - **Who it offers**: of the members it's given, one per username, never yourself,
  *   whose username or any word of whose display name starts with what's
  *   typed, ignoring case; those by username first, then the rest, each by
  *   username.
@@ -93,12 +93,10 @@ export interface CordMentionCandidate {
 const WORD_SPLIT_PATTERN = /\s+/u;
 
 /**
- * The members to offer for `query` (the module doc's rules), at most `max`.
+ * The members to offer for `query`, what's typed after the `@`, at most `max`
+ * (the module doc's rules).
  *
- * @param members - the cord's members
- * @param query - what's typed after the `@`
  * @param self_username - the signed-in person's username, never offered
- * @param max - the most to answer
  */
 export const to_cord_mention_candidates = (
 	members: ReadonlyArray<CordMentionCandidate>,

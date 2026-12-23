@@ -1,9 +1,9 @@
 /**
  * What a line's call reads and writes on the wire: the media slots every peer
- * carries, the member state each seat relays (whether its mic and camera are
- * live, and whether it shares a screen), the text members send each other,
- * and the ICE servers a line join answers in its `extra`, with the call's mesh
- * made over them. `ui/cord_call_state.svelte.ts` holds the call itself.
+ * carries, the member state each seat relays, the text members send each
+ * other, and the ICE servers a line join answers in its `extra`, with the
+ * call's mesh made over them. `ui/cord_call_state.svelte.ts` holds the call
+ * itself.
  *
  * Text, reactions to it, and the mesh's signals share the room's
  * `room_send`, told apart by their envelopes, and each reader drops the
@@ -20,9 +20,9 @@
  * - a signal carries the `rtc` key (fuz_app's `rtc/rtc_signal.ts`)
  *
  * Every envelope is read loosely, so a newer client's keys are ignored, and
- * an older client, which reads none of the keys it lacks, drops a reaction.
- * The server relays each to whoever's seated, bounding only its bytes, and
- * keeps none of it, and no client stores it past its call.
+ * a client that doesn't know an envelope drops it. The server relays each to
+ * one member or to everyone else seated, bounding only its bytes, and keeps
+ * none of it, and no client stores it past its call.
  *
  * @module
  */
@@ -54,13 +54,13 @@ import { cord_text_is_blank, cord_text_length, cord_text_trim } from '../cord_te
 
 /**
  * The media slots of a line's call, the same list on every member's end: the
- * mic, the camera, a shared screen, and its sound. A slot with no track sends
- * nothing, so every slot exists from a call's start.
+ * mic, the camera, a shared screen, and its sound. Every slot exists from a
+ * call's start, and one with no track sends nothing.
  *
- * Slots are only ever appended: a tab whose list is a prefix of another's
- * (an older voice-only tab, say) still talks with it, losing only the slots
- * it lacks (an older tab still receives, and drops, the newer one's video),
- * where a reordered list would play one end's camera as the other's screen.
+ * Only ever append: the two ends match slots by position. A tab whose list is
+ * a prefix of another's (an older voice-only one, say) still talks with it,
+ * without the slots it lacks. A reordered list would play one end's camera as
+ * the other's screen.
  */
 export const CORD_LINE_SLOTS: ReadonlyArray<RtcSlot> = [
 	{ name: 'mic', kind: 'audio' },
@@ -70,8 +70,7 @@ export const CORD_LINE_SLOTS: ReadonlyArray<RtcSlot> = [
 ];
 
 /**
- * A member's state on a line, as the room relays it: whether their mic is
- * live, whether their camera is, and whether they share a screen. Encoded as
+ * A member's state on a line, as the room relays it: what of theirs is live.
  * JSON in the room's member state string.
  */
 export interface CordLineMemberState {
@@ -106,8 +105,7 @@ export const encode_cord_line_member_state = (state: CordLineMemberState): strin
 
 /**
  * Read a member's state, leniently: a member that set none, or one this
- * client can't read, reads as everything off; a newer client's fields are
- * ignored.
+ * client can't read, reads as everything off.
  */
 export const parse_cord_line_member_state = (state: string | null): CordLineMemberState => {
 	if (state === null) return { ...CORD_LINE_MEMBER_STATE_OFF };
@@ -166,7 +164,6 @@ export const parse_cord_ice_servers = (extra: unknown): Array<RTCIceServer> =>
  * `CORD_LINE_SLOTS`, its ICE servers read from each seat's join answer
  * (`parse_cord_ice_servers`).
  *
- * @param room - the call's room
  * @param deps - the peers' WebRTC; defaults to the browser's own
  */
 export const create_cord_call_mesh = (
@@ -197,9 +194,8 @@ export const CORD_LINE_TEXT_KEPT = 200;
 export const CORD_LINE_TEXT_VERSION = 1;
 
 /**
- * A text's envelope, as this client reads it: keys a newer client adds are
- * ignored, and a newer version isn't read at all. Its `key` is read apart
- * (`decode_cord_line_text`), so a text without one still shows.
+ * A text's envelope, as this client reads it. Its `key` is read apart
+ * (`decode_cord_line_text`).
  */
 export const CordLineTextJson = loose_object({
 	line_text: literal(CORD_LINE_TEXT_VERSION),
@@ -222,21 +218,17 @@ export interface CordLineTextDecoded {
  * Encode a text for the room. The caller has trimmed and bounded it
  * (`CordCallState.send_text`) and picked its key.
  *
- * @param text - the text
  * @param key - a random id for it, a `CordNonce`
  */
 export const encode_cord_line_text = (text: string, key: string): string =>
 	JSON.stringify({ line_text: CORD_LINE_TEXT_VERSION, key, text });
 
 /**
- * Read a text from a room payload, leniently: anything that isn't one (a
- * signal, a reaction, a payload this client can't read, another version),
- * and one that's blank (`cord_text_is_blank`) or over `CORD_LINE_TEXT_MAX`
- * once trimmed (`cord_text_trim`, counted by `cord_text_length`), is `null`.
- * A missing or malformed `key` reads as `null`, and the text still reads.
+ * Read a text from a room payload: `null` for anything that isn't one (such as
+ * a signal, a reaction, or another version), and for one that's blank or over
+ * `CORD_LINE_TEXT_MAX` once trimmed.
  *
  * @param payload - a `room_message`'s payload
- * @returns the trimmed text and its key, or `null`
  */
 export const decode_cord_line_text = (payload: string): CordLineTextDecoded | null => {
 	const json = parse_json(payload);
@@ -251,11 +243,7 @@ export const decode_cord_line_text = (payload: string): CordLineTextDecoded | nu
 /** The reaction envelope's version, its `line_reaction` key. */
 export const CORD_LINE_REACTION_VERSION = 1;
 
-/**
- * A reaction's envelope, as this client reads it: keys a newer client adds
- * are ignored, a newer version isn't read at all, and an emoji off the
- * palette isn't read.
- */
+/** A reaction's envelope, as this client reads it (`decode_cord_line_reaction`). */
 export const CordLineReactionJson = loose_object({
 	line_reaction: literal(CORD_LINE_REACTION_VERSION),
 	/** The text's key. */
@@ -295,7 +283,6 @@ export const encode_cord_line_reaction = (reaction: CordLineReactionDelta): stri
  * a malformed field, is `null`.
  *
  * @param payload - a `room_message`'s payload
- * @returns the reaction, or `null`
  */
 export const decode_cord_line_reaction = (payload: string): CordLineReactionDelta | null => {
 	const parsed = parse(CordLineReactionJson, parse_json(payload));

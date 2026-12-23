@@ -1,15 +1,13 @@
 /**
- * Reactive state for one cord's invite links: the list, minting a link, and
- * revoking one, plus the pure helpers the invite UI builds on (the expiry
- * choices, the mint form's checks, the join link's shape, and who minted a
- * link).
+ * Reactive state for one cord's invite links, and the pure helpers the invite
+ * UI builds on.
  *
  * The server returns a link's raw token only when it's minted, so the state
- * keeps that one link (`minted`) until the page dismisses it; the list never
- * carries tokens.
+ * keeps that one link (`minted`); the list never carries tokens.
  *
- * Like `CordMembersState`, `fetch` is safe to call from an `$effect`, and
- * responses for a cord the state has since moved off are dropped.
+ * `fetch` is safe to call from an `$effect`. Responses for a cord the state
+ * has since moved off are dropped, so a mint or a revoke still on its way
+ * then answers `false` with no error, though it may have landed.
  *
  * @module
  */
@@ -54,13 +52,10 @@ export const CORD_INVITE_EXPIRY_CHOICES: ReadonlyArray<CordInviteExpiryChoice> =
 	{ label: 'never', seconds: null }
 ];
 
-/** The mint form's starting expiry: 7 days. */
+/** The mint form's starting expiry. */
 export const CORD_INVITE_EXPIRES_IN_SECONDS_DEFAULT = 7 * DAY;
 
-/**
- * The longest expiry a newcomer link may be given, in whole days, for copy
- * that states it: `CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX` in days.
- */
+/** `CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX` in whole days, for copy that states it. */
 export const CORD_INVITE_NEWCOMER_EXPIRES_IN_DAYS_MAX = Math.floor(
 	CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX / DAY
 );
@@ -92,10 +87,11 @@ export interface CordInviteDraft {
 export type CordInviteCreateRequest = Omit<CordInviteCreateInput, 'acting'>;
 
 /**
- * Check the mint form and build its request, as the server would judge it: a
- * use limit is a whole number from 1 to `CORD_INVITE_MAX_USES_MAX`, and a
- * newcomer link needs both a use limit and an expiry of at most
- * `CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX`.
+ * Check the mint form and build its request: a use limit is a whole number
+ * from 1 to `CORD_INVITE_MAX_USES_MAX`, and a newcomer link needs both a use
+ * limit and an expiry of at most `CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX`.
+ * The bounds the server puts on every expiry aren't checked, since each of
+ * `CORD_INVITE_EXPIRY_CHOICES` is inside them.
  */
 export const to_cord_invite_create_request = (
 	cord_id: Uuid,
@@ -132,9 +128,8 @@ export const to_cord_invite_create_request = (
 
 /**
  * The join link for `token`, given the join page's absolute URL (the
- * instance's origin plus its `/join` path). The token rides in the
- * fragment, which browsers never send to a server, so it stays out of
- * server logs and `Referer` headers.
+ * instance's origin plus its `/join` path). The token rides in the fragment,
+ * which a browser doesn't send as it opens the link.
  */
 export const to_cord_join_url = (join_page_url: string, token: string): string =>
 	`${join_page_url.split('#')[0]}#${token}`;
@@ -181,18 +176,18 @@ export class CordInvitesState {
 	/** Revokes, by the link's id. */
 	readonly revoke: KeyedAsyncSlot<Uuid, CordInviteRevokeOutput> = new KeyedAsyncSlot();
 
-	/** The cord whose links are loaded, or `null` before the first fetch. */
+	/** The cord last fetched, its links loaded or not; `null` before the first fetch. */
 	cord_id: Uuid | null = $state.raw(null);
 	/** The cord's links, newest first. */
 	invites: Array<CordInviteJson> = $state.raw([]);
-	/** The link minted last, with its token, until `dismiss_minted`. */
+	/** The link minted last, with its token, until `dismiss_minted` or another cord's `fetch`. */
 	minted: CordInviteMinted | null = $state.raw(null);
 
 	constructor(options: CordsStateOptions) {
 		this.#api = options.api;
 	}
 
-	/** Load the links of `cord_id`, forgetting another cord's. */
+	/** Load the links of `cord_id`, forgetting another cord's. A failure is on `list`. */
 	async fetch(cord_id: Uuid): Promise<void> {
 		// untracked: an effect calling this must not depend on the `cord_id` it writes
 		untrack(() => {
@@ -223,7 +218,7 @@ export class CordInvitesState {
 	async create_invite(request: CordInviteCreateRequest): Promise<boolean> {
 		const result = await this.create.run(() => this.#api.cord_invite_create(request));
 		if (result === undefined) return false;
-		// the page moved to another cord meanwhile; that cord's section shows none of this
+		// a request for a cord other than the one last fetched: nothing here shows it
 		if (this.cord_id !== request.cord_id) return true;
 		this.minted = { invite: result.invite, token: result.token };
 		if (this.list.succeeded) {

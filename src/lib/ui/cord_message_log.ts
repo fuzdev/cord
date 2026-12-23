@@ -1,8 +1,5 @@
 /**
- * How a `CordMessageLog` keeps the reader's place as entries change: the
- * entry it keeps in view across an update, and whether an update added
- * entries above it, which the log answers by holding its distance from the
- * bottom. Pure, so it's tested without a layout.
+ * How a `CordMessageLog` keeps the reader's place as entries change.
  *
  * @module
  */

@@ -1,12 +1,8 @@
 /**
- * Names people chose, as the app sets them among its own words: a member's
- * name, an actor's (`CordActorName`: a member's, "you", or a stand-in for
- * someone who can't be named), and a bidi isolate for any name (a cord's, a
- * space's, a member's) inside an accessible name, a title, or a string built
- * for one. In markup a name beside other words sits in a `<bdi>`; where a
- * `<bdi>` can't go, `to_cord_isolated` wraps it, so a name written right to
- * left doesn't reorder the words around it. Pure, so it's tested without a
- * page.
+ * Names people chose, as the app sets them among its own words. In markup a
+ * name beside other words sits in a `<bdi>`. Where a `<bdi>` can't go,
+ * `to_cord_isolated` wraps it, so a name written right to left doesn't reorder
+ * the words around it.
  *
  * @module
  */
@@ -25,14 +21,14 @@ export const to_cord_member_name = (
 	member: Pick<CordMemberJson, 'display_name' | 'username'>
 ): string => member.display_name ?? member.username;
 
-/** Which stand-in a name is, for someone the log can't name. */
+/** Which stand-in a name is, for someone the app can't name. */
 export type CordNamePlaceholder = 'someone' | 'former' | 'deleted';
 
 /**
- * The words that stand in for someone the log can't name, one and several:
- * `someone` before the member list loads, or while it's loaded again for
- * someone it lacks (`CordPageState.ensure_actors`), `former` for an actor no longer in
- * it, `deleted` for a purged account.
+ * The words that stand in for someone the app can't name, one and several:
+ * `someone` before the member list loads, or until it's been loaded again for
+ * someone it lacks (`CordPageState.ensure_actors`), `former` for an actor no
+ * longer in it, `deleted` for a purged account.
  */
 export const CORD_NAME_PLACEHOLDERS: Record<CordNamePlaceholder, { one: string; many: string }> = {
 	someone: { one: 'someone', many: 'people' },
@@ -41,7 +37,7 @@ export const CORD_NAME_PLACEHOLDERS: Record<CordNamePlaceholder, { one: string; 
 };
 
 /**
- * An actor as the log names them: the words, and which stand-in they are, or
+ * An actor as the app names them: the words, and which stand-in they are, or
  * `null` for a real name (a member's, or "you").
  */
 export interface CordActorName {
@@ -61,10 +57,10 @@ export const to_cord_placeholder_name = (placeholder: CordNamePlaceholder): Cord
 	name: false
 });
 
-/** The signed-in actor, as the log names them. */
+/** The signed-in actor, as the app names them. */
 export const CORD_ACTOR_NAME_YOU: CordActorName = { text: 'you', placeholder: null, name: false };
 
-/** A member, as the log names them: by `to_cord_member_name`. */
+/** A member, as the app names them: by `to_cord_member_name`. */
 export const to_cord_actor_name = (
 	member: Pick<CordMemberJson, 'display_name' | 'username'>
 ): CordActorName => ({ text: to_cord_member_name(member), placeholder: null, name: true });

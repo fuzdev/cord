@@ -31,7 +31,7 @@ const default_timers: CordMarksTimers = {
 	clear_timeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
 };
 
-/** A mark: standing, or faded since the item was seen. */
+/** A mark: standing, or faded, once its item was seen or by `CordMarks.fade`. */
 export type CordMarkStatus = 'standing' | 'faded';
 
 /** A page's marks, by the key of the item marked. See the module doc. */
@@ -89,7 +89,7 @@ export class CordMarks {
 		});
 	}
 
-	/** Say whether the page is visible. Untracked. */
+	/** Say whether the page is visible. It counts as hidden until this says otherwise. Untracked. */
 	set_visible(visible: boolean): void {
 		untrack(() => {
 			this.#visible = visible;
