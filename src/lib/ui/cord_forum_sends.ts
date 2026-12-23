@@ -1,9 +1,9 @@
 /**
  * What a forum's forms send, shared by starting a thread
- * (`cord_forum_threads_state.svelte.ts`) and replying
+ * (`cord_forum_threads_state.svelte.ts`) and by replying and editing
  * (`cord_forum_thread_state.svelte.ts`): the checks a title and a post pass
- * first, with words for what the server would refuse, and the nonces they're
- * sent under. Pure, so it's tested without a page.
+ * first, with words for what the server would refuse, and the nonces a start
+ * and a reply are sent under.
  *
  * @module
  */
@@ -27,12 +27,11 @@ import {
 import type { CordTextRefusal } from './cord_text_draft.svelte.ts';
 
 /**
- * The nonces a forum's forms send under, each kept with the text it was
- * first sent with: asked again for the same key and text (a retry), the
- * same nonce; for other text, or after `landed` (a send that landed), a
- * fresh one. So a send that failed or whose outcome is unknown repeats its
- * key, and the server answers what it first wrote; a form changed since
- * sends as something new.
+ * The nonces a forum's forms send under. Each form's last one is kept with
+ * its text: asked again for the same text (a retry), it's the same nonce; for
+ * other text, or after `landed`, a fresh one. So a send that failed or whose
+ * outcome is unknown, sent again unchanged, repeats its nonce, and the server
+ * answers what it wrote the first time, if it did, rather than writing twice.
  */
 export class CordForumNonces {
 	readonly #create: () => string;
@@ -59,7 +58,7 @@ export class CordForumNonces {
 	 * Let `nonce` go, once what it was sent for has landed.
 	 *
 	 * @returns the text it was held with, or `null` when no key holds it
-	 * anymore (its form has since sent something else)
+	 * anymore, such as when its form has since sent something else
 	 */
 	landed(nonce: string): string | null {
 		for (const [key, held] of this.#held) {

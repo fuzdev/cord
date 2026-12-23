@@ -15,14 +15,9 @@
  *
  * **Words not lost.** A hold can go while its edit is open: approved,
  * withdrawn in another tab, or dropped. Its form goes with it; if the title
- * or the words typed differ from what the edit opened with, both are kept
+ * or the words were changed, the words to something not blank, both are kept
  * (`unsent`) for the page to show, to copy before leaving, as a forum thread
- * keeps what can't be posted. An edit whose save is on its way as its hold
- * goes is kept until the save settles (`settle`): landed, it goes; refused,
- * lost with the connection, or too late for its hold, it's kept the same.
- * The author's own withdrawal or dismissal pressed on this page takes its
- * edit quietly (`withdrawing`), since they chose to erase it; one that fails
- * leaves the edit as it was.
+ * keeps what can't be posted.
  *
  * @module
  */
@@ -78,7 +73,10 @@ export class CordHoldEditDrafts {
 		return this.#entries.get(hold_id);
 	}
 
-	/** Open an edit of the hold with its words, and its title if it carries one. Untracked. */
+	/**
+	 * Open an edit of the hold with its words, and its title if it carries one,
+	 * in place of any edit open on it. Untracked.
+	 */
 	open(hold_id: Uuid, body: string, title?: string): CordHoldEditEntry {
 		return untrack(() => {
 			const entry: CordHoldEditEntry = {
@@ -101,10 +99,10 @@ export class CordHoldEditDrafts {
 	}
 
 	/**
-	 * Keep only the edits of `hold_ids`, the holds that may still be edited,
-	 * keeping what was typed in a gone one's, unless it's being withdrawn,
-	 * or holding one whose save is on its way until it settles (the module
-	 * doc). Untracked.
+	 * Let go of every edit whose hold isn't in `hold_ids`, the holds that may
+	 * still be edited. One being withdrawn just goes. Any other whose save is on
+	 * its way stays until that settles (`settle`). What was changed in the rest
+	 * is kept in `unsent`. Untracked.
 	 */
 	keep_only(hold_ids: ReadonlySet<Uuid>): void {
 		untrack(() => {
@@ -135,7 +133,7 @@ export class CordHoldEditDrafts {
 		});
 	}
 
-	/** Keep an edit's title and words to copy, if either was changed. */
+	/** Keep an edit's title and words to copy, if either was changed; blanked words don't count. */
 	#keep(entry: CordHoldEditEntry): void {
 		const { text } = entry.draft;
 		const title = entry.title ?? null;

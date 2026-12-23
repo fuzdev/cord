@@ -155,8 +155,9 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
   switch pushes it). Each new subscription to a cord after its first reaches
   `listen_spaces_changed` too, since a push may have been missed while the
   socket was down; every one of those reads is quiet.
-- A read refused because the space is gone calls `on_space_gone`, which has
-  the cord's spaces loaded again, so the page turns into its not-found view.
+- A read refused because the space is gone calls `on_space_gone`, as a refused
+  write does in a forum. It has the cord's spaces loaded again, so the page
+  turns into its not-found view.
 - **In a forum nothing others write moves what's being read.** It waits
   behind a `CordWaitingToast`; what this tab writes shows at once.
 - **What's unread counts the same wherever it shows**, from the kind's one

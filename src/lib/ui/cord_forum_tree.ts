@@ -3,36 +3,15 @@
  * (`cord_forum_thread_state.svelte.ts`) and its tests share one set of rules.
  *
  * A post comes in by a page of `cord_forum_post_list` (oldest first by
- * `seq`), by a push, or as the answer to a reply. Every way merges by id, so
- * a post held twice is one, and of two copies the one with the higher
- * `changed_seq` wins, an equal one replacing what's held, except that a null
- * author wins whichever copy is newer: a purge nulls a post's author without
- * moving the number, so a copy made before it can arrive after. A post's
- * replies are kept in `seq` order whatever order they arrived in.
+ * `seq`), by a push, by a catch-up, or as the answer to a write. Every way
+ * merges by id (`to_newer_cord_forum_post`). A post's replies are kept in
+ * `seq` order whatever order they arrived in.
  *
- * **Shown and waiting.** `posts` and `replies` are the tree a page shows.
- * `cord_forum_tree_take` puts a post there only when its caller says it
- * shows at once; any other new post goes in `waiting`, held but out of the
- * tree, so nothing a reader is looking at moves. A post already shown takes
- * its newer copy in place. `cord_forum_tree_release` puts the waiting ones in
- * their places. Pushes can arrive out of order, so a waiting post's parent
- * can itself be waiting, or not be held yet: one whose parents, through the
- * waiting ones, reach a shown post can be put in place
- * (`cord_forum_tree_insertable`), and one whose can't stays waiting, counted
- * apart, until its parent comes.
- *
- * `loaded_through_seq` is where the next page reads from (`after_seq`): it
- * advances only from a page, to the newest `seq` the page held, never from
- * a push or an own reply. Either can carry a `seq` past posts not yet read,
- * and reading after it would skip them.
- *
- * `to_cord_forum_nodes` lays the replies out for a page: nested by
- * `parent_id` down to an indent cap, past which a post's replies, and theirs,
- * sit flat beside it in reading order (each after what it answers), marked
- * `flat`. Those, and any post at the cap that follows them in its list
- * (which would otherwise read as answering the post above it), are marked
- * `names_parent`, so the page names what each answers. The reading order,
- * each post followed by everything below it, is the same at any cap.
+ * **Shown and waiting.** `posts` and `replies` are the tree a page shows. A
+ * new post is shown only when its caller says so. Any other goes in `waiting`,
+ * held but out of the tree, so nothing a reader is looking at moves. Pushes can
+ * arrive out of order, so a waiting post's parent can itself be waiting, or not
+ * be held yet.
  *
  * @module
  */
@@ -51,11 +30,14 @@ export interface CordForumTree {
 	readonly waiting: ReadonlyMap<Uuid, CordForumPostJson>;
 	/** The opening post's id, once shown. */
 	readonly opening_id: Uuid | null;
-	/** The newest `seq` a page has held, `0` before any; the next page reads after it. */
+	/**
+	 * The newest `seq` a page has held, `0` before any; the next page reads after
+	 * it. Only a page moves it: any other post's `seq` can be past posts not yet
+	 * read.
+	 */
 	readonly loaded_through_seq: number;
 }
 
-/** A tree holding nothing. */
 export const CORD_FORUM_TREE_EMPTY: CordForumTree = {
 	posts: new Map(),
 	replies: new Map(),
@@ -67,7 +49,8 @@ export const CORD_FORUM_TREE_EMPTY: CordForumTree = {
 /**
  * The copy of a post to keep, of the one held and one that came in: the
  * higher `changed_seq`, the incoming at an equal one, with no author when either
- * has none.
+ * has none. A purge nulls the author without moving the number, so a copy made
+ * before it can arrive after.
  */
 export const to_newer_cord_forum_post = (
 	held: CordForumPostJson | undefined,
@@ -79,7 +62,6 @@ export const to_newer_cord_forum_post = (
 	return purged && newer.author_id !== null ? { ...newer, author_id: null } : newer;
 };
 
-/** How `cord_forum_tree_take` takes posts in. */
 export interface CordForumTreeTakeOptions {
 	/** Whether they're a list page, which alone moves `loaded_through_seq`. */
 	from_page?: boolean;
@@ -87,7 +69,10 @@ export interface CordForumTreeTakeOptions {
 	shows?: (post: CordForumPostJson) => boolean;
 }
 
-/** Whether a post has its place in the tree shown: its parent is there, or it's the opening post. */
+/**
+ * Whether a post has its place in the tree shown: its parent is there, or it's
+ * the opening post and none is shown yet.
+ */
 const has_place = (
 	posts: ReadonlyMap<Uuid, CordForumPostJson>,
 	opening_id: Uuid | null,
@@ -152,7 +137,8 @@ export const cord_forum_tree_take = (
 
 /**
  * The waiting posts a release would put in place, in `seq` order: each whose
- * parent is shown, or is itself one of them.
+ * parent is shown, or is itself one of them, and the opening post while none
+ * is shown.
  */
 export const cord_forum_tree_insertable = (tree: CordForumTree): Array<CordForumPostJson> => {
 	const insertable: Map<Uuid, CordForumPostJson> = new Map();
@@ -168,7 +154,6 @@ export const cord_forum_tree_insertable = (tree: CordForumTree): Array<CordForum
 	return [...insertable.values()];
 };
 
-/** What `cord_forum_tree_release` answers. */
 export interface CordForumTreeReleased {
 	/** The tree with them in place. */
 	tree: CordForumTree;
@@ -197,8 +182,8 @@ export const cord_forum_tree_reading_order = (tree: CordForumTree): Array<Uuid> 
 
 /**
  * The post `from` and everything below it, in reading order. It walks with a
- * stack of its own, since a thread nests as deep as its replies go and a call
- * for each level would overflow.
+ * stack of its own, since replies nest without limit, and a call for each
+ * level would overflow on a deep thread.
  */
 const to_reading_order_from = (tree: CordForumTree, from: Uuid): Array<Uuid> => {
 	const out: Array<Uuid> = [];
@@ -247,7 +232,7 @@ export interface CordForumNode {
 	post: CordForumPostJson;
 	/** Its replies nested under it; empty for a post at the indent cap, whose replies sit flat after it. */
 	replies: Array<CordForumNode>;
-	/** Whether it sits flat past the cap, away from what it answers. */
+	/** Whether it sits flat past the cap, not nested under what it answers. */
 	flat: boolean;
 	/**
 	 * Whether the page names what it answers: a flat post, and any post at the
@@ -261,11 +246,10 @@ export interface CordForumNode {
  * The opening post's replies laid out for a page: nested by `parent_id`, in
  * `seq` order among siblings, down to `cap` levels (a reply to the opening
  * post is level 1). A post at level `cap` has no nested replies: every post
- * below it follows it in the same list, flat, in reading order (each right
- * after the post it answers and that post's earlier replies), so the indent
- * never passes `cap`.
+ * below it follows it in the same list, flat, in reading order
+ * (`cord_forum_tree_reading_order`), which is the same at any `cap`.
  *
- * @param cap - the deepest level that indents, at least 1
+ * @param cap - the deepest level that indents; one below 1 is taken as 1
  */
 export const to_cord_forum_nodes = (tree: CordForumTree, cap: number): Array<CordForumNode> => {
 	const { opening_id } = tree;

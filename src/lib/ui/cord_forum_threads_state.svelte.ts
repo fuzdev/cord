@@ -5,68 +5,40 @@
  * A forum space's page (`CordForumSpace.svelte`) builds one for its space and
  * calls `dispose` as it closes. `fetch` loads the first page in an order,
  * `activity` (pinned threads first, then the most recently active) or `new`
- * (the newest first), and `load_more` the page after the last one, by the
- * order's keyset cursor: the place of the last thread a page answered, as it
- * answered it, whatever has been pushed about that thread since. So a thread
- * bumped between two pages isn't listed twice, and the one a later page then
- * lacks, having moved above the cursor, is known by its push or a catch-up and
- * waits (below).
+ * (the newest first), and `load_more` the page after the last one. A thread
+ * that moved above where that one ended isn't in the next: a push or a catch-up
+ * tells of it, and it waits (below).
  *
  * **Rows change in place and never move.** The state keeps the newest copy
- * of every thread it hears of (`cord_forum_thread_list.ts`'s rule), from a
+ * of each thread it hears of (`to_newer_cord_forum_thread`), from a
  * page, a push (`receive`, a `cord_forum_event`), or a catch-up, so a row
  * shown (`threads`) has the latest title, reply count, and time as they come,
- * and one whose last post is deleted leaves from where it stood. A
- * thread new to the list, and the order new activity gives, wait:
- * `changed` names the threads `apply_order` would add or move, none when
- * it would change nothing, and `apply_order` puts the list in order. Of
- * those, `changed_active` names the ones with something new: started, or
- * replied to, since they were put where they stand (for one not shown, since
- * the list's first page was read); a thread only a pin or an unpin moved, or
- * one that moves as another passes it, has nothing new. Of those,
- * `changed_new` names the brand new ones: not shown yet, and started since
- * the list's first page was read, by the space's `seq`, which numbers
- * threads and replies alike. The first page's newest activity is at or past
- * every thread there was, so an old one bumped up from below the pages
- * loaded isn't new, and a new one is however many replies it has. When a
- * first page of the activity order holds only pinned threads, with more past
- * it, that isn't so of an unpinned one further down, so the first page is
- * read with the most active unpinned thread beside it. A thread further
- * down than the list has loaded isn't among them; a later page brings it.
- * Until the first page has loaded nothing is shown, so what was pushed
- * meanwhile takes its place with it.
+ * and one whose last post is deleted leaves from where it stood. A thread new
+ * to the list, and the order new activity gives, wait: `changed` names the
+ * threads `apply_order` would add or move, none when it would change nothing,
+ * and `apply_order` puts the list in order. `changed_active` names those of
+ * them with something new, and `changed_new` the brand new ones. A thread
+ * further down than the list has loaded isn't in `changed`; a later page
+ * brings it. Until the first page has loaded nothing is shown, so what was
+ * pushed meanwhile takes its place with it.
  *
  * **Catching up** (`CordCatchUp`): on a new subscription to the cord
  * (`set_subscribed`) and as the page comes back into view (`set_visible`),
- * the state reads the threads that changed since the first page was read
- * (`cord_forum_thread_change_list`, from that page's `last_change`, never a
- * later page's, which is past changes to the pages before it), whichever
- * order is shown, taking each as a push: a reply, an edit, a delete, a lock,
- * a pin. Only a whole read moves where the next one starts.
+ * the state reads the threads that changed since it last read through
+ * (`cord_forum_thread_change_list`), whichever order is shown.
  *
  * Changing the order forgets the threads loaded, and an answer for the order
  * before is dropped, as is any that comes once the page has closed
- * (`dispose`). A read refused because the space isn't there for the reader
- * (`is_cord_space_gone`) ends the catching up and is told once
+ * (`dispose`). A read or a start refused because the space isn't there for the
+ * reader (`is_cord_space_gone`) ends the catching up and is told
  * (`on_space_gone`), so the page can load the cord's spaces again and show the
  * space as gone, or, when it's still shown, `resume`.
  *
- * `start_thread` answers at once whether it took a title and an opening
- * post (`CordTextSent`), refusing with words what the server would refuse
- * (`CordForumThreadTitle`, `CordForumPostBody`): a blank title or post, a
- * post over `CORD_FORUM_POST_MAX`, and anything else either rule refuses.
- * A taken one waits for the server, answering `keep`, so the form keeps
- * what was written until it lands (`CordTextSent`'s `keep`). Each is sent
- * under a nonce kept while the form holds the same title and post
- * (`CordForumNonces`): a send that failed or whose outcome is unknown,
- * sent again unchanged, repeats its nonce, so the server answers the
- * thread it first started rather than starting a second; once one lands,
- * the next starts fresh.
- * The thread started lists at once, by its answer or its push, whichever
- * comes first, ahead of the first row it sorts before: the head, below the
- * pinned ones and any row with newer activity. A push is this tab's own when
- * the signed-in actor wrote it under a nonce this state sent. Every reader
- * sees the nonces, so no one else's counts.
+ * **A thread this tab starts** (`start_thread`) lists at once, by its answer
+ * or its push, whichever comes first, ahead of the first row it sorts before.
+ * Before the first page has loaded, it takes its place with it. A push is this
+ * tab's own when the signed-in actor wrote it under a nonce this state sent.
+ * Every reader sees the nonces, so no one else's counts.
  * Where approval is asked (`posts_wait`), the server answers a start as
  * `waiting`: it settles as sent with no thread, its hold handed to
  * `on_held`, so the page shows it among the threads waiting
@@ -135,12 +107,9 @@ export type CordForumStartSent = Result<
 	CordTextRefusal
 >;
 
-/** What `CordForumThreadsState` needs. */
 export interface CordForumThreadsStateOptions {
 	api: ThrowingApi<FrontendActionsApi>;
-	/** The cord of the space. */
 	cord_id: Uuid;
-	/** The forum space whose threads these are. */
 	space_id: Uuid;
 	/** Mints a nonce; `crypto.randomUUID` by default. */
 	create_nonce?: () => string;
@@ -150,12 +119,12 @@ export interface CordForumThreadsStateOptions {
 	 */
 	get_self_actor_id?: () => Uuid | null;
 	/**
-	 * Called once when a read finds the space isn't there for the reader
-	 * anymore, so the page can load the cord's spaces again; omitted, nothing
-	 * is told.
+	 * Called when a read or a start finds the space isn't there for the reader,
+	 * so the page can load the cord's spaces again. Called again only after
+	 * `resume` or a `fetch` that succeeds. Omitted, nothing is told.
 	 */
 	on_space_gone?: () => void;
-	/** Called with each page read, a catch-up's among them, for what's unread in its threads. */
+	/** Called with each page loaded or caught up on, for what's unread in its threads. */
 	on_page?: (page: CordForumThreadListOutput | CordForumThreadChangeListOutput) => void;
 	/** Called with the hold a start was answered with as it waits for approval; omitted, nothing is told. */
 	on_held?: (hold: CordHoldJson) => void;
@@ -188,7 +157,10 @@ export class CordForumThreadsState {
 	readonly list: AsyncSlot = new AsyncSlot();
 	/** A later page's load. */
 	readonly more: AsyncSlot = new AsyncSlot();
-	/** A read of the threads that changed since the list loaded; a failure stays until one succeeds. */
+	/**
+	 * A read of the threads that changed since the list loaded; a failure stays
+	 * until one succeeds or the order changes.
+	 */
 	readonly catching_up: AsyncSlot;
 
 	readonly cord_id: Uuid;
@@ -229,13 +201,18 @@ export class CordForumThreadsState {
 	);
 
 	/**
-	 * The newest activity there was as the first page was read: a thread
-	 * whose `seq` is past it was started since (the module doc).
+	 * At or past the `seq` of every thread there was as the first page was
+	 * read: one whose `seq` is past it was started since.
 	 */
 	#started_through = $state.raw(0);
 	/** The `activity_seq` each thread shown had as it was put where it stands, by id. */
 	#placed: ReadonlyMap<Uuid, number> = $state.raw(new Map());
-	/** The ones of `changed` with something new to the reader; the rest only move (the module doc). */
+	/**
+	 * The ones of `changed` started or replied to since they were put where they
+	 * stand, or, for one not shown, since the first page was read. One that only
+	 * a pin or an unpin moved, or that moves as another passes it, isn't among
+	 * them.
+	 */
 	readonly changed_active: ReadonlySet<Uuid> = $derived(
 		new Set(
 			this.changed.filter((id) => {
@@ -245,7 +222,11 @@ export class CordForumThreadsState {
 			})
 		)
 	);
-	/** The ones of `changed` that are brand new to the reader (the module doc). */
+	/**
+	 * The ones of `changed` not shown yet and started since the first page was
+	 * read, however many replies they have. An older one bumped up isn't among
+	 * them.
+	 */
 	readonly changed_new: ReadonlySet<Uuid> = $derived(
 		new Set(
 			this.changed.filter(
@@ -262,14 +243,15 @@ export class CordForumThreadsState {
 	/**
 	 * The change number the state has read through: the first page's, then
 	 * each whole catch-up's. Only a read moves it, never a push, which can
-	 * arrive with an earlier one missed.
+	 * arrive with an earlier one missed. A later page's is past changes to the
+	 * pages before it.
 	 */
 	#last_change = 0;
 	/** The copies pushed while the first page is on its way, which it may predate. */
 	#pushed_since_fetch: Array<CordForumThreadJson> = [];
 	/** This tab's starts, by nonce, each with what settles it. */
 	readonly #starts: Map<string, (settled: CordForumStartSettled) => void> = new Map();
-	/** A read found the space isn't there for the reader, and said so. */
+	/** A read or a start found the space isn't there for the reader, and `on_space_gone` was told. */
 	#space_gone = false;
 	/** The page closed: nothing that comes after changes anything. */
 	#disposed = false;
@@ -294,7 +276,12 @@ export class CordForumThreadsState {
 		this.catching_up = this.#catch_up.slot;
 	}
 
-	/** Load the first page of the threads in `order`, forgetting what another order loaded. */
+	/**
+	 * Load the first page of the threads in `order`, forgetting what another
+	 * order loaded. Read again in the same order, the rows stay until it
+	 * succeeds; then the later pages go, and any thread heard of before that it
+	 * doesn't list.
+	 */
 	async fetch(order: CordForumThreadOrder): Promise<void> {
 		const { cord_id, space_id } = this;
 		// the subscription this page is read under: one read after it covers it
@@ -414,9 +401,8 @@ export class CordForumThreadsState {
 	}
 
 	/**
-	 * Read the threads that changed since the change number read through,
-	 * taking each as `receive` takes a push (the module doc). Does nothing
-	 * before the list has loaded.
+	 * Read the threads that changed since the change number read through, keeping
+	 * each one's newer copy. Does nothing before the list has loaded.
 	 *
 	 * @returns resolves once no read is running; never rejects
 	 */
@@ -434,7 +420,11 @@ export class CordForumThreadsState {
 
 	/**
 	 * Start a thread with `title` and its opening post `body`, as written in
-	 * the form (the module doc).
+	 * the form. A title `CordForumThreadTitle` refuses, or a post
+	 * `CordForumPostBody` does, is refused at once, with words. A taken one
+	 * waits for the server, the form keeping what was written until it lands
+	 * (`CordTextSent`'s `keep`). Sent again unchanged after a failure or an
+	 * unknown outcome, it isn't started twice (`CordForumNonces`).
 	 */
 	start_thread(title: string, body: string): CordForumStartSent {
 		const checked_title = to_cord_forum_thread_title(title);
@@ -545,10 +535,11 @@ export class CordForumThreadsState {
 	}
 
 	/**
-	 * The newest activity there was as `page`, a first page, was read: its
-	 * own newest, unless it's an activity order's first page of only pinned
-	 * threads with more past it, when the most active unpinned thread, read
-	 * now, may be newer (the module doc).
+	 * `#started_through` for `page`, a first page: its own newest activity,
+	 * since `seq` numbers threads and replies alike, so no thread there was is
+	 * past it. An activity order's first page of only pinned threads, with more
+	 * past it, can lack a newer unpinned one, so the most active of those is read
+	 * beside it.
 	 */
 	async #read_started_through(
 		order: CordForumThreadOrder,
@@ -568,7 +559,7 @@ export class CordForumThreadsState {
 		return Math.max(newest, ...below.threads.map((t) => t.activity_seq));
 	}
 
-	/** Read every thread that changed since the change number read through, as pushes are taken. */
+	/** Read every thread that changed since the change number read through. */
 	async #read_changes(signal: AbortSignal): Promise<void> {
 		const { cord_id, space_id } = this;
 		let after_changed_seq = this.#last_change;
@@ -595,8 +586,7 @@ export class CordForumThreadsState {
 		const shown = this.#shown;
 		// before the first page, it takes its place with it
 		if (!this.loaded || shown.includes(thread.id)) return;
-		// ahead of the first row it sorts before: the head, after the pinned ones
-		// and any row with newer activity still
+		// ahead of the first row it sorts before
 		const before = shown.findIndex((id) => {
 			const row = this.#known.get(id);
 			return !!row && compare_cord_forum_threads(this.order, thread, row) < 0;

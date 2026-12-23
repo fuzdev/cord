@@ -4,35 +4,26 @@
  * thread a forum hold is in. It's read apart from the holds, so the cord's
  * list and its pushes carry none of it.
  *
- * `ensure` takes the holds shown and reads, in one batch, those not yet read
- * (`CORD_HOLD_CONTEXT_IDS_MAX` to a batch, so more go in several), as the page
- * opens and as a hold is first heard of by push. `context` answers a hold's
- * once read: `null` for one about nothing written, which the server leaves
- * out, as it does one the reader may no longer read, and `undefined` until
- * then. A hold that names no post (a new chat message, a held thread, with
- * no `edits_id`, `parent_id`, or `thread_id`) can be about nothing, so it's
- * never read, and answers `null` as it's first shown.
+ * `ensure` takes the holds shown and reads those not yet read, in batches of
+ * at most `CORD_HOLD_CONTEXT_IDS_MAX`, as the page opens and as a hold is
+ * first heard of by push. A hold that names no post (a new chat message, a held
+ * thread, with no `edits_id`, `parent_id`, or `thread_id`) is about nothing
+ * written, so it's never read.
  *
  * **Kept current.** The words a held edit replaces can't change while it
- * waits, but the post a reply answers can, and a thread's title. A kind's
- * push about that post, or one that changes that title, reads the context
- * again (`note_post`), if it has been read or is being read: one whose
- * first read failed isn't. A title pushed while the context is being read is
- * checked once that read settles, and one that differs from the title then
- * shown reads it again. Each new subscription after the first reads every
- * context again, the failed ones too (`set_subscribed`), since a push may
- * have been missed meanwhile. A read again keeps what was read until it
- * answers; an answer older than a read begun since for the same hold is
- * dropped.
+ * waits, but the post a reply answers can, and a thread's title. So a push
+ * that may have changed a context reads it again (`note_post`), and each new
+ * subscription after the first reads them all again (`set_subscribed`). A read
+ * again keeps what was read until it answers; an answer older than a read
+ * begun since for the same hold is dropped.
  *
  * **Failure.** A read that fails marks its holds `failed`, leaving each
- * decidable without its context; `retry` reads every failed one again in one
- * batch. The page words the failure itself, the same for any cause, so the
- * state keeps no error.
+ * decidable without its context. `retry` or a new subscription reads those
+ * again; `ensure` doesn't. The page words the failure itself, the same for any
+ * cause, so the state keeps no error.
  *
- * The waiting page builds one per cord and disposes of it as it goes; nothing
- * changes after `dispose`. `ensure`, `note_post`, `set_subscribed`, and
- * `retry` read nothing trackably, so an `$effect` may call them.
+ * The waiting page builds one per cord and disposes of it as it goes; no read
+ * changes anything after `dispose`.
  *
  * @module
  */
@@ -49,10 +40,8 @@ import {
 	type CordHoldJson
 } from '../cord_action_specs.ts';
 
-/** What `CordHoldContexts` needs. */
 export interface CordHoldContextsOptions {
 	api: ThrowingApi<FrontendActionsApi>;
-	/** The cord whose holds these are. */
 	cord_id: Uuid;
 }
 
@@ -85,12 +74,19 @@ export class CordHoldContexts {
 		this.cord_id = options.cord_id;
 	}
 
-	/** The hold's context once read, `null` for none, `undefined` until then. */
+	/**
+	 * The hold's context once read, `undefined` until then. `null` for one about
+	 * nothing written, or one the server left out, such as a hold the reader may
+	 * no longer read.
+	 */
 	context(hold_id: Uuid): CordHoldContextJson | null | undefined {
 		return this.#contexts.get(hold_id);
 	}
 
-	/** Whether the last read of the hold's context failed. */
+	/**
+	 * Whether the last read of the hold's context failed. What an earlier read
+	 * answered stays on `context`.
+	 */
 	failed(hold_id: Uuid): boolean {
 		return this.#failed.has(hold_id);
 	}
@@ -117,7 +113,7 @@ export class CordHoldContexts {
 		});
 	}
 
-	/** Read again every hold whose read failed, in one batch. Untracked. */
+	/** Read again every hold whose read failed, of those `ensure` was last given. Untracked. */
 	retry(): void {
 		untrack(() => this.#read([...this.#failed].filter((id) => this.#wanted.has(id))));
 	}
@@ -139,10 +135,15 @@ export class CordHoldContexts {
 	}
 
 	/**
-	 * A kind's push about the post `post_id` (`null` for a forum's thread
-	 * alone, a pin or a lock), and its thread `thread` as it now stands when
-	 * it's a forum's: read again each context it may have changed, a reply's
-	 * parent's, an edit's post's, or a thread's title. Untracked.
+	 * Read again each context a push may have changed: one about the post
+	 * `post_id`, or one in `thread` with another title than it has now. For a
+	 * context still being read, the title is compared once that read settles,
+	 * unless another has begun since. One whose first read failed isn't read.
+	 * Untracked.
+	 *
+	 * @param post_id - `null` for a push about a forum's thread alone, a pin or a
+	 * lock
+	 * @param thread - the post's thread as it now stands, when it's a forum's
 	 */
 	note_post(post_id: Uuid | null, thread?: { id: Uuid; title: string }): void {
 		untrack(() => {
@@ -165,7 +166,7 @@ export class CordHoldContexts {
 		});
 	}
 
-	/** Stop every read, and change nothing after. */
+	/** Stop every read; none changes anything after. */
 	dispose(): void {
 		this.#abort.abort();
 	}

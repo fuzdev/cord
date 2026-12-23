@@ -5,16 +5,15 @@
  *
  * The sources come in any order and overlap, and one rule settles them all:
  * **a post that's read, deleted, or the reader's own never becomes unread
- * again**. So what's known only narrows as it's learned. `complete_through`
- * is the `seq` up to which every unread post of the thread is held: one at or
- * below it that isn't held is known not to be unread, and nothing that names
- * it later, a late push or an answer read before it was marked, brings it
- * back. Past it, the posts known not to be unread are kept by number until it
- * moves past them.
+ * again**. `complete_through` is the `seq` up to which every unread post of
+ * the thread is held: one at or below it that isn't held is known not to be
+ * unread, and nothing that names it later, a late push or an answer read
+ * before it was marked, brings it back. Past it, the posts known not to be
+ * unread are kept by number until it moves past them.
  *
  * An answer names what's unread over a range of the thread (`learn`), and
- * whatever was held there that it leaves out has been read elsewhere. The
- * lists name at most `CORD_FORUM_UNREAD_SEQS_MAX` posts of a thread, the
+ * whatever was held there that it leaves out isn't unread anymore. The lists
+ * name at most `CORD_FORUM_UNREAD_SEQS_MAX` posts of a thread, the
  * lowest first, so a capped answer's range ends at its last, and
  * `has_more` says more may be unread than is held.
  *
@@ -25,20 +24,10 @@
  * its `changed_seq`; a list of threads, its `last_change`; the unread list,
  * which answers none, the newest number heard in its forum before it was
  * asked. **The news with the higher number wins, and of two with the same,
- * the later.** It can't leave a stale flag standing: change numbers follow
- * commit order, so whatever was read after a post's last change says what
- * that change left, and the push of that change carries its own number,
- * which nothing older reaches. A copy older than what a list answered can
- * only win while a newer change's push is on its way, and that push wins
- * after it. A change written while no push could arrive is read by the load
- * that follows the next subscription, asked after everything heard before
- * it, and nothing read before that change arrives afterwards on a connection
- * that's gone. What's told of a post not held yet is kept for it
- * (past `complete_through`, where it could still be unread), so a page that
- * holds it later with an older copy doesn't undo a newer push. Where a list
- * is capped, a forum's or a thread's, or before a forum first loads, what's
- * kept of a post read already stays until an answer, a mark, or a delete
- * covers it: no more than one for each post an edit was heard of.
+ * the later.** Change numbers follow commit order. What's told of a post not
+ * held yet is kept for it (past `complete_through`, where it could still be
+ * unread), so a page that holds it later with an older copy doesn't undo a
+ * newer push.
  *
  * @module
  */
@@ -46,8 +35,9 @@
 import { CORD_FORUM_UNREAD_SEQS_MAX } from '../cord_action_specs.ts';
 
 /**
- * A count of unread posts or threads as it's shown: the number, or past the
- * lists' cap, where the server counts no further, the cap with a `+`.
+ * A count of unread posts or threads as it's shown: the number, or
+ * `CORD_FORUM_UNREAD_SEQS_MAX` with a `+` when it's past that, or whenever
+ * `has_more`, however low the count.
  */
 export const format_cord_forum_unread = (count: number, has_more: boolean): string =>
 	has_more || count > CORD_FORUM_UNREAD_SEQS_MAX ? `${CORD_FORUM_UNREAD_SEQS_MAX}+` : String(count);
@@ -125,10 +115,13 @@ export class CordForumThreadUnread {
 	readonly #not_unread: Set<number> = new Set();
 	/** How many held mention the reader. */
 	#mention_count = $state.raw(0);
-	/** What's been told of posts not held whether they mention the reader, past `complete_through`. */
+	/**
+	 * News of whether a post not held mentions the reader, for posts past
+	 * `complete_through`, which could still be unread.
+	 */
 	readonly #hints: Map<number, CordForumMentionHint> = new Map();
 
-	/** @param complete_through - how far nothing of the thread is unread, as its space knows */
+	/** @param complete_through - the `seq` up to which every post of the thread is known not to be unread */
 	constructor(complete_through: number) {
 		this.#complete_through = complete_through;
 	}
@@ -191,7 +184,7 @@ export class CordForumThreadUnread {
 
 	/**
 	 * Whether the post numbered `seq` is known to be unread and to mention the
-	 * reader. Reactive, for that post alone, as `is_unread` is.
+	 * reader. Reactive as `is_unread` is.
 	 */
 	mentions_you(seq: number): boolean {
 		const post = this.#posts.get(seq);
@@ -260,7 +253,10 @@ export class CordForumThreadUnread {
 		if (has_more !== null) this.#has_more = has_more;
 	}
 
-	/** Every post up to `seq` is read, whatever more there was with them. */
+	/**
+	 * Take every post up to `seq` as read. It clears `has_more`, though more may
+	 * be unread past `seq`: read that first, and load again when it was set.
+	 */
 	read_through(seq: number): void {
 		for (const held of [...this.#posts.keys()]) if (held <= seq) this.remove(held);
 		this.#complete_to(seq);

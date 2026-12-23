@@ -5,11 +5,6 @@
  * threads belong in the part of the list loaded, and what putting them in
  * order would change.
  *
- * Of two copies of a thread the one with the higher `changed_seq` wins, an
- * equal one replacing what's held, except that a null author wins whichever
- * copy is newer: a purge nulls the author without moving the number, so a
- * copy made before it can arrive after.
- *
  * A thread with no post left (`live_count` 0) is in no order. Its copy is
  * worth holding all the same, so that a late one from before isn't taken for
  * a thread still there.
@@ -29,7 +24,8 @@ import type { CordForumThreadJson, CordForumThreadOrder } from '../cord_action_s
 /**
  * The copy of a thread to keep, of the one held and one that came in: the
  * higher `changed_seq`, the incoming at an equal one, with no author when
- * either has none.
+ * either has none. A purge nulls the author without moving the number, so a
+ * copy made before it can arrive after.
  */
 export const to_newer_cord_forum_thread = (
 	held: CordForumThreadJson | null | undefined,

@@ -20,11 +20,6 @@
  * and `count` leaves it out: the toast counts it, and `next_unread` couldn't
  * go there.
  *
- * **Mentions.** Of the unread posts shown, those the read state holds as
- * mentioning the reader (`mention_ids`, `mention_count`) are a second way
- * through the thread: `next_mention` goes to the next of them by the rule
- * `next_unread` goes by. They drop as they're read, however that happens.
- *
  * @module
  */
 
@@ -37,7 +32,6 @@ import type { CordForumReadState } from './cord_forum_read_state.svelte.ts';
 import { cord_forum_tree_reading_order, type CordForumTree } from './cord_forum_tree.ts';
 import type { CordMarks } from './cord_marks.svelte.ts';
 
-/** What `CordForumReading` needs. */
 export interface CordForumReadingOptions extends CordForumThreadPath {
 	read_state: CordForumReadState;
 	/** The thread's posts, as its page holds them. Reactive. */
@@ -52,7 +46,7 @@ export class CordForumReading {
 
 	/** The posts in view, by id. */
 	readonly #in_view: Map<Uuid, number> = new Map();
-	/** The posts this page has read by showing them. */
+	/** Every post that was in view while the page was visible, already read or not. */
 	readonly #seen: Set<Uuid> = new Set();
 	/** The unread ones marked, as last synced. */
 	#marked: ReadonlySet<Uuid> = new Set();
@@ -93,7 +87,7 @@ export class CordForumReading {
 		return this.#options.read_state.marking_thread.loading(this.#options.thread_id);
 	}
 
-	/** Whether a post is unread. Reactive, for that post alone. */
+	/** Whether a post is unread. Reactive (`CordForumThreadUnread.is_unread`). */
 	is_unread(post: CordForumPostJson): boolean {
 		return this.#thread()?.is_unread(post.seq) ?? false;
 	}
@@ -110,7 +104,10 @@ export class CordForumReading {
 		});
 	}
 
-	/** Say whether the page is visible: what's in view as it becomes so is read. Untracked. */
+	/**
+	 * Say whether the page is visible, hidden until told: what's in view as it
+	 * becomes so is read. Untracked.
+	 */
 	set_visible(visible: boolean): void {
 		untrack(() => {
 			this.#visible = visible;
@@ -154,9 +151,11 @@ export class CordForumReading {
 	/**
 	 * Mark every post shown read, and no other: one that waits behind the
 	 * toast, or that was written but not heard of here, stays unread. The
-	 * server takes one number for the whole thread, so it's named up to where
-	 * every post is held and shown, and any shown past that by its own.
-	 * Untracked.
+	 * server takes one `seq` for the whole thread, so the call names the last one
+	 * up to which every post is held and shown, and any unread post shown past it
+	 * is marked by its own. When
+	 * that first call fails none is marked here, and the failure is on the read
+	 * state's `marking_thread`. Untracked.
 	 *
 	 * @returns resolves once it's answered; never rejects
 	 */
