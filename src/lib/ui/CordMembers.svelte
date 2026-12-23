@@ -1,24 +1,15 @@
 <script lang="ts">
 	/**
 	 * A cord's members, for anyone in it: each member's name and role, whether
-	 * they're online (a ring and the word, for those who chose to be seen), role
-	 * controls for owners, remove and ban for owners and stewards where the
-	 * member rules allow it, and leaving, each with a confirm step. A ban
-	 * removes the member and keeps them out of every invite link until it's
-	 * lifted. The rules come from the
-	 * twins in `cord_roles.ts`; the server applies them again.
+	 * they're online (a ring and the word, for those who chose to be seen), and
+	 * what the viewer's role allows by `cord_roles.ts`: role controls for owners,
+	 * remove and ban for owners and stewards, and leaving for all but the only
+	 * owner. The server applies the rules again.
 	 *
 	 * A role change is a choice in the select, then "apply": the select alone
-	 * changes nothing, since arrowing through a closed select fires `change`
-	 * on each step in some browsers. Making someone an owner confirms first
-	 * (an owner can change anyone's role and remove anyone, you included), as
-	 * does an owner stepping themself down (only another owner can undo it).
-	 * A confirm prompt takes focus (on its safe choice) while open, and gives
-	 * it back after: to the apply button on cancel, and on confirm to the apply
-	 * button while the change runs, then to the select once applied. A
-	 * member's controls stay pending until the list reloads with the change.
-	 * Removing or banning a member moves focus to the next member's first
-	 * control, or to the heading when none follows.
+	 * changes nothing, since arrowing through a closed select fires `change` on
+	 * each step in some browsers. Making someone an owner, or stepping down as
+	 * one, then confirms first.
 	 *
 	 * @module
 	 */

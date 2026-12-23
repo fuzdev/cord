@@ -1,12 +1,10 @@
 <script lang="ts">
 	/**
-	 * A body's runs (`to_cord_mention_segments`), its mentions in bold on a
-	 * faint background, each in its own bidi isolate, so the mark isn't colour
-	 * alone and a name written left to right keeps its place in a body written
-	 * right to left. It renders inline and adds no white space (Svelte drops
-	 * what's at a block's start and end), so the element around it keeps the
-	 * body's own (`white-space: pre-wrap`). Chat's log and
-	 * a forum's posts share it.
+	 * A body's runs (`to_cord_mention_segments`), its mentions in bold on a faint
+	 * background. Each mention is in its own bidi isolate, so a name written left
+	 * to right keeps its place in a body written right to left. It renders inline
+	 * and adds no white space, so set `white-space: pre-wrap` on the element
+	 * around it to keep the body's own.
 	 *
 	 * @module
 	 */

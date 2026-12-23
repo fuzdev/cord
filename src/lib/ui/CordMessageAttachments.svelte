@@ -1,20 +1,9 @@
 <script lang="ts">
 	/**
-	 * The files a chat message carries, under its body: each read from its
-	 * place in the message (`to_cord_chat_attachment_path`), behind the chat
-	 * gate, so only someone who sees the space loads it. A post waiting for
-	 * approval (`held`) has its files read where held files are
-	 * (`to_cord_held_attachment_path`), served to its author and the cord's
-	 * owners and stewards alone.
-	 *
-	 * A raster image the server serves inline
-	 * (`CORD_ATTACHMENT_INLINE_CONTENT_TYPES`) shows as one, loaded
-	 * lazily at a bounded height, its `alt` its name (isolated, as a chosen
-	 * name inside an attribute is), linking to the file at full size. Any other
-	 * file is a chip that downloads it: its name in its own bidi isolate and
-	 * its size in words. Each link is named for its file and its message
-	 * ("download … from bea's message from …"). A deleted message carries
-	 * none, so a tombstone shows nothing here.
+	 * The files a chat message or a held post carries, under its body. A raster
+	 * image the server serves inline (`CORD_ATTACHMENT_INLINE_CONTENT_TYPES`)
+	 * shows as one, loaded lazily at a fixed height, linking to the file. Any
+	 * other file is a chip with its name and size that downloads it.
 	 *
 	 * @module
 	 */
@@ -40,9 +29,12 @@
 		attachments: ReadonlyArray<CordChatAttachmentJson>;
 		cord_id: Uuid;
 		space_id: Uuid;
-		/** The message, or with `held` the post waiting for approval. */
+		/** The message, or with `held` the held post. */
 		message_id: Uuid;
-		/** Whether it's a post waiting for approval, whose files are read where held files are. */
+		/**
+		 * Whether it's a held post, whose files only its author and the cord's
+		 * owners and stewards can read (`to_cord_held_attachment_path`).
+		 */
 		held?: boolean;
 		/** The message as its controls name it ("your message from …"), for each link's name. */
 		message_label: string;

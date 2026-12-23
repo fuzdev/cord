@@ -1,28 +1,17 @@
 <script lang="ts">
 	/**
-	 * A post waiting for approval's controls, over the cord's
-	 * `CordHoldsState`: for its author, `edit` and `withdraw` while it waits
-	 * and `edit` and `dismiss` once it wasn't approved, withdraw and dismiss
-	 * erasing it, so each confirms first in a popover ("yes, withdraw it");
-	 * for the cord's owners and
-	 * stewards deciding another's, `approve` and, while it waits, `decline`.
-	 * Each is named for what it acts on (`target`, "your waiting reply from
-	 * …"), as `CordMessageControls` names a written post's. One approved and
-	 * not yet shown written offers nothing. A failure's words are the page's,
-	 * from the state's slots.
+	 * A held post's controls, over the cord's `CordHoldsState`: for its author,
+	 * `edit` and `withdraw` while it waits and `edit` and `dismiss` once it
+	 * wasn't approved; for an owner or steward deciding another's, `approve` and,
+	 * while it waits, `decline`. Withdraw and dismiss erase what's held, so each
+	 * confirms first. One approved and not yet shown written offers nothing.
 	 *
-	 * The edit button carries `data-edit-key`, the hold's id, which
-	 * `use_cord_edit_focus` sends focus back to as its edit closes. Once an
-	 * approval, a decline, a withdrawal, or a dismissal pressed here lands,
-	 * focus goes on past the post, or to its post's own controls for a held
-	 * edit withdrawn or dismissed (`plan_cord_hold_focus`). A verb whose
-	 * outcome is unknown, the connection dropping it on its way
-	 * (`CORD_SOCKET_LOST_REASON`), may still have landed, so it moves focus
-	 * once the post is gone or has moved (another state, so another section),
-	 * whether that's already so as it fails or comes later by a push, as its
-	 * controls go. One the server refused moved nothing, so its plan goes, and
-	 * what someone else does to the post later moves no focus; a post still
-	 * there as it was keeps focus where it is.
+	 * A failure isn't shown here: the page words it from the state's slots
+	 * (`hold_withdraw`, `hold_approve`, `hold_refuse`).
+	 *
+	 * Once a verb pressed here lands, focus goes where `plan_cord_hold_focus`
+	 * says. The edit button carries `data-edit-key`, the hold's id, for
+	 * `use_cord_edit_focus`.
 	 *
 	 * @module
 	 */
@@ -67,17 +56,15 @@
 
 	let controls: HTMLElement | undefined = $state();
 
-	/**
-	 * The focus plan of the last verb pressed here, with the state the post was
-	 * in, until it runs: once, when the verb lands, or when the post goes or
-	 * moves, which may come after a failure whose answer was lost. A failure
-	 * the server answered drops it.
-	 */
+	// the focus plan of the last verb pressed here, with the state the post was
+	// in, until it runs, once: when the verb lands, or fails with the post moved
+	// already, or as these controls go with the post, which may come after a
+	// failure whose answer was lost. Any other failure drops it.
 	let pending: { focus: () => void; id: Uuid; state: CordHoldJson['state'] } | null = null;
 
 	/**
-	 * Whether the post `id` has gone or moved since `state`, so its controls
-	 * here go. Takes the id, since the props are gone once the controls are.
+	 * Whether the post `id` has gone or is no longer in `state`. Takes the id,
+	 * since the props are gone once the controls are.
 	 */
 	const moved = (id: Uuid, state: CordHoldJson['state']): boolean => {
 		const now = holds.get(id);

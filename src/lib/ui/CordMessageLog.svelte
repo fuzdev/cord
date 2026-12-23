@@ -16,7 +16,7 @@
 		key: string | number;
 		/** Who wrote it, as the log shows them. */
 		name: string;
-		/** Plain text, shown as written. */
+		/** Plain text, shown as written: a URL in it isn't a link. */
 		body: string;
 		/**
 		 * The id the body's element takes, so a control may name it as its
@@ -34,7 +34,10 @@
 		 */
 		mentions_you?: boolean;
 		status: CordMessageLogStatus;
-		/** The words for a `failed` or `unknown` send, else `null`. */
+		/**
+		 * The words for a `failed` or `unknown` send, else `null`; a `failed` one's
+		 * show after "not sent:".
+		 */
 		error: string | null;
 		/** When it was written, for a log that shows it; absent shows no time. */
 		created_at?: string | null;
@@ -83,51 +86,16 @@
 
 <script lang="ts">
 	/**
-	 * A log of messages, a line's text and a chat space's alike: a polite
-	 * live region, focusable so a keyboard can scroll it, that stays pinned to
-	 * the bottom while you're at the bottom, and stays put while you've
-	 * scrolled up to read. Each message is plain text, its name and its body
-	 * each in their own bidi isolate, so one written right to left doesn't
-	 * reorder its neighbours, and its height is capped so one message of many
-	 * lines can't fill the log. No links: a body is never parsed.
+	 * A log of messages: a polite live region, focusable so a keyboard can scroll
+	 * it. It stays pinned to the bottom while you're at the bottom, and stays put
+	 * while you've scrolled up to read. Entries added at the top keep the
+	 * reader's place. A name and a body each sit in their own bidi isolate, so
+	 * one written right to left doesn't reorder its neighbours.
 	 *
-	 * A log that pages in earlier messages (`live_from`) keeps them out of
-	 * the live region, so loading a page isn't meant to read the page aloud:
-	 * entries before `live_from` sit in a list with `aria-live="off"`, which
-	 * ARIA's nearest-ancestor rule takes out of the log's region, so only the
-	 * ones from it on, the messages that join after the log first loaded, are
-	 * announced; not yet checked with a screen reader. Entries added at the
-	 * top keep the reader's place: the log holds its distance from the bottom
-	 * across the update. `top` renders above the messages, out of the live
-	 * region, as the place earlier messages load from, and `busy` marks the
-	 * log `aria-busy` meanwhile; `bottom` renders below them, out of the live
-	 * region too, as where a log sees its bottom come into view. With
-	 * `open_at`, the log first shows that entry near its top rather than
-	 * the bottom, and stays put as messages arrive until you scroll down;
-	 * `top` is told it's `held` until the reader first scrolls the log, or
-	 * tries to scroll above its top, so nothing loads above that entry on its
-	 * own while it's the one they're meant to see.
-	 * With `retry`, a message that failed or whose outcome is unknown offers
-	 * to be sent again.
-	 *
-	 * A chat space's messages change after they're written: an edited one shows
-	 * a quiet "edited" after its time, titled with the edit's, and a deleted one
-	 * keeps its place, its name, and its time, its body replaced by quiet words
-	 * (`tombstone`). A body's mentions (`segments`) show as
-	 * `CordMentionText` marks them; a message that mentions the reader (`mentions_you`) has a rule
-	 * down its left side, and says "mentions you" to a screen reader.
-	 * `actions` renders on a message's first line, after its time, shown
-	 * while the message is hovered or holds focus (always, where nothing
-	 * hovers), and always in the tab order, so a keyboard reaches it;
-	 * `editor` takes the body's place while the message is `editing`.
-	 * `attachments` renders under the body, a message's files, read with it;
-	 * a message of files alone has an empty body, which takes no line.
-	 * `reactions` renders under them, out of the live region, so a
-	 * reaction added or taken back doesn't read the message aloud again.
-	 * `held_edit` renders under the body too, before the reactions, as new words
-	 * for the message waiting for approval. A message not yet written but
-	 * waiting for approval carries a `mark` in words, and a dashed rule down
-	 * its side, a shape, sets it apart; its `note` is a quiet line under it.
+	 * **What's announced.** The entries before `live_from`, `top`, `bottom`, and
+	 * each message's `reactions` sit under `aria-live="off"`, out of the log's
+	 * region, so neither loading earlier messages nor a reaction is meant to read
+	 * a message aloud.
 	 *
 	 * @module
 	 */
@@ -159,8 +127,8 @@
 		/** The log's accessible name. */
 		label?: string;
 		/**
-		 * The first entry announced as it joins; the ones before it are
-		 * history, out of the live region. Absent, every entry is announced.
+		 * The index of the first entry announced as it joins; the ones before it
+		 * are history, out of the live region. Absent, every entry is announced.
 		 */
 		live_from?: number;
 		/** Whether earlier messages are loading, as `aria-busy`. */
@@ -169,15 +137,17 @@
 		now?: number;
 		/**
 		 * Above the messages, out of the live region: where earlier ones load.
-		 * `held` is true while a log that opened at `open_at` hasn't been
-		 * scrolled by the reader yet.
+		 * `held` is true for a log given `open_at` until the reader first scrolls
+		 * it, or tries to scroll above its top. Load nothing unasked while it is,
+		 * so the entry the log opened at stays the one they see.
 		 */
 		top?: Snippet<[log_el: HTMLElement | undefined, held: boolean]>;
 		/** Below the messages, out of the live region: where the log's bottom is seen. */
 		bottom?: Snippet;
 		/**
-		 * The key of the entry the log first shows, near its top; absent, it
-		 * opens at the bottom.
+		 * The key of the entry the log opens at. Absent, or with no such entry, it
+		 * opens at the bottom. One given once the log has had entries moves nothing,
+		 * but can still set `top`'s `held`.
 		 */
 		open_at?: string | number;
 		/**
@@ -185,13 +155,17 @@
 		 * no retry.
 		 */
 		retry?: (key: string | number) => void;
-		/** A message's controls, on its first line after its time; absent, none. */
+		/**
+		 * A message's controls, on its first line after its time; absent, none.
+		 * Rendered for a tombstone too, but not while the message is `editing`.
+		 */
 		actions?: Snippet<[entry: CordMessageLogMessage]>;
 		/** What takes an `editing` message's body's place. */
 		editor?: Snippet<[entry: CordMessageLogMessage]>;
 		/**
 		 * Under a message's body, in the live region with it, as the files it
-		 * carries; absent, nothing. Not rendered for a tombstone.
+		 * carries; absent, nothing. Rendered while the message is `editing` too,
+		 * but not for a tombstone.
 		 */
 		attachments?: Snippet<[entry: CordMessageLogMessage]>;
 		/**
@@ -201,27 +175,23 @@
 		 */
 		held_edit?: Snippet<[entry: CordMessageLogMessage]>;
 		/**
-		 * Under a message's body, out of the live region, as its reactions;
-		 * absent, nothing. It renders nothing itself for a message with none.
+		 * Under a message's body, out of the live region, as its reactions; absent,
+		 * nothing. Not rendered for a tombstone or while the message is `editing`.
 		 */
 		reactions?: Snippet<[entry: CordMessageLogMessage]>;
 	} = $props();
 
-	/** How near the bottom, in pixels, still counts as at the bottom, for the pin. */
+	// how near the bottom, in pixels, still counts as at the bottom, for the pin
 	const PINNED_SLACK = 16;
 
 	let log_el: HTMLElement | undefined = $state.raw();
-	// read before each update lands, so new text keeps a reader at the
-	// bottom there and leaves one who scrolled up where they are
+	// whether an update takes the log to its bottom: it was there when it last
+	// scrolled or opened, or `pin` asked
 	let pinned = true;
 	// the scroll the log last set itself, so a scroll event that lands
 	// elsewhere is the reader's
 	let scroll_set: number | null = null;
 	let reader_scrolled = $state.raw(false);
-	/**
-	 * Whether a log that opened at `open_at` is still where it opened,
-	 * unscrolled by the reader.
-	 */
 	const held = $derived(open_at !== undefined && !reader_scrolled);
 	const on_scroll = (): void => {
 		if (!log_el) return;
@@ -261,8 +231,9 @@
 		pinned = true;
 	};
 
-	// the distance from the bottom before an update, and the first entry it
-	// showed, so entries added at the top keep the reader where they were
+	// the distance from the bottom before an update, and the key of the entry
+	// the log keeps its place by, so entries added at the top keep the reader
+	// where they were
 	let from_bottom = 0;
 	let first_key: string | number | undefined;
 	$effect.pre(() => {

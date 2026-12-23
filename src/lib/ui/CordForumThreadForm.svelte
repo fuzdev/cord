@@ -1,29 +1,16 @@
 <script lang="ts">
 	/**
-	 * The form for a thread's title and its opening post: starting a thread
-	 * in a forum space, and editing the opening post, which carries the title.
-	 * It has two fields, so it's its own form rather than a
-	 * `CordMessageForm`, keeping that form's keys for a forum: Enter in the
-	 * post is a new line, Ctrl+Enter (Cmd+Enter on a Mac) sends from either
-	 * field, and Enter in the title moves to the post. No key acts while an
-	 * input method holds it (`is_key_composing`). The post is written in a
-	 * `CordTextField`, as `CordMessageForm`'s body is, so with
-	 * `mention_candidates` it offers members as an `@username` is typed, Enter
-	 * picking while the list is open and Escape closing the list before the
-	 * form. The title offers none: a title mentions no one.
+	 * The form for a thread's title and its opening post: starting a thread in a
+	 * forum space, and editing the opening post, which carries the title.
 	 *
-	 * The post is a `CordTextDraft` that keeps its text until the send settles
-	 * (`keep`), and `send` answers at once (`CordForumThreadsState.start_thread`,
-	 * `CordForumThreadState.save_edit`): what it refuses keeps the form with
-	 * the words for why; what it takes waits for the server (`pending_label`),
-	 * the form refusing another submit meanwhile, and a failure keeps both
-	 * fields with its words, so starting again unchanged repeats the same
-	 * thread rather than a second. While a send is on its way, cancel and
-	 * Escape do nothing, so its outcome isn't lost. A counter shows near
-	 * `CORD_FORUM_POST_MAX`. An edit opens with the title and the post as they
-	 * stand (`title`, `body`), or as a page kept them (`draft`, and the title
-	 * it hears through `ontitle`). A `note` is a quiet line last in the form,
-	 * both fields' description, as `CordMessageForm`'s is.
+	 * Ctrl+Enter or Cmd+Enter sends from either field. Enter in the post is a new
+	 * line, and in the title it moves to the post. While the post's mention list
+	 * is open, it takes its keys first (`CordTextField`). The title offers no
+	 * mentions: a title mentions no one.
+	 *
+	 * A send leaves both fields as they are, read-only while it's on its way.
+	 * Once it lands, close the form: it doesn't clear itself. A failure shows its
+	 * words, to try again.
 	 *
 	 * @module
 	 */
@@ -53,19 +40,26 @@
 		send: (title: string, body: string) => CordTextSent;
 		/** The title the form opens with. */
 		title?: string;
-		/** The post the form opens with. */
+		/** The post the form opens with; ignored with `draft`, which has its own text. */
 		body?: string;
-		/** The form's name, for an edit's. */
+		/** The form's accessible name, as an edit gives it; absent, none. */
 		label?: string;
 		/** What the submit button says. */
 		submit_label?: string;
 		/** What shows while a send is on its way. */
 		pending_label?: string;
-		/** Closes the form by its cancel button or Escape; absent, neither. */
+		/**
+		 * Closes the form, by its cancel button or Escape. Neither works while a
+		 * send is on its way; absent, neither ever does.
+		 */
 		oncancel?: () => void;
 		/** Whether the title takes focus as the form mounts. */
 		autofocus?: boolean;
-		/** The post's draft, when its page keeps it; one that keeps its text, opening with `body`, by default. */
+		/**
+		 * The post's draft, when its page keeps it, built with `keep` so a send
+		 * doesn't clear the post. By default the form makes one, opening with
+		 * `body`.
+		 */
 		draft?: CordTextDraft;
 		/** A quiet line last in the form, its fields' description; absent, none. */
 		note?: string | null;
@@ -79,7 +73,7 @@
 	const note_id = `${uid}-note`;
 	const body_id = `${uid}-body`;
 
-	/** How close to `CORD_FORUM_POST_MAX` a post gets before its counter shows. */
+	// how close to `CORD_FORUM_POST_MAX` a post gets before its counter shows, in code points
 	const COUNTER_SHOWN_WITHIN = 500;
 
 	// the form opens with what it's given, and keeps what's typed after

@@ -1,11 +1,12 @@
 <script lang="ts">
 	/**
-	 * The button that marks everything in a thread, or a forum, read. It's
-	 * there while there's something to mark, and keeps its room while there
-	 * isn't, so nothing moves as it comes and goes. Once it has marked
-	 * everything it says so in its place, where focus goes if the button had
-	 * it. A failure says so in words under it, in a line kept for it so nothing
-	 * moves, for as long as there's something to mark; the button tries again.
+	 * The button that marks everything in a thread, or a forum, read. It's there
+	 * while there's something to mark, and keeps its room while there isn't, so
+	 * nothing moves as it comes and goes. If nothing is left to mark by the time a
+	 * press settles, "all read" shows in its place. Focus on the button goes to
+	 * that place as the button goes. A failure says so in words under it, in a
+	 * line kept for it so nothing moves, for as long as there's something to mark;
+	 * the button tries again.
 	 *
 	 * @module
 	 */
@@ -30,7 +31,7 @@
 
 	let place_el: HTMLElement | undefined = $state.raw();
 	let button_el: HTMLElement | undefined = $state.raw();
-	/** Whether a press here took the last of what was unread. */
+	// whether a press here is what's settling, or took the last of what was unread
 	let pressed = $state.raw(false);
 
 	$effect(() => {

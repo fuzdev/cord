@@ -44,7 +44,7 @@
 				? 'mic on'
 				: 'mic off'
 	);
-	// only a camera that's on is worth a word
+	// a camera that's off gets no word
 	const camera_text = $derived(
 		self
 			? call_state.camera_live

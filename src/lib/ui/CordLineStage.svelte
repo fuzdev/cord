@@ -1,11 +1,10 @@
 <script lang="ts">
 	/**
-	 * The stage on a line's page: one peer's shared screen, large, with a
-	 * volume for its sound, and while others share too, each of theirs small
-	 * beside it, a click on one pinning it here until it ends, and a click on
-	 * the newest going back to following new shares. Which one is large is
-	 * `CordCallState.stage_share`: the pinned one, else the newest.
-	 * Your own screen isn't shown; the page says you're sharing instead.
+	 * The stage on a line's page: one peer's shared screen, large, with a volume
+	 * for its sound, and under it a small one for each other peer sharing. A
+	 * press on a small one pins it here until it ends, and a press on the newest
+	 * goes back to following new shares (`CordCallState.stage_share`). Your own
+	 * screen isn't shown; the page says you're sharing instead.
 	 *
 	 * @module
 	 */
@@ -25,7 +24,7 @@
 		shares,
 		member_name
 	}: {
-		/** The screen shown large. */
+		/** The screen shown large (`CordCallState.stage_share`). */
 		main: CordScreenShare;
 		/** Every screen to show, `main` among them, newest first (`CordCallState.screen_shares`). */
 		shares: ReadonlyArray<CordScreenShare>;

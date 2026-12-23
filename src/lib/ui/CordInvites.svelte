@@ -1,9 +1,9 @@
 <script lang="ts">
 	/**
-	 * A cord's invite links, for its owners and stewards: the mint form, the
-	 * link just minted (shown in full once, with a copy button), and the list
-	 * of links with their status, uses, expiry, newcomer redemptions, and who
-	 * minted each, flagging links whose minter is no longer an owner or steward.
+	 * A cord's invite links, for its owners and stewards: the mint form, the link
+	 * just minted (shown in full once, with a copy button), and the list of links
+	 * with their status, uses, expiry, newcomer redemptions, and who minted each,
+	 * flagging a link whose minter is no longer an owner or steward.
 	 *
 	 * @module
 	 */

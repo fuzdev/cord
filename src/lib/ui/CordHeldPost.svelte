@@ -1,46 +1,14 @@
 <script lang="ts">
 	/**
-	 * A post waiting for approval, or one that wasn't approved, shown outside
-	 * a log: a forum's held thread, a held reply under its parent, a held edit
-	 * beside the words it would replace (a chat message's and a forum post's),
-	 * and each on the cord's "waiting" page. A rule down its side and its mark
-	 * in words ("waiting for approval", "not approved") set it apart from
-	 * what's written, so it's never told by colour alone; then its title, its
-	 * words, and a new chat message's files, read where held files are.
+	 * A post waiting for approval, or one that wasn't approved: a forum's held
+	 * thread or reply, a held edit, and anything held on the cord's waiting page.
+	 * Chat's log shows a held new message as an entry of its own instead. A rule
+	 * down its side and its mark in words ("waiting for approval", "not approved")
+	 * set it apart from what's written, so it's never told by colour alone.
 	 *
-	 * For its author it offers `CordHoldControls`' edit and withdraw (or
-	 * dismiss), and one not approved says who sees it and how long it's
-	 * kept. An edit opens a form in the words' place, prefilled, saving
-	 * through `CordHoldsState.update`: a body's alone (`CordMessageForm`), or,
-	 * where the post carries a title (`title`, a held thread's or an opening
-	 * post's edit), a title and a body (`CordForumThreadForm`), which sends the
-	 * title only when it changed from what the form opened with, so a held
-	 * edit with no title of its own keeps the thread's. As the edit closes,
-	 * focus that was in it goes back to its edit button; a held edit changed
-	 * back to its post's own words is withdrawn instead, and focus moves on as
-	 * a withdrawal's does (`plan_cord_hold_focus`). For a decider it
-	 * offers approve and decline, with `head` above it naming whose it is and
-	 * what.
-	 *
-	 * On the waiting page it shows what the post is about (`context`, read
-	 * apart from it): a held edit's words as they stand, then the words it
-	 * would put in their place, each labelled ("as it stands", "with the
-	 * edit"), the title in both when it changes one, and no diff; a held
-	 * reply's parent, "answering {name}" and a short quote of its words
-	 * (`to_cord_hold_quote`), or "answering a deleted post". A context that
-	 * didn't load leaves the post decidable, with a quiet line saying so and
-	 * a way to try again (`context_failed`, `onretry`).
-	 *
-	 * The waiting page keeps its posts' open edits itself (`drafts`, a
-	 * `CordHoldEditDrafts`), since a post moves between its sections as it's
-	 * declined or sent again, each move a new component: mounted with an
-	 * edit kept, it reopens the form with what was typed, title and all, and
-	 * focuses the field focus was in only if it was in the form as the old
-	 * one went, its selection too. An edit that closes in its new place sends
-	 * focus that fell to the page's body to its edit button, as one closing
-	 * in place does. A save's outcome, and the author's withdrawal or
-	 * dismissal pressed here, are the page's to hear (`CordHoldEditDrafts`).
-	 * Without `drafts` (chat's log, a forum), the edit is the component's own.
+	 * Its controls are `CordHoldControls`. An edit opens a form in the words'
+	 * place, saves through `CordHoldsState.update`, and closes once the save
+	 * lands.
 	 *
 	 * @module
 	 */
@@ -106,15 +74,28 @@
 		title?: string;
 		/** Above it: whose it is and what, on the waiting page. */
 		head?: Snippet;
-		/** What it's about, on the waiting page, once read: `null` for nothing written. */
+		/**
+		 * What it's about, on the waiting page: the words a held edit would
+		 * replace, or the post a held reply answers. `undefined` until it's read,
+		 * `null` when there's nothing to show, such as for a new thread.
+		 */
 		context?: CordHoldContextJson | null;
-		/** Whether reading what it's about failed, with nothing read before. */
+		/**
+		 * Whether the last read of what it's about failed. The words for that show
+		 * only while `context` is `undefined`.
+		 */
 		context_failed?: boolean;
-		/** Read what it's about again, after a failure. */
+		/**
+		 * Reads what it's about again. Pass it with `context_failed`, whose "try
+		 * again" button does nothing without it.
+		 */
 		onretry?: () => void;
-		/** The name of an actor whose post it answers. */
+		/** The name of an actor whose post it answers; absent, "someone". */
 		name_of?: (actor_id: Uuid | null) => CordActorName;
-		/** The page's open edits, kept across the post moving; absent, the edit is this component's. */
+		/**
+		 * The page's open edits, so one stays open as its post moves between
+		 * sections; absent, an edit goes with this component.
+		 */
 		drafts?: CordHoldEditDrafts;
 	} = $props();
 
@@ -130,7 +111,7 @@
 	const edit_draft: CordTextDraft | null = $derived(drafts ? (kept?.draft ?? null) : own_draft);
 	let editor_el: HTMLElement | undefined = $state.raw();
 	const editing = $derived(!!edit_draft && hold.state !== 'approved');
-	/** Whether the edit opened here, not kept from where the post was, so it takes focus. */
+	// whether the edit opened here, not kept from where the post was, so it takes focus
 	let opened_here = $state.raw(false);
 
 	const start_edit = (): void => {
@@ -138,7 +119,10 @@
 		if (drafts) drafts.open(hold.id, hold.body, title);
 		else own_draft = new CordTextDraft({ keep: true, text: hold.body });
 	};
-	/** Close the edit, from this component or one gone since: the page's, by the hold. */
+	/**
+	 * A function that closes a hold's edit, for a save to call once it lands, when
+	 * this component and its props may be gone.
+	 */
 	const to_close_edit = (): ((hold_id: Uuid) => void) => {
 		const page_drafts = drafts;
 		return (hold_id) => {
@@ -202,7 +186,10 @@
 		const sent = holds.update(hold_id, text, {
 			max,
 			allow_blank,
-			// only a title changed from what the form opened with is sent
+			// left out while it's the `title` prop's, so a held edit with no title of
+			// its own keeps the thread's
+			// TODO compare with the title the form opened with: when `title` changes
+			// meanwhile, a save sends the old one back
 			title: new_title !== undefined && new_title !== title ? new_title : undefined
 		});
 		const page_drafts = drafts;

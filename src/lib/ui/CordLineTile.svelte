@@ -2,8 +2,7 @@
 	/**
 	 * One video on a line's page, a camera or a shared screen: the video, a
 	 * placeholder until its first frame, and whose it is (the name in a bidi
-	 * isolate). Your own camera is mirrored, as a self view reads naturally,
-	 * and says "(you)". The video is muted: a call's sound plays through its
+	 * isolate). The video is muted: a call's sound plays through its
 	 * `RemoteAudio`.
 	 *
 	 * @module

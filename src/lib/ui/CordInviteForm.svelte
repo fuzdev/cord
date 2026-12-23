@@ -33,7 +33,7 @@
 		cord_id: Uuid;
 		/** Whether to offer the newcomer toggle: the viewer is an instance admin. */
 		can_admit_newcomers: boolean;
-		/** Called with a checked request; resolves to whether minting succeeded. */
+		/** Called with a checked request. The form ignores the result and keeps its fields. */
 		onsubmit: (request: CordInviteCreateRequest) => Promise<boolean>;
 		/** True while the mint request runs. */
 		pending?: boolean;

@@ -1,17 +1,16 @@
 <script lang="ts">
 	/**
-	 * A line's own part of its page, where you join it: who's on it (from a
-	 * watch this holds, so it shows before you join), Join, which turns
-	 * nothing on, disabled while the line's watch sees it full, and once
-	 * you're on it, the call's controls, the camera's and the screen's on
-	 * buttons among them (only here, so you see yourself as the camera
-	 * starts), the stage while a peer shares a screen (`CordLineStage`), a
-	 * tile for each camera that's on (`CordCallState.camera_tiles`), and the
-	 * call's text (`CordLineText`), which this holds in view
-	 * (`CordCallState.view_texts`) while it shows the call, so the call bar
-	 * counts only what came while it wasn't open. Joining another line from
-	 * here leaves the one you're on. A call the server ended on this line
-	 * says why.
+	 * A line's own part of its page, where you join it. It shows who's on the
+	 * line, from a watch it holds, so the list shows before you join. Join turns
+	 * nothing on, leaves any other line you're on, and is disabled while the
+	 * watch sees this one full. A call on this line that the server ended or
+	 * refused says why.
+	 *
+	 * While you're on the line it shows the call's controls, the stage while a
+	 * peer shares a screen (`CordLineStage`), the cameras
+	 * (`CordCallState.camera_tiles`), and the call's text (`CordLineText`). It
+	 * holds that text in view (`CordCallState.view_texts`), so the call bar
+	 * counts only what came while this wasn't open.
 	 *
 	 * @module
 	 */

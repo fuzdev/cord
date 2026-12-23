@@ -1,30 +1,10 @@
 <script lang="ts">
 	/**
-	 * The text on a line's call: the log of what's been said since this tab
-	 * joined (`CordCallState.texts`), and the form to say something. The line's
-	 * page shows it only while this tab is on the call.
+	 * The text on a line's call: the log of the call's latest texts
+	 * (`CordCallState.texts`), and the form to say something. Render it only
+	 * while this tab is on the call.
 	 *
-	 * The log is a `CordMessageLog` and the form a `CordMessageForm`, which a
-	 * chat space's page shares; this holds the line's words. Names are read as
-	 * the log shows them, from the cord's member list through `actor_name`,
-	 * and your own reads as "you". The form's draft is a `CordTextDraft` over
-	 * `CordCallState.send_text`, and a counter shows only near
-	 * `CORD_LINE_TEXT_MAX`.
-	 *
-	 * A text that reached the line takes reactions, as a chat message does,
-	 * with the same chips and palette (`CordReactionChips`,
-	 * `CordReactionPalette`): a `react` control among its controls, named for
-	 * its sender ("react to bea's message") and described by its text's body
-	 * (`aria-describedby`), so it's told apart on focus without the log's live
-	 * region reading the body twice, opens the palette under it, one text's at
-	 * a time, the first emoji taking focus; a pick, or Escape, closes it,
-	 * focus going back to the control. The chips name who reacted, as chat's
-	 * do, "you" being the actor seated on the call (the cord's, while the
-	 * seat is lost), the one `react` sends as. Your own reaction shows at once
-	 * (`CordCallState.react`), and one that doesn't go through is taken back
-	 * with words under the text. A text
-	 * that leaves the log (past `CORD_LINE_TEXT_KEPT`) closes its palette,
-	 * focus inside it moving to the log.
+	 * A text takes reactions while `CordCallState.can_react` allows it.
 	 *
 	 * @module
 	 */
@@ -63,7 +43,10 @@
 	// cord's while the seat is lost
 	const self_actor_id = $derived(call_state.self_actor_id ?? cord_page.self_actor_id);
 	const id_prefix = $props.id();
-	/** The id of the text `id`'s body, which its react control is described by. */
+	/**
+	 * The id of the text `id`'s body. It describes the text's react control,
+	 * since the control's name gives only the sender.
+	 */
 	const to_body_id = (id: number): string => `${id_prefix}-body-${id}`;
 
 	/** A reactor as the chips name them, your own as "you". */
@@ -89,7 +72,7 @@
 				};
 	const entries = $derived(texts.map(to_entry));
 
-	/** The texts by their id, for a log entry's controls. */
+	// the texts by their id, for a log entry's controls
 	const text_by_id = $derived(
 		new Map(
 			texts.flatMap((t): Array<[number, CordLineMessage]> => (t.kind === 'text' ? [[t.id, t]] : []))
@@ -108,7 +91,7 @@
 		);
 	};
 
-	/** The id of the text whose palette is open, one at a time; `null` with none. */
+	// the id of the text whose palette is open, one at a time; `null` with none
 	let reacting: number | null = $state.raw(null);
 	const palette_id = `${id_prefix}-palette`;
 	let palette_el: HTMLElement | null = $state.raw(null);
@@ -162,7 +145,7 @@
 	/>
 </section>
 
-<!-- a text's controls: react, once it has reached the line -->
+<!-- a text's controls: react, while it can take one -->
 {#snippet actions(log_entry: CordMessageLogMessage)}
 	{@const entry = text_by_id.get(Number(log_entry.key))}
 	{#if entry && call_state.can_react(entry)}

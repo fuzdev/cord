@@ -1,15 +1,13 @@
 <script lang="ts">
 	/**
 	 * A message's or a post's own controls, chat's and a forum's alike:
-	 * `edit`, then `delete` for your own or `remove` for someone else's, each
-	 * named for what it acts on (`target`, "your message from …", "bea's post
-	 * from …"), so a list doesn't read a row of bare verbs. A delete or a
-	 * remove confirms first, in a popover ("yes, delete it", "yes, remove
-	 * it"). `children` comes before them, as chat's `react` does.
+	 * `children`, `edit`, then `delete` or `remove`, which confirms first in a
+	 * popover. The verbs are named for `target`, so a list doesn't read a row of
+	 * bare ones.
 	 *
-	 * The edit button carries `data-edit-key`, which `use_cord_edit_focus` sends
-	 * focus back to as its edit closes; where focus goes once a confirmed
-	 * delete lands is `CordDeleteFocus`'s.
+	 * Moving focus is the page's: back to the edit button as an edit closes
+	 * (`use_cord_edit_focus`), and on once a confirmed delete lands
+	 * (`CordDeleteFocus`).
 	 *
 	 * @module
 	 */

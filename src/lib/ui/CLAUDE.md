@@ -109,8 +109,8 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
 - **A forum** — `CordForumSpace`, `CordForumThreadForm`, `CordForumThread`,
   `CordForumBackLink`, with `CordWaitingToast`, `CordMark`,
   `CordForumUnreadButton`, and `CordMarkAllRead`
-- **What waits for approval** — `CordHeldPost` (a held post outside a log:
-  a forum's, a held edit, the waiting page's) and `CordHoldControls` (its
+- **What waits for approval** — `CordHeldPost` (a held post, except a new
+  message in chat's log) and `CordHoldControls` (its
   author's and its deciders' controls, chat's log's too); the switches,
   `CordApprovalForm` (the cord's) and `CordSpaceApprovalForm` (a chat or
   forum space's)

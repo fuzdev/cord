@@ -1,13 +1,11 @@
 <script lang="ts">
 	/**
-	 * A checkbox per member, for choosing who sees a restricted space: the
-	 * add form's choice before the space exists, and the settings page's
-	 * list after, where each change is sent as it's made. The cord's owners and
-	 * stewards always see a restricted space, so the caller offers only its
-	 * plain members, and the note under the list says so. A box shows what
-	 * the caller says is chosen (`is_checked`), so a change on its way shows
-	 * as made and one refused goes back; a member whose change is on its way
-	 * holds still (`aria-disabled`, so focus stays).
+	 * A checkbox per member, for choosing who sees a restricted space: the add
+	 * form's choice before the space exists, and the settings page's list after,
+	 * where each change is sent as it's made. The cord's owners and stewards
+	 * always see a restricted space, so give it only the plain members; the note
+	 * under the list says so. A member whose change is on its way holds still
+	 * (`aria-disabled`, so focus stays).
 	 *
 	 * @module
 	 */
@@ -50,7 +48,9 @@
 				checked={is_checked(member.actor_id)}
 				aria-disabled={held}
 				onclick={(e) => {
-					// the caller's state says what's checked, so the box shows it
+					// the caller's state says what's checked, not the box
+					// TODO the box doesn't follow it: once the change has rendered, the canceled
+					// click puts the box back as it was before
 					e.preventDefault();
 					if (!held) onchange(member.actor_id, !is_checked(member.actor_id));
 				}}

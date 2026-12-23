@@ -1,23 +1,19 @@
 <script lang="ts">
 	/**
 	 * The members a message form offers for the `@username` being typed: a
-	 * listbox above the field, and a status that says how many there are.
-	 * `CordTextField` owns the field, the keys, and which option is active
-	 * (named on the field by `aria-activedescendant`), so focus never leaves
-	 * the field: a press on an option keeps it there, hovering one makes it
-	 * active, and a click picks it.
+	 * listbox by the field, and a status that says how many it offers.
+	 * `CordTextField` owns the field, the keys, and which option is active (named
+	 * on the field by `aria-activedescendant`). A press on an option leaves focus
+	 * in the field, hovering one makes it active, and a click picks it.
 	 *
-	 * The list is a manual popover, in the top layer, placed from the field's
-	 * box with `position: fixed`: above it, or below where there's no room
-	 * above and more below, re-measured every frame while open, so it follows
-	 * the field however it moves, hanging from the part of the field a box
-	 * that clips it (the log, or the window) leaves in view, and hidden while
-	 * none is, telling the form (`onshown`) so it offers nothing unseen. An
-	 * edit's form sits inside the log's scroll box, which would clip a list
-	 * positioned inside it. It stays in the form's DOM, under an
-	 * `aria-live="off"` wrapper, so a form inside the live log doesn't read
-	 * its options aloud; the status, a live region of its own, says the count
-	 * as the list opens or its count changes.
+	 * The list is a manual popover, in the top layer, since an edit's form sits
+	 * inside the log's scroll box, which would clip a list positioned inside it.
+	 * It goes above the part of the field that's in view, or below where there's
+	 * no room above and more below.
+	 *
+	 * It stays in the form's DOM, under an `aria-live="off"` wrapper, so a form
+	 * inside the live log doesn't read its options aloud. The status is a live
+	 * region of its own.
 	 *
 	 * @module
 	 */
@@ -69,7 +65,7 @@
 			? candidate.display_name
 			: null;
 
-	/** The space between the field and the list, in pixels. */
+	// the space between the field and the list, in pixels
 	const GAP = 4;
 
 	const status = $derived(

@@ -1,40 +1,13 @@
 <script lang="ts">
 	/**
-	 * The form for writing a message, a line's text, a chat space's, and a
-	 * forum's reply alike. Enter sends and Shift+Enter starts a new line. With
-	 * `enter_sends` off, as a forum's longer posts have it, Enter starts a new
-	 * line and Ctrl+Enter (Cmd+Enter on a Mac) sends (`is_key_send`), and the
-	 * field says so (`aria-keyshortcuts`). The draft is a
-	 * `CordTextDraft`: it clears once `send` takes the text, a refusal that
-	 * never reached the log keeps it with the words for why, and a send that
-	 * fails gives it back while the field is empty. A counter shows only near
-	 * `max`.
+	 * The form for writing a line's text, a chat message, or a forum's reply, and
+	 * for editing a chat message, a reply, or a held post with no title. While
+	 * the mention list is open, it takes its keys first (`CordTextField`).
 	 *
-	 * The same form edits a chat message, over a draft that keeps its text
-	 * until the edit settles (`CordTextDraft`'s `keep`): `submit_label` and
-	 * `label` name it, it shows "saving…" while the edit is on its way, and
-	 * with `oncancel` Escape and a cancel button close it. `autofocus`
-	 * focuses the field as it mounts, the caret at its end.
-	 *
-	 * With `mention_candidates`, typing an `@username` where a mention can
-	 * start offers the matching members (`CordTextField`, the field
-	 * `CordForumThreadForm` writes its post in too): while the list is open
-	 * Enter picks and Escape closes the list, leaving the form open, and once
-	 * it's closed Enter does as above. No key acts while an input method holds
-	 * it (`is_key_composing`).
-	 *
-	 * With `onfiles`, files dropped onto the form or pasted into its field go
-	 * there (a paste of files alone; one with text pastes the text), and the
-	 * form shows a dashed outline while files are dragged over it;
-	 * `attachments` renders under the field, as a chat form's
-	 * `CordAttachmentPicker`. A send that keeps the draft until it lands (a
-	 * message carrying files) shows `pending_label` meanwhile.
-	 *
-	 * A `note` is a quiet line under the form's buttons that the field names
-	 * as its description (`aria-describedby`), read as it's focused rather
-	 * than announced: where what's sent waits for approval, it says so. It
-	 * sits last, so one that comes or goes while the form is open moves
-	 * nothing above it, the field and what's typed included.
+	 * What a submit does to the text is `draft`'s (`CordTextDraft`). It clears as
+	 * `send` takes it, unless the draft or what `send` answers says `keep`: then
+	 * it stays while the send is on its way. What `send` refuses stays, with the
+	 * words for why.
 	 *
 	 * @module
 	 */
@@ -70,12 +43,18 @@
 		draft: CordTextDraft;
 		/** Takes the text or refuses it at once (`CordTextSent`). */
 		send: (text: string) => CordTextSent;
-		/** The longest text `send` takes, in code points after trimming. */
+		/**
+		 * The longest text `send` takes, in code points after trimming. Here it
+		 * only drives the counter.
+		 */
 		max: number;
 		placeholder: string;
-		/** Whether the send button is enabled. */
+		/**
+		 * Whether the send button is enabled. A key that sends still calls `send`,
+		 * which has to refuse for itself.
+		 */
 		can_send?: boolean;
-		/** Called once `send` takes a text. */
+		/** Called as `send` takes a text, before it lands. */
 		onsent?: () => void;
 		/** The field's accessible name. */
 		label?: string;
@@ -83,7 +62,10 @@
 		submit_label?: string;
 		/** The field's name. */
 		name?: string;
-		/** Closes the form, by Escape or its cancel button; absent, neither shows. */
+		/**
+		 * Closes the form, by Escape or its cancel button, while a send is on its
+		 * way too; absent, neither closes it.
+		 */
 		oncancel?: () => void;
 		/** Whether the field takes focus as it mounts, the caret at its end. */
 		autofocus?: boolean;
@@ -92,7 +74,10 @@
 		 * offers none.
 		 */
 		mention_candidates?: (query: string) => ReadonlyArray<CordMentionCandidate>;
-		/** Takes files dropped onto the form or pasted into its field; absent, neither is taken. */
+		/**
+		 * Takes files dropped onto the form or pasted into its field; absent,
+		 * neither is taken. A paste that carries text too pastes the text alone.
+		 */
 		onfiles?: (files: Array<File>) => void;
 		/** Under the field, as the files the message carries; absent, nothing. */
 		attachments?: Snippet;
@@ -105,7 +90,7 @@
 		enter_sends?: boolean;
 		/** The field's height in lines. */
 		rows?: number;
-		/** A quiet line under the buttons, the field's description; absent, none. */
+		/** A quiet line last in the form, the field's description; absent, none. */
 		note?: string | null;
 	} = $props();
 
@@ -149,7 +134,7 @@
 	const uid = $props.id();
 	const note_id = `${uid}-note`;
 
-	/** How close to `max` a draft gets before its counter shows, in code points. */
+	// how close to `max` a draft gets before its counter shows, in code points
 	const COUNTER_SHOWN_WITHIN = 200;
 
 	const length = $derived(cord_text_length(cord_text_trim(draft.text)));

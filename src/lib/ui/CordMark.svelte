@@ -1,16 +1,17 @@
 <script lang="ts">
 	/**
-	 * The mark on an item that's new to the reader, just put in its place in a
-	 * page or unread (`CordForumReading`): a small outlined word beside its
-	 * words, and a tint behind the whole item, both fading once it's been seen
-	 * (`CordMarks`). The word carries the meaning, so the tint is never alone.
+	 * The mark on an item that's new to the reader, such as a reply that has just
+	 * taken its place in a thread, or an unread post (`CordForumReading`): a
+	 * small outlined word beside its words, and a tint behind the whole item,
+	 * both fading once it's been seen (`CordMarks`). The word carries the
+	 * meaning, so the tint is never alone.
 	 * Render it for every item that could be marked; one never marked renders
-	 * nothing, and a faded one keeps the word's room, unseen and unread, so
-	 * nothing moves as it fades.
+	 * nothing, and a faded one keeps the word's room, hidden, so nothing moves as
+	 * it fades.
 	 *
 	 * The tint fills the nearest positioned ancestor, so give the item
-	 * `position: relative` and `isolation: isolate`, which keeps the tint
-	 * behind its words and over what's outside it.
+	 * `position: relative` and `isolation: isolate`, which keeps the tint behind
+	 * its words and over what's outside it.
 	 *
 	 * @module
 	 */

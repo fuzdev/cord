@@ -1,29 +1,18 @@
 <script lang="ts">
 	/**
-	 * A thread's "{n} unread", which goes to the next unread post, and above
-	 * it, while any of those mention the reader, "@{n}", which goes to the next
-	 * of them. They stay in the bottom corner of the view as the thread
-	 * scrolls, over the content on the side away from where a post's words
-	 * start, beside the place of the page's `CordWaitingToast`, or a row above
-	 * it where the two wouldn't fit.
+	 * A thread's "{n} unread", which goes to the next unread post, and above it,
+	 * while any of those mention the reader, "@{n}", which goes to the next of
+	 * them. They stay in the bottom corner of the view as the thread scrolls.
+	 * Each has a row of its own, "{n} unread" the lower, so neither moves as a
+	 * number changes or "@{n}" goes.
 	 *
-	 * **The pair.** Each sits on a row of its own, its end against the corner,
-	 * "{n} unread" the lower: so neither's number changing width, nor "@{n}"
-	 * coming or going, moves the other, and "{n} unread", which is there
-	 * whenever "@{n}" is, never moves at all. "@{n}" is named in words ("1
-	 * unread mentioning you, go to the next"), and goes before "{n} unread" in
-	 * the tab order, as it's read top to bottom. Nothing moves as a number
-	 * drops and its button goes. Focus on a button as it goes moves to their
-	 * place. The numbers aren't announced as they drop, which would talk over
-	 * what's being read.
+	 * Render it in a layer over the posts, for it to stick in, with
+	 * `pointer-events: none` so presses reach them (the buttons take theirs
+	 * back). Put it ahead of the posts, so a keyboard meets it first. It lies over
+	 * what's in that corner, so hide the layer while a control there has focus.
 	 *
-	 * The page gives it a layer over the posts to stick in, rendered ahead of
-	 * them, so a keyboard meets it before them and not after, and hides the
-	 * layer while a form or the post's own button has focus.
-	 *
-	 * Each is one of two ways to its next post: the one it goes to offers the
-	 * same, since going back up to this by keyboard would pass everything
-	 * between (`CordForumThread`).
+	 * Focus on a button as it goes moves to the buttons' place. The numbers
+	 * aren't announced as they drop, which would talk over what's being read.
 	 *
 	 * @module
 	 */
@@ -36,9 +25,9 @@
 		onpress,
 		onmention
 	}: {
-		/** How many are unread; nothing shows for none. */
+		/** How many are unread; with none, neither button shows. */
 		count: number;
-		/** How many of those mention the reader; "@{n}" shows for any. */
+		/** How many of those mention the reader; "@{n}" shows for any, given `onmention`. */
 		mentions?: number;
 		onpress: () => void;
 		onmention?: () => void;
