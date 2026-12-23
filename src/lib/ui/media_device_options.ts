@@ -1,9 +1,3 @@
-/**
- * The devices the a/v check offers to pick from, in words.
- *
- * @module
- */
-
 /** A device to pick: its id, the empty string for the browser's default. */
 export interface MediaDeviceOption {
 	value: string;
@@ -12,9 +6,10 @@ export interface MediaDeviceOption {
 
 /**
  * The default, then each device by its name, or numbered until a permission
- * shows the names. Left out are the browser's own entry for the default, and
- * the blank one Chromium lists before a permission. Two devices of one model
- * share a name, so a repeat is numbered.
+ * shows the names. A Linux `Monitor of` input also says it's computer audio.
+ * Left out are the browser's own entry for the default, and the blank one
+ * Chromium lists before a permission. Two devices of one model share a name, so
+ * a repeat is numbered.
  *
  * @param devices - devices of one kind, in the browser's order
  * @param unnamed - what to call a device with no name, before its number

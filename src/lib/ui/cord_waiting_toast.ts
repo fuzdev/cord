@@ -1,7 +1,7 @@
 /**
  * What a `CordWaitingToast.svelte` says, what a list's marks say once it's
- * pressed, and how far it moves out of the way:
- * pure, so both are tested without a layout.
+ * pressed, and how far it moves out of the way, all pure, so they're tested
+ * without a layout.
  *
  * @module
  */
@@ -11,11 +11,15 @@ export const to_cord_new_replies_words = (count: number): string =>
 	count === 0 ? '' : count === 1 ? '1 new reply' : `${count} new replies`;
 
 /**
- * The words for `count` threads waiting on a forum's list, empty for none:
- * new threads when every one with something new is (`count_new` of
- * `count_active`), else activity in those with something new, a mix of new
- * ones and new replies too; with nothing new in any (a pin or an unpin moved
- * them), only that the order changed.
+ * The words for `count` threads waiting on a forum's list:
+ *
+ * - empty when `count` is `0`
+ * - that the order changed, when `count_active` is `0`, as when a pin moved them
+ * - how many new threads, when `count_new` equals `count_active`
+ * - else new activity, in `count_active` threads
+ *
+ * @param count_new - how many are brand new
+ * @param count_active - how many have something new, the brand new ones among them
  */
 export const to_cord_new_threads_words = (
 	count: number,
@@ -30,7 +34,7 @@ export const to_cord_new_threads_words = (
 	return `new activity in ${count_active === 1 ? '1 thread' : `${count_active} threads`}`;
 };
 
-/** What the mark on a thread a press added or moved says, by whether it's brand new. */
+/** What the mark on a thread with something new says, by whether it's brand new. */
 export const to_cord_thread_mark_word = (is_new: boolean): string =>
 	is_new ? 'new' : 'new replies';
 
@@ -43,7 +47,7 @@ export type CordToastBox = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
  *
  * @param toast - where the toast rests
  * @param avoid - what it must not cover
- * @param gap - the least space to leave between the two
+ * @param gap - the least space to leave above or below `avoid`; beside it, none is needed
  */
 export const to_cord_toast_lift = (
 	toast: CordToastBox,

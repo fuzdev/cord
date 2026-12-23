@@ -1,9 +1,3 @@
-/**
- * Reading a cord route's params.
- *
- * @module
- */
-
 import { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { parse } from '@fuzdev/fuz_schema/schema.ts';
 

@@ -10,16 +10,15 @@
  * (`get_subscribed`, the subscriptions' tokens), and whether the page is
  * visible. A cord loads each time its subscription is answered, on every
  * connection, so a reconnect catches up on what it missed while pushes
- * couldn't reach it; and every cord loads again when the page comes back into
- * view, since another tab or device may have read meanwhile and no push says
- * so.
+ * couldn't reach it. Every cord whose subscription has been answered loads
+ * again when the page comes back into view, since another tab or device may
+ * have read meanwhile and no push says so.
  *
- * One load per cord runs at a time: asked again while one runs, it loads once
- * more after it. One that fails is tried again on a backoff (`CordBackoff`),
- * since nothing else would bring what was missed at a reconnect; whatever
- * asks meanwhile waits for that try, while a new subscription, the page
- * coming back into view, and a load asked `at_once` don't. A refusal saying
- * the reader is out of the cord ends it.
+ * One load per cord runs at a time (`load`). One that fails is tried again on a
+ * backoff (`CordBackoff`), since nothing else would bring what was missed at a
+ * reconnect. A new subscription doesn't wait for that try, nor does the page
+ * coming back into view, unless it came back while the failed load still ran. A
+ * refusal saying the reader is out of the cord isn't tried again.
  *
  * A load's answer can be older than a push that came while it was on its way,
  * so what's pushed meanwhile is kept (`hear`) and handed to `apply` with the
@@ -42,7 +41,7 @@ export interface CordUnreadSources {
 	get_cord_ids: () => ReadonlyArray<Uuid>;
 	/** Each cord's subscription token (`CordSubscriptionsState.subscribed`). Reactive. */
 	get_subscribed: () => ReadonlyMap<Uuid, number>;
-	/** Whether the page is visible; coming back into view loads every cord again. */
+	/** Whether the page is visible; coming back into view loads again (the module doc). Reactive. */
 	visibility: CordVisibility;
 	/** Where a failed load goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
@@ -67,7 +66,7 @@ export interface CordUnreadLoaderOptions<TOutput, THeard> extends CordUnreadSour
 
 /** A cord loaded for, and the pushes heard while a load is on its way. */
 interface CordUnreadCord<THeard> {
-	/** The subscription token the last load was for, `null` before one. */
+	/** The newest subscription token synced, `null` before one. */
 	token: number | null;
 	loading: boolean;
 	/** Asked to load while one was on its way: load once more after it. */
@@ -129,7 +128,10 @@ export class CordUnreadLoader<TOutput, THeard> {
 		});
 	}
 
-	/** Forget every cord, dropping any answer on its way, and load afresh. */
+	/**
+	 * Forget every cord without calling `on_dropped`, dropping any answer on its
+	 * way, and load afresh. It reads trackably, as `sync` does.
+	 */
 	reset(): void {
 		for (const cord of this.#cords.values()) cord.backoff.cancel();
 		this.#cords.clear();
@@ -148,9 +150,10 @@ export class CordUnreadLoader<TOutput, THeard> {
 	}
 
 	/**
-	 * Load for `cord_id`, or once more after the load on its way; a cord the
-	 * rail doesn't hold is left alone. While a failed load waits out its
-	 * backoff, only `at_once` loads sooner.
+	 * Load for `cord_id`, subscribed or not; a cord the rail doesn't hold is left
+	 * alone. While a load is on its way, it loads once more after that one
+	 * succeeds; if that one fails, its retry, if any, serves instead. While a
+	 * failed load waits out its backoff, only `at_once` loads sooner.
 	 */
 	load(cord_id: Uuid, at_once = false): void {
 		const cord = this.#cords.get(cord_id);

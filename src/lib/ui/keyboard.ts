@@ -1,22 +1,15 @@
 /**
- * Keyboard helpers the forms share.
- *
- * @module
- */
-
-/**
  * Whether an input method holds the key (`isComposing`, `Process`, or key
  * code 229, which Safari sends on the Enter that confirms its text): the key
- * is the IME's, so no form acts on it.
+ * is the IME's, so a handler should leave it alone.
  */
 export const is_key_composing = (event: {
 	readonly isComposing: boolean;
 	readonly key: string;
-	/** The legacy key code: lib.dom marks it deprecated, yet it's 229 while an IME holds the key. */
 	readonly keyCode?: number;
 }): boolean => event.isComposing || event.key === 'Process' || event.keyCode === 229;
 
-/** The keys of a key event a form's Enter decision reads. */
+/** What `is_key_send` reads of a key event. */
 export interface CordEnterKey {
 	readonly key: string;
 	readonly shiftKey: boolean;
@@ -27,12 +20,9 @@ export interface CordEnterKey {
 }
 
 /**
- * Whether a key sends a text form: Enter without Shift when Enter sends (a
- * chat's or a line's form), else only Ctrl+Enter or Cmd+Enter (a forum's,
- * where Enter is a new line). Never a key an input method holds
- * (`is_key_composing`), and never Shift+Enter, the new line either way.
- *
- * @param enter_sends - whether a plain Enter sends
+ * Whether a key sends a text form: Enter when `enter_sends`, else only
+ * Ctrl+Enter or Cmd+Enter. Never with Shift, and never a key an input method
+ * holds (`is_key_composing`).
  */
 export const is_key_send = (event: CordEnterKey, enter_sends: boolean): boolean => {
 	if (is_key_composing(event) || event.key !== 'Enter' || event.shiftKey) return false;

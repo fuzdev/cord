@@ -3,15 +3,9 @@
  * create form behind it, one cord, and the instance admins' ops list.
  *
  * Each class holds `AsyncSlot`s from fuz_app, one per operation, and calls
- * the throwing RPC proxy. The root layout provides the one `CordsState`
- * through `cords_state_context`, which the rail and the home page share;
- * pages construct the others with the `api` from `cord_rpc_context`
- * (`CordState` through a cord's `CordPageState`).
- * Every slot keeps its failure as fuz_app's `RequestError`, which a page
- * words through `cord_errors.ts` (`use_format_cord_error`), so a name the
- * server refuses shows the name rules and a dropped connection reads in
- * cord's words; `CordPageState` reads a load's refusal reason from its
- * `error_data` with `rpc_error_reason`.
+ * the throwing RPC proxy (`CordRpc.api`). A slot keeps its failure as fuz_app's
+ * `RequestError`, which a page words through `use_format_cord_error`
+ * (`ui/cord_errors.ts`).
  *
  * @module
  */
@@ -44,7 +38,10 @@ export class CordsState {
 	readonly list: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
 	readonly create: AsyncSlot<CordCreateOutput> = new AsyncSlot();
 
-	/** The caller's cords, in the order they joined them. */
+	/**
+	 * The caller's cords, by when they were given their role there, oldest first,
+	 * so a role change moves a cord to the end at the next fetch.
+	 */
 	cords: Array<CordJson> = $state.raw([]);
 	/**
 	 * Whether `cords` is a loaded list: set by a fetch that succeeds and
@@ -79,7 +76,9 @@ export class CordsState {
 	 * Create a cord and add it to the end of the list, where the newest
 	 * membership goes, unless a read lists it already.
 	 *
-	 * @returns the new cord, or `undefined` when creation failed (the error is on `create`)
+	 * @returns the new cord, or `undefined` when creation failed (the error is on
+	 * `create`), or when a `reset` or a later create came before the answer, with
+	 * no error though the cord may exist
 	 */
 	async create_cord(name: string): Promise<CordJson | undefined> {
 		const result = await this.create.run(() => this.#api.cord_create({ name }));
@@ -114,19 +113,18 @@ export class CordsState {
 }
 
 /**
- * Svelte context for the signed-in account's `CordsState`, which the root
- * layout provides, fetches when an account signs in, and resets when it
- * signs out.
+ * Svelte context for the signed-in account's one `CordsState`, which the root
+ * layout provides, resets whenever the account changes, and fetches when one
+ * signs in.
  */
 export const cords_state_context = create_context<CordsState>();
 
-/** Options for `CordState`. */
 export interface CordStateOptions extends CordsStateOptions {
 	/**
-	 * Called with a renamed cord the server answers after the state has
-	 * moved to another cord and dropped the rename, so a list kept elsewhere
-	 * (the rail's) still learns the new name; a rename of the cord still
-	 * shown arrives through `cord` instead.
+	 * Called with a renamed cord the server answers while `CordState.cord` isn't
+	 * that cord, because a `fetch` moved to another or cleared it, so a list kept
+	 * elsewhere (the rail's) still learns the new name. For the cord still shown,
+	 * read `cord` instead.
 	 */
 	on_renamed?: (cord: CordJson) => void;
 }
@@ -135,13 +133,13 @@ export interface CordStateOptions extends CordsStateOptions {
  * One cord, as its pages show it, renaming it, and turning its approval on
  * or off.
  *
- * **Kept fresh.** Another tab's or person's change to the cord (its
- * approval switch, the viewer's role) reaches an open page through `reload`,
- * which the cord layout calls on each `cord_spaces_changed`, and on each new
- * subscription after the first, which may have missed one: a quiet read
- * again that keeps the cord shown meanwhile and shows no failure, the cord
- * shown standing. A write of this tab's own answered meanwhile supersedes a
- * reload on its way, which may have read the cord before it.
+ * **Kept fresh.** Another tab's or person's change to the cord's approval
+ * switch or the viewer's role reaches an open page through `reload`, which the
+ * cord layout calls on each `cord_spaces_changed`, and on each new subscription
+ * after the first, which may have missed one. A rename pushes nothing, so
+ * another's shows only at the next `reload` or `fetch`. A write of this tab's
+ * own answered meanwhile supersedes a reload on its way, which may have read the
+ * cord before it.
  */
 export class CordState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
@@ -149,14 +147,14 @@ export class CordState {
 
 	readonly load: AsyncSlot = new AsyncSlot();
 	readonly rename: AsyncSlot<CordUpdateOutput> = new AsyncSlot();
-	/** Turning the cord's approval on or off, its owners'. */
+	/** Turning the cord's approval on or off. */
 	readonly approval: AsyncSlot<CordApprovalSetOutput> = new AsyncSlot();
 	/** A quiet read again of the cord shown (`reload`); nothing shows its failure. */
 	readonly reloading: AsyncSlot = new AsyncSlot();
 
 	/** The cord the last fetch asked for, or `null` before the first. */
 	cord_id: Uuid | null = $state.raw(null);
-	/** The cord once loaded; `null` before that, and when it isn't found. */
+	/** The cord, `null` while it isn't loaded: from the start of each `fetch`, and after one that fails. */
 	cord: CordJson | null = $state.raw(null);
 
 	constructor(options: CordStateOptions) {
@@ -166,8 +164,8 @@ export class CordState {
 
 	/**
 	 * Load the cord `cord_id`, clearing any cord shown before. Moving to
-	 * another cord also drops a rename of the last one, running or done, so
-	 * its result and error stay with the cord it named.
+	 * another cord also resets `rename` and `approval`, running or done, so
+	 * neither's result or error shows on the new one.
 	 */
 	async fetch(cord_id: Uuid): Promise<void> {
 		// untracked: an effect calling this must not depend on the `cord_id` it writes
@@ -191,7 +189,10 @@ export class CordState {
 	/**
 	 * Rename the loaded cord.
 	 *
-	 * @returns whether the rename succeeded
+	 * @returns whether the rename succeeded (the error is on `rename`). It can be
+	 * `false` with no error: no cord was loaded, so nothing was sent, or a move to
+	 * another cord or a later rename came before the answer, though this one may
+	 * have landed.
 	 */
 	async rename_cord(name: string): Promise<boolean> {
 		const cord = this.cord;
@@ -213,7 +214,9 @@ export class CordState {
 	/**
 	 * Turn the loaded cord's approval on or off, as one of its owners.
 	 *
-	 * @returns whether the change succeeded (the error is on `approval`)
+	 * @returns whether the change succeeded (the error is on `approval`). It can be
+	 * `false` with no error: no cord was loaded, so nothing was sent, or a `fetch`
+	 * or a later change came before the answer, though this one may have landed.
 	 */
 	async set_approval(approval_required: boolean): Promise<boolean> {
 		const cord = this.cord;
@@ -230,9 +233,9 @@ export class CordState {
 	/**
 	 * Read the cord `cord_id` again quietly, when it's the one shown: the
 	 * cord stays shown while the read is on its way, and a failure changes
-	 * nothing. A load on its way, or no cord shown, leaves it to the load.
-	 * A newer reload supersedes an older one. Reads nothing trackably, so an
-	 * `$effect` or a push's handler may call it.
+	 * nothing. Does nothing while a load is on its way. A newer reload
+	 * supersedes an older one. Reads nothing trackably, so an `$effect` or a
+	 * push's handler may call it.
 	 */
 	async reload(cord_id: Uuid): Promise<void> {
 		const shown = untrack(() => this.cord?.id === cord_id && !this.load.loading);
@@ -258,7 +261,6 @@ export class AdminCordsState {
 		this.#api = options.api;
 	}
 
-	/** Load every cord. */
 	async fetch(): Promise<void> {
 		await this.list.run(async (signal) => {
 			const { cords } = await this.#api.cord_admin_list({}, { signal });
