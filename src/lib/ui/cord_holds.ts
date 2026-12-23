@@ -173,9 +173,10 @@ export interface CordHoldEntry {
 	/** Its kind's copy of the post it held has arrived: it never shows again. */
 	written: boolean;
 	/**
-	 * Set as a read lacks it, or a verb finds it gone: the number of the last
-	 * read begun then, counted as reads begin. It's hidden until a read begun
-	 * later lists it again; `null` while it isn't.
+	 * Set as a read lacks it, or a verb finds it gone: the number of that read,
+	 * or of the last read begun when the verb found it gone, whichever is
+	 * higher, counted as reads begin. It's hidden until a read of a higher
+	 * number lists it again; `null` while it isn't.
 	 */
 	dropped_as_of_read: number | null;
 }

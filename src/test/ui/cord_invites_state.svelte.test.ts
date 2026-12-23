@@ -192,6 +192,32 @@ describe('CordInvitesState', () => {
 		assert.isNull(state.minted);
 	});
 
+	test('create_invite holds the link once when a read lists it before the mint answers', async () => {
+		let minted = false;
+		let answer_create!: () => void;
+		const state = new CordInvitesState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_invite_list: () =>
+					Promise.resolve({ invites: minted ? [invite({ use_count: 1 })] : [] }),
+				cord_invite_create: async () => {
+					minted = true;
+					await new Promise<void>((r) => (answer_create = r));
+					return { invite: invite(), token: 'tok' };
+				}
+			})
+		});
+		await state.fetch(CORD_ID);
+		const creating = state.create_invite({ cord_id: CORD_ID });
+		await state.fetch(CORD_ID);
+		answer_create();
+		assert.isTrue(await creating);
+		assert.deepEqual(
+			state.invites.map((i) => i.id),
+			[INVITE_ID]
+		);
+		assert.strictEqual(state.invites[0]?.use_count, 1, 'the read’s copy is the newer');
+	});
+
 	test('a refused mint keeps its reason in words', async () => {
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({

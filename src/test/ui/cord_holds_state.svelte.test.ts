@@ -307,6 +307,28 @@ describe('CordHoldsState', () => {
 		);
 	});
 
+	test('a hold a verb found gone stays hidden from every read begun before, even as one lacks it', async () => {
+		const hold = create_chat_hold(1, { author_id: OTHER_AUTHOR });
+		const held = hold_lists();
+		const state = create_state({
+			...held.methods,
+			cord_hold_approve: () => Promise.reject(rpc_error(ERROR_CORD_HOLD_NOT_FOUND))
+		});
+		const fetched = state.fetch(CORD);
+		held.calls[0]!.answer([hold]);
+		await fetched;
+		// a catch-up read, then a fetch of the loaded cord, both on their way
+		state.set_subscribed(1);
+		const refetched = state.fetch(CORD);
+		assert.lengthOf(held.calls, 3);
+		assert.isFalse(await state.approve(hold));
+		held.calls[1]!.answer([]);
+		await wait();
+		held.calls[2]!.answer([hold]);
+		await refetched;
+		assert.deepEqual(state.open, []);
+	});
+
 	test('a read as a decider lists others’ holds, and again after a read as a member', async () => {
 		const held = hold_lists();
 		const state = create_state(held.methods);

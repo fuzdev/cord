@@ -274,8 +274,8 @@ export class CordHoldsState {
 
 	/**
 	 * Merge a read's holds, and drop the ones it lacks that weren't pushed
-	 * while it was on its way: those are gone, the read being the whole list,
-	 * until a later read lists them again.
+	 * while it was on its way: those are gone, the read being the whole list
+	 * (`CordHoldEntry.dropped_as_of_read`).
 	 */
 	#take_list(holds: ReadonlyArray<CordHoldJson>, pushed: ReadonlySet<Uuid>, read: number): void {
 		const entries = new Map(this.entries);
@@ -288,7 +288,9 @@ export class CordHoldsState {
 		for (const [id, entry] of entries) {
 			if (listed.has(id) || pushed.has(id)) continue;
 			// gone without a push: dropped, its copy kept to merge as pushes come
-			entries.set(id, { ...entry, awaiting_write: false, dropped_as_of_read: read });
+			// a verb may have dropped it since this read began, by a later number, which stands
+			const dropped_as_of_read = Math.max(read, entry.dropped_as_of_read ?? 0);
+			entries.set(id, { ...entry, awaiting_write: false, dropped_as_of_read });
 		}
 		this.entries = entries;
 	}

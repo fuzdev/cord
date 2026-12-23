@@ -214,8 +214,9 @@ export class CordInvitesState {
 
 	/**
 	 * Mint a link, keep it with its token in `minted`, and put it at the
-	 * head of the loaded list, newest first as the server lists them. A list
-	 * that isn't loaded (still loading, or failed) is fetched instead.
+	 * head of the loaded list, newest first as the server lists them, unless
+	 * a read lists it already. A list that isn't loaded (still loading, or
+	 * failed) is fetched instead.
 	 *
 	 * @returns whether minting succeeded (the error is on `create`)
 	 */
@@ -226,7 +227,10 @@ export class CordInvitesState {
 		if (this.cord_id !== request.cord_id) return true;
 		this.minted = { invite: result.invite, token: result.token };
 		if (this.list.succeeded) {
-			this.invites = [result.invite, ...this.invites];
+			// a read since the mint may list it already, as a copy no older than this one
+			if (!this.invites.some((i) => i.id === result.invite.id)) {
+				this.invites = [result.invite, ...this.invites];
+			}
 		} else {
 			await this.fetch(request.cord_id);
 		}
