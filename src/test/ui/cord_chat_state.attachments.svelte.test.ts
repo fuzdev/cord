@@ -14,6 +14,10 @@ import {
 	type CordChatMessageListOutput
 } from '#lib/cord_action_specs.ts';
 import {
+	CordAttachmentUploads,
+	send_cord_chat_form
+} from '#lib/ui/cord_attachment_uploads.svelte.ts';
+import {
 	CORD_CHAT_SEND_DEADLINE,
 	CordChatState,
 	type CordChatSendFiles
@@ -438,6 +442,62 @@ describe('CordChatState files', () => {
 		const changed = new CordTextDraft({ text: 'look, and more' });
 		changed.landed('look');
 		assert.strictEqual(changed.text, 'look, and more', 'what was typed since stays');
+	});
+
+	describe('sending the form', () => {
+		/** The form after `look` went out alone, its one file taken off while it waited, and was lost. */
+		const lost_without_its_file = async () => {
+			const { chat, creates } = await open();
+			const uploads = new CordAttachmentUploads({
+				...IDS,
+				transport: () => new Promise(() => {}),
+				object_urls: null,
+				timers: new FakeTimers()
+			});
+			const draft = new CordTextDraft({ text: 'look' });
+			const submit = async () => {
+				draft.submit((text) => send_cord_chat_form(chat, uploads, text));
+				await wait();
+			};
+			uploads.add([Object.assign(new Blob(['abc'], { type: 'image/png' }), { name: 'cat.png' })]);
+			await submit();
+			assert.strictEqual(creates.length, 0, 'waits for the file');
+			uploads.remove(uploads.files[0]!.key);
+			await wait();
+			assert.notProperty(creates[0]!.input, 'attachments');
+			creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
+			await wait();
+			assert.strictEqual(draft.refusal, CORD_CHAT_MESSAGE_UNKNOWN_MESSAGE);
+			assert.strictEqual(draft.text, 'look');
+			return { chat, creates, uploads, draft, submit };
+		};
+
+		test('the same words again repeat the nonce, until they land', async () => {
+			const { chat, creates, draft, submit } = await lost_without_its_file();
+			await submit();
+			assert.strictEqual(creates.length, 2);
+			assert.strictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
+			creates[1]!.answer({ ...message(2, { body: 'look' }), author_id: ME });
+			await wait();
+			assert.strictEqual(draft.text, '');
+			assert.lengthOf(chat.messages, 2);
+			// written, so the same words are a new message now
+			draft.text = 'look';
+			await submit();
+			assert.notStrictEqual(creates[2]!.input.nonce, creates[0]!.input.nonce);
+		});
+
+		test('other words after that are a message of their own, shown at once', async () => {
+			const { chat, creates, draft, submit } = await lost_without_its_file();
+			draft.text = 'never mind';
+			await submit();
+			assert.strictEqual(draft.text, '', 'cleared with no wait on the server');
+			assert.deepEqual(
+				chat.unsent.map((e) => e.body),
+				['never mind']
+			);
+			assert.notStrictEqual(creates[1]!.input.nonce, creates[0]!.input.nonce);
+		});
 	});
 
 	describe('editing', () => {

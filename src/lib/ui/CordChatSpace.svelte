@@ -21,7 +21,6 @@
 
 	import {
 		CORD_CHAT_MESSAGE_MAX,
-		ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
 		CORD_REACTION_EMOJIS,
 		type CordReactionEmoji,
 		type CordHoldJson,
@@ -68,12 +67,12 @@
 	import CordMessageAttachments from './CordMessageAttachments.svelte';
 	import {
 		CordAttachmentUploads,
-		create_cord_attachment_xhr_transport
+		create_cord_attachment_xhr_transport,
+		send_cord_chat_form
 	} from './cord_attachment_uploads.svelte.ts';
 	import { CordSpaceMentions } from './cord_mentions.ts';
 	import { CordNow, to_cord_short_time } from './cord_time.svelte.ts';
 	import {
-		CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
 		CORD_CHAT_EDIT_GONE_MESSAGE,
 		CORD_CHAT_REMOVE_REQUEST_ERROR_REASONS,
 		use_format_cord_error
@@ -327,27 +326,8 @@
 		e.dataTransfer.dropEffect = 'none';
 	};
 
-	/**
-	 * Send the draft: with the form's files, kept in the form until the
-	 * message lands; files the server no longer holds as yours upload again.
-	 */
-	const send = (text: string): CordTextSent => {
-		if (!uploads.files.length) return chat.send(text);
-		if (uploads.failed) return { ok: false, message: CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE };
-		const sent = chat.send(text, { nonce: uploads.take_nonce(text), ready: () => uploads.ready() });
-		if (!sent.ok) return sent;
-		return {
-			...sent,
-			settled: sent.settled.then((settled) => {
-				if (settled.ok) {
-					uploads.clear();
-				} else if (settled.reason === ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD) {
-					uploads.reupload();
-				}
-				return settled;
-			})
-		};
-	};
+	/** Send the draft, with the form's files. */
+	const send = (text: string): CordTextSent => send_cord_chat_form(chat, uploads, text);
 
 	// the sent messages by their key, for a log entry's controls
 	const sent_by_key = $derived(new Map(chat.messages.map((e) => [e.key, e])));

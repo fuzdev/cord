@@ -16,8 +16,8 @@
  * **Order.** A socket's requests run concurrently, so two sets on their way
  * at once can answer in either order: each answer is kept as it comes, and
  * once the last is answered the setting loads again, to set it right. A load
- * may predate a set that began during it, so it's dropped, and asked again
- * once no set is on its way.
+ * may predate a set that was on its way during any of it, so it's dropped, and
+ * asked again once no set is on its way.
  *
  * A set replaced by a later one of the same flag or cord, or cut off by
  * `reset`, answers `false` with no error, its answer dropped, though it may
@@ -121,11 +121,12 @@ export class CordPresenceState {
 	async fetch(): Promise<void> {
 		const epoch = this.#epoch;
 		const writes = this.#writes_begun;
+		const writing = this.#writing > 0;
 		await this.load.run(async (signal) => {
 			const setting = await this.#api.cord_presence_get({}, { signal });
 			if (signal.aborted || epoch !== this.#epoch) return;
-			if (writes !== this.#writes_begun || this.#writing > 0) {
-				// a set began meanwhile: its answer holds the setting, or a load follows it
+			if (writing || writes !== this.#writes_begun) {
+				// a set was on its way meanwhile: its answer holds the setting, or a load follows it
 				if (this.#writing > 0) this.#load_owed = true;
 				else void this.fetch();
 				return;

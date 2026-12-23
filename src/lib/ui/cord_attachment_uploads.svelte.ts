@@ -33,14 +33,17 @@ import type { Result } from '@fuzdev/fuz_util/result.ts';
 import {
 	CORD_CHAT_ATTACHMENTS_PATH,
 	CordChatAttachmentUploadOutput,
+	ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
 	ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY,
 	type CordChatAttachmentInput
 } from '../cord_action_specs.ts';
 import { cord_attachment_is_inline, to_cord_attachment_check } from './cord_attachments.ts';
+import type { CordChatState } from './cord_chat_state.svelte.ts';
 import {
 	CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
 	CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE
 } from './cord_errors.ts';
+import type { CordTextSent } from './cord_text_draft.svelte.ts';
 
 /**
  * The first wait before a busy upload is tried again, in milliseconds, and the
@@ -201,11 +204,19 @@ export class CordAttachmentUploads {
 	 * fresh one.
 	 */
 	take_nonce(text: string): string {
-		if (this.#nonce === null || this.#sent_text !== text) {
+		if (!this.is_resend(text)) {
 			this.#nonce = crypto.randomUUID();
 			this.#sent_text = text;
 		}
-		return this.#nonce;
+		return this.#nonce!;
+	}
+
+	/**
+	 * Whether `take_nonce(text)` would give the last send's nonce again, files
+	 * left or not: every one may have been taken off while that send waited.
+	 */
+	is_resend(text: string): boolean {
+		return this.#nonce !== null && this.#sent_text === text;
 	}
 
 	/**
@@ -470,6 +481,37 @@ export class CordAttachmentUploads {
 		this.#update(key, (f) => ({ ...f, status: 'failed', loaded: 0, error }));
 	}
 }
+
+/**
+ * Send a form's `text` to its space, with the files `uploads` holds. The files, and
+ * the text (the answer's `keep`), stay in the form until the message lands. Files the
+ * server no longer holds as the uploader's upload again.
+ *
+ * Without files `text` goes as `CordChatState.send` sends one, unless it's the last
+ * send's again (`CordAttachmentUploads.is_resend`), which repeats that send's nonce.
+ * With a file that failed nothing is sent, and the answer has words for why.
+ */
+export const send_cord_chat_form = (
+	chat: Pick<CordChatState, 'send'>,
+	uploads: CordAttachmentUploads,
+	text: string
+): CordTextSent => {
+	if (!uploads.files.length && !uploads.is_resend(text)) return chat.send(text);
+	if (uploads.failed) return { ok: false, message: CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE };
+	const sent = chat.send(text, { nonce: uploads.take_nonce(text), ready: () => uploads.ready() });
+	if (!sent.ok) return sent;
+	return {
+		...sent,
+		settled: sent.settled.then((settled) => {
+			if (settled.ok) {
+				uploads.clear();
+			} else if (settled.reason === ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD) {
+				uploads.reupload();
+			}
+			return settled;
+		})
+	};
+};
 
 /** A REST refusal's `error`, `null` without one. */
 const to_error_code = (body: unknown): string | null => {

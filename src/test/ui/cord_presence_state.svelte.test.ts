@@ -11,6 +11,7 @@ import {
 } from '#lib/ui/cord_presence_state.svelte.ts';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { cord_error_text } from './cord_error_text.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const PORCH = 'c0000000-0000-4000-8000-000000000001' as Uuid;
 const BARN = 'c0000000-0000-4000-8000-000000000002' as Uuid;
@@ -157,6 +158,25 @@ describe('CordPresenceState', () => {
 		await settle();
 		assert.isTrue(state.visible);
 		assert.strictEqual(gets.length, 2);
+	});
+
+	test('a load begun while a set is on its way is asked again once it’s answered', async () => {
+		const gets = hold_calls(['cord_presence_get']);
+		const sets = hold_calls(['cord_presence_set']);
+		const state = new CordPresenceState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({ ...gets.methods, ...sets.methods })
+		});
+		const setting = state.set_visible(true);
+		void state.fetch();
+		sets.calls[0]!.answer({ visible: true, cords: [] });
+		await setting;
+		gets.calls[0]!.answer({ visible: false, cords: [] }); // read before the set
+		await settle();
+		assert.isTrue(state.visible);
+		assert.strictEqual(gets.calls.length, 2, 'asked again');
+		gets.calls[1]!.answer({ visible: true, cords: [] });
+		await settle();
+		assert.isTrue(state.visible);
 	});
 
 	test('a reset forgets the setting, and an answer for the account before is dropped', async () => {

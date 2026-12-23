@@ -283,6 +283,36 @@ describe('CordSpaceAudienceState', () => {
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
 	});
 
+	test('a load begun while a change is on its way is asked again once it’s answered', async () => {
+		const { audience, changes, lists } = await loaded();
+		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
+		void audience.fetch(PORCH, HEARTH);
+		changes[0]!.answer(restricted(BEA, DEE));
+		await added;
+		lists[1]!.answer(restricted(BEA)); // read before the add
+		await wait();
+		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
+		assert.strictEqual(lists.length, 3, 'asked again');
+		lists[2]!.answer(restricted(BEA, DEE));
+		await wait();
+		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
+	});
+
+	test('a load begun and answered while a change is on its way leaves the list to it', async () => {
+		const { audience, changes, lists } = await loaded();
+		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
+		void audience.fetch(PORCH, HEARTH);
+		lists[1]!.answer(restricted()); // someone else took bea off
+		await wait();
+		assert.strictEqual(lists.length, 2, 'not asked again yet');
+		changes[0]!.fail(rpc_error('rate_limited'));
+		assert.isFalse(await added);
+		assert.strictEqual(lists.length, 3, 'the refusal holds no list, so it’s asked again');
+		lists[2]!.answer(restricted());
+		await wait();
+		assert.deepEqual(audience.get(HEARTH)?.actor_ids, []);
+	});
+
 	test('phrase names the list from the lent members, and only for their cord', async () => {
 		const { audience } = await loaded(restricted(BEA, DEE));
 		assert.strictEqual(

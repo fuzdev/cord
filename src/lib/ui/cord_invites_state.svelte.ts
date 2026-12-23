@@ -259,6 +259,8 @@ export class CordInvitesState {
 			return false;
 		}
 		this.invites = this.invites.map((i) => (i.id === invite_id ? result.invite : i));
+		// a read in flight may have read the list before the revoke
+		if (this.list.loading) void this.fetch(cord_id);
 		return true;
 	}
 }

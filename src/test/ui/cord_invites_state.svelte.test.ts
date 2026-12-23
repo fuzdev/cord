@@ -3,6 +3,7 @@ import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts'
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { is } from '@fuzdev/fuz_schema/schema.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
+import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
 	CORD_INVITE_MAX_USES_MAX,
@@ -25,6 +26,7 @@ import {
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
 import { CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS } from '#lib/ui/cord_errors.ts';
 import { cord_error_text } from './cord_error_text.ts';
+import { hold_calls } from './held_calls_test_helpers.ts';
 
 const CORD_ID = '11111111-1111-4111-8111-111111111111' as Uuid;
 const INVITE_ID = '33333333-3333-4333-8333-333333333333' as Uuid;
@@ -245,6 +247,30 @@ describe('CordInvitesState', () => {
 		assert.isTrue(await state.revoke_invite(INVITE_ID));
 		assert.strictEqual(state.invites[0]?.status, 'revoked');
 		assert.isTrue(state.revoke.succeeded(INVITE_ID));
+	});
+
+	test('a list read on its way as a revoke lands is read again, not kept', async () => {
+		const lists = hold_calls(['cord_invite_list']);
+		const revoked = invite({ status: 'revoked', revoked_at: '2026-01-02T00:00:00Z' });
+		const state = new CordInvitesState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				...lists.methods,
+				cord_invite_revoke: () => Promise.resolve({ invite: revoked })
+			})
+		});
+		const loading = state.fetch(CORD_ID);
+		lists.calls[0]!.answer({ invites: [invite()] });
+		await loading;
+		void state.fetch(CORD_ID);
+		assert.isTrue(await state.revoke_invite(INVITE_ID));
+		lists.calls[1]!.answer({ invites: [invite()] }); // read before the revoke
+		await wait();
+		assert.strictEqual(state.invites[0]?.status, 'revoked');
+		assert.strictEqual(lists.calls.length, 3, 'read again');
+		lists.calls[2]!.answer({ invites: [revoked] });
+		await wait();
+		assert.isTrue(state.list.succeeded);
+		assert.strictEqual(state.invites[0]?.status, 'revoked');
 	});
 
 	test('fetching another cord forgets the minted link', async () => {

@@ -77,10 +77,10 @@ export const to_cord_hold_quote = (body: string): string => {
 	let cut = lines.length > CORD_HOLD_QUOTE_LINES_MAX;
 	const chars = Array.from(quote);
 	if (chars.length > CORD_HOLD_QUOTE_LENGTH_MAX) {
-		quote = chars.slice(0, CORD_HOLD_QUOTE_LENGTH_MAX).join('');
+		const kept = chars.slice(0, CORD_HOLD_QUOTE_LENGTH_MAX);
 		// a word cut in two reads worse than one left out, unless that leaves little
-		const space = quote.search(/\s\S*$/);
-		if (space > CORD_HOLD_QUOTE_LENGTH_MAX / 2) quote = quote.slice(0, space);
+		const space = kept.findLastIndex((c) => /\s/.test(c));
+		quote = (space > CORD_HOLD_QUOTE_LENGTH_MAX / 2 ? kept.slice(0, space) : kept).join('');
 		cut = true;
 	}
 	quote = quote.trimEnd();

@@ -457,10 +457,9 @@ export class CordSocket implements WebsocketRpcConnection {
 	 * - as `request_cancelled` when `options.signal` aborts, sent or not
 	 * - as lost (`CORD_SOCKET_LOST_REASON`), its outcome unknown, when the
 	 *   connection drops after it's sent, by a sign-out or an account change too
-	 * - as lost too, though unsent, when `options.queue` is `false` and the
-	 *   socket is down
 	 * - unsent, as `queue_overflow` when the client's queue is full, or as
-	 *   `service_unavailable` off the browser
+	 *   `service_unavailable` off the browser, or when `options.queue` is `false`
+	 *   and the socket is down
 	 */
 	async request(
 		method: string,
@@ -539,6 +538,8 @@ export class CordSocket implements WebsocketRpcConnection {
 		params: unknown,
 		options: CordSocketRequestOptions
 	): Promise<unknown> {
+		// refused by the client rather than queued, so it never goes out
+		const refused = options.queue === false && !client.connected;
 		try {
 			return await client.request(method, params, options);
 		} catch (error) {
@@ -553,7 +554,7 @@ export class CordSocket implements WebsocketRpcConnection {
 				}
 				// the connection closed under it: a frame the server sends back
 				// arrives while connected, so this one never got its answer
-				if (!client.connected) throw to_lost_error();
+				if (!client.connected && !refused) throw to_lost_error();
 			}
 			// A 4001 rejects everything on the client, but it says nothing yet
 			// about the session the browser has now: the re-check settles that.

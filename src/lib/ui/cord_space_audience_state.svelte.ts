@@ -23,9 +23,9 @@
  * its way their answers can arrive out of order: each answer is kept as it
  * comes (the changes still on their way draw over it, `is_listed`), and when
  * they overlapped the list is loaded again once the last is answered, to set
- * the order right. A load may predate a change that began during it, so it's
- * dropped, and asked again unless a change's answer still to come stands in
- * for it.
+ * the order right. A load may predate a change that was on its way during any
+ * of it, so it's dropped, and asked again unless a change's answer still to
+ * come stands in for it.
  *
  * A component may call `ensure`, `fetch`, `reload_cord`, `lend_members`, and
  * `reset` from an `$effect`: they read nothing trackably.
@@ -196,6 +196,7 @@ export class CordSpaceAudienceState {
 		const epoch = this.#epoch;
 		this.#asked.set(space_id, cord_id);
 		for (;;) {
+			const changing = this.#changes.has(space_id);
 			const began = this.#change_counts.get(space_id) ?? 0;
 			const output = await this.load.run(space_id, (signal) =>
 				this.#api.cord_space_member_list({ cord_id, space_id }, { signal })
@@ -208,9 +209,9 @@ export class CordSpaceAudienceState {
 				}
 				return;
 			}
-			// a change began meanwhile, so this may predate it: its answer, or the
-			// load after the changes overlapped or the last failed, holds the list
-			if ((this.#change_counts.get(space_id) ?? 0) !== began) {
+			// a change was on its way meanwhile, so this may predate it: its answer, or
+			// the load after the changes overlapped or the last failed, holds the list
+			if (changing || (this.#change_counts.get(space_id) ?? 0) !== began) {
 				const changes = this.#changes.get(space_id);
 				if (!changes) continue;
 				changes.load_owed = true;

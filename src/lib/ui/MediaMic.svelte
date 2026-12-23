@@ -13,6 +13,7 @@
 	import { clamp } from '@fuzdev/fuz_util/maths.ts';
 
 	import MediaSpectrum from './MediaSpectrum.svelte';
+	import { MediaDropoutScan } from './media_dropouts.ts';
 
 	const {
 		stream,
@@ -33,8 +34,6 @@
 	const RELEASE_DB_PER_S = 30;
 	const PEAK_HOLD_MS = 1500;
 	const CLIP_LEVEL = 0.99;
-	// a run of exact zeros this long, amid signal, is a gap in the input
-	const DROPOUT_MIN_SAMPLES = 96;
 	// a frame this late counts as a page stall
 	// TODO: a tab coming back from hidden counts one too, since its frames pause
 	const STALL_MS = 100;
@@ -128,11 +127,13 @@
 		update_context_info();
 
 		const samples = new Float32Array(analyser.fftSize);
+		const dropout_scan = new MediaDropoutScan();
 		let smoothed_db = -Infinity;
 		let hold_db = -Infinity;
 		let hold_at = 0;
 		let clipped_at = -Infinity;
 		let last_frame = 0;
+		let last_time = ctx.currentTime;
 		let last_readout = 0;
 		// each readout's quietest and loudest level, the newest last
 		let window_min_db = Infinity;
@@ -145,6 +146,7 @@
 			if (dt > STALL_MS) stalls++;
 			last_frame = now;
 			analyser.getFloatTimeDomainData(samples);
+			const time = ctx.currentTime;
 
 			let sum = 0;
 			let max = 0;
@@ -169,21 +171,11 @@
 			window_min_db = Math.min(window_min_db, rms_db);
 			window_max_db = Math.max(window_max_db, rms_db);
 
-			// only the samples new since the last frame are scanned
-			// TODO: carry the run across frames, since a gap that spans two is
-			// missed or counted twice
-			if (max > 0.001) {
-				const fresh = Math.min(samples.length, Math.round((dt / 1000) * ctx.sampleRate));
-				let run = 0;
-				for (let i = samples.length - fresh; i < samples.length; i++) {
-					if (samples[i] === 0) {
-						run++;
-						if (run === DROPOUT_MIN_SAMPLES) dropouts++;
-					} else {
-						run = 0;
-					}
-				}
-			}
+			// scans the samples new since the last frame by the audio clock, not by `dt`:
+			// the input comes in blocks, so `dt` is off by part of one
+			const fresh = Math.min(samples.length, Math.round((time - last_time) * ctx.sampleRate));
+			last_time = time;
+			dropouts += dropout_scan.scan(samples, fresh, max > 0.001);
 
 			level_db = smoothed_db;
 			peak_db = hold_db;

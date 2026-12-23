@@ -792,6 +792,25 @@ describe('CordSocket requests', () => {
 		assert.strictEqual(to_message(error), CORD_SOCKET_LOST_MESSAGE);
 	});
 
+	test('a request that won’t wait fails while the socket is down as unavailable, not lost', async () => {
+		const { socket, sign_in, clients } = create_socket();
+		sign_in(ADA);
+		const client = clients[0]!;
+		const unsent: [unknown, unknown] = [JSONRPC_ERROR_CODES.service_unavailable, undefined];
+		const connecting = await settled(socket.request('room_send', {}, { queue: false }));
+		assert.deepEqual(to_code_and_reason(connecting.error), unsent);
+		client.open();
+		const on_the_wire = settled(socket.request('room_send', {}, { queue: false }));
+		client.close(1001);
+		assert.deepEqual(to_code_and_reason((await on_the_wire).error), [
+			JSONRPC_ERROR_CODES.service_unavailable,
+			CORD_SOCKET_LOST_REASON
+		]);
+		const reconnecting = await settled(socket.request('room_send', {}, { queue: false }));
+		assert.deepEqual(to_code_and_reason(reconnecting.error), unsent);
+		assert.strictEqual(client.requests.length, 1, 'only the one made while it was open went out');
+	});
+
 	test('a request on the wire at a 4001 for a session still live fails as lost, not signed out', async () => {
 		const { socket, sign_in, clients } = create_socket({ recheck: () => Promise.resolve('valid') });
 		sign_in(ADA);

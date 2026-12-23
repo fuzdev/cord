@@ -487,5 +487,13 @@ describe('words', () => {
 		// code points, not code units
 		const emoji = '🌱'.repeat(CORD_HOLD_QUOTE_LENGTH_MAX);
 		assert.strictEqual(to_cord_hold_quote(emoji), emoji);
+		// a space under half the length in, though past half of it in code units
+		const early_space = `${'🌱'.repeat(71)} ${'🌱'.repeat(300)}`;
+		assert.strictEqual(
+			to_cord_hold_quote(early_space),
+			`${'🌱'.repeat(71)} ${'🌱'.repeat(CORD_HOLD_QUOTE_LENGTH_MAX - 72)}…`
+		);
+		const late_space = `${'🌱'.repeat(200)} ${'🌱'.repeat(300)}`;
+		assert.strictEqual(to_cord_hold_quote(late_space), `${'🌱'.repeat(200)}…`);
 	});
 });

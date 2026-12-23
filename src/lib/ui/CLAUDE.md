@@ -90,7 +90,7 @@ offer, for chat and the forum alike),
 waiting page's sections and quotes), `cord_approval.ts` (the switches'
 words, and a form's line where posts wait), `cord_forum_sends.ts`,
 `cord_waiting_toast.ts`, `keyboard.ts`, `double_click.ts`,
-`route_params.ts`, `media_device_options.ts`.
+`route_params.ts`, `media_device_options.ts`, `media_dropouts.ts`.
 
 ## The components
 
