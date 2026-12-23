@@ -10,6 +10,7 @@
 	 * @module
 	 */
 
+	import { tick } from 'svelte';
 	import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 	import type { CordMemberJson } from '../cord_action_specs.ts';
@@ -48,11 +49,14 @@
 				checked={is_checked(member.actor_id)}
 				aria-disabled={held}
 				onclick={(e) => {
+					if (held) e.preventDefault();
+				}}
+				onchange={async (e) => {
+					const el = e.currentTarget;
+					onchange(member.actor_id, el.checked);
 					// the caller's state says what's checked, not the box
-					// TODO the box doesn't follow it: once the change has rendered, the canceled
-					// click puts the box back as it was before
-					e.preventDefault();
-					if (!held) onchange(member.actor_id, !is_checked(member.actor_id));
+					await tick();
+					el.checked = is_checked(member.actor_id);
 				}}
 			/>
 			<span>
