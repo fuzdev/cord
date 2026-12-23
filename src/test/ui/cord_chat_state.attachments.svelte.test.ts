@@ -2,6 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { create_stub_api, rpc_error } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
+import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import type { Result } from '@fuzdev/fuz_util/result.ts';
 import { wait } from '@fuzdev/fuz_util/async.ts';
 
@@ -12,7 +13,11 @@ import {
 	type CordChatMessageJson,
 	type CordChatMessageListOutput
 } from '#lib/cord_action_specs.ts';
-import { CordChatState, type CordChatSendFiles } from '#lib/ui/cord_chat_state.svelte.ts';
+import {
+	CORD_CHAT_SEND_DEADLINE,
+	CordChatState,
+	type CordChatSendFiles
+} from '#lib/ui/cord_chat_state.svelte.ts';
 import {
 	CORD_ATTACHMENT_NOT_UPLOADED_MESSAGE,
 	CORD_ATTACHMENT_REUPLOAD_MESSAGE,
@@ -75,14 +80,15 @@ const create_held_api = () => {
 const open = async (page: Array<CordChatMessageJson> = [message(1)]) => {
 	const held = create_held_api();
 	held.set_page({ messages: page.toReversed(), has_more: false });
+	const timers = new FakeTimers();
 	const chat = new CordChatState({
 		api: held.api,
 		...IDS,
-		timers: new FakeTimers(),
+		timers,
 		get_self_actor_id: () => ME
 	});
 	await chat.fetch();
-	return { ...held, chat };
+	return { ...held, chat, timers };
 };
 
 /** Files whose uploads the test finishes by hand. */
@@ -233,6 +239,86 @@ describe('CordChatState files', () => {
 		);
 	});
 
+	test('another member repeating the nonce of a send with files doesn’t settle it', async () => {
+		const { chat, creates } = await open();
+		const sent = chat.send('look', uploaded);
+		await wait();
+		chat.receive({
+			cord_id: PORCH,
+			space_id: HEARTH,
+			message: { ...message(2, { body: 'look' }), nonce: NONCE }
+		});
+		creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
+		assert.include(await settled_of(sent), { ok: false, status: 'unknown' });
+	});
+
+	test('a send whose files were all taken off, found pushed meanwhile, settles as sent', async () => {
+		const { chat, creates } = await open();
+		const { files, finish } = held_files();
+		const sent = chat.send('look', files);
+		finish({ ok: true, attachments: [] });
+		await wait();
+		chat.receive({
+			cord_id: PORCH,
+			space_id: HEARTH,
+			message: { ...message(2, { body: 'look' }), author_id: ME, nonce: NONCE }
+		});
+		creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
+		assert.deepEqual(await settled_of(sent), { ok: true });
+		assert.deepEqual(
+			chat.messages.map((e) => e.message.seq),
+			[1, 2]
+		);
+	});
+
+	describe('a send again after an unknown one, found written while it waits its turn', () => {
+		/** The send again, waiting behind `creates[1]`, its message pushed since. */
+		const open_waiting = async () => {
+			const { chat, creates, timers } = await open();
+			const first = chat.send('look', uploaded);
+			await wait();
+			creates[0]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
+			assert.include(await settled_of(first), { ok: false, status: 'unknown' });
+			chat.send('ahead of it');
+			const again = chat.send('look', uploaded);
+			await wait();
+			chat.receive({
+				cord_id: PORCH,
+				space_id: HEARTH,
+				message: mine_with_file(message(2, { body: 'look' }))
+			});
+			assert.strictEqual(creates.length, 2, 'the send again waits its turn');
+			return { creates, timers, again };
+		};
+
+		test('settles as sent when the connection drops', async () => {
+			const { creates, again } = await open_waiting();
+			creates[1]!.fail(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
+			assert.deepEqual(await settled_of(again), { ok: true });
+			assert.strictEqual(creates.length, 2);
+		});
+
+		test('settles as sent at its deadline', async () => {
+			const { creates, timers, again } = await open_waiting();
+			timers.advance(CORD_CHAT_SEND_DEADLINE);
+			assert.deepEqual(await settled_of(again), { ok: true });
+			assert.strictEqual(creates.length, 2);
+		});
+
+		test('settles as sent when its turn comes past its deadline, the timer not yet run', async () => {
+			const { creates, timers, again } = await open_waiting();
+			// a throttled tab: the clock is past the deadline, its timer still pending
+			timers.now = () => CORD_CHAT_SEND_DEADLINE;
+			creates[1]!.answer({
+				...message(3, { body: 'ahead of it' }),
+				author_id: ME,
+				nonce: creates[1]!.input.nonce
+			});
+			assert.deepEqual(await settled_of(again), { ok: true });
+			assert.strictEqual(creates.length, 2);
+		});
+	});
+
 	test('a create the connection lost, not found, settles unknown', async () => {
 		const { chat, creates } = await open();
 		const sent = chat.send('look', uploaded);
@@ -305,6 +391,35 @@ describe('CordChatState files', () => {
 		assert.deepEqual(landed, [NONCE]);
 		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: { ...own, revision: 1 } });
 		assert.deepEqual(landed, [NONCE], 'once, as it’s first held');
+	});
+
+	test('one first held before its actor was known is told once it’s found theirs', async () => {
+		const held = create_held_api();
+		held.set_page({ messages: [message(1)], has_more: false });
+		const landed: Array<string> = [];
+		let self: Uuid | null = null;
+		const chat = new CordChatState({
+			api: held.api,
+			...IDS,
+			timers: new FakeTimers(),
+			get_self_actor_id: () => self,
+			on_own_landed: (nonce) => landed.push(nonce)
+		});
+		await chat.fetch();
+		const sent = chat.send('look', uploaded);
+		await wait();
+		held.creates[0]!.fail(
+			rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable)
+		);
+		assert.include(await settled_of(sent), { ok: false, status: 'unknown' });
+		const written = mine_with_file(message(2, { body: 'look' }));
+		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: written });
+		assert.deepEqual(landed, [], 'no actor known, so no one’s yet');
+		self = ME;
+		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: written });
+		assert.deepEqual(landed, [NONCE]);
+		chat.receive({ cord_id: PORCH, space_id: HEARTH, message: written });
+		assert.deepEqual(landed, [NONCE], 'once');
 	});
 
 	test('a send that ended unknown, found written, lets the draft go', async () => {

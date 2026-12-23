@@ -708,6 +708,52 @@ describe('CordChatState', () => {
 			assert.isFalse(chat.messages[1]!.own);
 		});
 
+		describe('a send found written before its actor was known, and again after', () => {
+			const open_unknown_actor = async () => {
+				const held = create_held_api();
+				let self: Uuid | null = null;
+				const chat = new CordChatState({
+					api: held.api,
+					...IDS,
+					timers: new FakeTimers(),
+					get_self_actor_id: () => self
+				});
+				const fetched = chat.fetch();
+				held.lists[0]!.answer({ messages: [message(1)], has_more: false });
+				await fetched;
+				/** Push the first send's message with no actor known, then again as `ME`. */
+				const find_written = (): void => {
+					const written = mine(message(2, { body: 'hi' }), held.creates[0]!.input.nonce);
+					push(chat, written);
+					self = ME;
+					push(chat, written);
+				};
+				return { chat, creates: held.creates, find_written };
+			};
+
+			test('leaves no unsent entry when the connection drops', async () => {
+				const { chat, creates, find_written } = await open_unknown_actor();
+				const sent = chat.send('hi');
+				find_written();
+				creates[0]!.fail(
+					rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable)
+				);
+				assert.deepEqual(await settled_of(sent), { ok: true });
+				assert.deepEqual(log_shape(chat), [1, 2]);
+			});
+
+			test('leaves no unsent entry when it had settled unknown', async () => {
+				const { chat, creates, find_written } = await open_unknown_actor();
+				const sent = chat.send('hi');
+				creates[0]!.fail(
+					rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable)
+				);
+				assert.include(await settled_of(sent), { ok: false, status: 'unknown' });
+				find_written();
+				assert.deepEqual(log_shape(chat), [1, 2]);
+			});
+		});
+
 		test('a message the signed-in actor wrote elsewhere is your own', async () => {
 			const { chat } = await open([message(1)], false);
 			push(chat, mine(message(2), 'another-tab'));

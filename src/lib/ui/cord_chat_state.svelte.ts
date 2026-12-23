@@ -21,15 +21,17 @@
  * time, each once the one before it is answered, so a burst is numbered in
  * the order it was written (the server runs a socket's requests
  * concurrently, and numbers messages as they commit); one that fails for
- * the connection fails the ones waiting behind it at once, unsent. No
+ * the connection settles the ones waiting behind it at once, none of them
+ * sent on: as `failed`, or as sent where an earlier try was found written. No
  * queued send waits past `CORD_CHAT_SEND_DEADLINE` from when it was
  * written, and a send on the wire holds the ones behind it at most
  * `CORD_CHAT_SEND_STALL_MARGIN` past its own. Each send carries a nonce of its
  * own, which the message keeps: a message the signed-in actor wrote
  * (`get_self_actor_id`) that comes in by a push or a page with the nonce
  * of one still in `unsent` is that send, settling it as sent under its
- * first key. Only theirs: every reader sees the nonces, so another member
- * could repeat one, and with no actor known nothing settles by nonce. A
+ * first key, or under the message's when that was shown first. Only theirs:
+ * every reader sees the nonces, so another member could repeat one, and with
+ * no actor known nothing settles by nonce. A
  * message is `own` when the signed-in actor wrote it. So the author's tab,
  * which hears its own message pushed before its send is answered, shows
  * it once, and a send the connection lost (`unknown`) settles once a
@@ -50,11 +52,13 @@
  * queue, carrying the files by hash under the form's nonce, and the message
  * shows once the server answers or pushes it. One that fails settles with
  * words for the form, which sends it again under the same nonce, with the
- * same hashes. An edit never changes a message's files, and may leave a
- * message that carries some with no words. Each message of the signed-in
- * actor's is told as it's first held (`on_own_landed`, by its nonce), so a
- * form still holding a send whose outcome was unknown lets it go once it's
- * found written.
+ * same hashes. While the page is open, a queued create that would settle as
+ * `failed` or `unknown` settles as sent when a message of the signed-in
+ * actor's is held with its nonce. An edit never changes a message's files,
+ * and may leave a message that carries some with no words. A message of the
+ * signed-in actor's is told as it's first held as theirs (`on_own_landed`, by
+ * its nonce), so a form still holding a send whose outcome was unknown lets it
+ * go once it's found written.
  *
  * **Revisions.** A message changes after it's written: its author edits it,
  * or it's deleted, by its author or by an owner or steward, leaving a
@@ -236,9 +240,9 @@ import type { CordTextSent, CordTextSettled } from './cord_text_draft.svelte.ts'
 
 /**
  * Where a message stands: this tab's own `pending` on its way, then `sent`,
- * `failed` (refused, so it never went through), or `unknown` (the
+ * `failed` (this try was refused, or never went out), or `unknown` (the
  * connection dropped before the server answered, so it may or may not
- * have). A loaded message is `sent`.
+ * have gone through). A loaded message is `sent`.
  */
 export type CordChatMessageStatus = 'pending' | 'sent' | 'failed' | 'unknown';
 
@@ -267,12 +271,13 @@ export const CORD_CHAT_GAP_GRACE = 300;
 /**
  * How long a send may wait, from when it was written, behind the ones
  * before it to go out, in milliseconds: a queued send still waiting then
- * fails unsent. The socket's own wait for a connection, so a send written
- * offline fails about when the socket would give up on it. One on the wire
- * still unanswered then holds the ones behind it for
- * `CORD_CHAT_SEND_STALL_MARGIN` more, so the socket's own give-up at the
- * same moment lands first and fails them together, with its words; only a
- * send still unanswered after that stops holding them.
+ * fails unsent, or settles as sent if an earlier try was found written. The
+ * socket's own wait for a connection, so a send written offline fails about
+ * when the socket would give up on it. One on the wire still unanswered then
+ * holds the ones behind it for `CORD_CHAT_SEND_STALL_MARGIN` more, so the
+ * socket's own give-up at the same moment lands first and settles them
+ * together, a failure with its words; only a send still unanswered after
+ * that stops holding them.
  */
 export const CORD_CHAT_SEND_DEADLINE = CORD_SOCKET_WAIT_TIMEOUT;
 
@@ -320,7 +325,7 @@ interface CordChatQueuedSend {
 	key: string;
 	body: string;
 	nonce: string;
-	/** The files it carries, `null` with none; such a send shows in no entry until it lands. */
+	/** The files it carries, `null` with none, as when a form's were all taken off before it was queued. */
 	attachments: Array<CordChatAttachmentInput> | null;
 	/** When it was written (or retried), by `CordChatTimers.now`. */
 	written_at: number;
@@ -418,8 +423,9 @@ export interface CordChatStateOptions {
 	on_space_gone?: () => void;
 	/**
 	 * Called with the nonce of each message of the signed-in actor's as it's
-	 * first held, however it came (an answer, a push, a page), so a form
-	 * holding a send under that nonce can let it go; omitted, nothing is told.
+	 * first held as theirs, however it came (an answer, a push, a page), so a
+	 * form holding a send under that nonce can let it go. A send answered while
+	 * the actor is unknown isn't told. Omitted, nothing is told.
 	 */
 	on_own_landed?: (nonce: string) => void;
 	/**
@@ -919,10 +925,7 @@ export class CordChatState {
 	 * Queue the unsent entry `key` to be written, settling it by the answer.
 	 * Sends go one at a time, each once the last is answered: the server runs
 	 * a socket's requests concurrently, so two in flight could commit, and be
-	 * numbered, in either order. One that fails for the connection while it
-	 * still holds the queue fails the ones queued behind it at once, unsent,
-	 * and each waits at most
-	 * `CORD_CHAT_SEND_DEADLINE` from when it was written.
+	 * numbered, in either order.
 	 */
 	#post(
 		key: string,
@@ -954,14 +957,9 @@ export class CordChatState {
 	#pump(): void {
 		if (this.#in_flight) return;
 		let send = this.#queue.shift();
-		// one whose deadline has come fails unsent rather than going out late
+		// one whose deadline has come is settled rather than going out late
 		while (send && this.#timers.now() - send.written_at >= CORD_CHAT_SEND_DEADLINE) {
-			this.#mark_unsent(send, 'failed', CORD_CHAT_MESSAGE_DEADLINE_MESSAGE);
-			this.#finish(send, {
-				ok: false,
-				status: 'failed',
-				message: CORD_CHAT_MESSAGE_DEADLINE_MESSAGE
-			});
+			this.#finish_unsent(send, CORD_CHAT_MESSAGE_DEADLINE_MESSAGE);
 			send = this.#queue.shift();
 		}
 		if (!send) return;
@@ -987,7 +985,8 @@ export class CordChatState {
 				},
 				(error: unknown) => {
 					// a push or a catch-up found it written while this was failing (a
-					// send carrying files has no entry, so it's found by its nonce)
+					// form's send with files has no entry, even once they're all taken off,
+					// so it's found by its nonce)
 					if (this.#is_written(send)) {
 						this.#finish(send, { ok: true });
 						return;
@@ -995,13 +994,11 @@ export class CordChatState {
 					const failure = to_cord_chat_send_failure(error);
 					this.#mark_unsent(send, failure.status, failure.message);
 					if (is_cord_connection_failure(error) && this.#in_flight === send) {
-						// what waits behind it would meet the same, so it fails now, unsent
+						// what waits behind it would meet the same, so it's settled now,
+						// without going out
 						const words =
 							failure.status === 'unknown' ? CORD_CHAT_MESSAGE_NOT_SENT_MESSAGE : failure.message;
-						for (const queued of this.#queue.splice(0)) {
-							this.#mark_unsent(queued, 'failed', words);
-							this.#finish(queued, { ok: false, status: 'failed', message: words });
-						}
+						for (const queued of this.#queue.splice(0)) this.#finish_unsent(queued, words);
 					}
 					this.#finish(send, { ok: false, ...failure });
 				}
@@ -1009,22 +1006,22 @@ export class CordChatState {
 	}
 
 	/**
-	 * A send's deadline: one still queued fails unsent; one on the wire stops
-	 * holding the queue once `CORD_CHAT_SEND_STALL_MARGIN` more has passed.
+	 * A send's deadline: one still queued is settled without going out
+	 * (`#finish_unsent`); one on the wire stops holding the queue once
+	 * `CORD_CHAT_SEND_STALL_MARGIN` more has passed.
 	 */
 	#send_deadline(send: CordChatQueuedSend): void {
 		send.deadline = null;
 		const index = this.#queue.indexOf(send);
 		if (index !== -1) {
 			this.#queue.splice(index, 1);
-			this.#mark_unsent(send, 'failed', CORD_CHAT_MESSAGE_DEADLINE_MESSAGE);
-			send.settle({ ok: false, status: 'failed', message: CORD_CHAT_MESSAGE_DEADLINE_MESSAGE });
+			this.#finish_unsent(send, CORD_CHAT_MESSAGE_DEADLINE_MESSAGE);
 			return;
 		}
 		if (this.#in_flight !== send) return;
 		if (!send.stalled) {
 			// the socket gives up on a send it never sent at this same moment,
-			// failing the queue with its words; wait a moment for that first
+			// settling the queue; wait a moment for that first
 			send.stalled = true;
 			send.deadline = this.#timers.set_timeout(
 				() => this.#send_deadline(send),
@@ -1049,11 +1046,23 @@ export class CordChatState {
 		}
 	}
 
-	/** Whether `send` is among the messages held: under its key, or, carrying files, as an own message with its nonce. */
+	/**
+	 * Settle `send`, taken off the queue before it went out, as `failed` with
+	 * `error`, or as sent when an earlier try under its nonce was found written.
+	 */
+	#finish_unsent(send: CordChatQueuedSend, error: string): void {
+		if (this.#is_written(send)) {
+			this.#finish(send, { ok: true });
+			return;
+		}
+		this.#mark_unsent(send, 'failed', error);
+		this.#finish(send, { ok: false, status: 'failed', message: error });
+	}
+
+	/** Whether `send` is among the messages held: under its key, or as an own message with its nonce. */
 	#is_written(send: CordChatQueuedSend): boolean {
 		return this.messages.some(
-			(e) =>
-				e.key === send.key || (send.attachments !== null && e.own && e.message.nonce === send.nonce)
+			(e) => e.key === send.key || (e.own && e.message.nonce === send.nonce)
 		);
 	}
 
@@ -1244,10 +1253,10 @@ export class CordChatState {
 	 * the same with a null author held (the module doc), forgetting a refused
 	 * delete's failure once it changes, closing an edit open on it once it's
 	 * deleted; a new one is keyed by its id, by `own_key` for this tab's own
-	 * send, or, when the signed-in actor wrote it with the nonce of a send still
-	 * in `unsent`, by that send's key, settling it. Then hold or fill a gap it
-	 * opened, hiding only gaps above `shown_to`, by default the newest `seq`
-	 * before the merge.
+	 * send, or by the key of the send it settles. One first held as the
+	 * signed-in actor's settles the send still in `unsent` with its nonce. Then
+	 * hold or fill a gap it opened, hiding only gaps above `shown_to`, by
+	 * default the newest `seq` before the merge.
 	 */
 	#merge(
 		incoming: ReadonlyArray<CordChatMessageJson>,
@@ -1313,9 +1322,11 @@ export class CordChatState {
 			// only the signed-in actor's own message settles a send by its nonce:
 			// every reader sees the nonces, so anyone could repeat one
 			const by_self = self !== null && message.author_id === self;
-			const sent = existing || !by_self ? undefined : unsent.find((e) => e.nonce === message.nonce);
+			// one held already counts too: it may have come before the actor was known
+			const newly_own = by_self && !existing?.own;
+			const sent = newly_own ? unsent.find((e) => e.nonce === message.nonce) : undefined;
 			if (sent) unsent = unsent.filter((e) => e !== sent);
-			if (!existing && by_self) landed.push(message.nonce);
+			if (newly_own) landed.push(message.nonce);
 			by_seq.set(message.seq, {
 				kind: 'message',
 				key: existing?.key ?? own_key ?? sent?.key ?? message.id,
