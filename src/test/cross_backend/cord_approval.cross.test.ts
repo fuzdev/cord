@@ -173,8 +173,8 @@ describe('approval', () => {
 			expect_output(
 				await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
 				CordChatMessageListOutput
-			).messages
-				.toSorted((a, b) => a.seq - b.seq)
+			)
+				.messages.toSorted((a, b) => a.seq - b.seq)
 				.map((m) => m.body);
 		assert.deepEqual(await bodies(), ['welcome']);
 

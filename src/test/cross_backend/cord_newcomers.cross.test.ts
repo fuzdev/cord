@@ -547,8 +547,8 @@ describe('a signup that claims no reservation', () => {
 		});
 		/** Each spine invite's email or username, and who claimed it, sorted. */
 		const claimed = async () =>
-			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput).items
-				.map((i) => [i.email ?? i.username ?? '', i.claimed_by_username])
+			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput)
+				.items.map((i) => [i.email ?? i.username ?? '', i.claimed_by_username])
 				.sort((a, b) => a[0]!.localeCompare(b[0]!));
 		assert.deepEqual(await claimed(), [
 			['newcomer', null],

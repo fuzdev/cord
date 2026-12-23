@@ -92,8 +92,8 @@ describe('CordSpaceMentions', () => {
 
 	test('offers every member of an open space but you, once the list loads', () => {
 		assert.deepEqual(
-			create_mentions({}).mentions
-				.candidates('')
+			create_mentions({})
+				.mentions.candidates('')
 				.map((c) => c.username),
 			['Bea', 'cyd', 'dee']
 		);
