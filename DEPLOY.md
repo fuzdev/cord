@@ -157,11 +157,11 @@ too.
 
 The newest 3 of each kind are kept, so [copy one off the host](#a-copy-off-the-host)
 to keep it longer. Each one holds all of chat's files again, so together the
-backups take several times the space of `~/.cord/facts`. A backup refuses to start with less than 1 GiB
-free. That check doesn't count the backup's own size, so keep free at least the
-size of `~/.cord/facts` and the database together, plus 1 GiB: a backup that
-fills the disk can stop PostgreSQL. A refused backup stops deploys too; since
-old backups are removed only after a new one succeeds, make room by hand
+backups take several times the space of `~/.cord/facts`. A backup refuses to
+start unless the disk has room for it at its largest, about the size of
+`~/.cord/facts` and the database together, plus 1 GiB, since a full disk can
+stop PostgreSQL. A refused backup stops deploys too; since old backups are
+removed only after a new one succeeds, make room by hand
 (`du -sh ~/app/shared/backups/*`).
 
 A deleted message, and its files, stay in the backups that caught them until
