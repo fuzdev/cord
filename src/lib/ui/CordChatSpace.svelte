@@ -499,7 +499,8 @@
 	Messages here are saved:
 	{#each audience as part, i (i)}{#if part.name}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}
 	can read them, and so can the instance's operator, who can also see what an edited message said
-	before. Deleting a message removes its text and files from the instance.
+	before. Deleting a message removes its text and files from the instance, but not from backups the
+	operator keeps.
 </p>
 {#if !loaded}
 	{#if chat.list.error}
