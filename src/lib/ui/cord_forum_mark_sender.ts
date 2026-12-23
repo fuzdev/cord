@@ -4,14 +4,11 @@
  *
  * Posts come into view a few at a time, so what's added waits
  * `CORD_FORUM_MARK_INTERVAL` and goes together: one thread's posts to a call,
- * at most `CORD_FORUM_READ_SEQS_MAX`, one call on its way, the next no sooner
- * than that interval after it's answered. So reading, however fast, spends
- * well under the per-account mutation budget it shares with everything else
- * written.
- *
- * `flush`, as the page hides or closes, sends all that waits at once, since
- * there may be no later. It sends only what hasn't been sent, so hiding
- * again costs nothing.
+ * at most `CORD_FORUM_READ_SEQS_MAX`, the next call no sooner than that
+ * interval after the last is answered. So reading, however fast, spends well
+ * under the per-account mutation budget it shares with everything else
+ * written. Only `flush` skips the wait, as the page hides or closes, since
+ * there may be no later.
  *
  * A call that fails, or whose outcome is unknown, goes back to wait, and is
  * tried again on a `CordBackoff`: a post marked twice is marked once. One
@@ -37,7 +34,7 @@ import {
 } from './cord_catch_up.svelte.ts';
 import { is_cord_space_gone, rpc_error_reason } from './cord_errors.ts';
 
-/** The least time between one call's answer and the next call, and before the first, in milliseconds. */
+/** How long marks wait before a call, from the first added or from the last call's answer, in milliseconds. */
 export const CORD_FORUM_MARK_INTERVAL = 1_000;
 
 /** Where a thread is. */
@@ -52,7 +49,7 @@ export interface CordForumMarkSenderOptions {
 	api: ThrowingApi<FrontendActionsApi>;
 	/** Called once the server holds a call's marks. */
 	on_sent?: (path: CordForumThreadPath) => void;
-	/** Where a failed call goes; `null` or omitted, nowhere. */
+	/** Where a failed call that's tried again goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
 	timers?: CordCatchUpTimers;
 }
@@ -69,7 +66,7 @@ export class CordForumMarkSender {
 	readonly #timers: CordCatchUpTimers;
 	readonly #backoff: CordBackoff;
 
-	/** By thread, the one waiting longest first. */
+	/** By thread, the next to send first. */
 	readonly #waiting: Map<Uuid, CordForumMarksWaiting> = new Map();
 	/** What paces the next call. */
 	#timer: unknown = null;
@@ -101,7 +98,7 @@ export class CordForumMarkSender {
 		}
 	}
 
-	/** Send everything that waits now, as the page hides or closes. */
+	/** Send everything that waits now, beside any call on its way, as the page hides or closes. */
 	flush(): void {
 		if (!this.#waiting.size) return;
 		this.#clear_timer();
@@ -133,7 +130,7 @@ export class CordForumMarkSender {
 		}, CORD_FORUM_MARK_INTERVAL);
 	}
 
-	/** Send one call of the thread waiting longest, what's left of it waiting behind the rest. */
+	/** Send one call for the first thread waiting. What's left of it, or what failed, waits behind the rest. */
 	async #send(): Promise<void> {
 		const [waiting] = this.#waiting.values();
 		if (!waiting) return;

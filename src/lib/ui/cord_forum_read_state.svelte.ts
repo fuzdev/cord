@@ -20,10 +20,11 @@
  *   the rest.
  * - **Pushes** (`receive_forum_event`, every `cord_forum_event`, whether or
  *   not its forum is open, before its page hears it). Another's new post is
- *   unread; the reader's own and a deleted one never are. An edit makes
- *   nothing unread: only a post numbered past every one known here is new. A
- *   lock or a pin, which has no post, says nothing to read. A push for a
- *   forum the cord's answer doesn't hold loads the cord again.
+ *   unread; the reader's own and a deleted one aren't. Once an unread list
+ *   has answered, only a post numbered past `CordForumReadSpace.known_through`
+ *   is new, so an edit of an earlier one makes nothing unread. A
+ *   lock or a pin, which has no post, says nothing to read. A push for a forum
+ *   no unread list has answered for loads the cord again.
  * - **The pages an open forum reads** (`learn_threads`, `learn_posts`), and
  *   the changes it catches up on (`learn_threads` again, and
  *   `learn_changed_posts`, which says of each post it holds alone), which
@@ -36,33 +37,21 @@
  * (`CordForumMarkSender`), flushed as the page hides. `mark_thread_read` and
  * `mark_space_read` mark everything up to a `seq` with one call, each with a
  * slot for its failure, and drop what's held up to the `read_seq` answered,
- * which can be past what they named when more was read already. A forum is
- * named through the newest `seq` up to which every one is known here: an
- * answer's `last_seq`, raised by pushes only while none is missing between,
- * since a late one can be under a newer one. So what's posted meanwhile,
- * heard or not, stays unread.
+ * which can be past what they named when more was read already.
  *
  * **Mentions.** Whether an unread post mentions the reader comes with each
- * source, merged by change number (`cord_forum_unread.svelte.ts`): a page's
- * and a push's posts by their `mentions` naming the reader's actor, each
- * post's `changed_seq` its number; a list of threads by what its `unread`
- * names, its `last_change` its number; and the unread list likewise, its
- * number the newest any source had shown of its forum before it was asked
- * (`CordForumReadSpace.change_heard`), since it answers none. A post of the
- * reader's own is never unread, so its mentions are never asked. The rail
- * counts a forum's threads that have an unread post mentioning the reader;
- * a mention past what a capped answer names isn't counted until more is read.
+ * source and merges by change number (`cord_forum_unread.svelte.ts`). The
+ * rail counts a forum's threads that have an unread post mentioning the
+ * reader; a mention past what a capped answer names isn't counted until more
+ * is read.
  *
  * Nothing is pushed between a reader's own tabs: another tab's reading shows
  * here on the next load, as the page comes back into view.
  *
- * A forum closed to the reader, or deleted, leaves with its cord's next
- * answer, which `cord_spaces_changed` asks for (`reload`). A purged author's
- * post stays as it was: it's still another's.
- *
- * Every method reads nothing trackably but `sync`, which the state's own
- * effect calls, so a component may call them from an `$effect`; what's
- * documented as reactive is read in one.
+ * A forum an unread list has answered for, then closed to the reader or
+ * deleted, leaves with its cord's next answer, which `cord_spaces_changed`
+ * asks for (`reload`). A purged author's post stays as it was: it's still
+ * another's.
  *
  * @module
  */
@@ -106,7 +95,11 @@ export const CORD_FORUM_UNREAD_LOW = 50;
 /** What `CordForumReadState` needs. */
 export interface CordForumReadStateOptions extends CordUnreadSources {
 	api: ThrowingApi<FrontendActionsApi>;
-	/** The signed-in actor, whose own posts are never unread; `null` while unknown. */
+	/**
+	 * The signed-in actor, whose own posts aren't unread. `null` while unknown:
+	 * then a push of theirs counts as another's, and no push or page of posts
+	 * says anything of mentions.
+	 */
 	get_self_actor_id: () => Uuid | null;
 }
 
@@ -114,7 +107,7 @@ export interface CordForumReadStateOptions extends CordUnreadSources {
 class CordForumReadSpace {
 	readonly cord_id: Uuid;
 	readonly space_id: Uuid;
-	/** By thread: those with something unread, and those whose read posts are still kept by number. */
+	/** By thread. One with nothing unread may be held too, until `settle` lets it go. */
 	readonly threads: SvelteMap<Uuid, CordForumThreadUnread> = new SvelteMap();
 	/** Whether an unread list has answered for it; until then only its open pages have. */
 	loaded = $state.raw(false);
@@ -122,7 +115,11 @@ class CordForumReadSpace {
 	has_more = $state.raw(false);
 	/** Every thread not held has nothing unread up to this `seq`. */
 	complete_through = 0;
-	/** Every `seq` up to this one is known here: what marking the forum read names. */
+	/**
+	 * What `mark_space_read` sends as `seq`: an unread list's `last_seq`, raised by
+	 * pushes only while none is missing between, since a late one can be under a
+	 * newer one.
+	 */
 	known_through = 0;
 	/** The `seq`s pushed past `known_through`, one before them not heard. */
 	readonly #heard: Set<number> = new Set();
@@ -236,7 +233,10 @@ export class CordForumReadState implements CordSpaceReadState {
 		return !!space?.loaded && (space.has_more || space.unread_threads > 0);
 	}
 
-	/** What the rail shows for `space_id`: its threads with something unread. */
+	/**
+	 * What the rail shows for `space_id`: its threads with something unread, or
+	 * `null` for none, or before an unread list has answered for it. Reactive.
+	 */
 	space_unread(space_id: Uuid): CordSpaceUnread | null {
 		const space = this.#spaces.get(space_id);
 		if (!space || !this.space_has_unread(space_id)) return null;
@@ -252,7 +252,7 @@ export class CordForumReadState implements CordSpaceReadState {
 		};
 	}
 
-	/** Whether any forum of `cord_id` has something left to read. */
+	/** Whether any forum of `cord_id` has something left to read. Reactive. */
 	cord_has_unread(cord_id: Uuid): boolean {
 		for (const space of this.#spaces.values()) {
 			if (space.cord_id === cord_id && this.space_has_unread(space.space_id)) return true;
@@ -260,7 +260,7 @@ export class CordForumReadState implements CordSpaceReadState {
 		return false;
 	}
 
-	/** Whether anything left to read in a forum of `cord_id` mentions the reader. */
+	/** Whether anything left to read in a forum of `cord_id` mentions the reader. Reactive. */
 	cord_has_mention(cord_id: Uuid): boolean {
 		for (const space of this.#spaces.values()) {
 			if (space.cord_id === cord_id && space.loaded && space.mention_threads > 0) return true;
@@ -268,12 +268,19 @@ export class CordForumReadState implements CordSpaceReadState {
 		return false;
 	}
 
-	/** What's unread in the thread `thread_id`, `undefined` for nothing, or while unknown. Reactive. */
+	/**
+	 * What's known to be unread in the thread `thread_id`, `undefined` when nothing
+	 * is held of it. One held may have nothing unread either
+	 * (`CordForumThreadUnread.has_unread`). Reactive.
+	 */
 	thread(space_id: Uuid, thread_id: Uuid): CordForumThreadUnread | undefined {
 		return this.#spaces.get(space_id)?.threads.get(thread_id);
 	}
 
-	/** How many posts of the thread are unread, as its row shows it; `null` for none. Reactive. */
+	/**
+	 * How many posts of the thread are unread, as its row shows it
+	 * (`format_cord_forum_unread`); `null` for none. Reactive.
+	 */
 	thread_unread(space_id: Uuid, thread_id: Uuid): string | null {
 		const thread = this.thread(space_id, thread_id);
 		if (!thread?.has_unread) return null;
@@ -296,7 +303,10 @@ export class CordForumReadState implements CordSpaceReadState {
 		if (!this.#visibility.visible) untrack(() => this.#sender.flush());
 	}
 
-	/** Forget everything, the marks not yet sent among it, as on an account change. Untracked. */
+	/**
+	 * Forget everything, the marks not yet sent among it, as on an account
+	 * change, and load afresh. Untracked.
+	 */
 	reset(): void {
 		untrack(() => {
 			this.#sender.reset();
@@ -393,7 +403,10 @@ export class CordForumReadState implements CordSpaceReadState {
 		});
 	}
 
-	/** Mark the posts numbered `seqs` read, as they're seen: here at once, and on the server soon. Untracked. */
+	/**
+	 * Mark the posts numbered `seqs` read, as they're seen: here at once, and on
+	 * the server soon. One not held as unread isn't sent. Untracked.
+	 */
 	mark_seen(space_id: Uuid, thread_id: Uuid, seqs: Iterable<number>): void {
 		untrack(() => {
 			const space = this.#spaces.get(space_id);
@@ -429,8 +442,9 @@ export class CordForumReadState implements CordSpaceReadState {
 	}
 
 	/**
-	 * Mark a forum read through the newest post known here (the module doc).
-	 * Does nothing before its cord has loaded.
+	 * Mark a forum read through `CordForumReadSpace.known_through`, the posts a
+	 * capped unread list left out included. A post numbered past it isn't marked.
+	 * Does nothing before an unread list has answered for the forum.
 	 *
 	 * @returns resolves once it's answered; never rejects, its failure on
 	 * `marking_space`
@@ -588,7 +602,7 @@ export class CordForumReadState implements CordSpaceReadState {
  * Take what a list says of a whole thread: `unread`, or nothing unread, up to
  * `through_seq`, or a capped answer's last post.
  *
- * @mutates space - the thread's entry, made if there's something to hold
+ * @mutates space - the thread's entry, made if it isn't held
  */
 const learn_thread = (
 	space: CordForumReadSpace,

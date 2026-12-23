@@ -3,189 +3,99 @@
  * they've loaded, and sending.
  *
  * A chat space's page (`CordChatSpace.svelte`) builds one for its space and
- * calls `dispose` as it closes. `fetch` loads the newest page, `load_earlier`
- * the page before the earliest loaded, `send` writes a message, and `receive`
- * takes one pushed as it's written (`cord_chat_event`, routed by the root's
- * `CordSubscriptionsState`). Messages are ordered by their `seq` always, the
- * order they committed in, never by time; a message seen twice (pages that
+ * calls `dispose` as it closes. Messages are ordered by their `seq` always,
+ * the order they committed in, never by time. A message seen twice (pages that
  * overlap, a send a later page or a push also holds) is one entry, keeping the
  * key it was first shown under, so a log doesn't redraw it.
  *
- * `send` answers at once whether it took the text (`CordTextSent`, as
- * `CordCallState.send_text` does): it refuses a blank one or one over
- * `CORD_CHAT_MESSAGE_MAX` (`cord_text.ts`). A taken one shows at once in
- * `unsent` as `pending`, after every
- * message with a `seq`, and settles as `sent`, joining the messages by the
- * `seq` the server gave it, or as `failed` or `unknown` (the connection
- * dropped on its way) with words, staying in `unsent`. Sends go one at a
- * time, each once the one before it is answered, so a burst is numbered in
- * the order it was written (the server runs a socket's requests
- * concurrently, and numbers messages as they commit); one that fails for
- * the connection settles the ones waiting behind it at once, none of them
- * sent on: as `failed`, or as sent where an earlier try was found written. No
- * queued send waits past `CORD_CHAT_SEND_DEADLINE` from when it was
- * written, and a send on the wire holds the ones behind it at most
- * `CORD_CHAT_SEND_STALL_MARGIN` past its own. Each send carries a nonce of its
- * own, which the message keeps: a message the signed-in actor wrote
- * (`get_self_actor_id`) that comes in by a push or a page with the nonce
- * of one still in `unsent` is that send, settling it as sent under its
- * first key, or under the message's when that was shown first. Only theirs:
- * every reader sees the nonces, so another member could repeat one, and with
- * no actor known nothing settles by nonce. A
- * message is `own` when the signed-in actor wrote it. So the author's tab,
- * which hears its own message pushed before its send is answered, shows
- * it once, and a send the connection lost (`unknown`) settles once a
- * catch-up finds it.
- * `retry` sends a `failed` or `unknown` one again with the same nonce, which
- * the server answers with the message it already wrote, if it did.
- * Where approval is asked (`posts_wait`), the server answers a send as
- * `waiting`: it settles as sent and leaves `unsent`, its hold handed to
- * `on_held` in the same update, so the page shows it waiting where it was
- * (`CordHoldsState`) until it's approved and pushed; an edit answered so
- * closes with the message as it stands, its hold handed over the same way.
+ * **Sending.** Each send waits for the one on the wire to settle or stall
+ * (`#post`). One that fails for the connection (`is_cord_connection_failure`)
+ * while it holds the queue settles the ones behind it at once, without sending
+ * them, and none stays queued past `CORD_CHAT_SEND_DEADLINE`.
  *
- * **Files.** A `send` may carry files (`CordChatSendFiles`, from the form's
- * `CordAttachmentUploads`): then a blank text is taken too, as the empty
- * body a message of files alone has, and the send isn't optimistic. It shows
- * in no entry; the form keeps its text and files (`CordTextSent`'s `keep`)
- * while the files finish uploading, then the create goes through the same
- * queue, carrying the files by hash under the form's nonce, and the message
- * shows once the server answers or pushes it. One that fails settles with
- * words for the form, which sends it again under the same nonce, with the
- * same hashes. While the page is open, a queued create that would settle as
- * `failed` or `unknown` settles as sent when a message of the signed-in
- * actor's is held with its nonce. An edit never changes a message's files,
- * and may leave a message that carries some with no words. A message of the
- * signed-in actor's is told as it's first held as theirs (`on_own_landed`, by
- * its nonce), so a form still holding a send whose outcome was unknown lets it
- * go once it's found written.
+ * **Nonces.** Each send carries a nonce, which the written message keeps.
+ * Sending again repeats it, and the server answers with the message it already
+ * wrote, if it did. A message the signed-in actor wrote
+ * (`get_self_actor_id`) that comes in by a push or a page with the nonce of
+ * one still in `unsent` is that send. So the author's tab, which hears its
+ * own message pushed before its send is answered, shows it once, and a send
+ * the connection lost (`unknown`) settles once a catch-up finds it. Only
+ * theirs counts: every reader sees the nonces, so another member could repeat
+ * one, and with no actor known nothing settles by nonce.
  *
- * **Revisions.** A message changes after it's written: its author edits it,
- * or it's deleted, by its author or by an owner or steward, leaving a
- * tombstone in its place (an empty body, `deleted_at` set). Each change
- * bumps its `revision` and is pushed like a new message, and pushes and
- * pages race, so a copy of a message replaces the one held only when its
- * `revision` is at least as high: a late page or an out-of-order push never
- * brings back text an edit or a delete took away. An equal one replaces it,
- * since a purge nulls a message's author without a new revision, except
- * that a null author held stays (a page read before the purge). A push for
- * a message older than the earliest loaded, while earlier ones are still to
- * load, is dropped: the page that loads it brings its current copy. A push
- * that comes while a page is on its way that could decide that (the newest
- * page, before it has loaded; an earlier page, for a push below the
- * earliest held) waits for that page, then goes through the same rule, so
- * a page read before an edit or a delete committed can't bring the old text
- * back, and an old message's push can't open a false gap ahead of the
- * newest page. At most `CORD_CHAT_HELD_PUSHES_MAX` wait, the oldest dropped
- * past that.
+ * **Revisions.** An edit bumps a message's `revision`, and so does a delete,
+ * which leaves a tombstone in its place (an empty body, `deleted_at` set).
+ * Each is pushed like a new message, and pushes and pages race, so a copy of a
+ * message replaces the one held only when its `revision` is at least as high:
+ * a late page or an out-of-order push never brings back text an edit or a
+ * delete took away. An equal one replaces it, since a purge nulls a message's
+ * author without a new revision, except that a null author held stays (a page
+ * read before the purge).
  *
- * **Editing and deleting.** One of the signed-in actor's own messages at a
- * time is open for editing (`editing`, its entry's key; `start_edit`,
- * `cancel_edit`). `save_edit` answers as `send` does, refusing a blank text
- * (unless the message carries files) or one over `CORD_CHAT_MESSAGE_MAX`
- * with words, but isn't optimistic: the
- * message keeps its text until the server answers, then takes the row it
- * answers, and the edit closes; a failure keeps it open with words. An
- * unchanged text just closes it. `delete_message` deletes one, the caller's
- * own or, for an owner or steward, another's the tiers allow (the server
- * judges), merging the tombstone it answers. Each runs on a keyed slot by
- * the message's id (`message_update`, `message_delete`), whose failure a
- * component words. An edit open on a message that's deleted closes.
+ * A push for a message older than the earliest loaded, while earlier ones are
+ * still to load, is dropped: the page that loads it brings its current copy.
+ * A push that comes while a page is on its way that could decide that
+ * (`#waits_for_page`) waits for the page, then goes through the same rule. So a
+ * page read before an edit or a delete committed can't bring the old text
+ * back, and an old message's push can't open a false gap ahead of the newest
+ * page.
  *
- * **Reactions.** A message's reactions (`reactions`, from the palette) change
- * apart from its body, under their own `reaction_revision`, and arrive in
- * every copy of the message (a page, a push) and on their own
- * (`receive_reactions`, a `cord_chat_reaction_event`; a reaction verb's
- * answer). Of every copy, the message keeps the reactions with the higher
- * `reaction_revision`, an equal one keeping those held, whichever copy its
- * body came from, so a late edit's push never brings back reactions since
- * taken back. A deleted message holds none. A reaction push goes through the
- * same holds as a message's: it waits for a page on its way, and one older
- * than the earliest loaded is dropped while earlier ones are still to load.
- * One for a message not yet held (a push can still be on its way, or it
- * sits in a gap) is kept until the message arrives, at most
- * `CORD_CHAT_HELD_PUSHES_MAX` of them, since the message's copy may predate
- * it. A residual: a purged reactor's chip stays until the message's
- * reactions next change or the space is reloaded, since a purge takes their
- * reactions without bumping `reaction_revision`, and an equal revision keeps
- * the copy held. `react` adds the signed-in actor's reaction with an emoji, or takes it
- * back when they have it, on a keyed slot per message and emoji
- * (`reaction`, keyed by `to_cord_chat_reaction_key`); it isn't optimistic,
- * so the reactions change once the server answers. A message not yet sent
- * takes none.
+ * **Reactions.** A message's reactions change apart from its body, under their
+ * own `reaction_revision`, and arrive in every copy of the message and on
+ * their own (`receive_reactions`, a reaction verb's answer). The message keeps
+ * the ones with the higher `reaction_revision`, whichever copy its body came
+ * from, so a late edit's push never brings back reactions since taken back. A
+ * reaction push goes through the same holds as a message's. One for a message
+ * not yet held (a push can still be on its way, or it sits in a gap) is kept
+ * until the message arrives, since the message's copy may predate it. A
+ * purge takes the actor's reactions without bumping `reaction_revision`, so a
+ * purged reactor's chip stays until the message's reactions next change or the
+ * space is opened again.
  *
  * **Catching up.** A push reaches the space only while its cord is
- * subscribed on the socket's current connection, so whatever was written
- * before that is read: once the cord's subscription is answered
- * (`set_subscribed`, the token `CordSubscriptionsState.subscribed_since`
- * gives, which changes on every new connection), and the newest page has
- * loaded, the state reads every message it holds again, and on through the
- * newest, page by page from the earliest loaded, so an edit, a delete, or a
- * reaction it couldn't hear reaches the messages already showing, each merged
- * by its revisions. A first page read after that subscription was answered
- * already covers it, and an earlier page on its way as one is answered is
- * read again, since it may predate a change no push brought. `CordCatchUp`
- * (`cord_catch_up.svelte.ts`) says when: one read at a time, a failed one
- * tried again on its backoff from the page that failed, whatever is pushed
- * meanwhile, and a newer subscription starting over. Its failure stays on
- * `catching_up` until one succeeds, so the page can say the log may be out
- * of date. A read the
- * server refuses because the space isn't there for the reader
- * (`cord_space_not_found`: deleted, or closed to them since it opened, or
- * `cord_not_found`, out of the cord) is never tried again: the state stops
- * catching up and filling gaps for that space and says so (`on_space_gone`),
- * so the page can load the cord's spaces again and show the space as gone;
- * if the space is still there after that (the refusal was a passing one,
- * such as a moment's closing and reopening), `resume` starts again.
+ * subscribed on the socket's current connection. So once the subscription is
+ * answered (`set_subscribed`) and the newest page has loaded, the state reads
+ * every message it holds again, and on through the newest, page by page from
+ * the earliest loaded, each merged by its revisions. A first page read after
+ * that subscription was answered already covers it, and an earlier page on its
+ * way as one is answered is read again, since it may predate a change no push
+ * brought. `CordCatchUp` says when each read runs and is tried again; a retry
+ * goes on from the page that failed.
  *
- * **Gaps.** A `seq` leaves no gap a committed message doesn't fill, so
- * where two loaded messages' `seq`s aren't consecutive, messages are
- * missing there. Pushes can arrive out of order (the server sends each
- * once its write commits, and two commits' pushes race), so a gap past the
- * messages held without a break is held back for `CORD_CHAT_GAP_GRACE`
- * (`gaps_held`), then read to fill it, only past the messages held without
- * a break, unless a failed read waits out its backoff, which fills it too;
- * `entries` puts a `gap` marker only
- * where one is left once that read settles (it failed, or more is still on
- * its way). A hold hides only gaps newer than the log showed when it
- * began, so a marker already showing stays through a later push.
+ * A read the server refuses because the space isn't there for the reader
+ * (`is_cord_space_gone`: deleted, or closed to them since it opened, or out of
+ * the cord) isn't tried again. When that read is the newest page, a catch-up, or a
+ * gap's fill, the state stops catching up and filling gaps and says so
+ * (`on_space_gone`), so the page can load the cord's spaces again and show the
+ * space as gone. The refusal can be a passing one, such as a moment's closing
+ * and reopening, and `resume` is for that.
  *
- * **Reading.** The reader's marker as the space opened (`set_read_seq`,
- * from the root's `CordChatReadState`) is kept for as long as it stays
- * open (`opened_read_seq`): `entries` puts a `divider` above the first
- * message past it that someone else wrote, among the messages already
- * written when the space opened (up to `opened_seq`), so it marks what was
- * unread then and doesn't move as the reader reads; nothing was unread, no
- * divider.
+ * **Gaps.** The server leaves no gap between committed `seq`s, so where two
+ * loaded messages' `seq`s aren't consecutive, messages are missing there.
+ * Pushes can arrive out of order (the server sends each once its write
+ * commits, and two commits' pushes race), so a new gap is held back for
+ * `CORD_CHAT_GAP_GRACE` (`gaps_held`), then read to fill it. `entries` puts a
+ * `gap` marker where one is left once that read settles.
  *
- * **Opening.** Where the log opens (`opened_at`) is settled once the newest
- * page has loaded and the marker is known: with something unread, the state
- * first reads back to the marker when the newest page doesn't reach it, in
- * one page of at most `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX` messages, the one
- * read just before the first unread included; then it opens at the
- * `divider`. A marker further back than that page reaches opens at the
- * earliest message loaded, the divider at its top and earlier messages
- * loading as they do. With nothing unread, it opens at the `bottom`. A state
- * built without `mark_read` opens at the bottom at once, and one whose
- * marker isn't known `CORD_CHAT_OPEN_READ_WAIT` after its newest page has
- * loaded opens at the bottom with no divider. A log open at the bottom
- * shows no divider: a marker that arrives after the wait adds none, since
- * the reader is already at the newest, and lets what's seen be marked.
+ * **Opening.** The reader's marker as the space opened (`set_read_seq`, from
+ * the root's `CordChatReadState`) is kept for as long as it stays open, so the
+ * `divider` marks what was unread then and doesn't move as the reader reads.
+ * Where the log opens (`opened_at`) is settled once the newest page has loaded
+ * and the marker is known. When something is unread and the newest page
+ * doesn't reach the marker, the state first reads back to it, in one page of
+ * at most `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX` messages, the one read just before
+ * the first unread included. A marker further back than that page reaches
+ * leaves the divider above the first unread message loaded. The log opens at
+ * the `divider` when there is one, else at the `bottom`.
  *
- * **Marking read.** A message counts as read once it has been in view while
- * the page is visible: while the log's bottom is in view
- * (`set_bottom_in_view`) and the page is visible (`set_visible`), once the
- * log has opened and its marker is known, the state asks to mark the space
- * read through the newest message held without a break (`mark_read`), never
- * past a gap, on every message merged and every change of either. So
- * reading down to the bottom marks everything above it. The root state
- * sends only what moves its marker, so asking again is cheap, and a mark
- * that failed is asked again on the next of those.
+ * A state built without `mark_read` doesn't wait for a marker, and one that
+ * does wait opens at the bottom after `CORD_CHAT_OPEN_READ_WAIT`. A log open at
+ * the bottom shows no divider: a marker that arrives after the wait adds none,
+ * since the reader is already at the newest, and lets what's seen be marked.
  *
- * `fetch` reads no reactive state trackably, so a component may call it from
- * an `$effect`. Once the page has closed (`dispose`), no answer changes
- * anything, a send's included, and a send still waiting its turn never goes
- * out.
+ * **Marking read.** The space is marked read only while the log's bottom is in
+ * view on a visible page, through the newest message held without a break
+ * (`#maybe_mark`).
  *
  * @module
  */
@@ -269,21 +179,18 @@ interface CordChatEntryBase {
 export const CORD_CHAT_GAP_GRACE = 300;
 
 /**
- * How long a send may wait, from when it was written, behind the ones
- * before it to go out, in milliseconds: a queued send still waiting then
- * fails unsent, or settles as sent if an earlier try was found written. The
- * socket's own wait for a connection, so a send written offline fails about
- * when the socket would give up on it. One on the wire still unanswered then
- * holds the ones behind it for `CORD_CHAT_SEND_STALL_MARGIN` more, so the
- * socket's own give-up at the same moment lands first and settles them
- * together, a failure with its words; only a send still unanswered after
- * that stops holding them.
+ * How long a send may stay queued behind others, in milliseconds. One still
+ * queued then settles without going out: as `failed`, or as sent if an earlier
+ * try was found written. It equals the socket's own wait for a connection, so a
+ * send written offline fails about when the socket would give up on it.
  */
 export const CORD_CHAT_SEND_DEADLINE = CORD_SOCKET_WAIT_TIMEOUT;
 
 /**
- * How long past its deadline a send still on the wire holds the ones
- * behind it, in milliseconds (`CORD_CHAT_SEND_DEADLINE`).
+ * How long past its `CORD_CHAT_SEND_DEADLINE` a send still on the wire holds
+ * the ones behind it, in milliseconds. The socket gives up on a send written
+ * offline at that same deadline, and this lets that failure land first and
+ * settle them all together.
  */
 export const CORD_CHAT_SEND_STALL_MARGIN = 1_000;
 
@@ -297,11 +204,12 @@ export const CORD_CHAT_OPEN_READ_WAIT = 3_000;
 export type CordChatOpenedAt = 'divider' | 'bottom';
 
 /**
- * The most pushes that wait for a page on its way (the module doc), the
- * oldest dropped past it: a burst that big while one page loads is far past
- * what a space sees. A dropped new message's comes back through a gap's read
- * or a catch-up; a dropped edit or delete can leave a page's older copy
- * showing until the space opens again.
+ * The most pushes that wait for a page on its way, and the most messages not
+ * yet held whose reactions are kept (the module doc), the oldest dropped past
+ * it: a burst that big while one page loads is far past what a space sees. A
+ * dropped new message's comes back through a gap's read or a catch-up; a
+ * dropped edit, delete, or reaction can leave a page's older copy showing until
+ * the next catch-up, or until the space opens again.
  */
 export const CORD_CHAT_HELD_PUSHES_MAX = 1_000;
 
@@ -327,7 +235,7 @@ interface CordChatQueuedSend {
 	nonce: string;
 	/** The files it carries, `null` with none, as when a form's were all taken off before it was queued. */
 	attachments: Array<CordChatAttachmentInput> | null;
-	/** When it was written (or retried), by `CordChatTimers.now`. */
+	/** When it was queued, by `CordChatTimers.now`: as it's written or retried, or once its files are up. */
 	written_at: number;
 	/** Whether its deadline came while it was on the wire, starting the stall margin. */
 	stalled: boolean;
@@ -373,7 +281,7 @@ export interface CordChatDividerRange {
 	through: number;
 }
 
-/** The clock and timers a gap, a catch-up's retry, and a send's deadline wait on. */
+/** The clock and timers a gap, a catch-up's retry, a send's deadline, and the marker's wait run on. */
 export interface CordChatTimers extends CordCatchUpTimers {
 	now: () => number;
 }
@@ -383,14 +291,11 @@ const default_timers: CordChatTimers = {
 	now: () => Date.now()
 };
 
-/**
- * The files a `send` carries: the message's key, kept by the form across
- * its retries (`CordAttachmentUploads.nonce`), and what waits for the files
- * to upload, answering what the create names or words for why it can't go
- * (`CordAttachmentUploads.ready`).
- */
+/** The files a `send` carries, as the form's `CordAttachmentUploads` holds them. */
 export interface CordChatSendFiles {
+	/** The message's nonce, kept by the form across its retries (`CordAttachmentUploads.take_nonce`). */
 	nonce: string;
+	/** Waits for the files to upload, then answers what the create names, or words for why it can't go. */
 	ready: () => Promise<
 		Result<{ attachments: Array<CordChatAttachmentInput> }, { message: string }>
 	>;
@@ -405,9 +310,9 @@ export interface CordChatStateOptions {
 	space_id: Uuid;
 	timers?: CordChatTimers;
 	/**
-	 * The signed-in actor: a message of theirs is this tab's own, and only one
-	 * of theirs settles a send by its nonce, since every reader sees the
-	 * nonces. `null` while unknown; then nothing settles by nonce.
+	 * The signed-in actor: a message of theirs is `own`, and only one of theirs
+	 * settles a send by its nonce. `null` while unknown; then nothing settles by
+	 * nonce.
 	 */
 	get_self_actor_id?: () => Uuid | null;
 	/**
@@ -416,9 +321,10 @@ export interface CordChatStateOptions {
 	 */
 	mark_read?: (seq: number) => void;
 	/**
-	 * Called once when a read finds the space isn't there for the reader
-	 * anymore (the module doc's catching up), so the page can load the cord's
-	 * spaces again; omitted, nothing is told.
+	 * Called when a read finds the space isn't there for the reader anymore (the
+	 * module doc's catching up), so the page can load the cord's spaces again.
+	 * Called again if a read is refused after `resume`. A refused
+	 * `load_earlier` doesn't call it. Omitted, nothing is told.
 	 */
 	on_space_gone?: () => void;
 	/**
@@ -430,11 +336,12 @@ export interface CordChatStateOptions {
 	on_own_landed?: (nonce: string) => void;
 	/**
 	 * Called with the hold a send or an edit of this tab's was answered with
-	 * as it waits for approval, in the update that takes it out of `unsent`;
-	 * omitted, nothing is told.
+	 * as it waits for approval, in the update that takes a send out of `unsent`,
+	 * so the page can show it waiting from then (`CordHoldsState`). Omitted,
+	 * nothing is told.
 	 */
 	on_held?: (hold: CordHoldJson) => void;
-	/** Where a failed catch-up goes; `null` or omitted, nowhere. */
+	/** Where a failed catch-up, and a throw from `on_space_gone`, go; `null` or omitted, nowhere. */
 	log?: Logger | null;
 }
 
@@ -515,7 +422,10 @@ export class CordChatState {
 		)
 	);
 
-	/** The first entry of `entries` that joined after the space opened, as a log's `live_from`. */
+	/**
+	 * The index in `entries` of the first that joined after the space opened, or
+	 * its length with none, as a log's `live_from`.
+	 */
 	readonly joined_from: number = $derived.by(() => {
 		const { entries, opened_seq } = this;
 		const index = entries.findIndex(
@@ -572,7 +482,10 @@ export class CordChatState {
 		this.catching_up = this.#catch_up.slot;
 	}
 
-	/** Load the newest page of the space's messages. */
+	/**
+	 * Load the newest page of the space's messages; a failure is on `list`.
+	 * Untracked, so a component may call it from an `$effect`.
+	 */
 	async fetch(): Promise<void> {
 		const { cord_id, space_id } = this;
 		// the subscription this page is read under: a page read after it covers it
@@ -622,9 +535,8 @@ export class CordChatState {
 
 	/**
 	 * Take a message's reactions pushed as they changed
-	 * (`cord_chat_reaction_event`): kept when their `reaction_revision` is
-	 * higher than the message's, under the same holds as `receive`, and kept
-	 * for a message not yet held until it arrives (the module doc). Untracked.
+	 * (`cord_chat_reaction_event`), merged by their `reaction_revision` under the
+	 * same holds as `receive` (the module doc). Untracked.
 	 */
 	receive_reactions(params: CordChatReactionEventParams): void {
 		untrack(() => {
@@ -746,7 +658,8 @@ export class CordChatState {
 	 * Ask to mark the space read through the newest message held without a
 	 * break, when it has been seen: the log opened, its bottom in view on a
 	 * visible page, and the marker the space opened with known. The root
-	 * state drops what doesn't move its marker.
+	 * state drops what doesn't move its marker, so asking again is cheap, and a
+	 * mark that failed is asked again on the next merge or change of view.
 	 */
 	#maybe_mark(): void {
 		if (!this.#mark_read || !this.#bottom_in_view || !this.#visible) return;
@@ -813,8 +726,10 @@ export class CordChatState {
 	}
 
 	/**
-	 * Load the page before the earliest message loaded, if there are earlier
-	 * ones and nothing is loading. Reads nothing trackably.
+	 * Load the page before the earliest message loaded. Does nothing when there
+	 * are no earlier ones, before the newest page has loaded, or while it or an
+	 * earlier one is loading. A failure is on `earlier`, a space that's gone
+	 * included. Reads nothing trackably.
 	 */
 	async load_earlier(): Promise<void> {
 		const before_seq = untrack(() => {
@@ -849,10 +764,21 @@ export class CordChatState {
 	}
 
 	/**
-	 * Write `text` to the space. Trimmed first (`cord_text.ts`); a blank one and
-	 * one over `CORD_CHAT_MESSAGE_MAX` are refused with words and nothing sent. A
-	 * taken one shows in `unsent` at once as `pending`, then settles as `sent`,
-	 * joining `messages`, or `failed` or `unknown` with words.
+	 * Write `text` to the space. Trimmed first (`cord_text.ts`); a blank one
+	 * without `files`, and one over `CORD_CHAT_MESSAGE_MAX`, are refused with
+	 * words and nothing sent. A taken one shows in `unsent` at once as
+	 * `pending`, then leaves as it's sent, or stays as `failed` or `unknown` with
+	 * words. One that waits for approval settles as sent, its hold handed to
+	 * `on_held`.
+	 *
+	 * With `files` nothing shows in `unsent`, and the answer asks the form to
+	 * `keep` its text. The create is queued once the files are uploaded. It
+	 * fails unsent when one of them didn't upload, or when every file was taken
+	 * off meanwhile and the text is blank.
+	 *
+	 * With files or without, a queued send that would settle as `failed` or
+	 * `unknown` while the page is open settles as sent if its message has been
+	 * found written.
 	 *
 	 * @returns at once, whether it took the text, so a form clears its draft
 	 * then, and how it will settle, so a form can give the draft back
@@ -922,10 +848,11 @@ export class CordChatState {
 	}
 
 	/**
-	 * Queue the unsent entry `key` to be written, settling it by the answer.
-	 * Sends go one at a time, each once the last is answered: the server runs
-	 * a socket's requests concurrently, so two in flight could commit, and be
-	 * numbered, in either order.
+	 * Queue a message to be written, and resolve to how it settled. Its entry in
+	 * `unsent`, if it has one, is under `key`. Each send waits for the one on the
+	 * wire to settle or stall (`#send_deadline`): the server runs a socket's
+	 * requests concurrently, so two in flight could commit, and be numbered, in
+	 * either order.
 	 */
 	#post(
 		key: string,
@@ -1098,12 +1025,13 @@ export class CordChatState {
 
 	/**
 	 * Save `text` as the new body of the message open for editing. Trimmed
-	 * first (`cord_text.ts`); a blank one, one over `CORD_CHAT_MESSAGE_MAX`,
-	 * and one for a message that's gone are refused with words and nothing
-	 * sent, and one unchanged closes the edit, sending nothing. A taken one
-	 * isn't shown until the server answers: then its row is merged and the
-	 * edit closes, or it settles `failed` or `unknown` with words, the edit
-	 * still open.
+	 * first (`cord_text.ts`); a blank one (unless the message carries files),
+	 * one over `CORD_CHAT_MESSAGE_MAX`, and one for a message that's gone are
+	 * refused with words and nothing sent, and one unchanged closes the edit,
+	 * sending nothing. A taken one isn't shown until the server answers: then
+	 * its row is merged and the edit closes, or it settles `failed` or `unknown`
+	 * with words, the edit still open. One that waits for approval closes the
+	 * edit with the message as it stands, its hold handed to `on_held`.
 	 *
 	 * @returns at once, whether it took the text, and how it will settle
 	 */
@@ -1163,10 +1091,11 @@ export class CordChatState {
 
 	/**
 	 * Delete the message `key`, merging the tombstone the server answers.
-	 * The server judges whether it's the caller's to delete; a refusal is on
-	 * `message_delete`. Reads nothing trackably.
+	 * One not yet sent or already deleted asks nothing. The server judges whether
+	 * it's the caller's to delete; a refusal is on `message_delete`. Reads nothing
+	 * trackably.
 	 *
-	 * @returns whether it was deleted
+	 * @returns whether the server confirmed it
 	 */
 	async delete_message(key: string): Promise<boolean> {
 		const target = untrack(() => {
@@ -1190,7 +1119,7 @@ export class CordChatState {
 	 * known ask nothing, as does one whose write for that emoji is on its way.
 	 * A refusal is on `reaction`. Reads nothing trackably.
 	 *
-	 * @returns whether the server answered
+	 * @returns whether the server confirmed it
 	 */
 	async react(key: string, emoji: CordReactionEmoji): Promise<boolean> {
 		const target = untrack(() => {
@@ -1220,7 +1149,9 @@ export class CordChatState {
 
 	/**
 	 * Take nothing more, as the page closes: abort what's being read or
-	 * changed, stop the timers, and drop the sends waiting their turn.
+	 * changed, stop the timers, and settle the sends waiting their turn as
+	 * `failed`, unsent. One on the wire settles by its answer, which changes
+	 * nothing here.
 	 */
 	dispose(): void {
 		this.#disposed = true;
@@ -1248,14 +1179,11 @@ export class CordChatState {
 	}
 
 	/**
-	 * Merge messages into `messages` by `seq`: one already there keeps its key
-	 * and takes the new row unless its `revision` is lower than the one held, or
-	 * the same with a null author held (the module doc), forgetting a refused
-	 * delete's failure once it changes, closing an edit open on it once it's
-	 * deleted; a new one is keyed by its id, by `own_key` for this tab's own
-	 * send, or by the key of the send it settles. One first held as the
-	 * signed-in actor's settles the send still in `unsent` with its nonce. Then
-	 * hold or fill a gap it opened, hiding only gaps above `shown_to`, by
+	 * Merge messages into `messages` by `seq`, by the module doc's rules. One
+	 * already there keeps its key; a new one takes `own_key` (this tab's own
+	 * send), else the key of the send it settles, else its id. A higher `revision`
+	 * forgets a refused delete's failure, and a delete closes an edit open on it.
+	 * Then hold or fill a gap it opened, hiding only gaps above `shown_to`, by
 	 * default the newest `seq` before the merge.
 	 */
 	#merge(
@@ -1464,8 +1392,8 @@ export class CordChatState {
 
 	/**
 	 * Catch up again after a read found the space wasn't there for the reader,
-	 * once the page has found it's still shown (`on_space_gone`'s reload).
-	 * Untracked.
+	 * once the page has found it's still shown (`on_space_gone`'s reload). Reads
+	 * nothing when the newest page never loaded: call `fetch` for that. Untracked.
 	 */
 	resume(): void {
 		this.#catch_up.resume();
@@ -1525,15 +1453,13 @@ export class CordChatState {
 }
 
 /**
- * The log of a chat space: `messages` in `seq` order with a `gap` wherever
- * two neighbours' `seq`s aren't consecutive, and a `divider` above the first
- * message in `divider`'s range someone else wrote and nobody deleted (as the
- * server counts what's unread), then `unsent`.
+ * The log of a chat space: `messages`, given in `seq` order, with a `gap`
+ * wherever two neighbours' `seq`s aren't consecutive, and a `divider` above the
+ * first message in `divider`'s range someone else wrote and nobody deleted (as
+ * the server counts what's unread), then `unsent`.
  *
- * @param messages - the messages with a `seq`, in `seq` order
- * @param unsent - this tab's sends without one
- * @param show_gaps_to - mark only the gaps before a `seq` at most this; all
- *   by default, fewer while some are held back
+ * @param show_gaps_to - mark only the gaps before a message whose `seq` is at
+ *   most this; all by default
  * @param divider - the messages that were unread as the space opened; `null`
  *   or omitted, no divider
  */

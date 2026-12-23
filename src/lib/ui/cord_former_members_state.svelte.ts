@@ -3,11 +3,6 @@
  * stewards: the list, and banning one, so leaving first doesn't keep someone
  * out of a ban's reach.
  *
- * `fetch` reads no reactive state trackably, so a page may call it from an
- * `$effect`. A response for a cord the state has since moved off is
- * dropped, and a ban's follow-up reload is skipped once the state has moved
- * to another cord.
- *
  * @module
  */
 
@@ -30,21 +25,25 @@ export class CordFormerMembersState {
 	/** Bans, by the former member's actor id. */
 	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot();
 
-	/** The cord whose former members are loaded, or `null` before the first fetch. */
+	/** The cord last asked for, set as its `fetch` begins, or `null` before the first. */
 	cord_id: Uuid | null = $state.raw(null);
 	/** The cord `former_members` came from, once a fetch has succeeded for it. */
 	loaded_cord_id: Uuid | null = $state.raw(null);
-	/** The former members, the most recent leaver first. */
+	/** The former members, the most recent leaver first, at most `CORD_FORMER_MEMBER_LIST_MAX`. */
 	former_members: Array<CordFormerMemberJson> = $state.raw([]);
 
-	// the former members being banned, through the reload after, each with its call's token
+	/** The former members being banned, through the reload after, each with its call's token. */
 	readonly #banning: SvelteMap<Uuid, symbol> = new SvelteMap();
 
 	constructor(options: CordsStateOptions) {
 		this.#api = options.api;
 	}
 
-	/** Load the former members of `cord_id`, forgetting another cord's. */
+	/**
+	 * Load the former members of `cord_id`, forgetting another cord's; a failure
+	 * is on `list`. An answer for a cord the state has since moved off is dropped.
+	 * Untracked, so a page may call it from an `$effect`.
+	 */
 	async fetch(cord_id: Uuid): Promise<void> {
 		untrack(() => {
 			if (this.cord_id !== cord_id) {
@@ -69,10 +68,13 @@ export class CordFormerMembersState {
 	}
 
 	/**
-	 * Ban the former member `actor_id`, then reload the list, which no longer
-	 * shows them. Does nothing while banning them is already running.
+	 * Ban the former member `actor_id`, then reload the list, whether or not the
+	 * ban succeeded, unless the state has moved to another cord. Does nothing
+	 * before the first `fetch`, or while banning them is already running.
 	 *
-	 * @returns whether the ban succeeded (the error is on `ban`)
+	 * @returns whether the ban succeeded, its error on `ban`; `false` with no
+	 * error when nothing was asked, or when the state moved to another cord
+	 * before the answer, though the ban may have gone through
 	 */
 	async ban_former_member(actor_id: Uuid): Promise<boolean> {
 		const cord_id = this.cord_id;

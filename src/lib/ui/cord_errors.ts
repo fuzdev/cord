@@ -5,17 +5,9 @@
  * A slot keeps its failure as fuz_app's `RequestError` (its default
  * `map_error`), and the template words it through `format_request_error`
  * (`use_format_cord_error`), with cord's words for the reasons it knows
- * (`CORD_REQUEST_ERROR_REASONS`): a reason code there reads as its entry, any
- * other failure as fuz_app's words for its category. The cord verbs put their
- * refusal's reason in `data.reason`; a rate limit carries no reason, only its
- * code and a `data.retry_after`. The socket (`ui/cord_socket.svelte.ts`) adds
- * reasons of its own: a request the connection dropped mid-answer, one that
- * waited too long to send, and one dropped because another account signed in.
- * Those, and the words for them, live here with the rest. So do the room
- * verbs' refusals, a line's, and the words for a call the server ended
- * (`to_cord_call_ended_message`) and for a line's watch it ended
- * (`to_cord_watch_ended_message`), and how a chat message's send settles
- * (`to_cord_chat_send_failure`).
+ * (`CORD_REQUEST_ERROR_REASONS`). The cord verbs put their refusal's reason in
+ * `data.reason`; a rate limit carries no reason, only its code and a
+ * `data.retry_after`.
  *
  * @module
  */
@@ -121,14 +113,12 @@ import { to_cord_isolated } from './cord_names.ts';
  */
 export const CORD_SOCKET_LOST_REASON = 'connection_lost';
 
-/** The words for `CORD_SOCKET_LOST_REASON`. */
 export const CORD_SOCKET_LOST_MESSAGE =
 	'The connection dropped before the server answered, so this may or may not have gone through. Check before trying again.';
 
 /** The `data.reason` of a request that waited out `CORD_SOCKET_WAIT_TIMEOUT` unsent. */
 export const CORD_SOCKET_WAIT_TIMEOUT_REASON = 'connection_wait_timeout';
 
-/** The words for `CORD_SOCKET_WAIT_TIMEOUT_REASON`. */
 export const CORD_SOCKET_WAIT_TIMEOUT_MESSAGE =
 	"The server's out of reach for now, so this wasn't sent. Try again in a little while.";
 
@@ -138,7 +128,6 @@ export const CORD_SOCKET_WAIT_TIMEOUT_MESSAGE =
  */
 export const CORD_SOCKET_ACCOUNT_CHANGED_REASON = 'account_changed';
 
-/** The words for `CORD_SOCKET_ACCOUNT_CHANGED_REASON`. */
 export const CORD_SOCKET_ACCOUNT_CHANGED_MESSAGE =
 	"You're signed in as someone else now, so this didn't go through.";
 
@@ -225,7 +214,10 @@ export const CORD_CHAT_EDIT_TOO_LONG_MESSAGE = `That's too long to save. A messa
 /** What a chat message's edit form says for a message that's gone while it was open. */
 export const CORD_CHAT_EDIT_GONE_MESSAGE = "That message isn't here anymore.";
 
-/** What an edit form, a chat message's or a forum post's, says for an edit on the wire when the connection dropped. */
+/**
+ * What an edit form, a chat message's, a forum post's, or a held post's, says
+ * for an edit on the wire when the connection dropped.
+ */
 export const CORD_EDIT_UNKNOWN_MESSAGE =
 	'The connection dropped while this was on its way, so it may or may not have been saved. Saving it again is safe.';
 
@@ -310,7 +302,6 @@ export const CORD_SPACE_NAME_RULE = `A space name is 1 to ${CORD_SPACE_NAME_LENG
 export const CORD_SEAT_MOVED_MESSAGE =
 	"While this tab was reconnecting, you joined a line from another tab or device, so you're on that one now.";
 
-/** The words for a username someone else has. */
 export const CORD_USERNAME_TAKEN_MESSAGE = "That username's taken. Try another.";
 
 /** The words for a dead invite link, whichever way it died. */
@@ -319,10 +310,10 @@ export const CORD_INVITE_DEAD_MESSAGE = "This link doesn't work anymore.";
 /** The chat message rules, in words, for the server's refusal of a body. */
 export const CORD_CHAT_MESSAGE_RULE = `A message needs something to show, words or a file, and is up to ${CORD_CHAT_MESSAGE_MAX} characters.`;
 
-/** The thread title rules, in words, for the server's refusal of a title. */
+/** The thread title rules, in words. */
 export const CORD_FORUM_THREAD_TITLE_RULE = `A thread title is 1 to ${CORD_FORUM_THREAD_TITLE_LENGTH_MAX} characters, with no invisible, control, or line-breaking characters, and no joining character at an edge, by a space, or doubled.`;
 
-/** The forum post rules, in words, for the server's refusal of a body. */
+/** The forum post rules, in words. */
 export const CORD_FORUM_POST_RULE = `A post needs something to show, and is up to ${CORD_FORUM_POST_MAX} characters.`;
 
 /** The rules for a chat message's files, in words, for the server's refusal of one. */
@@ -334,7 +325,8 @@ export const CORD_CHAT_ATTACHMENT_RULE = `A message carries up to ${CORD_ATTACHM
  * session behind it (`unauthenticated`, with no reason or the spines'
  * `authentication_required`), for
  * `format_request_error`'s `reasons`. A failure not named here reads as
- * fuz_app's words for its category.
+ * fuz_app's words for its category, with its code after them when that says
+ * more than the category.
  */
 export const CORD_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 	[ERROR_CORD_NOT_FOUND]: () => "There's no cord here, or you're not in it.",
@@ -446,7 +438,7 @@ export const CORD_FORUM_REMOVE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 
 /**
  * cord's words for a decision on a waiting post: a post changed since it was
- * read (its author's new words, or another decider's decision) is read again
+ * read (its author's new words, or another decider's refusal) is read again
  * where it's decided, so the words say it's shown as it is now.
  */
 export const CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
@@ -458,7 +450,10 @@ export const CORD_HOLD_DECIDE_REQUEST_ERROR_REASONS: RequestErrorReasons = {
 /** What a read that's tried again by itself says when the connection dropped. */
 export const CORD_CATCH_UP_LOST_MESSAGE = 'The connection dropped. Trying again.';
 
-/** What a read that's tried again by itself says when the server couldn't be reached or didn't answer. */
+/**
+ * What a read that's tried again by itself says when the server couldn't be
+ * reached, was unavailable, or didn't answer.
+ */
 export const CORD_CATCH_UP_UNREACHABLE_MESSAGE = "The server's out of reach for now. Trying again.";
 
 /** What a read that's tried again by itself says when the rate limit refused it. */
@@ -492,10 +487,9 @@ export const CORD_ATTACHMENT_UPLOAD_REQUEST_ERROR_REASONS: RequestErrorReasons =
 };
 
 /**
- * A failure in cord's words where it has some, else fuz_app's for its
- * category, in the texts' language.
+ * A failure in cord's words where `reasons` has some, else as fuz_app's
+ * `format_request_error` words it, in the texts' language.
  *
- * @param error - the failure
  * @param texts - fuz_app's texts, usually `fuz_app_texts_context`'s
  * @param reasons - the words by code, `CORD_REQUEST_ERROR_REASONS` by default
  */
@@ -629,9 +623,10 @@ export const to_cord_watch_ended_message = (
 };
 
 /**
- * A text send's failure in cord's words, else fuz_app's English ones for its
- * category. A send settles in its state class, which words it as it settles
- * and holds no texts, unlike a slot, whose failure is worded where it renders.
+ * The words for the failure of a send or an edit (a line text, a chat message,
+ * a forum or held post): cord's, else fuz_app's English ones. Each settles in its
+ * state class, which words it then and holds no texts, unlike a slot, whose
+ * failure is worded where it renders.
  */
 const to_cord_send_failure_message = (error: unknown): string =>
 	format_cord_error(to_request_error(error), FUZ_APP_TEXTS_EN);
@@ -688,9 +683,9 @@ export const to_cord_chat_send_failure = (error: unknown): CordTextFailure => {
 };
 
 /**
- * How an edit of a chat message or a forum post the server refused, or that
- * the connection lost, shows in its form: `unknown` for one on the wire when the
- * connection dropped, else `failed`, with the shared words for its reason.
+ * How a failed edit of a chat message, a forum post, or a held post shows in
+ * its form: `unknown` when the connection dropped with it on the wire, else
+ * `failed`, with the shared words for its reason.
  */
 export const to_cord_edit_failure = (error: unknown): CordTextFailure =>
 	rpc_error_reason(error) === CORD_SOCKET_LOST_REASON
@@ -720,10 +715,10 @@ export const is_cord_space_gone = (error: unknown): boolean => {
 };
 
 /**
- * Whether a send failed for the connection rather than the message: lost on
- * the wire, never sent for want of a socket (the wait timed out, there was
- * none, or the session ended or moved to another account). A send queued
- * behind one that failed this way would meet the same.
+ * Whether a send failed in a way the ones queued behind it would meet too:
+ * lost on the wire, timed out waiting for the socket, or any
+ * `unauthenticated` or `service_unavailable`. The last is also what the server
+ * answers when its database is unavailable.
  */
 export const is_cord_connection_failure = (error: unknown): boolean => {
 	const reason = rpc_error_reason(error);
