@@ -1,16 +1,14 @@
 /**
- * Action specs for the cord actions `cordd` defines: creating, listing,
- * reading, and renaming cords, the instance admins' ops list, a cord's invite
- * links (including newcomer links and their redemption), its members, its
- * spaces, its chat spaces' messages and read state, and its forum spaces'
- * threads, posts, and read state.
+ * The wire contract of cord's own actions: their specs, the schemas they
+ * carry, the reasons a refusal gives, and the limits both sides keep.
  *
- * The server's handlers are in `crates/cord_server/src/cord_actions.rs`,
- * `invite/actions.rs`, `cord_member_actions.rs`, `cord_space_actions.rs`,
- * `cord_chat_actions.rs`, and `cord_forum_actions.rs`; these specs are their
- * wire contract, which the frontend RPC client and the generated action types
- * read. Authorization beyond the spec-level gates (cord membership and role,
- * the global admin grant) is the server's.
+ * A spec's `auth` isn't the whole gate. Cord membership, roles, and who sees a
+ * space are checked by the server.
+ *
+ * The twin of the Rust server in `crates/cord_server/src`. Each verb's handler
+ * is in the `*_actions.rs` module there for its topic (`invite/actions.rs` for
+ * the links), and each constant here but `CORD_KIND_MOUNTS_ALL` has a
+ * same-named one there.
  *
  * @module
  */
@@ -66,14 +64,16 @@ import { create_cord_text_body_schema } from './cord_text.ts';
 
 /** Error reason: no such cord, or the caller isn't in it. */
 export const ERROR_CORD_NOT_FOUND = 'cord_not_found';
-/** Error reason: only instance admins create cords. */
+/**
+ * Error reason: only instance admins create cords. A caller isn't expected to
+ * see it: the spec's role gate refuses first, as `insufficient_permissions`.
+ */
 export const ERROR_CORD_CREATE_FORBIDDEN = 'cord_create_forbidden';
 /** Error reason: only the cord's owner or stewards may change it. */
 export const ERROR_CORD_UPDATE_FORBIDDEN = 'cord_update_forbidden';
 /**
  * Error reason: the cord name is missing, not a string, empty, too long, or
- * has a forbidden or misplaced character. The `name` field of `cord_create`
- * and `cord_update` declares it, so every refusal of the field carries it.
+ * has a forbidden or misplaced character.
  */
 export const ERROR_CORD_NAME_INVALID = 'cord_name_invalid';
 /** Error reason: no invite link has that token (or id, on this cord). */
@@ -114,23 +114,23 @@ export const ERROR_CORD_MEMBER_REMOVE_SELF = 'cord_member_remove_self';
 export const ERROR_CORD_MEMBER_BAN_SELF = 'cord_member_ban_self';
 /** Error reason: the caller's account is banned from the cord, so no link brings them back in. */
 export const ERROR_CORD_BANNED = 'cord_banned';
-/** Error reason: no live space under the cord has that id. */
+/**
+ * Error reason: the cord has no live space with that id, or the one it has is
+ * hidden from the caller or of a kind the verb doesn't take.
+ */
 export const ERROR_CORD_SPACE_NOT_FOUND = 'cord_space_not_found';
 /** Error reason: only the cord's owner or stewards manage its spaces. */
 export const ERROR_CORD_SPACE_FORBIDDEN = 'cord_space_forbidden';
 /**
  * Error reason: the space name is missing, not a string, empty, too long, or
- * has a forbidden or misplaced character. The `name` field of
- * `cord_space_create` and `cord_space_update` declares it, so every refusal
- * of the field carries it.
+ * has a forbidden or misplaced character.
  */
 export const ERROR_CORD_SPACE_NAME_INVALID = 'cord_space_name_invalid';
 /** Error reason: the cord already holds `CORD_SPACE_COUNT_MAX` live spaces. */
 export const ERROR_CORD_SPACE_LIMIT_REACHED = 'cord_space_limit_reached';
 /**
- * Error reason: the message body is missing, not a string, too long, or
- * blank on a message that carries no file — every refusal of `body` on
- * `cord_chat_message_create` and `cord_chat_message_update`.
+ * Error reason: the message body is missing, not a string, too long, or blank
+ * on a message that carries no file.
  */
 export const ERROR_CORD_CHAT_MESSAGE_BODY_INVALID = 'cord_chat_message_body_invalid';
 /**
@@ -146,9 +146,9 @@ export const ERROR_CORD_CHAT_ATTACHMENT_INVALID = 'cord_chat_attachment_invalid'
  */
 export const ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD = 'cord_chat_attachment_not_held';
 /**
- * Error reason: the attachment read's one refusal (`404`), whatever it
- * refused: no such cord, space, message, or file, one deleted, or one the
- * reader may not see.
+ * Error reason: a file's read, once the request and its credential pass, has
+ * nothing it may serve (`404`): no such cord, space, post, or file, one
+ * deleted, or one the reader may not see, all alike.
  */
 export const ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND = 'cord_chat_attachment_not_found';
 /**
@@ -164,7 +164,10 @@ export const ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_TIMEOUT = 'cord_chat_attachment_u
  */
 export const ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_INCOMPLETE =
 	'cord_chat_attachment_upload_incomplete';
-/** Error reason: no message of the chat space has that id, or, for an edit, it's deleted. */
+/**
+ * Error reason: no message of the chat space has that id, or, for an edit or a
+ * reaction, it's deleted.
+ */
 export const ERROR_CORD_CHAT_MESSAGE_NOT_FOUND = 'cord_chat_message_not_found';
 /**
  * Error reason: the message isn't the caller's to edit, or its author's role
@@ -172,17 +175,12 @@ export const ERROR_CORD_CHAT_MESSAGE_NOT_FOUND = 'cord_chat_message_not_found';
  */
 export const ERROR_CORD_CHAT_MESSAGE_FORBIDDEN = 'cord_chat_message_forbidden';
 /**
- * Error reason: the thread title is missing, not a string, empty, too long,
- * or has a forbidden or misplaced character — every refusal of `title` on
- * `cord_forum_thread_create`, and on `cord_forum_post_update`, where it's
- * also one given for a reply.
+ * Error reason: the thread title is missing, not a string, empty, too long, has
+ * a forbidden or misplaced character, or is given for a post that has none: a
+ * reply or, in `cord_hold_update`, a held chat message.
  */
 export const ERROR_CORD_FORUM_THREAD_TITLE_INVALID = 'cord_forum_thread_title_invalid';
-/**
- * Error reason: the post body is missing, not a string, blank, or too long —
- * every refusal of `body` on `cord_forum_thread_create`,
- * `cord_forum_post_create`, and `cord_forum_post_update`.
- */
+/** Error reason: the post body is missing, not a string, blank, or too long. */
 export const ERROR_CORD_FORUM_POST_BODY_INVALID = 'cord_forum_post_body_invalid';
 /** Error reason: no thread of the forum space has that id, or every post of the one that does is deleted. */
 export const ERROR_CORD_FORUM_THREAD_NOT_FOUND = 'cord_forum_thread_not_found';
@@ -200,9 +198,10 @@ export const ERROR_CORD_FORUM_THREAD_LOCKED = 'cord_forum_thread_locked';
 /** Error reason: only the cord's owners change whether its posts wait. */
 export const ERROR_CORD_APPROVAL_FORBIDDEN = 'cord_approval_forbidden';
 /**
- * Error reason: no held post the caller may read has that id in the space,
- * or it's no longer there to act on: approved, withdrawn, erased, or, to a
- * refusal, refused already.
+ * Error reason: no held post the caller may read has that id in the space, or
+ * the verb can't act on it: another member's, to a withdrawal or an update;
+ * one approved, withdrawn, or erased; or, to a refusal, one refused already at
+ * the revision it names.
  */
 export const ERROR_CORD_HOLD_NOT_FOUND = 'cord_hold_not_found';
 /** Error reason: nobody decides their own post. */
@@ -210,8 +209,8 @@ export const ERROR_CORD_HOLD_OWN = 'cord_hold_own';
 /** Error reason: the waiting post changed since the decider read it: new words, or another decision. */
 export const ERROR_CORD_HOLD_CHANGED = 'cord_hold_changed';
 /**
- * Error reason: the waiting post's author can no longer post there: they
- * left the cord, were removed or banned, or can no longer see the space.
+ * Error reason: the waiting post can't be written for its author any more, such
+ * as when they can no longer see the space.
  */
 export const ERROR_CORD_HOLD_AUTHOR_CANNOT_POST = 'cord_hold_author_cannot_post';
 /**
@@ -226,75 +225,70 @@ export const ERROR_CORD_HOLD_LIMIT_REACHED = 'cord_hold_limit_reached';
  */
 export const ERROR_CORD_POST_NOT_APPROVED = 'cord_post_not_approved';
 
-/** The shortest expiry an invite link may be given, in seconds; the twin of the server's constant. */
+/** The shortest expiry an invite link may be given, in seconds. */
 export const CORD_INVITE_EXPIRES_IN_SECONDS_MIN = 60;
 /** The longest expiry an invite link may be given, in seconds (365 days). */
 export const CORD_INVITE_EXPIRES_IN_SECONDS_MAX = 365 * 24 * 60 * 60;
-/** The longest expiry a link that admits newcomers may be given, in seconds (30 days); the twin of the server's constant. */
+/** The longest expiry a link that admits newcomers may be given, in seconds (30 days). */
 export const CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX = 30 * 24 * 60 * 60;
 /**
- * How long after a newcomer link expires a newcomer who redeemed it before
- * then may still accept it, in seconds (one hour); the twin of the server's
- * constant.
+ * How long after a newcomer link expires a newcomer who redeemed it before then
+ * may still accept it, in seconds (one hour).
  */
 export const CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS = 60 * 60;
 /**
- * How long a newcomer link's redemption holds its username for the
- * newcomer's signup, in seconds (one hour); the twin of the server's
- * constant. A reservation still unclaimed then is released and its use
- * refunded to the link; redeeming the username again doesn't extend it.
+ * How long a newcomer link's redemption holds its username for the newcomer's
+ * signup, in seconds (one hour). Redeeming the username again doesn't extend
+ * it. Past it, on a link that hasn't expired, an unclaimed reservation is
+ * released and its use refunded.
  */
 export const CORD_INVITE_REDEMPTION_HOLD_SECONDS = 60 * 60;
 /** The most uses an invite link may be given. */
 export const CORD_INVITE_MAX_USES_MAX = 1000;
-/** The longest invite token the server looks up; the twin of the server's constant. */
+/** The longest invite token the server looks up. */
 export const CORD_INVITE_TOKEN_LENGTH_MAX = 128;
 /**
  * The most `cord_invite_redeem` calls one IP may make per
- * `CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS`, on top of the IP budget the
- * public actions share; the twin of the server's constant.
+ * `CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS`, on top of the IP budget the public
+ * actions share.
  */
 export const CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS = 10;
-/** The window of `CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS`, in milliseconds (15 minutes); the twin of the server's constant. */
+/** The window of `CORD_INVITE_REDEEM_RATE_LIMIT_MAX_ATTEMPTS`, in milliseconds (15 minutes). */
 export const CORD_INVITE_REDEEM_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
 
-/** The longest cord name, in characters; the twin of the server's constant. */
+/** The longest cord name, in code points. */
 export const CORD_NAME_LENGTH_MAX = 100;
 
-/** The longest space name, in characters; the twin of the server's constant. */
+/** The longest space name, in code points. */
 export const CORD_SPACE_NAME_LENGTH_MAX = 100;
 
-/** The most live spaces a cord may hold; the twin of the server's constant. */
+/** The most live spaces a cord may hold, those of a kind the server doesn't mount included. */
 export const CORD_SPACE_COUNT_MAX = 50;
 
 /**
  * The most actors one `cord_space_create`, `cord_space_member_add`, or
- * `cord_space_member_remove` names; the twin of the server's constant.
+ * `cord_space_member_remove` names.
  */
 export const CORD_SPACE_MEMBER_IDS_MAX = 100;
 
-/**
- * The longest chat message, in code points after trimming (`cord_text.ts`);
- * the twin of the server's constant.
- */
+/** The longest chat message, in code points after trimming (`cord_text.ts`). */
 export const CORD_CHAT_MESSAGE_MAX = 4000;
 
-/** The largest file a message carries, in bytes (25 MiB); the twin of the server's constant. */
+/** The largest file a message carries, in bytes (25 MiB). */
 export const CORD_ATTACHMENT_SIZE_MAX = 25 * 1024 * 1024;
 
-/** The most files one message carries; the twin of the server's constant. */
+/** The most files one message carries. */
 export const CORD_ATTACHMENT_MAX = 10;
 
-/** The longest file name, in characters, under the cord name rules; the twin of the server's constant. */
+/** The longest file name, in code points. */
 export const CORD_ATTACHMENT_NAME_MAX = 255;
 
-/** The longest declared content type of a file, in characters; the twin of the server's constant. */
+/** The longest declared content type of a file, in characters. */
 export const CORD_ATTACHMENT_CONTENT_TYPE_LENGTH_MAX = 255;
 
 /**
  * The content types a file is served inline as, raster images a browser runs
- * nothing in; every other type, SVG included, is served as a download. The
- * twin of the server's constant.
+ * nothing in; every other type, SVG included, is served as a download.
  */
 export const CORD_ATTACHMENT_INLINE_CONTENT_TYPES = [
 	'image/png',
@@ -308,14 +302,8 @@ export const CORD_ATTACHMENT_INLINE_CONTENT_TYPES = [
 export const CORD_CHAT_ATTACHMENTS_PATH = '/api/attachments';
 
 /**
- * The path a message's file is read at, by its message and its place in it:
- * `GET`, behind the chat gate, `404` for anything it may not serve.
- *
- * @param cord_id - the message's cord
- * @param space_id - the message's chat space
- * @param message_id - the message
- * @param ordinal - the file's place in the message, from 0
- * @returns the path, under `CORD_CHAT_ATTACHMENTS_PATH`
+ * The path a message's file is read at with `GET`, by any member who sees the
+ * space. `ordinal` is the file's place in the message, from 0.
  */
 export const to_cord_chat_attachment_path = (
 	cord_id: string,
@@ -324,19 +312,13 @@ export const to_cord_chat_attachment_path = (
 	ordinal: number
 ): string => `${CORD_CHAT_ATTACHMENTS_PATH}/${cord_id}/${space_id}/${message_id}/${ordinal}`;
 
-/** The path segment between a space and a waiting post in a held file's path. */
+/** The path segment between a space and a held post in a held file's path. */
 export const CORD_HELD_ATTACHMENTS_SEGMENT = 'holds';
 
 /**
- * The path a waiting post's file is read at, by the post and the file's
- * place in it: `GET`, to the post's author and the cord's owners and
- * stewards alone, `404` for anything it may not serve.
- *
- * @param cord_id - the post's cord
- * @param space_id - the post's space
- * @param hold_id - the waiting post
- * @param ordinal - the file's place in the post, from 0
- * @returns the path, under `CORD_CHAT_ATTACHMENTS_PATH`
+ * The path a held post's file is read at with `GET`, over a cookie session
+ * only, by the post's author and the cord's owners and stewards. `ordinal` is
+ * the file's place in the post, from 0.
  */
 export const to_cord_held_attachment_path = (
 	cord_id: string,
@@ -347,134 +329,115 @@ export const to_cord_held_attachment_path = (
 	`${CORD_CHAT_ATTACHMENTS_PATH}/${cord_id}/${space_id}/${CORD_HELD_ATTACHMENTS_SEGMENT}/${hold_id}/${ordinal}`;
 
 /**
- * The most posts one author keeps waiting for approval in one cord; the twin
- * of the server's constant.
+ * The most posts one author keeps waiting for approval in one cord. A refused
+ * one doesn't count until it's sent again.
  */
 export const CORD_HOLD_PER_AUTHOR_MAX = 20;
 
-/**
- * The most holds one `cord_hold_context_list` names; the twin of the
- * server's constant. A reader with more asks in batches.
- */
+/** The most holds one `cord_hold_context_list` names. A reader with more asks in batches. */
 export const CORD_HOLD_CONTEXT_IDS_MAX = 50;
 
 /**
- * How long a refused post keeps its words and files for its author, in
- * seconds from the refusal (30 days), before they're erased; the twin of the
- * server's constant.
+ * How long a refused post keeps its words and files for its author, in seconds
+ * from the refusal (30 days), before they're erased.
  */
 export const CORD_HOLD_REFUSED_KEEP_SECONDS = 30 * 24 * 60 * 60;
 
-/** How many messages `cord_chat_message_list` answers by default; the twin of the server's constant. */
+/** How many messages `cord_chat_message_list` answers by default. */
 export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
 
-/** The most messages one `cord_chat_message_list` answers; the twin of the server's constant. */
+/** The most messages one `cord_chat_message_list` answers. */
 export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
 
 /**
- * The most actors one chat message or forum post mentions; past it, the
- * names written later in its body mention no one. The twin of the server's
- * constant.
+ * The most actors one chat message or forum post mentions; past it, the names
+ * written later in its body mention no one.
  */
 export const CORD_MENTION_MAX = 20;
 
-/** The longest nonce, in characters; the twin of the server's constant. */
+/** The longest nonce, in characters. */
 export const CORD_NONCE_LENGTH_MAX = 64;
 
 /**
  * The most unread messages `cord_chat_unread_list` counts in one chat space;
- * past it, a count reads as this many. The twin of the server's constant.
+ * past it, a count reads as this many.
  */
 export const CORD_CHAT_UNREAD_COUNT_MAX = 100;
 
-/** The longest thread title, in characters, under the cord name rules; the twin of the server's constant. */
+/** The longest thread title, in code points. */
 export const CORD_FORUM_THREAD_TITLE_LENGTH_MAX = 200;
 
-/**
- * The longest forum post, in code points after trimming (`cord_text.ts`);
- * the twin of the server's constant.
- */
+/** The longest forum post, in code points after trimming (`cord_text.ts`). */
 export const CORD_FORUM_POST_MAX = 10000;
 
-/** How many threads `cord_forum_thread_list` and `cord_forum_thread_change_list` answer by default; the twin of the server's constant. */
+/**
+ * How many threads `cord_forum_thread_list` and `cord_forum_thread_change_list`
+ * answer by default.
+ */
 export const CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT = 50;
 
-/** The most threads one `cord_forum_thread_list` or `cord_forum_thread_change_list` answers; the twin of the server's constant. */
+/** The most threads one `cord_forum_thread_list` or `cord_forum_thread_change_list` answers. */
 export const CORD_FORUM_THREAD_LIST_LIMIT_MAX = 100;
 
-/** How many posts `cord_forum_post_list` and `cord_forum_post_change_list` answer by default; the twin of the server's constant. */
+/** How many posts `cord_forum_post_list` and `cord_forum_post_change_list` answer by default. */
 export const CORD_FORUM_POST_LIST_LIMIT_DEFAULT = 100;
 
-/** The most posts one `cord_forum_post_list` or `cord_forum_post_change_list` answers; the twin of the server's constant. */
+/** The most posts one `cord_forum_post_list` or `cord_forum_post_change_list` answers. */
 export const CORD_FORUM_POST_LIST_LIMIT_MAX = 200;
 
-/** The most posts one `cord_forum_read_set` names; the twin of the server's constant. */
+/** The most posts one `cord_forum_read_set` names. */
 export const CORD_FORUM_READ_SEQS_MAX = 200;
 
-/** The most threads `cord_forum_unread_list` answers for one forum; the twin of the server's constant. */
+/** The most threads `cord_forum_unread_list` answers for one forum. */
 export const CORD_FORUM_UNREAD_THREADS_MAX = 100;
 
 /**
- * The most unread posts `cord_forum_unread_list` and `cord_forum_thread_list`
- * name in one thread; the twin of the server's constant.
+ * The most unread posts `cord_forum_unread_list`, `cord_forum_thread_list`, and
+ * `cord_forum_thread_change_list` name in one thread.
  */
 export const CORD_FORUM_UNREAD_SEQS_MAX = 100;
 
 /**
- * The most cords one socket watches at once (`presence_watch`), and the most
- * it holds (`presence_hold`); the twin of the server's constant. A watch or a
- * hold past it is refused `presence_watch_limit` or `presence_hold_limit`,
- * admitting none of its cords.
+ * The most cords one socket watches at once (`presence_watch`), and the most it
+ * holds (`presence_hold`). A watch or a hold past it is refused
+ * `presence_watch_limit` or `presence_hold_limit`, admitting none of its cords.
  */
 export const CORD_SUBSCRIPTION_MAX = 256;
 
 /**
- * The most people present in one cord's set at once: actors, not tabs, since
- * a member's tabs are one presence. A `presence_hold` that would add one more
- * holds nothing in that cord. The twin of the server's constant.
+ * The most people present in one cord's set at once: actors, not tabs, since a
+ * member's tabs are one presence. A `presence_hold` that would add one more
+ * holds nothing in that cord.
  */
 export const CORD_ROSTER_MEMBER_MAX = 512;
 
-/** The most cords one `cord_presence_set` names; the twin of the server's constant. */
+/** The most cords one `cord_presence_set` names. */
 export const CORD_PRESENCE_CORDS_MAX = 256;
 
 /**
- * The most members a line seats, the full mesh's voice size; the twin of the
- * server's constant. A join past it is refused `room_full`.
+ * The most members a line seats, the full mesh's voice size. A join past it is
+ * refused `room_full`.
  */
 export const CORD_LINE_MEMBER_MAX = 8;
 
-/**
- * The most former members `cord_former_member_list` answers, the most recent
- * leavers; the twin of the server's constant.
- */
+/** The most former members `cord_former_member_list` answers, the most recent leavers. */
 export const CORD_FORMER_MEMBER_LIST_MAX = 200;
 
 /**
- * Characters refused anywhere in a cord name beside the control characters,
- * as inclusive code point ranges.
+ * Characters refused anywhere in a cord name beside the control characters, as
+ * inclusive code point ranges: format characters, characters Unicode says to
+ * render invisibly when unsupported, and the line and paragraph separators.
  *
- * The formula: (Cf ∪ `Default_Ignorable_Code_Point` ∪ {U+2028, U+2029}) −
- * {U+200C, U+200D} − [U+FE00, U+FE0F], as of Unicode 17, with the control
- * characters (Cc) refused separately. That is every format character, every
- * character Unicode says to render invisibly when unsupported (zero-width
- * spaces, bidi marks, overrides and isolates, fillers, tags, the byte order
- * mark, unassigned default-ignorables), and the line and paragraph
- * separators, except:
- *
- * - the join characters U+200C (ZWNJ) and U+200D (ZWJ), which Persian
- *   spelling, Indic conjuncts, and joined emoji need, allowed under the
- *   placement rule (`has_stray_cord_name_joiner`)
- * - the variation selectors U+FE00–FE0F, which emoji need
- *
- * The tag characters stay refused, at the cost of the three subdivision
- * flags (England, Scotland, Wales).
+ * As of Unicode 17: (Cf ∪ `Default_Ignorable_Code_Point` ∪ {U+2028, U+2029}) −
+ * {U+200C, U+200D} − [U+FE00, U+FE0F]. The join characters, U+200C and U+200D,
+ * are left out for Persian spelling, Indic conjuncts, and joined emoji
+ * (`has_stray_cord_name_joiner` says where they may sit), and U+FE00–FE0F, the
+ * variation selectors, for emoji. The tag characters stay refused, at the cost
+ * of the flags of England, Scotland, and Wales.
  *
  * Explicit rather than property escapes so it can't drift with the JS
- * engine's Unicode version. It must stay identical to
- * `CORD_NAME_FORBIDDEN_CHAR_RANGES` in the server's `cord_queries.rs`; a unit
- * test checks that, and checks the list against the formula in both
- * directions.
+ * engine's Unicode version. It must stay identical to the list in the
+ * server's `cord_queries.rs`.
  */
 export const CORD_NAME_FORBIDDEN_CHAR_RANGES: ReadonlyArray<readonly [number, number]> = [
 	[0x00ad, 0x00ad], // soft hyphen
@@ -510,10 +473,10 @@ export const CORD_NAME_FORBIDDEN_CHAR_RANGES: ReadonlyArray<readonly [number, nu
 export const CORD_NAME_JOIN_CHARS: ReadonlyArray<string> = ['\u200C', '\u200D'];
 
 /**
- * Whether a character may never appear in a cord name: a control character
- * (Cc, which covers `\n`, `\t`, and U+0085), one of
- * `CORD_NAME_FORBIDDEN_CHAR_RANGES`, or a lone surrogate. The twin of the server's
- * `is_forbidden_cord_name_char`.
+ * Whether a character may never appear in a cord name: a control character (Cc,
+ * which covers `\n`, `\t`, and U+0085), one of
+ * `CORD_NAME_FORBIDDEN_CHAR_RANGES`, or a lone surrogate. The twin of the
+ * server's `is_forbidden_cord_name_char`.
  */
 export const is_forbidden_cord_name_char = (c: string): boolean => {
 	const code = c.codePointAt(0);
@@ -573,25 +536,30 @@ const create_cord_name_schema = (length_max: number) =>
 		)
 	);
 
-/** A cord's name: the cord name rules, at most `CORD_NAME_LENGTH_MAX` characters. */
+/**
+ * A cord's name, trimmed: not empty, at most `CORD_NAME_LENGTH_MAX` code
+ * points, and with no join character that only pads
+ * (`has_stray_cord_name_joiner`). A character `is_forbidden_cord_name_char`
+ * refuses, such as a line break, is refused at the ends too, not trimmed.
+ */
 export const CordName = create_cord_name_schema(CORD_NAME_LENGTH_MAX);
 export type CordName = Infer<typeof CordName>;
 
-/** A space's name: the cord name rules, at most `CORD_SPACE_NAME_LENGTH_MAX` characters. */
+/** A space's name: `CordName`'s rules, at most `CORD_SPACE_NAME_LENGTH_MAX` code points. */
 export const CordSpaceName = create_cord_name_schema(CORD_SPACE_NAME_LENGTH_MAX);
 export type CordSpaceName = Infer<typeof CordSpaceName>;
 
 /**
- * A file's name: the cord name rules, at most
- * `CORD_ATTACHMENT_NAME_MAX` characters. The twin of the server's
+ * A file's name: `CordName`'s rules, at most `CORD_ATTACHMENT_NAME_MAX` code
+ * points. The twin of the server's
  * `validate_cord_attachment_name`.
  */
 export const CordAttachmentName = create_cord_name_schema(CORD_ATTACHMENT_NAME_MAX);
 export type CordAttachmentName = Infer<typeof CordAttachmentName>;
 
 /**
- * A thread's title: the cord name rules, at most
- * `CORD_FORUM_THREAD_TITLE_LENGTH_MAX` characters. The twin of the server's
+ * A thread's title: `CordName`'s rules, at most
+ * `CORD_FORUM_THREAD_TITLE_LENGTH_MAX` code points. The twin of the server's
  * `validate_cord_forum_thread_title`.
  */
 export const CordForumThreadTitle = create_cord_name_schema(CORD_FORUM_THREAD_TITLE_LENGTH_MAX);
@@ -618,16 +586,17 @@ export type CordAttachmentContentType = Infer<typeof CordAttachmentContentType>;
 
 const Int = pipe(number, safe_integer);
 
-/**
- * A cord as one of its members sees it, with the caller's role in it.
- * `approval_required` is the cord's own approval switch: while it's on, its
- * members' posts wait for an owner's or steward's approval (a space's
- * `posts_wait` says whether the caller's do).
- */
+/** A cord as one of its members sees it. */
 export const CordJson = object({
 	id: Uuid,
 	name: string,
+	/** The caller's role. */
 	role: CordRole,
+	/**
+	 * The cord's own approval switch: while it's on, its members' posts wait for
+	 * an owner's or steward's approval. A space's `posts_wait` says whether the
+	 * caller's do.
+	 */
 	approval_required: boolean,
 	created_at: Timestamp
 });
@@ -643,9 +612,13 @@ export const CordAdminJson = object({
 export type CordAdminJson = Infer<typeof CordAdminJson>;
 
 /**
- * An invite link's state: usable, or why not. A revoked link reports
- * `revoked` even once expired, and an expired one `expired` even once used
- * up.
+ * An invite link's state: usable, or why not. A revoked link reports `revoked`
+ * even once expired, and an expired one `expired` even once used up.
+ *
+ * A link ends once its minter can no longer make it. If they lost that outside
+ * the cord, as when their account was deleted, `cord_invite_list` can still
+ * answer `active` until the server's sweep reaches it, while
+ * `cord_invite_preview` answers `revoked`.
  */
 export const CordInviteStatus = literals(['active', 'revoked', 'expired', 'exhausted']);
 export type CordInviteStatus = Infer<typeof CordInviteStatus>;
@@ -668,8 +641,9 @@ export const CordInviteJson = object({
 	revoked_at: nullable(Timestamp),
 	status: CordInviteStatus,
 	/**
-	 * How many times the link was redeemed for a newcomer; each spent a use,
-	 * refunded if its hold ran out before the newcomer signed up.
+	 * How many times the link was redeemed for a newcomer. Each spent a use,
+	 * refunded if its hold ran out before the newcomer signed up, unless the
+	 * link was revoked or had expired.
 	 */
 	redemption_count: Int,
 	/** How many of those newcomers have since accepted the link. */
@@ -719,30 +693,26 @@ export const CordBanJson = object({
 export type CordBanJson = Infer<typeof CordBanJson>;
 
 /**
- * What a space is; the twin of the server's `CordSpaceKind`. A `line` is a
- * live room: voice, video, screenshare, and text that isn't kept. A `chat`
- * keeps its messages in order, for the cord's members to read and write. A
- * `forum` holds threads, each a tree of posts below its opening one.
+ * What a space is. A `line` is a live room: voice, video, screenshare, and text
+ * that isn't kept. A `chat` keeps its messages in order. A `forum` holds
+ * threads, each a tree of posts below its opening one.
  *
- * Closed on what a client sends (`cord_space_create`), and open on what it
- * reads: a space answered carries its kind as any string
- * (`CordSpaceJson`), so a client built before a kind existed parses a list
- * holding one and drops it, as it drops a kind it doesn't mount
+ * Closed on what a client sends (`cord_space_create`) and open on what it
+ * reads: `CordSpaceJson` carries the kind as any string, so a client built
+ * before a kind existed can parse a list holding one, and drop it
  * (`is_cord_known_space`).
  */
 export const CordSpaceKind = literals(['line', 'chat', 'forum']);
 export type CordSpaceKind = Infer<typeof CordSpaceKind>;
 
 /**
- * Which space kinds a build mounts, a flag per `CordSpaceKind`; the twin of
- * the server's `CordKindMounts`, whose fields `cord_action_specs.test.ts`
- * holds to these keys. A frontend names its mounts in code, as a server
- * binary does, matching the server it talks to: a kind it leaves out sends
- * no verbs (`to_cord_action_specs`) and shows no spaces.
+ * Which space kinds a build mounts. It must match the server the build talks
+ * to: a kind left out sends no verbs (`to_cord_action_specs`) and shows no
+ * spaces. The twin of the server's `CordKindMounts`.
  */
 export type CordKindMounts = Readonly<Record<CordSpaceKind, boolean>>;
 
-/** Every kind, as `cordd` mounts them and cord's own build shows them. */
+/** Every kind, as `cordd` mounts them. */
 export const CORD_KIND_MOUNTS_ALL: CordKindMounts = Object.freeze({
 	line: true,
 	chat: true,
@@ -757,24 +727,26 @@ export const CordSpaceApproval = literals(['cord', 'always']);
 export type CordSpaceApproval = Infer<typeof CordSpaceApproval>;
 
 /**
- * A space in a cord, as the cord's members see it. A `restricted` one is seen
- * only by the members listed on it (`cord_space_member_list`) and by the
- * cord's owners and stewards, always; anyone else is never answered it.
- * Its `kind` is any string, so a server with a kind this client doesn't know
- * can still answer it (`CordSpaceKind`); a client keeps only the spaces of
- * the kinds it knows and mounts (`is_cord_known_space`), as
- * `CordKnownSpace`, and no view meets another kind. `approval` is its own
- * approval switch, and `posts_wait` whether a post of the caller's there
- * waits for approval now, both switches and the caller's role weighed: the
- * cord's owners and stewards never wait, and a line never asks.
+ * A space in a cord, as answered to a member who may see it. A view takes only
+ * one that `is_cord_known_space` passes, as a `CordKnownSpace`.
  */
 export const CordSpaceJson = object({
 	id: Uuid,
 	cord_id: Uuid,
+	/** Any string, so a kind this client doesn't know still parses (`CordSpaceKind`). */
 	kind: string,
 	name: string,
+	/**
+	 * Whether only the members listed on it (`cord_space_member_list`) and the
+	 * cord's owners and stewards see it. Anyone else is never answered it.
+	 */
 	restricted: boolean,
 	approval: CordSpaceApproval,
+	/**
+	 * Whether a post of the caller's there waits for approval now, both switches
+	 * and their role weighed. The cord's owners and stewards never wait, and a
+	 * line never asks.
+	 */
 	posts_wait: boolean,
 	created_at: Timestamp
 });
@@ -783,14 +755,7 @@ export type CordSpaceJson = Infer<typeof CordSpaceJson>;
 /** A space of a kind this client knows: what the views are given. */
 export type CordKnownSpace = Omit<CordSpaceJson, 'kind'> & { readonly kind: CordSpaceKind };
 
-/**
- * Whether `space` is of a kind this client knows and `mounts` mounts: the
- * one test a space answered passes before a view meets it.
- *
- * @param space - a space as the server answered it
- * @param mounts - the space kinds the build mounts
- * @returns whether `space` is a `CordKnownSpace` the build shows
- */
+/** Whether `space` is of a kind this client knows and `mounts` mounts. */
 export const is_cord_known_space = (
 	space: CordSpaceJson,
 	mounts: CordKindMounts
@@ -801,10 +766,11 @@ export const is_cord_known_space = (
 /**
  * A chat message's body: the rules every written text keeps
  * (`create_cord_text_body_schema`), at most `CORD_CHAT_MESSAGE_MAX` code
- * points. The twin of the server's `validate_cord_chat_message_body` for a
- * message that carries a file: a blank body is the empty string here, which
- * `CordChatMessageCreateInput` refuses with no file, and the server refuses
- * on an edit of a message with none.
+ * points.
+ *
+ * A blank one parses to the empty string, valid only on a message with a file.
+ * `CordChatMessageCreateInput` refuses it on a create with none, and the server
+ * on an edit. The twin of the server's `validate_cord_chat_message_body`.
  */
 export const CordChatMessageBody = create_cord_text_body_schema(CORD_CHAT_MESSAGE_MAX, 'a message');
 export type CordChatMessageBody = Infer<typeof CordChatMessageBody>;
@@ -825,13 +791,12 @@ export const CordForumPostBody = pipe(
 export type CordForumPostBody = Infer<typeof CordForumPostBody>;
 
 /**
- * A nonce: the key its author's client mints for each thing it sends, 1 to
- * `CORD_NONCE_LENGTH_MAX` ASCII letters, digits, `-`, and `_` (a UUID from
- * `crypto.randomUUID()` among them). What a repeat answers is each kind's
- * own: a chat message create answers the message it first wrote, so a
- * retried send posts once, and a line's text and reactions use it as a
- * key. The twin of the server's `is_cord_nonce`. Not an id: it names
- * nothing a caller could reach but their own writing.
+ * The key an author's client mints for each thing it sends, so that a create
+ * sent again writes once: 1 to `CORD_NONCE_LENGTH_MAX` ASCII letters, digits,
+ * `-`, and `_`, such as a UUID. What a repeat answers is each verb's own. The
+ * twin of the server's `is_cord_nonce`.
+ *
+ * Not an id: it names nothing a caller could reach but their own writing.
  */
 export const CordNonce = pipe(
 	string,
@@ -846,10 +811,9 @@ export const CordNonce = pipe(
 export type CordNonce = Infer<typeof CordNonce>;
 
 /**
- * The emoji a member may react to a message with, in the order a
- * message's reactions are answered; the twin of the server's
- * `CORD_REACTION_EMOJIS`. Each is compared as written, its variation
- * selector included (the heart is U+2764 U+FE0F).
+ * The emoji a member may react to a message with, in the order a message's
+ * reactions are answered. Each is compared as written, its variation selector
+ * included (the heart is U+2764 U+FE0F).
  */
 export const CORD_REACTION_EMOJIS = [
 	'\u{1F44D}',
@@ -861,7 +825,7 @@ export const CORD_REACTION_EMOJIS = [
 	'\u{1F440}'
 ] as const;
 
-/** One of the reaction palette's emoji, exactly: anything else is refused at the params. */
+/** One of `CORD_REACTION_EMOJIS`, exactly. */
 export const CordReactionEmoji = literals(CORD_REACTION_EMOJIS);
 export type CordReactionEmoji = Infer<typeof CordReactionEmoji>;
 
@@ -885,21 +849,23 @@ export const CordChatReactions = pipe(
 );
 
 /**
- * A file a chat message carries: its place in the message (`ordinal`, from
- * 0), and what its author declared it as, `name` and `content_type`, with
- * its stored `size` in bytes. Read at `to_cord_chat_attachment_path`.
+ * A file a chat message or a held one carries, read at
+ * `to_cord_chat_attachment_path` or `to_cord_held_attachment_path`.
  */
 export const CordChatAttachmentJson = object({
+	/** Its place in the message, from 0. */
 	ordinal: pipe(number, safe_integer, min_value(0), max_value(CORD_ATTACHMENT_MAX - 1)),
+	/** As its author declared it, as `content_type` is. */
 	name: string,
 	content_type: string,
+	/** The stored bytes' length. */
 	size: pipe(number, safe_integer, min_value(0), max_value(CORD_ATTACHMENT_SIZE_MAX))
 });
 export type CordChatAttachmentJson = Infer<typeof CordChatAttachmentJson>;
 
 /**
- * A file a create names: the hash the upload answered, and its name and
- * content type, as the upload took them.
+ * A file a create names: the hash the upload answered, and the name and content
+ * type its readers see. Those two needn't match the upload's.
  */
 export const CordChatAttachmentInput = object({
 	hash: meta(FactHashSchema, {
@@ -911,93 +877,85 @@ export const CordChatAttachmentInput = object({
 });
 export type CordChatAttachmentInput = Infer<typeof CordChatAttachmentInput>;
 
-/** What the attachment upload answers: the stored file's hash and size. */
+/** What the attachment upload answers. */
 export const CordChatAttachmentUploadOutput = object({
 	hash: FactHashSchema,
 	size: pipe(number, safe_integer, min_value(0), max_value(CORD_ATTACHMENT_SIZE_MAX))
 });
 export type CordChatAttachmentUploadOutput = Infer<typeof CordChatAttachmentUploadOutput>;
 
-/** How many times a message's reactions have changed, `0` as written. */
+/** A message's `reaction_revision` (`CordChatMessageJson`). */
 const CordChatReactionRevision = pipe(number, safe_integer, min_value(0));
 
 /**
- * A chat message as the space's readers see it. `seq` is its place in the
- * space, from 1, in the order messages committed; `author_id` is the actor
- * who wrote it, `null` once their account is purged. `edited_at` is its
- * latest edit's time and `deleted_at` its delete's, each `null` until then;
- * a deleted message's body is empty, and `deleted_by_author` says whether
- * its author took it down (`false`: an owner or steward did), `null` while
- * it stands. `revision` counts its changes, `0` as written, one more per
- * edit and for the delete, so of two copies of a message the higher
- * revision is the newer. `nonce` is its author's client's key for it, shown
- * to everyone, opaque. `mentions` is the actors its body's `@username`s
- * reached when it was written or last edited (`cord_text_mentions` reads
- * them), sorted, at most `CORD_MENTION_MAX`: the server
- * resolves them against the cord's members, never its author's own account;
- * empty once it's deleted. `reactions` is its reactions as they stand
- * (`CordChatReactions`), and `reaction_revision` counts their changes, apart
- * from `revision`: one more per reaction added or removed and for a delete
- * that dropped any, never for an edit, so of two snapshots of a message's
- * reactions the higher `reaction_revision` is the newer. `attachments` is
- * the files it carries, by ordinal, fixed when it was written, empty once
- * it's deleted; with one, its body may be empty.
+ * A chat message as the space's readers see it.
+ *
+ * Of two copies, the higher `revision` is the newer, and between equal ones a
+ * `null` `author_id` wins, since a purge moves no number. The reactions are
+ * merged apart, by `reaction_revision`.
  */
 export const CordChatMessageJson = object({
 	id: Uuid,
 	space_id: Uuid,
+	/** Its place in the space, from 1, in the order messages committed. */
 	seq: pipe(number, safe_integer, min_value(1)),
+	/** The actor who wrote it, `null` once their account is purged. */
 	author_id: nullable(Uuid),
+	/** Empty once it's deleted, and possibly on a message with a file. */
 	body: string,
 	created_at: Timestamp,
+	/** Its latest edit's time. */
 	edited_at: nullable(Timestamp),
 	deleted_at: nullable(Timestamp),
+	/** Its author's client's key for it, shown to every reader. */
 	nonce: CordNonce,
+	/** How many times it changed, `0` as written: one more per edit, and for the delete. */
 	revision: pipe(number, safe_integer, min_value(0)),
+	/** Whether its author deleted it (`false`: an owner or steward did), `null` while it stands. */
 	deleted_by_author: nullable(boolean),
+	/**
+	 * The actors its body's `@username`s reached when it was written or last
+	 * edited, sorted: only members who may see the space, never its author's own
+	 * account. Empty once it's deleted.
+	 */
 	mentions: pipe(array(Uuid), max_length(CORD_MENTION_MAX)),
+	/**
+	 * How many times its reactions changed, `0` as written: one more per
+	 * reaction added or removed, and for a delete that dropped any. Of two
+	 * copies, the higher has the newer reactions. A purge of someone who reacted
+	 * takes theirs away without moving it.
+	 */
 	reaction_revision: CordChatReactionRevision,
 	reactions: CordChatReactions,
+	/** The files it carries, by `ordinal`, fixed when it was written. Empty once it's deleted. */
 	attachments: pipe(array(CordChatAttachmentJson), max_length(CORD_ATTACHMENT_MAX))
 });
 export type CordChatMessageJson = Infer<typeof CordChatMessageJson>;
 
-/** What a waiting post holds: a new post (`create`), or new words for one (`edit`). */
+/** What a held post is: a new post (`create`), or new words for one already written (`edit`). */
 export const CordHoldAct = literals(['create', 'edit']);
 export type CordHoldAct = Infer<typeof CordHoldAct>;
 
 /**
- * Where a held post stands: `waiting`; `refused`, its words and files kept
- * for its author a while (`CORD_HOLD_REFUSED_KEEP_SECONDS`); or gone,
- * `approved` and written, or `withdrawn` by its author (a refused one
- * dismissed included) or dropped as the post it edits was deleted or edited,
- * its words erased.
+ * Where a held post stands:
+ *
+ * - `waiting`: for a decision
+ * - `refused`: its words and files are kept for
+ *   `CORD_HOLD_REFUSED_KEEP_SECONDS`. Its author can change it, which sends it
+ *   again, or dismiss it, and a decider can still approve it. Who refused it is
+ *   never answered
+ * - `approved`: written, and the held words and files erased
+ * - `withdrawn`: withdrawn or dismissed by its author, or dropped as the post
+ *   it edits was edited or deleted, its words and files erased
  */
 export const CordHoldState = literals(['waiting', 'approved', 'refused', 'withdrawn']);
 export type CordHoldState = Infer<typeof CordHoldState>;
 
 /**
- * A post waiting for approval, as its author and the cord's owners and
- * stewards see it; no one else is ever answered it. `act` says what it
- * holds: a new post, its `nonce` the client's key for it, or new words for
- * the written post `edits_id`, which stands as written meanwhile, held over
- * its `revision` `edits_revision` (`null` for a new post): the post's
- * revision moves only as it's edited or deleted, which drops its held edit
- * unless approving it, and an edit back to its own words withdraws the held
- * one, so approving one always writes, and its copy is the one past it.
- * `title` is a forum thread's, or a forum opening post's new one (`null` keeping it),
- * `null` for chat; `parent_id` a forum reply's; `thread_id` the thread a
- * forum reply or edit is in, kept even once that thread has no post left,
- * `null` for a held thread and for chat.
- * `attachments` are the files a new chat message carries, read at
- * `to_cord_held_attachment_path`. `revision` counts every change to it, `0`
- * as held: its author's new words, a refusal, sending it again, a withdrawal,
- * an approval, a drop, each copy answered or pushed carrying the number its
- * change made; both decisions name the one their decider read. `state` is
- * `waiting` until it's decided; refused, it keeps its words and files, for
- * its author to copy, change (which sends it again), or dismiss, and its
- * deciders to approve after all, never saying who refused it; gone any other
- * way, its words and files are erased.
+ * A post held for approval, as its author and the cord's owners and stewards
+ * see it. No one else is ever answered it.
+ *
+ * Of two copies, the higher `revision` is the newer.
  */
 export const CordHoldJson = object({
 	id: Uuid,
@@ -1005,14 +963,41 @@ export const CordHoldJson = object({
 	space_id: Uuid,
 	author_id: Uuid,
 	act: CordHoldAct,
+	/** The post a held forum reply answers, `null` for any other hold. */
 	parent_id: nullable(Uuid),
+	/**
+	 * The thread a held forum reply or edit is in, kept even once that thread
+	 * has no post left. `null` for a held thread and for chat.
+	 */
 	thread_id: nullable(Uuid),
+	/**
+	 * The written post a held edit is of, which stands as written meanwhile.
+	 * `null` for a new post.
+	 */
 	edits_id: nullable(Uuid),
+	/**
+	 * The `revision` of the post a held edit is of, `null` for a new post. It
+	 * can't move while the edit is held, since editing or deleting the post
+	 * drops the held edit. So approving the edit writes the revision after this
+	 * one.
+	 */
 	edits_revision: nullable(pipe(number, safe_integer, min_value(0))),
+	/**
+	 * A held thread's title, or an opening post's new one, `null` keeping the
+	 * one it has. `null` for a reply and for chat.
+	 */
 	title: nullable(string),
+	/** Empty once it's approved or withdrawn, as are `attachments` and a title it had. */
 	body: string,
+	/** A new post's key from its author's client, `null` for an edit. */
 	nonce: nullable(CordNonce),
+	/** The files a new chat message carries, read at `to_cord_held_attachment_path`. */
 	attachments: pipe(array(CordChatAttachmentJson), max_length(CORD_ATTACHMENT_MAX)),
+	/**
+	 * How many times it changed, `0` as held: its author's new words, sending it
+	 * again, a withdrawal, a drop, and each decision. A decision names the one
+	 * its decider read.
+	 */
 	revision: pipe(number, safe_integer, min_value(0)),
 	state: CordHoldState,
 	created_at: Timestamp,
@@ -1025,8 +1010,8 @@ export const CordHoldWaitingOutput = object({ outcome: literal('waiting'), hold:
 export type CordHoldWaitingOutput = Infer<typeof CordHoldWaitingOutput>;
 
 /**
- * What a create or an edit where approval may be asked answers: written, the
- * message as the list answers it, or waiting, the post held for approval.
+ * What a chat message's create or edit answers: `written`, with the message as
+ * the list answers it, or `waiting`, held for approval.
  */
 export const CordChatSentOutput = tagged_union('outcome', [
 	object({ outcome: literal('written'), message: CordChatMessageJson }),
@@ -1035,16 +1020,12 @@ export const CordChatSentOutput = tagged_union('outcome', [
 export type CordChatSentOutput = Infer<typeof CordChatSentOutput>;
 
 /**
- * An invite link's token, as it appears in the link.
+ * An invite link's token, as it appears in the link. A string out of its bounds
+ * is refused at params validation with no reason. One in bounds that the server
+ * never minted gets `cord_invite_not_found`.
  *
- * `'secret'`: the token is a credential, so `cord_invite_preview` (a read)
- * carries it in a `POST` body, not a `GET` URL that proxies and server logs
- * record.
- *
- * The Rust server refuses a token out of these bounds at params validation
- * too, counting UTF-16 code units as this does, with the same reasonless
- * `invalid params`; a token in bounds that it never minted gets
- * `cord_invite_not_found`.
+ * It's marked `'secret'` so that `cord_invite_preview`, a read, carries it in a
+ * `POST` body, not in a `GET` URL that proxies and server logs record.
  */
 export const CordInviteToken = meta(bounded_string({ min: 1, max: CORD_INVITE_TOKEN_LENGTH_MAX }), {
 	description: "The invite link's token.",
@@ -1067,7 +1048,13 @@ export type CordCreateOutput = Infer<typeof CordCreateOutput>;
 export const CordListInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
 export type CordListInput = Infer<typeof CordListInput>;
 
-export const CordListOutput = object({ cords: array(CordJson) });
+export const CordListOutput = object({
+	/**
+	 * By when the caller got the role they have in each, the oldest first, so a
+	 * change of role moves a cord to the end.
+	 */
+	cords: array(CordJson)
+});
 export type CordListOutput = Infer<typeof CordListOutput>;
 
 export const CordGetInput = object({
@@ -1095,7 +1082,10 @@ export type CordUpdateOutput = Infer<typeof CordUpdateOutput>;
 export const CordAdminListInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
 export type CordAdminListInput = Infer<typeof CordAdminListInput>;
 
-export const CordAdminListOutput = object({ cords: array(CordAdminJson) });
+export const CordAdminListOutput = object({
+	/** Every cord on the instance, the newest first. */
+	cords: array(CordAdminJson)
+});
 export type CordAdminListOutput = Infer<typeof CordAdminListOutput>;
 
 export const CordInviteCreateInput = object({
@@ -1174,11 +1164,7 @@ export const CordInvitePreviewOutput = object({
 	status: CordInviteStatus,
 	/** Whether the link can bring someone with no account onto the instance. */
 	admits_newcomers: boolean,
-	/**
-	 * Whether the link can be redeemed now: it's active, admits newcomers,
-	 * and its minter can still make it (still manages the cord and is an
-	 * instance admin).
-	 */
+	/** Whether the link can be redeemed now: it's active and admits newcomers. */
 	newcomers_open: boolean,
 	/**
 	 * The cord: for a signed-in caller, when the link is active or they're
@@ -1204,7 +1190,10 @@ export const CordInviteRedeemOutput = object({
 	cord: CordInviteCordJson,
 	/** The reserved username, lowercased as the instance stores it. */
 	username: string,
-	/** `false` when this username's redemption through the link was already waiting, so nothing changed and no use was spent. */
+	/**
+	 * `false` when this username's redemption through the link was already
+	 * waiting: its hold isn't extended, and no use is spent.
+	 */
 	created: boolean
 });
 export type CordInviteRedeemOutput = Infer<typeof CordInviteRedeemOutput>;
@@ -1217,7 +1206,10 @@ export type CordInviteAcceptInput = Infer<typeof CordInviteAcceptInput>;
 
 export const CordInviteAcceptOutput = object({
 	cord: CordJson,
-	/** `false` when the caller was already in the cord, so nothing changed. */
+	/**
+	 * `false` when the caller was already in the cord: they keep their role, and
+	 * no use is spent.
+	 */
 	joined: boolean
 });
 export type CordInviteAcceptOutput = Infer<typeof CordInviteAcceptOutput>;
@@ -1332,7 +1324,7 @@ export type CordSpaceListInput = Infer<typeof CordSpaceListInput>;
 export const CordSpaceListOutput = object({ spaces: array(CordSpaceJson) });
 export type CordSpaceListOutput = Infer<typeof CordSpaceListOutput>;
 
-/** The actors a space's list names, up to `CORD_SPACE_MEMBER_IDS_MAX`, each a live member of the cord. */
+/** The actors one call names for a space's list, each a live member of the cord. */
 const CordSpaceActorIds = pipe(array(Uuid), max_length(CORD_SPACE_MEMBER_IDS_MAX));
 
 /** `CordSpaceActorIds` naming at least one actor, as a change to a list does. */
@@ -1344,8 +1336,7 @@ const CordSpaceActorIdsChange = pipe(
 
 /**
  * `cord_space_create`'s input. `actor_ids` lists a restricted space's first
- * members, so it comes only with `restricted: true`: the check runs once
- * every field has passed, as the server's does.
+ * members, so it comes only with `restricted: true`.
  */
 export const CordSpaceCreateInput = pipe(
 	object({
@@ -1378,11 +1369,7 @@ export type CordSpaceCreateInput = Infer<typeof CordSpaceCreateInput>;
 export const CordSpaceCreateOutput = object({ space: CordSpaceJson });
 export type CordSpaceCreateOutput = Infer<typeof CordSpaceCreateOutput>;
 
-/**
- * `cord_space_update`'s input: a new name, who sees the space, or both, at
- * least one of them, checked once every field has passed, as the server's
- * check is.
- */
+/** `cord_space_update`'s input: a new name, who sees the space, or both. */
 export const CordSpaceUpdateInput = pipe(
 	object({
 		cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The space's cord." }),
@@ -1459,11 +1446,7 @@ export const CordSpaceMemberListOutput = object({
 });
 export type CordSpaceMemberListOutput = Infer<typeof CordSpaceMemberListOutput>;
 
-/**
- * `cord_chat_message_create`'s input: a body, files, or both, a blank body
- * only with a file, checked once every field has passed, as the server's
- * check is.
- */
+/** `cord_chat_message_create`'s input. `body` is always sent, blank only with a file. */
 export const CordChatMessageCreateInput = pipe(
 	object({
 		cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
@@ -1608,23 +1591,27 @@ export const CordChatReadSetInput = object({
 export type CordChatReadSetInput = Infer<typeof CordChatReadSetInput>;
 
 export const CordChatReadSetOutput = object({
-	/** The marker as stored: `seq`, or the marker's own when it was already past it. */
+	/**
+	 * Every message up to it is read. It's lower than `seq` when that was past
+	 * the newest, and higher when more was read already.
+	 */
 	read_seq: pipe(number, safe_integer, min_value(0))
 });
 export type CordChatReadSetOutput = Infer<typeof CordChatReadSetOutput>;
 
-/**
- * What the caller has left to read in one chat space: its newest message's
- * `seq` (`last_seq`, `0` before the first), the caller's read marker
- * (`read_seq`, `0` with none), how many messages past it someone else
- * wrote and nobody deleted (`unread`, at most `CORD_CHAT_UNREAD_COUNT_MAX`),
- * and how many of those mention the caller (`mentions`, under the same cap).
- */
+/** What the caller has left to read in one chat space. */
 export const CordChatUnreadJson = object({
 	space_id: Uuid,
+	/** The newest message's `seq`, `0` before the first. */
 	last_seq: pipe(number, safe_integer, min_value(0)),
+	/** The caller's read marker, `0` with none. */
 	read_seq: pipe(number, safe_integer, min_value(0)),
+	/**
+	 * How many messages past the marker someone else wrote and nobody deleted,
+	 * counted up to `CORD_CHAT_UNREAD_COUNT_MAX`.
+	 */
 	unread: pipe(number, integer, min_value(0), max_value(CORD_CHAT_UNREAD_COUNT_MAX)),
+	/** How many of those mention the caller, under the same cap. */
 	mentions: pipe(number, integer, min_value(0), max_value(CORD_CHAT_UNREAD_COUNT_MAX))
 });
 export type CordChatUnreadJson = Infer<typeof CordChatUnreadJson>;
@@ -1636,15 +1623,12 @@ export const CordChatUnreadListInput = object({
 export type CordChatUnreadListInput = Infer<typeof CordChatUnreadListInput>;
 
 export const CordChatUnreadListOutput = object({
-	/** The cord's live chat spaces, oldest first. */
+	/** The cord's live chat spaces the caller sees, oldest first. */
 	spaces: array(CordChatUnreadJson)
 });
 export type CordChatUnreadListOutput = Infer<typeof CordChatUnreadListOutput>;
 
-/**
- * What `cord_chat_event` carries: a message written, edited, or deleted in
- * the chat space `space_id` of the cord `cord_id`, as the list answers it.
- */
+/** What `cord_chat_event` carries: the message as the list answers it. */
 export const CordChatEventParams = object({
 	cord_id: Uuid,
 	space_id: Uuid,
@@ -1653,9 +1637,8 @@ export const CordChatEventParams = object({
 export type CordChatEventParams = Infer<typeof CordChatEventParams>;
 
 /**
- * What `cord_chat_reaction_event` carries: the whole set of reactions to the
- * message `message_id` (at `seq`) in the chat space `space_id` of the cord
- * `cord_id`, as they stand after a reaction was added or removed.
+ * What `cord_chat_reaction_event` carries: the message's whole set of
+ * reactions, never one change to it.
  */
 export const CordChatReactionEventParams = object({
 	cord_id: Uuid,
@@ -1668,82 +1651,89 @@ export const CordChatReactionEventParams = object({
 export type CordChatReactionEventParams = Infer<typeof CordChatReactionEventParams>;
 
 /**
- * A forum thread as the space's readers see it. `seq` is its number in the
- * space, from 1, which its opening post shares; `author_id` is its opening
- * post's author, `null` once their account is purged, and `title` that
- * post's, `''` once it's deleted. `activity_seq` and `activity_at` are its
- * newest post's number and time, its own until a reply, and `reply_count`
- * counts every reply written below its opening post, deleted or not.
- * `live_count` counts its posts not deleted, the opening one among them: at 0
- * the thread is gone. `pinned` threads list first in the activity order, and
- * in a `locked` one only owners and stewards reply and edit. `changed_seq` is
- * the number of the newest change to it or to a post in it, in the space's
- * own count of changes, so of two copies the higher is the newer.
+ * A forum thread as the space's readers see it.
+ *
+ * Of two copies, the higher `changed_seq` is the newer, but a `null`
+ * `author_id` in either wins, since a purge moves no number.
  */
 export const CordForumThreadJson = object({
 	id: Uuid,
 	space_id: Uuid,
+	/** Its number in the space, from 1, which its opening post shares. */
 	seq: pipe(number, safe_integer, min_value(1)),
+	/** Empty once its opening post is deleted. */
 	title: string,
+	/** Its opening post's author, `null` once their account is purged. */
 	author_id: nullable(Uuid),
 	created_at: Timestamp,
+	/** Its newest post's `seq`, its own until a reply. */
 	activity_seq: pipe(number, safe_integer, min_value(1)),
+	/** Its newest post's time. */
 	activity_at: Timestamp,
+	/** Every reply written below its opening post, deleted or not. */
 	reply_count: pipe(number, safe_integer, min_value(0)),
+	/** Its posts not deleted, the opening one among them. At 0 the thread is gone. */
 	live_count: pipe(number, safe_integer, min_value(0)),
+	/** Whether it lists first in the activity order. */
 	pinned: boolean,
+	/** Whether only owners and stewards reply and edit in it. */
 	locked: boolean,
+	/**
+	 * The number of the newest change to it or to a post in it, in the space's
+	 * own count of changes.
+	 */
 	changed_seq: pipe(number, safe_integer, min_value(1))
 });
 export type CordForumThreadJson = Infer<typeof CordForumThreadJson>;
 
 /**
- * A forum post as the space's readers see it: a thread's opening post
- * (`parent_id` `null`, `depth` 0) or a reply, `parent_id` the post it
- * answers, in the same thread, and `depth` one past its parent's. `seq` is
- * its number in the space, from 1, so a thread's posts in `seq` order have a
- * parent before its replies. `author_id` is the actor who wrote it, `null`
- * once their account is purged. The edit and delete fields are a chat
- * message's (`CordChatMessageJson`): `edited_at` and `deleted_at` `null`
- * until then, `revision` counting its changes from 0, `deleted_by_author`
- * `null` while it stands. `changed_seq` is the number of its newest change,
- * from the count its thread's comes from, so of two copies the higher is the
- * newer. `nonce` is its author's client's key for it, shown to everyone,
- * opaque. `mentions`, as a chat message's (`CordChatMessageJson`), is read from
- * the body alone, never the title: the actors its `@username`s reached when it
- * was written or last edited, sorted, at most `CORD_MENTION_MAX`, empty once
- * it's deleted.
+ * A forum post as the space's readers see it: a thread's opening post, or a
+ * reply.
+ *
+ * Of two copies, the higher `changed_seq` is the newer, but a `null`
+ * `author_id` in either wins, since a purge moves no number.
  */
 export const CordForumPostJson = object({
 	id: Uuid,
 	space_id: Uuid,
 	thread_id: Uuid,
+	/** The post it answers, in the same thread, `null` for the opening post. */
 	parent_id: nullable(Uuid),
+	/** `0` for the opening post, and one past its parent's for a reply. */
 	depth: pipe(number, safe_integer, min_value(0)),
+	/** Its number in the space, from 1, so in `seq` order a post comes before its replies. */
 	seq: pipe(number, safe_integer, min_value(1)),
+	/** The actor who wrote it, `null` once their account is purged. */
 	author_id: nullable(Uuid),
+	/** Empty once it's deleted. */
 	body: string,
 	created_at: Timestamp,
+	/** Its latest edit's time. */
 	edited_at: nullable(Timestamp),
 	deleted_at: nullable(Timestamp),
+	/** Its author's client's key for it, shown to every reader. */
 	nonce: CordNonce,
+	/** How many times it changed, `0` as written: one more per edit, and for the delete. */
 	revision: pipe(number, safe_integer, min_value(0)),
+	/** Whether its author deleted it (`false`: an owner or steward did), `null` while it stands. */
 	deleted_by_author: nullable(boolean),
+	/** The number of its newest change, in the count its thread's comes from. */
 	changed_seq: pipe(number, safe_integer, min_value(1)),
+	/** As a chat message's (`CordChatMessageJson`), read from the body alone, never the title. */
 	mentions: pipe(array(Uuid), max_length(CORD_MENTION_MAX))
 });
 export type CordForumPostJson = Infer<typeof CordForumPostJson>;
 
-/**
- * What `cord_forum_event` carries: a thread of the forum space `space_id` of
- * the cord `cord_id` as a change left it, and the post the change was to, just
- * written, edited, or deleted, or `null` when it was to the thread alone, each
- * as the lists answer it.
- */
+/** What `cord_forum_event` carries, each part as the lists answer it. */
 export const CordForumEventParams = object({
 	cord_id: Uuid,
 	space_id: Uuid,
+	/** The thread as the change left it. */
 	thread: CordForumThreadJson,
+	/**
+	 * The post just written, edited, or deleted, `null` when the change was to
+	 * the thread alone.
+	 */
 	post: nullable(CordForumPostJson)
 });
 export type CordForumEventParams = Infer<typeof CordForumEventParams>;
@@ -1796,7 +1786,7 @@ const CordForumSeqBound = optional(pipe(number, safe_integer, min_value(0)));
  * `cord_forum_thread_list`'s input. The activity order's cursor is
  * `before_pinned` and `before_activity_seq`, both or neither, the last thread
  * of the page before; the new order's is `before_seq`; neither takes the
- * other's. Checked once every field has passed, as the server's check is.
+ * other's.
  */
 export const CordForumThreadListInput = pipe(
 	object({
@@ -1841,22 +1831,24 @@ export type CordForumThreadListInput = Infer<typeof CordForumThreadListInput>;
 /** A forum space's newest change number, as of the page it's answered with. */
 const CordForumLastChange = pipe(number, safe_integer, min_value(0));
 
-/**
- * What the caller has left to read in one forum thread: the `seq`s of the
- * posts another actor wrote that they haven't read and nobody deleted, its
- * opening post among them, the lowest first (`seqs`, at least one, at most
- * `CORD_FORUM_UNREAD_SEQS_MAX`). `has_more` says more lie past the last one.
- * `mentions` is those of `seqs` whose posts mention the caller, the lowest
- * first; a mention past the last of `seqs` isn't named until more is read.
- */
+/** What the caller has left to read in one forum thread. */
 export const CordForumThreadUnreadJson = object({
 	thread_id: Uuid,
+	/**
+	 * The `seq`s of the posts another actor wrote that the caller hasn't read
+	 * and nobody deleted, the opening post's among them, the lowest first.
+	 */
 	seqs: pipe(
 		array(pipe(number, safe_integer, min_value(1))),
 		min_length(1),
 		max_length(CORD_FORUM_UNREAD_SEQS_MAX)
 	),
+	/** Whether more lie past the last of `seqs`. */
 	has_more: boolean,
+	/**
+	 * Those of `seqs` whose posts mention the caller, the lowest first. A
+	 * mention past the last of `seqs` isn't named until more is read.
+	 */
 	mentions: pipe(
 		array(pipe(number, safe_integer, min_value(1))),
 		max_length(CORD_FORUM_UNREAD_SEQS_MAX)
@@ -2201,17 +2193,17 @@ export const CordForumThreadReadThroughOutput = object({
 });
 export type CordForumThreadReadThroughOutput = Infer<typeof CordForumThreadReadThroughOutput>;
 
-/**
- * What the caller has left to read in one forum space: the newest `seq` it has
- * given out (`last_seq`, `0` before the first), and its threads with something
- * unread, the most recently active first (`threads`, at most
- * `CORD_FORUM_UNREAD_THREADS_MAX`). `has_more` says more threads have something
- * unread. The `seqs` may be newer than `last_seq`, read after it.
- */
+/** What the caller has left to read in one forum space. */
 export const CordForumUnreadJson = object({
 	space_id: Uuid,
+	/**
+	 * The newest `seq` the space has given out, `0` before the first. The
+	 * threads are read after it, so theirs may be newer.
+	 */
 	last_seq: pipe(number, safe_integer, min_value(0)),
+	/** Its threads with something unread, the most recently active first. */
 	threads: pipe(array(CordForumThreadUnreadJson), max_length(CORD_FORUM_UNREAD_THREADS_MAX)),
+	/** Whether more threads have something unread. */
 	has_more: boolean
 });
 export type CordForumUnreadJson = Infer<typeof CordForumUnreadJson>;
@@ -2238,12 +2230,11 @@ export type CordPresenceCordJson = Infer<typeof CordPresenceCordJson>;
 export const CordPresenceGetInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
 export type CordPresenceGetInput = Infer<typeof CordPresenceGetInput>;
 
-/**
- * The caller's roster setting: the global flag (`false` until turned on),
- * and its override in each cord it's a member of that has one.
- */
+/** The caller's roster setting. */
 export const CordPresenceJson = object({
+	/** The global flag, `false` until turned on. */
 	visible: boolean,
+	/** Its override in each cord it's a member of that has one. */
 	cords: array(CordPresenceCordJson)
 });
 export type CordPresenceJson = Infer<typeof CordPresenceJson>;
@@ -2355,53 +2346,57 @@ export const CordHoldContextListInput = object({
 export type CordHoldContextListInput = Infer<typeof CordHoldContextListInput>;
 
 /**
- * The words a held edit would replace: its post's own, which can't change
- * while the edit waits, since a written edit or a delete of the post drops
- * it. `title` is an opening post's, `null` for any other; `attachment_count`
- * the files a chat message carries, which the edit keeps, so with any its
- * words may be blank (`0` in a forum).
+ * The words a held edit would replace: its post's own. They can't change while
+ * the edit waits, since editing or deleting the post drops it.
  */
 export const CordHoldReplacesJson = object({
+	/** An opening post's title, `null` for any other. */
 	title: nullable(string),
 	body: string,
+	/**
+	 * How many files a chat message carries, `0` in a forum. The edit keeps
+	 * them, so with any its words may be blank.
+	 */
 	attachment_count: pipe(number, safe_integer, min_value(0))
 });
 export type CordHoldReplacesJson = Infer<typeof CordHoldReplacesJson>;
 
 /**
- * The post a held reply answers, as it stands: anyone who may can edit or
- * delete it while the reply waits. A deleted one's `body` is empty;
- * `author_id` is `null` once its author is purged.
+ * The post a held reply answers, as it stands. It can still be edited or
+ * deleted while the reply waits.
  */
 export const CordHoldAnswersJson = object({
 	post_id: Uuid,
+	/** `null` once their account is purged. */
 	author_id: nullable(Uuid),
+	/** Empty when it's deleted. */
 	body: string,
 	deleted: boolean
 });
 export type CordHoldAnswersJson = Infer<typeof CordHoldAnswersJson>;
 
 /**
- * What a decision on a held post needs from the written posts, read apart
- * from the hold so no list or push carries it: `thread_title`, a held forum
- * reply's or edit's thread's (`null` once its opening post is deleted, for a
- * held thread, and in chat); `replaces`, a held edit's
- * (`CordHoldReplacesJson`), `null` for a new post; `answers`, a held reply's
- * (`CordHoldAnswersJson`), `null` otherwise.
+ * What a decision on a held post needs from the written posts, read apart from
+ * the hold, so no list or push carries it.
  */
 export const CordHoldContextJson = object({
 	hold_id: Uuid,
+	/**
+	 * The title of a held forum reply's or edit's thread. `null` once its
+	 * opening post is deleted, and in chat.
+	 */
 	thread_title: nullable(string),
+	/** A held edit's, `null` for a new post. */
 	replaces: nullable(CordHoldReplacesJson),
+	/** A held reply's, `null` for any other hold. */
 	answers: nullable(CordHoldAnswersJson)
 });
 export type CordHoldContextJson = Infer<typeof CordHoldContextJson>;
 
 /**
- * One context for each hold named that the caller may read and that's about
- * something written, oldest hold first: a new chat message and a held thread
- * are about nothing written yet, and are left out, as a hold the caller
- * can't read is.
+ * One context for each hold named that the caller may read, oldest hold first.
+ * A new chat message and a held thread are about nothing written yet, and are
+ * left out.
  */
 export const CordHoldContextListOutput = object({ contexts: array(CordHoldContextJson) });
 export type CordHoldContextListOutput = Infer<typeof CordHoldContextListOutput>;
@@ -2461,10 +2456,7 @@ export type CordHoldUpdateInput = Infer<typeof CordHoldUpdateInput>;
 export const CordHoldOutput = object({ hold: CordHoldJson });
 export type CordHoldOutput = Infer<typeof CordHoldOutput>;
 
-/**
- * What `cord_hold_event` carries: a waiting post held, changed, or decided,
- * in the space `space_id` of the cord `cord_id`.
- */
+/** What `cord_hold_event` carries: the held post as the change left it. */
 export const CordHoldEventParams = object({
 	cord_id: Uuid,
 	space_id: Uuid,
@@ -2929,10 +2921,8 @@ export const cord_chat_unread_list_action_spec = {
 } satisfies RequestResponseActionSpec;
 
 /**
- * A chat message written, edited, or deleted: pushed to every socket
- * subscribed to its cord (`presence_watch`), its author's included, once it
- * has committed. A reader merges it by `seq`, keeping the higher `revision`,
- * since pushes can arrive out of order. It mounts with the chat kind.
+ * Pushed once the change has committed, in any order (`CordChatMessageJson`
+ * says which copy wins). A restricted space's reach only its viewers.
  */
 export const cord_chat_event_action_spec = {
 	method: 'cord_chat_event',
@@ -2948,11 +2938,8 @@ export const cord_chat_event_action_spec = {
 } satisfies RemoteNotificationActionSpec;
 
 /**
- * A message's reactions changed: pushed to every socket subscribed to its
- * cord, the reactor's included, once the change has committed. It carries
- * the message's whole set, so a reader keeps the snapshot with the higher
- * `reaction_revision`, whatever order pushes arrive in. Reactions never
- * count as unread. It mounts with the chat kind.
+ * Pushed once the change has committed, in any order. A restricted space's
+ * reach only its viewers. Reactions never count as unread.
  */
 export const cord_chat_reaction_event_action_spec = {
 	method: 'cord_chat_reaction_event',
@@ -2967,20 +2954,18 @@ export const cord_chat_reaction_event_action_spec = {
 		"A chat message's reactions, as they stand after one was added or removed, to every socket subscribed to the cord, the reactor's included. Of two snapshots of one message's reactions, the higher `reaction_revision` is the newer."
 } satisfies RemoteNotificationActionSpec;
 
-/** `cord_spaces_changed`'s params: the cord whose spaces changed, and nothing of how. */
+/** `cord_spaces_changed`'s params: the cord whose spaces changed. */
 export const CordSpacesChangedParams = object({
 	cord_id: Uuid
 });
 export type CordSpacesChangedParams = Infer<typeof CordSpacesChangedParams>;
 
 /**
- * A cord's spaces changed, or who sees them did, or whose posts wait in
- * them, or what a member may change on them (an approval switch flipped,
- * or a role changed): pushed to every socket subscribed to the cord once
- * the change has committed. It's nameless (it says only which cord), since
- * a change to a restricted space is no one's business but its viewers', so
- * a client refetches its spaces and unread counts. It mounts whatever the
- * kinds.
+ * Pushed once a change to a cord's spaces has committed: to a space, to who
+ * sees it, to an approval switch, or to a member's role, which moves whose
+ * posts wait and what they may change. It says only which cord, since a change
+ * to a restricted space is no one's business but its viewers'. A client
+ * refetches its spaces and unread counts.
  */
 export const cord_spaces_changed_action_spec = {
 	method: 'cord_spaces_changed',
@@ -3131,7 +3116,10 @@ export const cord_forum_read_set_action_spec = {
 		"Mark posts of a forum thread read, by their `seq`s, for the caller alone: no other member sees it. They're seen in any order, so one left out stays unread, and a `seq` the thread holds no post under is ignored. Members who see the space."
 } satisfies RequestResponseActionSpec;
 
-/** Nothing undoes it, so it's a verb apart from the thread's, never that one with no thread named. */
+/**
+ * Marking a whole forum read can't be undone. `cord_forum_thread_read_through`
+ * marks one thread.
+ */
 export const cord_forum_read_through_action_spec = {
 	method: 'cord_forum_read_through',
 	kind: 'request_response',
@@ -3174,18 +3162,11 @@ export const cord_forum_unread_list_action_spec = {
 } satisfies RequestResponseActionSpec;
 
 /**
- * A thread started, a reply written, a post edited or deleted, or a thread
- * pinned, unpinned, locked, or unlocked, with a `null` post for the last four:
- * pushed to every socket subscribed to its cord (`presence_watch`), its
- * author's included, once it has committed; a restricted space's only to its
- * viewers. It carries the thread whole beside the post, so a reader merges it
- * into a thread list or an open thread without a read. Pushes can arrive out
- * of order: of two copies of one thread, or of one post, the higher
- * `changed_seq` is the newer. A purge only ever nulls an author, and moves no
- * number, so of two copies of one thread or post a null `author_id` wins,
- * whichever is newer. A post whose parent a reader of its thread doesn't hold
- * means an earlier one is still on its way or was missed. It mounts with the
- * forum kind.
+ * Pushed once the change has committed, in any order (`CordForumThreadJson` and
+ * `CordForumPostJson` say which copy wins).
+ *
+ * A reply can name a parent the reader doesn't hold: one on a page not read
+ * yet, or whose push is still on its way or was missed.
  */
 export const cord_forum_event_action_spec = {
 	method: 'cord_forum_event',
@@ -3200,7 +3181,6 @@ export const cord_forum_event_action_spec = {
 		"A change in a cord's forum space: a thread started, a reply written, a post edited or deleted, each the post with its thread as it now stands, or a thread pinned, unpinned, locked, or unlocked, its `post` `null`. To every socket subscribed to the cord that may see the space, the one who made it included. Of two copies of one thread, or of one post, the higher `changed_seq` is the newer."
 } satisfies RemoteNotificationActionSpec;
 
-/** Read the caller's roster setting. Private to the caller. */
 export const cord_presence_get_action_spec = {
 	method: 'cord_presence_get',
 	kind: 'request_response',
@@ -3215,10 +3195,6 @@ export const cord_presence_get_action_spec = {
 		"Whether the caller shows on the online rosters of the cords it's in: its flag, off until turned on, and its override in each cord that has one."
 } satisfies RequestResponseActionSpec;
 
-/**
- * Change the caller's roster setting. A cookie session only, since it shows
- * the caller to its cords in its own name.
- */
 export const cord_presence_set_action_spec = {
 	method: 'cord_presence_set',
 	kind: 'request_response',
@@ -3234,10 +3210,9 @@ export const cord_presence_set_action_spec = {
 } satisfies RequestResponseActionSpec;
 
 /**
- * The caller is now shown on a cord's roster: pushed to the caller's own
- * sockets subscribed to that cord once a `cord_presence_set` commits, so
- * each holds the cord's presence set there (`presence_hold`). No one else
- * hears it.
+ * Pushed once a `cord_presence_set` commits, so that each of the caller's
+ * sockets subscribed to the cord holds its presence set there
+ * (`presence_hold`).
  */
 export const cord_presence_changed_action_spec = {
 	method: 'cord_presence_changed',
@@ -3364,11 +3339,11 @@ export const cord_hold_context_list_action_spec = {
 } satisfies RequestResponseActionSpec;
 
 /**
- * A post held for approval held, changed, or decided: pushed to its author's
- * sockets and the cord's owners' and stewards', subscribed to the cord, once
- * it has committed, and to no one else, whoever sees the space. A reader
- * keeps the copy with the higher `revision`, which every change to it moves.
- * It mounts with a kind that holds posts, chat or the forum.
+ * Pushed once the change has committed (`CordHoldJson` says which copy wins).
+ *
+ * A hold can also end with no push, such as when its author leaves the cord or
+ * is removed, its space is deleted, or it was refused and
+ * `CORD_HOLD_REFUSED_KEEP_SECONDS` have passed.
  */
 export const cord_hold_event_action_spec = {
 	method: 'cord_hold_event',
@@ -3425,7 +3400,7 @@ export const cord_hold_action_specs: Array<ActionSpecUnion> = [
 	cord_hold_context_list_action_spec
 ];
 
-/** The notification what waits pushes, which mounts with the hold verbs. */
+/** The notification held posts push, which mounts with the hold verbs. */
 export const cord_hold_notification_action_specs: Array<ActionSpecUnion> = [
 	cord_hold_event_action_spec
 ];
@@ -3459,7 +3434,11 @@ export const cord_presence_action_specs: Array<RequestResponseActionSpec> = [
 	cord_presence_set_action_spec
 ];
 
-/** The cord actions, in the order the server registers them. */
+/**
+ * Cord's own actions with every kind mounted, in the order the server registers
+ * them. The notifications it pushes aren't among them
+ * (`all_cord_action_specs`).
+ */
 export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_create_action_spec,
 	cord_list_action_spec,

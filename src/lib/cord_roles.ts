@@ -1,33 +1,28 @@
 /**
- * Cord's membership roles and member rules, the twin of
- * `crates/cord_server/src/roles.rs` (the roles) and
- * `crates/cord_server/src/cord_authz.rs` (the member rules, which the cord
- * page uses to decide which controls to offer; the server applies them
- * again).
+ * Cord's membership roles and member rules, which decide the controls the
+ * client offers. The server applies them again.
  *
  * Each role is a spine role grant scoped to one cord (`CORD_SCOPE_KIND`,
  * `scope_id` the cord's id), and an actor holds at most one per cord. Only
  * Cord's own actions confer them; the instance admin's role UI and
  * role-grant offers can't.
  *
+ * The twin of the server's `crates/cord_server/src/roles.rs` (the roles) and
+ * `crates/cord_server/src/cord_authz.rs` (the rules).
+ *
  * @module
  */
 
 import { literals, type Infer } from '@fuzdev/fuz_schema/schema.ts';
 
-/** The cord's owner. */
 export const CORD_OWNER = 'cord_owner';
 
-/** A cord steward, managing the cord under its owner. */
+/** A cord steward, managing the cord under its owners. */
 export const CORD_STEWARD = 'cord_steward';
 
-/** A cord member. */
 export const CORD_MEMBER = 'cord_member';
 
-/**
- * The `role_grant.scope_kind` of every cord-scoped grant. The twin of the
- * server's `CORD_SCOPE_KIND`.
- */
+/** The `role_grant.scope_kind` of every cord-scoped grant. */
 export const CORD_SCOPE_KIND = 'cord';
 
 /** A role in one cord, highest authority first. */
@@ -42,24 +37,20 @@ export const CORD_ROLE_LABELS: Record<CordRole, string> = {
 };
 
 /**
- * Whether a role may manage its cord (rename it, manage its invite links
- * and its spaces, remove plain members).
+ * Whether a role manages its cord: its name, its invite links, its spaces, and
+ * its plain members.
  */
 export const cord_role_can_manage = (role: CordRole): boolean =>
 	role === CORD_OWNER || role === CORD_STEWARD;
 
-/**
- * Whether a role may set members' roles (to owner, steward, or member): owners
- * only. The twin of the server's `CordRole::can_set_member_roles`.
- */
+/** Whether a role may set members' roles, to owner, steward, or member: owners only. */
 export const cord_role_can_set_member_roles = (role: CordRole): boolean => role === CORD_OWNER;
 
 /**
- * Whether `role` may remove a member holding `target`: an owner removes
- * anyone, a steward removes plain members only, and a member removes no one.
- * The last-owner rule (`cord_leaves_no_owner`) applies on top, and nobody
- * removes themself; they leave instead. The twin of the server's
- * `CordRole::can_remove`.
+ * Whether `role` may remove a member holding `target`: an owner removes anyone,
+ * a steward removes plain members only, and a member removes no one. The
+ * last-owner rule (`cord_leaves_no_owner`) applies on top, and nobody removes
+ * themself; they leave instead.
  */
 export const cord_role_can_remove = (role: CordRole, target: CordRole): boolean => {
 	switch (role) {
@@ -73,15 +64,14 @@ export const cord_role_can_remove = (role: CordRole, target: CordRole): boolean 
 };
 
 /**
- * Whether `role` may delete a chat message someone else wrote, whose author
- * holds `author_role` in the cord: by `cord_role_can_remove`'s tiers, and by
- * any owner or steward when the author's role isn't known (`null`). The
- * server judges a former author by their last role and a purged one as
- * unknown; the client knows only the live members' roles, so it offers the
- * delete to every owner and steward for a former author's message, and the
- * server refuses one past their tier. It mirrors the rule
- * `query_cord_may_moderate` applies past its reads; the server's is
- * the one that decides.
+ * Whether `role` may delete a chat message or forum post someone else wrote,
+ * whose author holds `author_role` in the cord: by `cord_role_can_remove`'s
+ * tiers, or, when the role isn't known (`null`), any owner or steward.
+ *
+ * The client knows only the live members' roles, so it offers a former author's
+ * post to every owner and steward. The server judges that author by their last
+ * role, and refuses a delete past the caller's tier
+ * (`query_cord_may_moderate`).
  */
 export const cord_role_can_delete_message = (
 	role: CordRole,
@@ -90,10 +80,10 @@ export const cord_role_can_delete_message = (
 	author_role === null ? cord_role_can_manage(role) : cord_role_can_remove(role, author_role);
 
 /**
- * Whether moving one member from `current` to `next` (`null` when they leave
- * or are removed) would leave the cord with no owner, given `owner_count`
- * owners before the change. A cord always keeps an owner: the last one can't
- * leave, be removed, or step down. The twin of the server's `leaves_no_owner`.
+ * Whether moving one member from `current` to `next` (`null` when they leave or
+ * are removed) would leave the cord with no owner, given `owner_count` owners
+ * before the change. A cord always keeps an owner: the last one can't leave, be
+ * removed, or step down.
  */
 export const cord_leaves_no_owner = (
 	owner_count: number,

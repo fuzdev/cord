@@ -5,9 +5,7 @@
  *
  * Explicit rather than a property escape so it can't drift with the JS
  * engine's Unicode version. It must stay identical to
- * `CORD_TEXT_WORD_CHAR_RANGES` in the server's `cord_text_word_chars.rs`; a
- * unit test checks that, and checks the list against the properties in both
- * directions.
+ * `CORD_TEXT_WORD_CHAR_RANGES` in the server's `cord_text_word_chars.rs`.
  *
  * To regenerate both lists for a new Unicode version, run under a Node
  * whose `process.versions.unicode` is that version: walk U+0080..U+10FFFF

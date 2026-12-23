@@ -40,8 +40,7 @@ import {
  * one source per module because fuz_app's `actions/protocol.ts` exports them
  * only bundled. `include_protocol_actions: true` keeps them in the typed maps.
  * The room and presence notifications share their verbs' module and
- * namespace. Add a row
- * when the server mounts a new spec group.
+ * namespace. Add a row when the server mounts a new spec group.
  *
  * @nodocs
  */

@@ -9,9 +9,7 @@ import {
 
 import { all_cord_action_specs } from './action_specs.ts';
 
-/**
- * Open unions enumerate every dispatchable method, protocol actions included.
- */
+/** Open unions enumerate every dispatchable method, protocol actions included. */
 const OPEN_UNION_KINDS: ReadonlySet<ActionMethodEnumKind> = new Set([
 	'all',
 	'request_response',

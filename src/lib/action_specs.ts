@@ -1,18 +1,12 @@
 /**
- * Action specs for cord's frontend RPC client.
+ * Every action spec cord's frontend knows, kept in step with the action
+ * registry `cordd` mounts: the spine's own, cord's (`cord_action_specs.ts`),
+ * and the notifications the server pushes.
  *
- * Mirrors the action surface `cordd` mounts: the protocol actions, the
- * spine's presence verbs (the cords' sets), and the spine's room verbs (a
- * cord's lines), which run over `/api/ws` alone, plus the spine's standard
- * auth surface (account self-service, admin, and role-grant offers) and
- * cord's own actions (`cord_action_specs.ts`), which run over either, and the
- * notifications the server pushes over `/api/ws`. Keep it in step with the
- * server's action registry, which the `action_manifest` cross suite holds it
- * to; the generated `action_collections.ts`, `action_metatypes.ts`, and
- * `frontend_action_types.ts` derive their types from the same sources,
- * always the full list, so the typed surface is one whatever a build mounts.
- * What a client registers follows its build's space kinds
- * (`to_cord_action_specs`).
+ * The generated `action_collections.ts`, `action_metatypes.ts`, and
+ * `frontend_action_types.ts` cover the full list, so the typed surface is one
+ * whatever a build mounts. What a client registers follows its build's space
+ * kinds (`to_cord_action_specs`).
  *
  * @module
  */
@@ -46,29 +40,13 @@ import {
 } from './cord_action_specs.ts';
 
 /**
- * Every action spec the cord server mounts with every kind, and the
- * notifications it pushes. The protocol actions (`heartbeat`, `cancel`,
- * `peer/ping`), the spine's presence verbs (`presence_watch`,
- * `presence_unwatch`, `presence_hold`, `presence_release`), and its room verbs
- * (a cord's lines) work only over the `/api/ws` WebSocket, the verbs that
- * admit (presence watch and hold, room join and watch) taking a cookie session
- * only, as the spine declares them; sent over `/api/rpc` they fail with
- * method-not-found or `peer_no_transport`. The presence notifications reach a
- * socket watching a cord's set (`presence_joined`, `presence_left`, and
- * `presence_watch_ended` when its member is taken out of the cord) or holding
- * it (`presence_hold_lost`); `cord_presence_changed` the sockets subscribed to
- * a cord its actor is now shown in, `cord_chat_event` and
- * `cord_chat_reaction_event` one subscribed to the cord a message was written
- * in or reacted to, and `cord_forum_event` one subscribed to the cord a
- * thread was started or replied to in (each only to its viewers, for a
- * restricted space), `cord_hold_event` its author's and the cord's owners'
- * and stewards' sockets subscribed to the cord a post waits for approval in,
- * and `cord_spaces_changed` one subscribed to the cord
- * whose spaces changed. The room notifications reach a socket seated on or
- * watching a line, and `ui/rpc.ts` routes them to the call state's room
- * client. A pushed notification the client lists but has no handler for is
- * parsed and dropped quietly; one it doesn't list logs a method-not-found
- * warning, so every push the server sends is listed here.
+ * Every action spec the cord server mounts with every kind, and every
+ * notification it pushes. The client logs a method-not-found warning for a push
+ * missing here, and drops one listed that has no handler.
+ *
+ * The protocol actions and the spine's `presence_*` and `room_*` verbs work only
+ * over the `/api/ws` WebSocket. The sockets subscribed to a cord, which its
+ * pushes go to, are the ones watching it (`presence_watch`).
  */
 export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...protocol_action_specs,
@@ -88,10 +66,10 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 ];
 
 /**
- * Each space kind's own specs, which a server mounts only with the kind: a
- * line's room verbs and the room notifications, chat's verbs and its
- * notifications, and the forum's verbs and its notification. Every other spec in
- * `all_cord_action_specs` mounts whatever the kinds.
+ * Each space kind's own specs, which a server mounts only with the kind. The
+ * specs over what waits for approval belong to two kinds, so they're apart
+ * (`cord_hold_kind_action_specs`). Every other spec in `all_cord_action_specs`
+ * mounts whatever the kinds.
  */
 export const cord_kind_action_specs: Readonly<
 	Record<CordSpaceKind, ReadonlyArray<ActionSpecUnion>>
@@ -102,9 +80,8 @@ export const cord_kind_action_specs: Readonly<
 };
 
 /**
- * The verbs over what waits for approval and their notification, which a
- * server mounts with a kind that holds posts, chat or the forum, and with
- * neither leaves out.
+ * The verbs over what waits for approval and their notification, which a server
+ * mounts with chat or the forum, the kinds that hold posts.
  */
 export const cord_hold_kind_action_specs: ReadonlyArray<ActionSpecUnion> = [
 	...cord_hold_action_specs,
@@ -112,15 +89,10 @@ export const cord_hold_kind_action_specs: ReadonlyArray<ActionSpecUnion> = [
 ];
 
 /**
- * The specs a build over `mounts` registers: `all_cord_action_specs`, in
- * its order, less the specs of each kind it leaves out, and the hold verbs
- * when it leaves out both chat and the forum, which its server answers as
- * unknown methods. The RPC client is built over these, so a verb
- * of an unmounted kind throws on its `api`, unsent, and a push of one is
- * warned about as unknown.
- *
- * @param mounts - the space kinds the build mounts
- * @returns the specs the build's client registers
+ * The specs a build over `mounts` registers with its client:
+ * `all_cord_action_specs`, in its order, less those a server with the same
+ * mounts leaves out. A verb left out throws on the client's `api`, unsent, and
+ * a push left out is warned about as unknown.
  */
 export const to_cord_action_specs = (mounts: CordKindMounts): Array<ActionSpecUnion> => {
 	const unmounted: Set<ActionSpecUnion> = new Set(

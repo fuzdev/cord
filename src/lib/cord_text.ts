@@ -22,8 +22,7 @@
  *   lowercased. A run followed by a Unicode letter, mark, or digit (`@josé`)
  *   or by an `@` (`@ada@mastodon.social`) is no mention, nor is one that
  *   isn't a username by the creation rules (3 to 39 characters, a letter
- *   first, a letter or digit last), never cut down to one. The server's test
- *   cases (`MENTION_CASES` in `cord_text.rs`) are replayed here.
+ *   first, a letter or digit last), never cut down to one.
  *
  * @module
  */
@@ -34,19 +33,13 @@ import { USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN } from '@fuzdev/fuz_app/primit
 import { CORD_TEXT_WORD_CHAR_RANGES } from './cord_text_word_chars.ts';
 
 /**
- * The invisible characters: Unicode's `Default_Ignorable_Code_Point`, as of
- * Unicode 17, as inclusive code point ranges.
- *
- * Every character Unicode says to render invisibly when unsupported:
- * zero-width spaces and joiners, bidi marks, overrides and isolates,
- * fillers, variation selectors, tags, the byte order mark, and the
- * unassigned default-ignorables.
+ * The characters Unicode says to render invisibly when unsupported
+ * (`Default_Ignorable_Code_Point`), as of Unicode 17, as inclusive code point
+ * ranges.
  *
  * Explicit rather than a property escape so it can't drift with the JS
- * engine's Unicode version. It must stay identical to
- * `CORD_TEXT_INVISIBLE_CHAR_RANGES` in the server's `cord_text.rs`; a unit
- * test checks that, and checks the list against the property in both
- * directions.
+ * engine's Unicode version. It must stay identical to the list in the
+ * server's `cord_text.rs`.
  */
 export const CORD_TEXT_INVISIBLE_CHAR_RANGES: ReadonlyArray<readonly [number, number]> = [
 	[0x00ad, 0x00ad], // soft hyphen
@@ -79,7 +72,7 @@ const WHITE_SPACE_PATTERN = /^\p{White_Space}$/u;
 
 const TRIM_CHAR_PATTERN = /^[\p{White_Space}\u{FEFF}]$/u;
 
-/** `text` without white space or U+FEFF at either end; the twin of the server's `cord_text_trim`. */
+/** `text` without white space or U+FEFF at either end. */
 export const cord_text_trim = (text: string): string => {
 	// scanned in from each end, since a `+$` pattern takes quadratic time on a
 	// long run inside the text; every character trimmed is one UTF-16 unit
@@ -90,7 +83,7 @@ export const cord_text_trim = (text: string): string => {
 	return text.slice(start, end);
 };
 
-/** `text`'s length in code points; the twin of the server's `cord_text_length`. */
+/** `text`'s length in code points. */
 export const cord_text_length = (text: string): number => {
 	let length = 0;
 	for (const _ of text) length++;
@@ -99,8 +92,7 @@ export const cord_text_length = (text: string): number => {
 
 /**
  * Whether `text` has nothing to show: only white space and invisible
- * characters, or nothing at all. The twin of the server's
- * `cord_text_is_blank`.
+ * characters, or nothing at all.
  */
 export const cord_text_is_blank = (text: string): boolean => {
 	for (const c of text) {
@@ -117,8 +109,7 @@ export const is_cord_text_username_char = (c: string | undefined): boolean =>
 
 /**
  * Whether a character is a Unicode letter, mark, or digit beyond ASCII
- * (`CORD_TEXT_WORD_CHAR_RANGES`); the twin of the server's
- * `is_cord_text_word_char`.
+ * (`CORD_TEXT_WORD_CHAR_RANGES`).
  */
 export const is_cord_text_word_char = (c: string): boolean => {
 	const code = c.codePointAt(0);
@@ -140,10 +131,8 @@ const blocks_mention_start = (c: string): boolean =>
 	is_cord_text_username_char(c) || is_cord_text_word_char(c) || c === '/';
 
 /**
- * Whether the `@` at `index` (in UTF-16 units) can start a mention: it starts
- * the text or follows a character that can't sit beside a username (the
- * module doc's rule). Reads the code point before it, so a character outside
- * the Basic Multilingual Plane counts as one, as `cord_text_mentions` scans.
+ * Whether the `@` at `index` (in UTF-16 units) can start a mention (the module
+ * doc's rule), `false` when the character there isn't one.
  */
 export const cord_text_mention_can_start = (text: string, index: number): boolean => {
 	if (text[index] !== '@') return false;
@@ -166,13 +155,12 @@ export interface CordTextMention {
 }
 
 /**
- * The `@username`s in `text`, in the order written, a name written twice
- * listed twice (the module doc's rules). The twin of the server's
- * `cord_text_mention_usernames`, which answers the names alone. Scanned by
- * code point, as the server scans by `char`, so a character outside the
- * Basic Multilingual Plane is one character beside an `@`, as there.
+ * The `@username`s in `text`, in the order written, a name written twice listed
+ * twice (the module doc's rules). The twin of the server's
+ * `cord_text_mention_usernames`, which answers the names alone.
  */
 export const cord_text_mentions = (text: string): Array<CordTextMention> => {
+	// by code point, as the server scans by `char`
 	const chars = Array.from(text);
 	// each code point's index in UTF-16 units
 	const offsets: Array<number> = [];
@@ -216,18 +204,18 @@ export const cord_text_mentions = (text: string): Array<CordTextMention> => {
 
 /**
  * A text a member writes, whatever the kind, validated as the server does and
- * in the same order: no lone surrogate (the server's JSON parser can't
- * receive one), then trimmed (`cord_text_trim`), the empty string when blank
- * (`cord_text_is_blank`), then at most `length_max` code points. The twin of
- * the server's `validate_cord_text_body` where a blank text is allowed: it's
- * kept as the empty string here, and a kind that refuses one says so in its
- * own schema (`CordForumPostBody`) or its input's check
- * (`CordChatMessageCreateInput`). U+0000 is refused before either runs, as
- * `params_nul`, by both spines' dispatchers.
+ * in the same order: no lone surrogate (the server's JSON parser can't receive
+ * one), then trimmed (`cord_text_trim`), the empty string when blank
+ * (`cord_text_is_blank`), then at most `length_max` code points. U+0000 passes
+ * here, and the server's dispatcher refuses it (`params_nul`).
+ *
+ * A blank text is kept as the empty string. A kind that refuses one does it in
+ * its own schema (`CordForumPostBody`) or its input's check
+ * (`CordChatMessageCreateInput`). The twin of the server's
+ * `validate_cord_text_body` where a blank text is allowed.
  *
  * @param length_max - the longest the kind takes, in code points once trimmed
  * @param noun - what the text is, in its refusals' words (`'a message'`)
- * @returns the schema
  */
 export const create_cord_text_body_schema = (length_max: number, noun: string): Schema<string> =>
 	pipe(
