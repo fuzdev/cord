@@ -239,6 +239,21 @@ describe('CordSpaceAudienceState', () => {
 		assert.strictEqual(lists.length, 2);
 	});
 
+	test('a load left to a change that’s then refused is asked again', async () => {
+		const { audience, changes, lists } = await loaded();
+		void audience.fetch(PORCH, HEARTH);
+		const removed = audience.set_listed(PORCH, HEARTH, BEA, false);
+		lists[1]!.answer(restricted(BEA, DEE)); // someone else added dee
+		await wait();
+		assert.strictEqual(lists.length, 2, 'left to the change');
+		changes[0]!.fail(rpc_error('rate_limited'));
+		assert.isFalse(await removed);
+		assert.strictEqual(lists.length, 3, 'the refusal holds no list, so it’s asked again');
+		lists[2]!.answer(restricted(BEA, DEE));
+		await wait();
+		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
+	});
+
 	test('overlapping changes whose last fails still load the list, keeping the first’s', async () => {
 		const { audience, changes, lists } = await loaded();
 		const first = audience.set_listed(PORCH, HEARTH, DEE, true);

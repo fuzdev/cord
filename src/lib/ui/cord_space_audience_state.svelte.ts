@@ -26,9 +26,10 @@
  * its way their answers can arrive out of order: each answer is kept as it
  * comes (the changes still on their way draw over it, `is_listed`), and when
  * they overlapped the list is loaded again once the last is answered, to set
- * the order right. A load answered after a change began is dropped and
- * asked again, since it may predate it, unless a change is still on its way,
- * whose answer holds the list.
+ * the order right. A load may predate a change that began during it, so it's
+ * dropped. With no change on its way by then, it's asked again at once.
+ * Otherwise the last change's answer stands in for it, and it's asked again
+ * if that change fails, since a failure holds no list.
  *
  * Every method reads nothing trackably but `get`, `is_listed`, `members_of`,
  * `parts`, and `phrase`,
@@ -73,10 +74,13 @@ export interface CordSpaceAudienceStateOptions {
 export const to_cord_space_change_key = (space_id: Uuid, actor_id: Uuid): string =>
 	`${space_id}:${actor_id}`;
 
-/** A space's changes on their way, and whether more than one has been at once. */
+/** A space's changes on their way. */
 interface CordSpaceChanges {
 	count: number;
+	/** Whether more than one has been on its way at once. */
 	overlapped: boolean;
+	/** Whether a load was dropped for them, to run again if the last fails. */
+	load_owed: boolean;
 }
 
 /** Who sees the restricted spaces in view, and changing it. See the module doc. */
@@ -209,10 +213,12 @@ export class CordSpaceAudienceState {
 				return;
 			}
 			// a change began meanwhile, so this may predate it: its answer, or the
-			// load after the changes overlapped, holds the list
+			// load after the changes overlapped or the last failed, holds the list
 			if ((this.#change_counts.get(space_id) ?? 0) !== began) {
-				if (this.#changes.has(space_id)) return;
-				continue;
+				const changes = this.#changes.get(space_id);
+				if (!changes) continue;
+				changes.load_owed = true;
+				return;
 			}
 			this.#put(space_id, { cord_id, actor_ids: output.actor_ids });
 			return;
@@ -275,7 +281,7 @@ export class CordSpaceAudienceState {
 			changes.count++;
 			changes.overlapped = true;
 		} else {
-			this.#changes.set(space_id, (changes = { count: 1, overlapped: false }));
+			this.#changes.set(space_id, (changes = { count: 1, overlapped: false, load_owed: false }));
 		}
 		this.#change_counts.set(space_id, (this.#change_counts.get(space_id) ?? 0) + 1);
 		const key = to_cord_space_change_key(space_id, actor_id);
@@ -292,7 +298,7 @@ export class CordSpaceAudienceState {
 		const superseded = this.change.loading(key);
 		if (!superseded) this.#set_changing(key, null);
 		if (output === undefined) {
-			if (last && changes.overlapped) void this.fetch(cord_id, space_id);
+			if (last && (changes.overlapped || changes.load_owed)) void this.fetch(cord_id, space_id);
 			if (!superseded && is_space_gone(this.change.get(key)?.error_data)) {
 				this.#drop(space_id);
 			}
