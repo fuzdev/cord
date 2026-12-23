@@ -1,24 +1,10 @@
 <script lang="ts">
 	/**
-	 * A chat form's files before its message is sent: an "attach files"
-	 * button opening the browser's picker (several at once), then a chip per
-	 * file over a `CordAttachmentUploads`. A drop onto the form and a paste of
-	 * files into its field add files too; `CordMessageForm` takes those and
-	 * hands them to the same `add`.
-	 *
-	 * Each chip shows an image's preview (from an object URL the uploads
-	 * state revokes when the file goes; decorative, since the name follows),
-	 * the file's name in its own bidi isolate, its size in words, and where it
-	 * stands: a progress bar while it uploads, words while it waits on another
-	 * upload or has uploaded, and a failure's words with a "try again" control.
-	 * Its control takes it off, named for the file, its visible word first
-	 * ("cancel uploading …" while it's on its way, "remove … from this
-	 * message" after), and so is "try again" ("try again to upload …").
-	 * Adding is off while the message sends (`adding_disabled`); the files'
-	 * own controls only once its create is on its way (`locked`). The words
-	 * for files the picker left out (too many, too big, a name the server
-	 * won't take) show under the chips as an alert. Nothing here relies on
-	 * colour: a failed file says so in words.
+	 * A chat form's files before its message is sent: an "attach files" button
+	 * opening the browser's picker (several at once), then a chip per file over a
+	 * `CordAttachmentUploads`. A drop onto the form and a paste of files into its
+	 * field add files too: `CordMessageForm` takes those, and its page hands them
+	 * to the same `add`.
 	 *
 	 * @module
 	 */

@@ -11,8 +11,8 @@
 	 * line's page, so you see yourself as the camera starts; elsewhere (the
 	 * rail) each one's button shows only while it's on, to turn it off. The
 	 * share button hides where the browser can't share a screen (phones). While
-	 * `CORD_LINE_VIDEO_MAX` cameras and screens are on, yours included, the on
-	 * buttons are disabled, with a note.
+	 * `CORD_LINE_VIDEO_MAX` cameras and screens are on, yours included, a
+	 * button that would turn on another is disabled, with a note.
 	 *
 	 * @module
 	 */

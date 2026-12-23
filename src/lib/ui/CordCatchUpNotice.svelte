@@ -2,9 +2,8 @@
 	/**
 	 * A page's line saying its catch-up failed and is being tried again
 	 * (`CordCatchUp`), at the end of the page, where its coming moves nothing.
-	 * Its going mustn't either: for a reader at the page's end, a shorter page
-	 * would pull everything they see down. So the room the line took stays,
-	 * empty, unseen and unread, once it has shown. With something under it on
+	 * Once it has shown, its room stays after the words go, since a shorter page
+	 * would pull down what a reader at its end sees. With something under it on
 	 * the page (`line_kept`), a line's room is there from the start, so keep
 	 * its words to one.
 	 *
@@ -19,14 +18,14 @@
 		words,
 		line_kept = false
 	}: {
-		/** What failed and why; empty for nothing. */
+		/** What failed, in words; empty for nothing. */
 		words: string;
 		/** Whether a line's room is kept for it before it shows. */
 		line_kept?: boolean;
 	} = $props();
 
 	let height = $state.raw(0);
-	/** The most room the words have taken, in pixels. */
+	// the most room the words have taken, in pixels
 	let room = $state.raw(0);
 	$effect(() => {
 		if (height > room) room = height;

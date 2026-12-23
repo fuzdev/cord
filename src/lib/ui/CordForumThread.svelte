@@ -1,122 +1,34 @@
 <script lang="ts">
 	/**
-	 * A forum thread's page, below the cord's tabs: a link back to its space,
-	 * the thread's title, the opening post, and the replies as a tree. It
-	 * builds the thread's `CordForumThreadState`, so the route keys it by the
-	 * space and the thread, and shows nothing of the thread until every page
-	 * of its posts has loaded. A thread the space doesn't hold shows a quiet
-	 * not-found view with the way back, as the route does for a malformed id,
-	 * and an open one turns into it once its last post is deleted. What was
-	 * being written there and not posted (a reply, the one at the foot) stays
-	 * in that view, in a read-only field to copy from, since nothing can post
-	 * it now; an edit closes with its post, as chat's does.
+	 * A forum thread's page, below the cord's tabs: a link back to its space, the
+	 * thread's title, the opening post, and the replies as a tree. It builds the
+	 * thread's `CordForumThreadState`, so the route keys it by the space and the
+	 * thread, and shows nothing of the thread until every page of its posts has
+	 * loaded. That state's module comment has the rules for what shows at once,
+	 * what waits, and how it catches up.
 	 *
-	 * The replies are nested lists (`ul` in `li`) by what each answers, in the
-	 * order they were written, rendered through one recursive snippet; each
-	 * post is an `article` with the id `post-<id>`, named by its author (from
-	 * the cord's member list, which opening the thread refreshes, as does a
-	 * post by someone it lacks; "you" for your own; the log's stand-ins for
-	 * anyone it can't name) and when it was written, on one line that cuts a
-	 * long name rather than wrap. Indentation grows to `CORD_FORUM_INDENT_MAX` levels, or
-	 * `CORD_FORUM_INDENT_MAX_NARROW` in the phone column (the app shell's
-	 * narrow mode); past that, replies sit flat after the post they're under,
-	 * each saying who it's "in reply to", a link to that post, as does a post
-	 * at the cap that follows them (`to_cord_forum_nodes`' `names_parent`).
+	 * A thread the space doesn't hold shows a not-found view, and an open one
+	 * turns into it once its last post is deleted. A reply being written stays in
+	 * that view, in a read-only field to copy from.
 	 *
-	 * Every reply offers "reply" (named "reply to {name}'s post from {time}",
-	 * as chat's controls are named for their message), which opens a form
-	 * under it, one at a time; the opening post is answered by the form at
-	 * the foot of the thread. Both are `CordMessageForm`s with Enter for a new
-	 * line and Ctrl+Enter (Cmd+Enter on a Mac) to post. A send keeps the
-	 * form's text until the server answers ("posting…", `CordTextSent`'s
-	 * `keep`): a failure keeps it with words, and posting it again unchanged
-	 * can't post it twice (`CordForumThreadState.reply`); once it lands the
-	 * text clears, unless it was changed meanwhile. A reply posted inline
-	 * closes its form when the form is still that post's and its text went with
-	 * the send, and takes focus to the new post only when focus was in the
-	 * form; a reader who has moved on keeps their place. Escape or "cancel"
-	 * closes the form, focus going back to its "reply" button, except while
-	 * a send is on its way, when neither does anything and no other post's
-	 * form opens, so its outcome and its words aren't lost. The back link
-	 * (`CordForumBackLink`) keeps the thread list's order.
+	 * Each post is an `article` with the id `post-<id>`. `to_cord_forum_nodes`
+	 * says how the replies nest, and sit flat past the indent cap.
 	 *
-	 * The page hears the space's pushes (`CordSubscriptionsState.listen`),
-	 * and the state catches up on what one could have missed, but nothing
-	 * anyone else writes moves what's being read: new replies wait, and a
-	 * `CordWaitingToast` between the replies and the foot's form counts them.
-	 * Pressing it puts them in their places, marks each (`CordMark`, fading
-	 * once it's been seen), and takes focus, and so the view, to the first of
-	 * them in reading order, its start when it's taller than the view. A post
-	 * already shown changes where it is. A reply posted here shows at once,
-	 * however it's found to have landed; one whose outcome was unknown, found
-	 * written later, is let go from the form that still holds it, as it would
-	 * have been had the answer come.
+	 * **Locking.** In a locked thread a member can't reply or edit a written post,
+	 * but can still delete their own, and what they have waiting for approval
+	 * keeps its controls. What they were writing shows in a read-only field to
+	 * copy, in place of the foot's form, except a title typed in the opening
+	 * post's edit, which is lost.
 	 *
-	 * **Editing, deleting, pinning, and locking.** Each post that stands
-	 * offers its controls (`CordMessageControls`, as chat's messages do),
-	 * named for it ("edit your post from …", "remove bea's opening post from
-	 * …"): your own `edit` and `delete`, and for an owner or steward `remove`
-	 * on someone else's the tiers allow (`cord_role_can_delete_message`, a
-	 * former member's offered, the server judging). A delete or a remove
-	 * confirms first, and focus left in the post moves to it as its
-	 * tombstone ("deleted", or "removed by an owner or steward") takes the
-	 * controls away (`CordDeleteFocus`), or to the not-found heading when the
-	 * thread went with it. An edit opens in the post's place, prefilled, a
-	 * reply's in a `CordMessageForm` and the opening post's in a
-	 * `CordForumThreadForm` with the thread's title, and closes on save,
-	 * Escape, or cancel, focus going back to its `edit` button
-	 * (`use_cord_edit_focus`). In a locked thread only an owner or steward replies
-	 * or edits, so a member is offered neither, the foot saying why in words
-	 * in the form's place (and keeping what they were writing to copy, an
-	 * open edit's post among it, though not its title), and may still delete
-	 * their own. An edit open as the lock lands stays open behind it, its
-	 * form back on an unlock, and focus that was in a form the lock took
-	 * moves to the words saying why. "locked" and "pinned" show as quiet words
-	 * under the title; an owner or steward pins and unpins, locks and unlocks, by
-	 * the buttons beside them.
+	 * **What's unread** (`CordForumReading`). The thread opens at its top,
+	 * whatever is unread. The post `CordForumUnreadButton` goes to takes focus
+	 * and offers the next itself, in a button seen only while that button has
+	 * focus, so a keyboard needn't go back up.
 	 *
-	 * **Mentions.** A post's body marks the members it reached
-	 * (`CordSpaceMentions`, `CordMentionText`, as chat's log does), and one
-	 * that mentions you has a rule down its side and says "mentions you" to a
-	 * screen reader. The rule is drawn over the tint a `CordMark` lays behind
-	 * the post, which would hide a border, and inside its focus ring. Every
-	 * body field, the foot's reply, an inline reply, a reply's edit, and the
-	 * opening post's (`CordForumThreadForm`), offers the members who see the
-	 * space as an `@username` is typed; the title offers none. The member list
-	 * is asked for whoever the posts mention, as for their authors.
-	 *
-	 * **What's unread** (`CordForumReading`, in a build whose root has the
-	 * forum's read state) is marked as a new reply is, and is read as any of
-	 * its `article` comes on the screen, its replies, which its list item
-	 * holds too, saying nothing of it. The thread opens at its top, whatever is
-	 * unread. `CordForumUnreadButton` counts what's left of the posts shown and
-	 * goes to the next one below what's on the screen, then from the top again;
-	 * while any of them mentions you, its "@{n}" does the same over those alone.
-	 * The post either goes to takes focus and offers the next one itself, in a
-	 * button seen once focus reaches it: one reached by "@{n}" offers the next
-	 * mention while there is one, else, as one reached by "{n} unread" does,
-	 * the next unread. The two hide while that one shows, or while an inline
-	 * reply is being written, so they're never over what has focus. "mark all
-	 * read" (`CordMarkAllRead`) marks the posts shown, and nothing that waits
-	 * behind the toast.
-	 *
-	 * **What waits for approval** (from the cord's `CordHoldsState`, your own
-	 * alone): a reply of yours that waits shows in place under the post it
-	 * answers, after the replies written there, from the reply's answer at
-	 * once, an inline form closing as it goes; one whose post isn't shown
-	 * waits at the thread's foot. An edit of yours that waits shows under
-	 * the words it would replace. Each is a `CordHeldPost`, marked in words,
-	 * with `edit` and `withdraw`, or `dismiss` once not approved, and a post's
-	 * own `edit` gives way to its held edit's until it's decided, so an
-	 * opening post's held title is edited where it waits: its form opens with
-	 * the held title, else the thread's, and sends a title only when it's
-	 * changed. Once approved, the written copy takes the hold's place as it
-	 * arrives.
-	 *
-	 * Where the caller's posts wait for approval (the space's `posts_wait`),
-	 * its reply and edit forms say so in a quiet line before anything's written
-	 * (`to_cord_posts_wait_note`), following the space live as its list
-	 * reloads.
+	 * **What waits for approval.** `CordForumThreadHolds` says where your held
+	 * replies and edits show, each as a `CordHeldPost`. While a held edit shows,
+	 * one not approved included, its post's own `edit` is gone. `cord_holds.ts`
+	 * says when each stops showing.
 	 *
 	 * @module
 	 */
@@ -200,11 +112,11 @@
 	}: {
 		/** The forum space; the route keys this component by it and the thread. */
 		space: CordKnownSpace;
-		/** The thread. */
 		thread_id: Uuid;
 		/**
-		 * Told what the page's title names: the thread once loaded, `null`
-		 * when there's none, `undefined` while it loads.
+		 * Told what the page's title names: the thread once loaded, and again
+		 * as it changes, `null` when there's none, `undefined` before either is
+		 * known.
 		 */
 		onfound?: (thread: CordForumThreadJson | null | undefined) => void;
 	} = $props();
@@ -227,7 +139,7 @@
 	// svelte-ignore state_referenced_locally
 	const { cord_id, id: space_id } = space;
 
-	/** Aborted as the component closes. */
+	// aborted as the component closes
 	const closed = new AbortController();
 	// svelte-ignore state_referenced_locally
 	const thread_state = new CordForumThreadState({
@@ -272,7 +184,7 @@
 	$effect(() => {
 		onfound?.(thread_state.not_found ? null : (thread_state.thread ?? undefined));
 	});
-	// the marks on the replies a press put in place
+	// the marks on the replies a press put in place, and on the unread posts
 	const marks = new CordMarks();
 	$effect(() => () => marks.reset());
 	// what's unread of the posts shown, and reading it
@@ -342,15 +254,17 @@
 	/** "reply to {name}'s post from {time}", or to your own. */
 	const reply_label = (post: CordForumPostJson): string => `reply to ${post_label(post)}`;
 
-	/** Whether the viewer is one of the cord's owners or stewards, whom a lock doesn't hold. */
+	// whether the viewer is one of the cord's owners or stewards, whom a lock
+	// doesn't hold
 	const manages = $derived(cord_page.can_manage);
-	/** Whether the viewer may reply here: anyone, unless it's locked. */
+	// whether the viewer may reply here: anyone, or in a locked thread an owner or
+	// steward
 	const can_reply = $derived(!thread_state.thread?.locked || manages);
 	// where the caller's posts wait for approval, the forms say so,
 	// following the space as its list reloads
 	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
 
-	/** Your posts waiting in this thread, by where they show. */
+	// your posts waiting in this thread, by where they show
 	const held = $derived(
 		to_cord_forum_thread_holds(
 			holds ? to_cord_space_holds_by(holds.shown, space_id, cord_page.self_actor_id) : [],
@@ -377,6 +291,7 @@
 		thread_state.editing === post.id && !!edit_draft && can_edit(post);
 
 	// a lock takes a member's forms away: focus in one moves to the words saying why
+	// TODO a held post's edit form stays through a lock, but focus in it moves too
 	let locked_el: HTMLElement | undefined = $state.raw();
 	let refocus_locked = false;
 	$effect.pre(() => {
@@ -406,13 +321,15 @@
 		(is_own(post) ? format_error : format_remove_error)(thread_state.post_delete.error(post.id));
 
 	// an edit's draft, made as it opens, prefilled with the post
+	// TODO keep the title with the draft, through the form's `ontitle`
 	let edit_draft = $state.raw<CordTextDraft | null>(null);
 	let editor_el: HTMLElement | undefined = $state.raw();
 	const start_edit = (post: CordForumPostJson): void => {
 		if (!thread_state.start_edit(post.id)) return;
 		edit_draft = new CordTextDraft({ keep: true, text: post.body });
 	};
-	// as an edit closes, focus in its form goes back to its edit button
+	// as an edit closes, focus in its form goes back to its edit button, or to
+	// the post when that's gone
 	use_cord_edit_focus({
 		get_editing: () => thread_state.editing,
 		get_form: () => editor_el,
@@ -499,6 +416,7 @@
 	 */
 	const held_inline = (parent_id: Uuid, draft: CordTextDraft) => {
 		return (): void => {
+			// TODO keep the form when its text changed meanwhile, as `landed_inline` does
 			if (replying !== parent_id || reply_draft !== draft) return;
 			const focused = !!inline_el?.contains(document.activeElement);
 			replying = null;
@@ -518,8 +436,8 @@
 	};
 
 	/**
-	 * A reply whose outcome was unknown turned out to have landed: the form
-	 * that still holds what it sent lets it go, the inline one closing
+	 * A reply that had settled as failed or unknown turned out to have landed:
+	 * the form that still holds what it sent lets it go, the inline one closing
 	 * (`close_landed`).
 	 */
 	const landed_late = (post: CordForumPostJson, text: string): void => {
@@ -570,10 +488,12 @@
 		if (ids[0]) focus_post(ids[0]);
 	};
 
-	/** The post "{n} unread" or "@{n}" last went to, which offers the next, and which went. */
+	// the post "{n} unread" or "@{n}" last went to, which offers the next, and
+	// which went
 	let landed_on = $state.raw<{ post_id: Uuid; by: 'unread' | 'mention' } | null>(null);
 	let next_el: HTMLElement | undefined = $state.raw();
-	/** What the post landed on offers: the next mention while one is left, if it came by one, else the next unread. */
+	// what the post landed on offers: the next mention while one is left, if it
+	// came by one, else the next unread
 	const next_by = $derived(
 		landed_on?.by === 'mention' && reading?.mention_count
 			? 'mention'
@@ -582,13 +502,16 @@
 				: null
 	);
 
-	/** Whether a post is below the top of the view, so not yet come to. */
+	/** Whether a post starts below the top of the view, so not yet come to. */
 	const is_ahead = (post_id: Uuid): boolean => {
 		const el = document.getElementById(`post-${post_id}`);
 		return !!el && el.getBoundingClientRect().top > 0;
 	};
 
-	/** Go to the next unread post below the view, else to the first, or the same over those that mention you. */
+	/**
+	 * Go to the next unread post ahead (`is_ahead`), else to the first, or the
+	 * same over those that mention you.
+	 */
 	const go_to_next = (by: 'unread' | 'mention'): void => {
 		const next =
 			by === 'mention' ? reading?.next_mention(is_ahead) : reading?.next_unread(is_ahead);
@@ -606,7 +529,8 @@
 	// the form at the foot answers the opening post
 	const foot_draft = new CordTextDraft();
 
-	/** What was being written here and not posted, which a page that can't post it anymore keeps to copy. */
+	// what was being written here and not posted, which a page that can't post it
+	// anymore keeps to copy
 	const unsent = $derived(
 		[
 			foot_draft.text,
@@ -777,7 +701,8 @@
 	</li>
 {/snippet}
 
-<!-- your replies waiting, under the post they answer, after its written ones -->
+<!-- your posts waiting: replies under the post they answer, after the written ones nested
+     there, and at the foot any whose post isn't shown -->
 {#snippet held_replies(list: ReadonlyArray<CordHoldJson>)}
 	{#if list.length}
 		<ul class="replies" aria-label="your replies waiting">

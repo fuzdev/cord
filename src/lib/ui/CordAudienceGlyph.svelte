@@ -1,10 +1,8 @@
 <script lang="ts">
 	/**
-	 * The small figure of two people beside a restricted space, in the rail,
-	 * on the cord's overview, and on its page: never on its own, since it
-	 * means nothing by its shape. Where it stands, the words of who sees the
-	 * space go with it, as its name (`label`) or beside it, and it's hidden
-	 * from screen readers when they're beside it.
+	 * The small figure of two people that marks a restricted space. Its shape says
+	 * nothing on its own, so wherever it shows, say who sees the space in words:
+	 * nearby, in a link's name, or as its `label`.
 	 *
 	 * @module
 	 */

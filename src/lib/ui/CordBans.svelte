@@ -4,8 +4,8 @@
 	 * and lifting the ban, with a confirm step, where the viewer's role is
 	 * at least the one the ban was made at (a steward lifts no owner's ban).
 	 * Lifting gives back no role; they come back only through an invite link.
-	 * After a lift, focus moves to the next ban's button, or to the heading
-	 * when none follows.
+	 * After a lift, focus goes to the next ban, or to the heading when none
+	 * follows, unless it has moved elsewhere.
 	 *
 	 * @module
 	 */

@@ -14,7 +14,6 @@
 	const {
 		space
 	}: {
-		/** The forum space. */
 		space: CordKnownSpace;
 	} = $props();
 

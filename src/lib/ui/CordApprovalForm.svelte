@@ -2,11 +2,8 @@
 	/**
 	 * The cord's approval switch, on its settings page: whether its members'
 	 * posts in chat and forums wait for an owner's or steward's approval
-	 * (`cord_approval_set`). Its owners change it, picking from two buttons,
-	 * with what each means beside them, so turning it off says what it opens
-	 * before it's pressed. Its stewards see how it stands, what that means,
-	 * and that the owners change it. It follows the cord as `CordState` keeps
-	 * it, so another owner's flip shows here live.
+	 * (`cord_approval_set`). Its owners change it; its stewards see how it
+	 * stands, and that the owners change it.
 	 *
 	 * @module
 	 */

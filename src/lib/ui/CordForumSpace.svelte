@@ -1,65 +1,16 @@
 <script lang="ts">
 	/**
-	 * A forum space's own part of its page: its threads and the form to start
-	 * one. It builds the space's `CordForumThreadsState`, so the page keys it
-	 * by the space, and loads the first page of threads as it opens.
+	 * A forum space's own part of its page: its threads and the form to start one.
+	 * It builds the space's `CordForumThreadsState`, so the page keys it by the
+	 * space. That state's module comment has the rules for what the list holds,
+	 * its orders, and how it catches up.
 	 *
-	 * The threads list by recent activity (pinned ones first, as the server
-	 * answers) or newest first, chosen by two links; the order is the URL's
-	 * (`?order=new`, activity without it), so it survives a reload and the
-	 * back button. "more threads" loads the page after the last one shown.
-	 * Each thread is a link to its page, with who started it (named from the
-	 * cord's member list, which opening the space refreshes, "you" for your
-	 * own), how many replies it has, and when it was last active.
+	 * The order is the URL's (`?order=new`, recent activity without it), so it
+	 * survives a reload and the back button.
 	 *
-	 * "start a thread" opens the form (`CordForumThreadForm`), open from the
-	 * start while the space has no threads; a thread started there opens its
-	 * page, unless the page has closed or the route has left the space by
-	 * the time it lands. A thread's link carries the list's order, so its
-	 * page's way back returns to it. A read the server refuses because the
-	 * space is gone or closed to the reader asks for the cord's spaces again
-	 * (`on_space_gone`), so the page turns into its not-found view.
-	 *
-	 * The page hears the space's pushes (`CordSubscriptionsState.listen`),
-	 * and the state catches up on what one could have missed. A row shown
-	 * changes its title, and its count and time, on a line that never wraps,
-	 * where it stands, and never moves. One whose every post is deleted leaves
-	 * from there, and one whose title went with its opening post reads as
-	 * `CORD_FORUM_THREAD_DELETED`. New threads, and the order new activity
-	 * gives, wait behind a `CordWaitingToast` below the list, which counts the
-	 * threads a press adds or moves, as new threads when all of them are, and
-	 * isn't there when it would change nothing. Pressing it puts the list in
-	 * order, marks those threads (`CordMark`, "new" or "new replies", fading
-	 * once seen), brings the list's start into view, and takes focus to the
-	 * first of them.
-	 *
-	 * A pinned thread lists first in the activity order, and a row says
-	 * "locked" and "pinned" as quiet words beside its title, as the thread's
-	 * page says them under its title. A press that only moves rows, a pin's
-	 * or an unpin's, says only that the order changed, and marks nothing.
-	 *
-	 * In a build whose root has the forum's read state (`CordForumReadState`),
-	 * a row says how many of its thread's posts are unread, the opening one
-	 * among them, as "· @3 unread", bold, while any of them mentions you
-	 * ("3 unread, 1 mentioning you" to a screen reader), and "mark all read" (`CordMarkAllRead`) marks the whole forum,
-	 * the threads not listed yet included.
-	 *
-	 * Where approval is asked, a thread of yours that waits has no place in
-	 * the list's order yet, so it shows in a small section of its own above
-	 * the list, "Your threads waiting", from the start's answer at once and
-	 * then from the cord's `CordHoldsState`: its title and words in full,
-	 * marked "waiting for approval", or "not approved" with a line saying only
-	 * you see it and how long it's kept, with `edit` (its title and post) and
-	 * `withdraw` or `dismiss` (`CordHeldPost`). Once approved it lists as any
-	 * new thread does, and leaves the section as its written copy arrives.
-	 *
-	 * The form's post offers the members who see the space as an `@username`
-	 * is typed (`CordSpaceMentions`), its title none.
-	 *
-	 * Where the caller's posts wait for approval (the space's `posts_wait`),
-	 * the form that starts a thread says so in a quiet line before anything's written
-	 * (`to_cord_posts_wait_note`), following the space live as its list
-	 * reloads.
+	 * **What waits for approval.** A thread of yours that waits, or wasn't
+	 * approved, has no place in the list's order, so it shows in a section of its
+	 * own above the list (`CordHeldPost`).
 	 *
 	 * @module
 	 */
@@ -142,7 +93,7 @@
 	// svelte-ignore state_referenced_locally
 	const { cord_id, id: space_id } = space;
 
-	/** Aborted as the component closes. */
+	// aborted as the component closes
 	const closed = new AbortController();
 	const threads = new CordForumThreadsState({
 		api,
@@ -183,7 +134,8 @@
 	$effect(() => {
 		void threads.fetch(order);
 	});
-	// the marks on the threads a press added or moved, and what each says
+	// the marks a press leaves on the threads with something new, and what each
+	// says
 	const marks = new CordMarks();
 	const mark_words: SvelteMap<Uuid, string> = new SvelteMap();
 	$effect(() => () => marks.reset());
@@ -209,7 +161,7 @@
 		audience: audience_state,
 		get_space: () => space
 	});
-	// where the caller's posts wait for approval, the form says so first,
+	// where the caller's posts wait for approval, the form says so,
 	// following the space as its list reloads
 	const posts_wait_note = $derived(space.posts_wait ? to_cord_posts_wait_note(space.kind) : null);
 
@@ -218,7 +170,7 @@
 	const space_href = resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id });
 
 	let starting = $state.raw(false);
-	/** Whether the form was opened by its button, and so takes focus. */
+	// whether the form was opened by its button, and so takes focus
 	let focus_form = $state.raw(false);
 	const form_open = $derived(starting || (threads.loaded && !threads.threads.length));
 
@@ -230,7 +182,10 @@
 	};
 
 	let list_el: HTMLElement | undefined = $state.raw();
-	/** Put the list in order, marking what that added or moved, and go to the first of those. */
+	/**
+	 * Put the list in order, marking the threads with something new, and go to
+	 * the first it added or moved.
+	 */
 	const apply_order = (): void => {
 		// the form open while the space had no threads stays, whatever's in it
 		if (form_open && !starting) {
@@ -284,13 +239,15 @@
 			settled: sent.settled.then((settled) => {
 				if (settled.ok && settled.thread) open_started(settled.thread);
 				// waiting for approval: it shows among yours waiting, and the form closes
+				// TODO in an empty forum it stays open with its words, so a second press
+				// starts a second thread
 				else if (settled.ok && starting && mounted) close_form();
 				return settled;
 			})
 		};
 	};
 
-	/** Your threads waiting here, oldest first. */
+	// your threads waiting here, oldest first
 	const held_threads = $derived(
 		holds
 			? to_cord_forum_held_threads(

@@ -1,130 +1,16 @@
 <script lang="ts">
 	/**
-	 * A chat space's own part of its page: its messages and the form to
-	 * write one. It builds the space's `CordChatState`, so the page keys it by
-	 * the space, and loads the newest messages as it opens; earlier ones load
-	 * as the top of the log comes into view (the "earlier messages" button
-	 * there is the keyboard path, and the retry), keeping the reader's place.
+	 * A chat space's own part of its page: its messages and the form to write one.
+	 * It builds the space's `CordChatState`, so the page keys it by the space.
+	 * That state's module comment has the rules for what the log holds, where it
+	 * opens, what counts as read, and how it catches up. `CordMessageLog` shows
+	 * the log, and `CordMessageForm` is the form.
 	 *
-	 * The log is a `CordMessageLog` with the messages already written when the
-	 * space opened kept out of its live region, so only what's sent from here
-	 * is meant to be announced, and the form a `CordMessageForm` over
-	 * `CordChatState.send`. Each message names its author from the cord's
-	 * member list, which opening the space refreshes, your own as "you", with
-	 * when it was written. Messages arrive as they're written: the page
-	 * listens on the root's `CordSubscriptionsState` for its space's pushes
-	 * and tells the chat state when its cord's subscription changes, so it
-	 * catches up on what it could have missed. While that keeps failing, a
-	 * line between the log and the form says so (`CordCatchUpNotice`), in room
-	 * kept for it, so nothing moves. A place in the log where
-	 * messages are still missing once a read to fill it settles is marked,
-	 * and a message that failed or may not have gone through can be sent
-	 * again.
-	 *
-	 * In a build with the root's `CordChatReadState`, the page reads the
-	 * reader's marker as the space opens, and a "new messages" divider stands
-	 * above the first message unread then until the page closes. With
-	 * something unread, the log opens at the divider, its messages read back
-	 * that far first; with nothing, at the bottom (`CordChatState.opened_at`).
-	 * What has been in view counts as read: while the log's bottom is in view
-	 * (a sentinel below the messages, seen by fuz_ui's `intersect` against
-	 * the viewport, so a log scrolled or pushed off the screen sees nothing)
-	 * and the page is visible, the chat state marks the space read through
-	 * the newest message held without a break, so reading down to the bottom
-	 * marks everything above it. A log that opens at the divider loads no
-	 * earlier page on its own until the reader scrolls it, so the divider
-	 * stays in view; the "earlier messages" button works throughout.
-	 *
-	 * Your own messages, once sent, offer `edit` and `delete`; an owner's or
-	 * steward's view offers `remove` on someone else's the tiers allow
-	 * (`cord_role_can_delete_message`, against the author's role in the member
-	 * list; a former member's role isn't known here, so it's offered and the
-	 * server judges), as `CordMessageControls`, which a forum's posts share.
-	 * Each is named for its message ("edit your message from …"), so the log
-	 * doesn't read a row of bare verbs. Deletes confirm first. An edit opens a
-	 * form in the body's place, prefilled, which saves on Enter and closes on
-	 * Escape or cancel, focus going back to its message's `edit` button
-	 * (`use_cord_edit_focus`); it isn't optimistic, so the message shows its new
-	 * text once the server has it. A delete or remove confirmed here moves
-	 * focus left in its message, or fallen to the page's body as the confirm
-	 * closed, to the log as the tombstone takes the controls away
-	 * (`CordDeleteFocus`). A deleted message keeps its place with quiet words
-	 * for whether its author took it down, and an edited one says so.
-	 *
-	 * A message's mentions show as a forum post's do (`CordSpaceMentions`,
-	 * `cord_mentions.ts`): an `@username` marked only where it reached a
-	 * member, and one mentioning you marked beside it (`CordMessageLog`'s
-	 * `mentions_you`). Both forms, the send and an edit, offer the members who
-	 * see the space as an `@username` is typed (`CordMessageForm`'s
-	 * `mention_candidates`). A restricted space's list loads again as the
-	 * cord's spaces change (`cord_spaces_changed`).
-	 *
-	 * The note above the log says who can read back through the messages:
-	 * the space's audience (`CordSpaceAudienceState.phrase`), and the
-	 * instance's operator. A read the server refuses because the space is
-	 * gone or closed to the reader stops the chat state's catch-up, which
-	 * asks for the cord's spaces again (`on_space_gone`), so the page turns
-	 * into its not-found view.
-	 *
-	 * Every sent message that stands offers a `react` control among its
-	 * controls, named for its message ("react to bea's message from …"),
-	 * opening the palette under the message, in the log's flow so its scroll
-	 * box never clips it, one message's at a time: each emoji named in words,
-	 * pressed where you've reacted with it, the first taking focus. A pick
-	 * adds or takes back yours; it, or Escape, closes the palette, focus going
-	 * back to the control. Opening an edit closes it, as does its message's
-	 * delete, focus inside it then moving to the log. A message's reactions
-	 * show under its body as a row of chips, an emoji and a count each, a
-	 * toggle that adds or takes back your own (pressed while you have it, a
-	 * ring inside its edge as well as the fill, so not colour alone), named
-	 * for who reacted (`to_cord_reaction_label`'s words, each named as
-	 * the log names an author, repeated stand-ins collapsed into a count by
-	 * kind, never by the words). A reaction isn't optimistic: a chip waits
-	 * for the server, and a refusal shows in words
-	 * under the message as a refused delete does. The chips sit out of the
-	 * log's live region, so a reaction doesn't read the message aloud again; a
-	 * deleted message shows none and offers none. The chips and the palette
-	 * are `CordReactionChips` and `CordReactionPalette`, which a line's text
-	 * shares.
-	 *
-	 * The form carries files: a `CordAttachmentPicker` under the field (its
-	 * button, and a drop onto the form or a paste of files into the field)
-	 * over this page's `CordAttachmentUploads`, which uploads them as they're
-	 * added. A send with files waits for them to finish, keeping the text and
-	 * the files in the form ("sending…") until the message lands, then clears
-	 * both; one that fails keeps them, with words, and sends again under the
-	 * same nonce with the same uploaded files. A message may be files alone.
-	 * A file that failed to upload holds the send back until it's tried again
-	 * or taken off. While a send waits on its files they can still be taken
-	 * off; once its create is on the wire they're fixed. A send that ended
-	 * unknown is let go from the form once its message turns up in the log,
-	 * as long as the form still holds what it sent; a form changed since sends
-	 * as a new message (`CordAttachmentUploads.take_nonce`), and one refused for files the
-	 * server no longer holds as yours uploads them again. While the space is
-	 * open, files dropped outside the form do nothing, rather than the
-	 * browser opening them in place of the page. The log shows each message's files under its body
-	 * (`CordMessageAttachments`): images inline, anything else a download, each
-	 * named for its file and message. An edit never touches them, and may
-	 * leave a message carrying files with no words.
-	 *
-	 * Where approval is asked, a message of yours that waits shows at the
-	 * log's end, after everything written, since it has no place in the
-	 * order until it's approved: from the send's answer at once, in place of
-	 * the message as it was sent, then from the cord's `CordHoldsState`. It's
-	 * marked "waiting for approval", or "not approved" with a line saying
-	 * only you see it and how long it's kept, with its files, and offers
-	 * `edit`, which changes its words where it waits and sends a refused one
-	 * again to wait, and `withdraw`, or `dismiss` once refused, each of
-	 * those erasing it confirming first (`CordHoldControls`). Once approved, the written
-	 * message takes its place as it arrives. An edit of a written message
-	 * that waits shows under the words it would replace (`CordHeldPost`),
-	 * marked, with the same controls, and the message's own `edit` gives way
-	 * to it until it's decided.
-	 *
-	 * Where the caller's posts wait for approval (the space's `posts_wait`),
-	 * its composer and the edit form say so in a quiet line before anything's written
-	 * (`to_cord_posts_wait_note`), following the space live as its list
-	 * reloads.
+	 * **What waits for approval.** A new message of yours that waits, or wasn't
+	 * approved, shows at the log's end, since it has no place in the order until
+	 * it's approved. A held edit shows under the words it would replace
+	 * (`CordHeldPost`), and while it shows, one not approved included, the
+	 * message's own `edit` is gone. `cord_holds.ts` says when each stops showing.
 	 *
 	 * @module
 	 */
@@ -220,7 +106,7 @@
 	// svelte-ignore state_referenced_locally
 	const { cord_id, id: space_id } = space;
 
-	/** Aborted as the component closes. */
+	// aborted as the component closes
 	const closed = new AbortController();
 	// the signed-in actor's messages are yours, and only theirs settle a send
 	const chat = new CordChatState({
@@ -378,14 +264,16 @@
 	/** A new message of yours waiting, as the log keys it. */
 	const to_hold_key = (hold: CordHoldJson): string => `hold:${hold.id}`;
 
-	/** Your posts waiting here: new messages at the log's end, edits by their message. */
+	// your posts waiting here: new messages at the log's end, edits by their
+	// message
 	const held = $derived(
 		to_cord_chat_holds(
 			holds ? to_cord_space_holds_by(holds.shown, space_id, cord_page.self_actor_id) : []
 		)
 	);
 	const held_by_key = $derived(new Map(held.creates.map((h) => [to_hold_key(h), h])));
-	/** The nonces of your new messages waiting: a send of one still unsent gives way to it. */
+	// the nonces of your new messages waiting: a send of one still unsent gives
+	// way to it
 	const held_nonces = $derived(new Set(held.creates.map((h) => h.nonce)));
 
 	/** The words for a refused change to a hold of yours. */
@@ -461,7 +349,7 @@
 		};
 	};
 
-	/** The sent messages by their key, for a log entry's controls. */
+	// the sent messages by their key, for a log entry's controls
 	const sent_by_key = $derived(new Map(chat.messages.map((e) => [e.key, e])));
 
 	/** Whether the viewer may delete someone else's message: the tiers, against its author's role here. */
@@ -485,8 +373,8 @@
 		edit_draft = new CordTextDraft({ keep: true, text: entry.message.body });
 	};
 
-	// as an edit closes, saved or cancelled, focus goes back to its message's
-	// edit button, when it was in the form
+	// as an edit closes, saved or cancelled, focus that was in the form goes
+	// back to its message's edit button, or to the log when that's gone
 	let editor_el: HTMLElement | undefined = $state.raw();
 	use_cord_edit_focus({
 		get_editing: () => chat.editing,
@@ -508,7 +396,8 @@
 		delete_focus.confirm(key, () => chat.delete_message(key));
 	};
 
-	/** The key of the message whose palette is open, one at a time; `null` with none. */
+	// the key of the message whose palette is open, one at a time; `null` with
+	// none
 	let reacting: string | null = $state.raw(null);
 	const palette_id = $props.id();
 	let palette_el: HTMLElement | null = $state.raw(null);
