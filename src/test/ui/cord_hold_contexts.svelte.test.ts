@@ -166,6 +166,28 @@ describe('CordHoldContexts', () => {
 		assert.deepEqual(contexts.context(reply.id), reply_context(reply.id, parent));
 	});
 
+	test('a new subscription during the first read of a context reads it again', async () => {
+		const parent = id(90);
+		const reply = create_forum_hold(1, parent, THREAD);
+		const resolvers: Array<(body: string) => void> = [];
+		const { contexts, asked } = create_contexts(
+			() =>
+				new Promise((resolve) =>
+					resolvers.push((body) => resolve({ contexts: [reply_context(reply.id, parent, body)] }))
+				)
+		);
+		contexts.set_subscribed(1);
+		contexts.ensure([reply]);
+		contexts.set_subscribed(2);
+		assert.deepEqual(asked, [[reply.id], [reply.id]]);
+		resolvers[0]!('before the subscription');
+		await wait();
+		assert.isUndefined(contexts.context(reply.id), 'the older answer is dropped');
+		resolvers[1]!('after it');
+		await wait();
+		assert.strictEqual(contexts.context(reply.id)?.answers?.body, 'after it');
+	});
+
 	test('a push about a post or a thread title some context shows reads that one again', async () => {
 		const parent = id(90);
 		const reply = create_forum_hold(1, parent, THREAD);
@@ -195,9 +217,115 @@ describe('CordHoldContexts', () => {
 		contexts.note_post(null, { id: THREAD, title: 'the porch' });
 		assert.deepEqual(asked, [], 'an unrelated post, or a title as read, reads nothing');
 		contexts.note_post(parent);
+		await wait();
 		contexts.note_post(null, { id: THREAD, title: 'renamed' });
 		await wait();
 		assert.deepEqual(asked, [[reply.id], [reply.id, edit.id]]);
+	});
+
+	test('a push during the first read of a context reads it again, the older answer dropped', async () => {
+		const parent = id(90);
+		const reply = create_forum_hold(1, parent, THREAD);
+		const resolvers: Array<(body: string) => void> = [];
+		const { contexts, asked } = create_contexts(
+			() =>
+				new Promise((resolve) =>
+					resolvers.push((body) => resolve({ contexts: [reply_context(reply.id, parent, body)] }))
+				)
+		);
+		contexts.ensure([reply]);
+		contexts.note_post(id(99));
+		assert.deepEqual(asked, [[reply.id]], 'an unrelated post reads nothing');
+		contexts.note_post(parent);
+		assert.deepEqual(asked, [[reply.id], [reply.id]]);
+		// a reply elsewhere in the thread, its title as it was
+		contexts.note_post(id(99), { id: THREAD, title: 'the porch' });
+		assert.strictEqual(asked.length, 2);
+		resolvers[0]!('before the edit');
+		await wait();
+		assert.isUndefined(contexts.context(reply.id));
+		resolvers[1]!('edited');
+		await wait();
+		assert.strictEqual(contexts.context(reply.id)?.answers?.body, 'edited');
+		assert.strictEqual(asked.length, 2, 'the title is as pushed, so nothing more is read');
+	});
+
+	test('a title pushed during the first read of a context is read again', async () => {
+		const parent = id(90);
+		const reply = create_forum_hold(1, parent, THREAD);
+		const resolvers: Array<(thread_title: string) => void> = [];
+		const { contexts, asked } = create_contexts(
+			() =>
+				new Promise((resolve) =>
+					resolvers.push((thread_title) =>
+						resolve({ contexts: [{ ...reply_context(reply.id, parent), thread_title }] })
+					)
+				)
+		);
+		contexts.ensure([reply]);
+		contexts.note_post(null, { id: THREAD, title: 'B' });
+		assert.strictEqual(asked.length, 1);
+		resolvers[0]!('A');
+		await wait();
+		assert.strictEqual(asked.length, 2);
+		resolvers[1]!('B');
+		await wait();
+		assert.strictEqual(contexts.context(reply.id)?.thread_title, 'B');
+	});
+
+	test('a title renamed back while the first rename is being read is read again', async () => {
+		const parent = id(90);
+		const reply = create_forum_hold(1, parent, THREAD);
+		const resolvers: Array<(thread_title: string) => void> = [];
+		const { contexts, asked } = create_contexts(
+			() =>
+				new Promise((resolve) =>
+					resolvers.push((thread_title) =>
+						resolve({ contexts: [{ ...reply_context(reply.id, parent), thread_title }] })
+					)
+				)
+		);
+		contexts.ensure([reply]);
+		resolvers[0]!('A');
+		await wait();
+		contexts.note_post(null, { id: THREAD, title: 'B' });
+		assert.strictEqual(asked.length, 2);
+		// the title shown, but not the one on its way
+		contexts.note_post(null, { id: THREAD, title: 'A' });
+		assert.strictEqual(asked.length, 2);
+		resolvers[1]!('B');
+		await wait();
+		assert.strictEqual(asked.length, 3, 'the answer has another title than the one pushed');
+		resolvers[2]!('A');
+		await wait();
+		assert.strictEqual(contexts.context(reply.id)?.thread_title, 'A');
+		contexts.note_post(null, { id: THREAD, title: 'A' });
+		assert.strictEqual(asked.length, 3, 'once settled, a title as read reads nothing');
+	});
+
+	test('a title pushed during a read that fails is read again', async () => {
+		const parent = id(90);
+		const reply = create_forum_hold(1, parent, THREAD);
+		let title = 'A';
+		let fail = false;
+		const { contexts, asked } = create_contexts(() =>
+			fail
+				? Promise.reject(new Error('down'))
+				: Promise.resolve({
+						contexts: [{ ...reply_context(reply.id, parent), thread_title: title }]
+					})
+		);
+		contexts.ensure([reply]);
+		await wait();
+		fail = true;
+		contexts.note_post(parent);
+		fail = false;
+		title = 'B';
+		contexts.note_post(null, { id: THREAD, title: 'B' });
+		await wait();
+		assert.strictEqual(asked.length, 3);
+		assert.strictEqual(contexts.context(reply.id)?.thread_title, 'B');
+		assert.isFalse(contexts.failed(reply.id));
 	});
 
 	test('an answer older than a read begun since is dropped, and nothing changes after dispose', async () => {

@@ -192,9 +192,17 @@ export const cord_forum_tree_release = (tree: CordForumTree): CordForumTreeRelea
 };
 
 /** Every post shown, each followed by everything below it: the order a page reads in. */
-export const cord_forum_tree_reading_order = (tree: CordForumTree): Array<Uuid> => {
+export const cord_forum_tree_reading_order = (tree: CordForumTree): Array<Uuid> =>
+	tree.opening_id === null ? [] : to_reading_order_from(tree, tree.opening_id);
+
+/**
+ * The post `from` and everything below it, in reading order. It walks with a
+ * stack of its own, since a thread nests as deep as its replies go and a call
+ * for each level would overflow.
+ */
+const to_reading_order_from = (tree: CordForumTree, from: Uuid): Array<Uuid> => {
 	const out: Array<Uuid> = [];
-	const stack: Array<Uuid> = tree.opening_id === null ? [] : [tree.opening_id];
+	const stack: Array<Uuid> = [from];
 	for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
 		out.push(id);
 		const replies = tree.replies.get(id) ?? [];
@@ -265,11 +273,9 @@ export const to_cord_forum_nodes = (tree: CordForumTree, cap: number): Array<Cor
 	const levels = Math.max(1, cap);
 
 	const flatten = (id: Uuid, out: Array<CordForumNode>): void => {
-		for (const reply_id of tree.replies.get(id) ?? []) {
-			const post = tree.posts.get(reply_id);
-			if (!post) continue;
-			out.push({ post, replies: [], flat: true, names_parent: true });
-			flatten(reply_id, out);
+		for (const below_id of to_reading_order_from(tree, id).slice(1)) {
+			const post = tree.posts.get(below_id);
+			if (post) out.push({ post, replies: [], flat: true, names_parent: true });
 		}
 	};
 

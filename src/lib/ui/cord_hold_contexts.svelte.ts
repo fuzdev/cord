@@ -14,13 +14,16 @@
  * never read, and answers `null` as it's first shown.
  *
  * **Kept current.** The words a held edit replaces can't change while it
- * waits, but the post a reply answers can, and a thread's title, so a kind's
- * push about a post or a thread some context shows reads that context again
- * (`note_post`), and so does each new subscription after the first
- * (`set_subscribed`), since a push may have been missed meanwhile, the
- * failed ones too, since a dropped connection is the likeliest cause. A read
- * again keeps what was read until it answers; an answer older than a read
- * begun since for the same hold is dropped.
+ * waits, but the post a reply answers can, and a thread's title. A kind's
+ * push about that post, or one that changes that title, reads the context
+ * again (`note_post`), if it has been read or is being read: one whose
+ * first read failed isn't. A title pushed while the context is being read is
+ * checked once that read settles, and one that differs from the title then
+ * shown reads it again. Each new subscription after the first reads every
+ * context again, the failed ones too (`set_subscribed`), since a push may
+ * have been missed meanwhile. A read again keeps what was read until it
+ * answers; an answer older than a read begun since for the same hold is
+ * dropped.
  *
  * **Failure.** A read that fails marks its holds `failed`, leaving each
  * decidable without its context; `retry` reads every failed one again in one
@@ -69,8 +72,10 @@ export class CordHoldContexts {
 	readonly #failed: SvelteSet<Uuid> = new SvelteSet();
 	/** The holds last asked for, by id. */
 	#wanted: Map<Uuid, CordHoldContextHold> = new Map();
-	/** For each hold read, the number of the newest read begun for it; one on its way is here and not yet in `#contexts`. */
+	/** The number of the newest read begun for each hold. */
 	readonly #read_by: Map<Uuid, number> = new Map();
+	/** The holds whose newest read hasn't settled, each with its thread's titles pushed since it began. */
+	readonly #reading: Map<Uuid, Set<string | null>> = new Map();
 	#reads_begun = 0;
 	#since: number | null = null;
 	readonly #abort: AbortController = new AbortController();
@@ -103,7 +108,7 @@ export class CordHoldContexts {
 				wanted.set(hold.id, hold);
 				if (!names_a_post(hold)) {
 					if (!this.#contexts.has(hold.id)) this.#contexts.set(hold.id, null);
-				} else if (!this.#read_by.has(hold.id) && !this.#failed.has(hold.id)) {
+				} else if (!this.#read_by.has(hold.id)) {
 					ids.push(hold.id);
 				}
 			}
@@ -119,9 +124,9 @@ export class CordHoldContexts {
 
 	/**
 	 * Say whether the cord is subscribed on the current connection, by its
-	 * token: a new subscription after the first reads every context shown
-	 * again, since a push may have been missed, and every one that failed,
-	 * since the connection dropping is the likeliest cause. Untracked.
+	 * token: a new subscription after the first reads every context shown, or
+	 * on its way, again, since a push may have been missed, and every one that
+	 * failed, since the connection dropping is the likeliest cause. Untracked.
 	 */
 	set_subscribed(since: number | null): void {
 		untrack(() => {
@@ -129,11 +134,7 @@ export class CordHoldContexts {
 			const again = this.#since !== null;
 			this.#since = since;
 			if (!again) return;
-			this.#read(
-				[...this.#wanted.values()]
-					.filter((h) => names_a_post(h) && (this.#contexts.has(h.id) || this.#failed.has(h.id)))
-					.map((h) => h.id)
-			);
+			this.#read([...this.#wanted.values()].filter(names_a_post).map((h) => h.id));
 		});
 	}
 
@@ -148,14 +149,16 @@ export class CordHoldContexts {
 			const ids: Array<Uuid> = [];
 			for (const hold of this.#wanted.values()) {
 				const context = this.#contexts.get(hold.id);
-				if (context === undefined) continue;
-				if (
-					(post_id !== null && (hold.parent_id === post_id || hold.edits_id === post_id)) ||
-					(thread &&
-						hold.thread_id === thread.id &&
-						(context?.thread_title ?? null) !== (thread.title || null))
-				) {
+				const titles = this.#reading.get(hold.id);
+				if (context === undefined && !titles) continue;
+				if (post_id !== null && (hold.parent_id === post_id || hold.edits_id === post_id)) {
+					// a read on its way may predate the push, so it's read again too
 					ids.push(hold.id);
+				} else if (thread && hold.thread_id === thread.id) {
+					const title = thread.title || null;
+					// the title on its way isn't known, so its answer is checked against this one
+					if (titles) titles.add(title);
+					else if ((context?.thread_title ?? null) !== title) ids.push(hold.id);
 				}
 			}
 			this.#read(ids);
@@ -177,7 +180,10 @@ export class CordHoldContexts {
 
 	async #read_batch(hold_ids: Array<Uuid>): Promise<void> {
 		const read = ++this.#reads_begun;
-		for (const id of hold_ids) this.#read_by.set(id, read);
+		for (const id of hold_ids) {
+			this.#read_by.set(id, read);
+			this.#reading.set(id, new Set());
+		}
 		const signal = this.#abort.signal;
 		const { cord_id } = this;
 		let contexts: ReadonlyArray<CordHoldContextJson> | null = null;
@@ -188,17 +194,24 @@ export class CordHoldContexts {
 			// worded by the page, the same for any cause
 		}
 		if (signal.aborted) return;
+		const again: Array<Uuid> = [];
 		for (const id of hold_ids) {
 			// a read begun since for this hold answers for it
 			if (this.#read_by.get(id) !== read) continue;
+			const titles = this.#reading.get(id);
+			this.#reading.delete(id);
 			if (contexts) {
 				this.#contexts.set(id, contexts.find((c) => c.hold_id === id) ?? null);
 				this.#failed.delete(id);
 			} else {
-				// unread again, so a retry or an ensure reads it
-				if (!this.#contexts.has(id)) this.#read_by.delete(id);
 				this.#failed.add(id);
 			}
+			// after a failure too, which the page doesn't word while an older context shows
+			const context = this.#contexts.get(id);
+			if (context === undefined || !titles) continue;
+			const shown_title = context?.thread_title ?? null;
+			if ([...titles].some((title) => title !== shown_title)) again.push(id);
 		}
+		this.#read(again);
 	}
 }

@@ -254,6 +254,16 @@ describe('to_cord_forum_nodes', () => {
 		]);
 	});
 
+	test('a thread nested thousands deep lays out whole', () => {
+		const depth = 12_000;
+		const tree = cord_forum_tree_add_page(CORD_FORUM_TREE_EMPTY, chain(depth));
+		const nodes = to_cord_forum_nodes(tree, 1);
+		assert.deepEqual(
+			nodes.map((n) => n.post.seq),
+			Array.from({ length: depth }, (_, i) => i + 2)
+		);
+	});
+
 	test('flat replies follow what they answer, in reading order', () => {
 		// 2, then 3 at the cap, whose replies 4 and 5 have one each (6 and 7)
 		const tree = cord_forum_tree_add_page(CORD_FORUM_TREE_EMPTY, [
