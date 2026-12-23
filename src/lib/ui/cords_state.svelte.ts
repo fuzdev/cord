@@ -77,14 +77,17 @@ export class CordsState {
 
 	/**
 	 * Create a cord and add it to the end of the list, where the newest
-	 * membership goes.
+	 * membership goes, unless a read lists it already.
 	 *
 	 * @returns the new cord, or `undefined` when creation failed (the error is on `create`)
 	 */
 	async create_cord(name: string): Promise<CordJson | undefined> {
 		const result = await this.create.run(() => this.#api.cord_create({ name }));
 		if (result === undefined) return undefined;
-		this.cords = [...this.cords, result.cord];
+		// a read since the create may list it already, as a copy no older than this one
+		if (!this.cords.some((c) => c.id === result.cord.id)) {
+			this.cords = [...this.cords, result.cord];
+		}
 		// a refresh in flight may have read the list before this cord existed
 		if (this.list.loading) void this.fetch();
 		return result.cord;

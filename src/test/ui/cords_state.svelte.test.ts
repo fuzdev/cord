@@ -38,13 +38,14 @@ describe('CordsState', () => {
 	});
 
 	test('create_cord creates, appends to the list without a reload, and returns the new cord', async () => {
+		const yard = { ...cord('the yard'), id: '22222222-2222-4222-8222-222222222222' } as CordJson;
 		let lists = 0;
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
 				cord_create: (input: { name: string }) => Promise.resolve({ cord: cord(input.name) }),
 				cord_list: () => {
 					lists++;
-					return Promise.resolve({ cords: [cord('the yard')] });
+					return Promise.resolve({ cords: [yard] });
 				}
 			})
 		});
@@ -78,6 +79,22 @@ describe('CordsState', () => {
 			state.cords.map((c) => c.name),
 			['the porch']
 		);
+	});
+
+	test('a create whose cord a list read since already holds lists it once', async () => {
+		let answer_create!: (v: { cord: CordJson }) => void;
+		const listed = cord('the stoop');
+		const state = new CordsState({
+			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
+				cord_create: () => new Promise((r) => (answer_create = r)),
+				cord_list: () => Promise.resolve({ cords: [listed] })
+			})
+		});
+		const creating = state.create_cord('the porch');
+		await state.fetch();
+		answer_create({ cord: cord('the porch') });
+		assert.strictEqual((await creating)?.name, 'the porch');
+		assert.deepEqual(state.cords, [listed], 'the copy read since stays');
 	});
 
 	test('a failed create returns undefined and keeps the error', async () => {
