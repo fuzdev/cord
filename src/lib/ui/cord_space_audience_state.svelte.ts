@@ -14,11 +14,8 @@
  * A `cord_spaces_changed` push reaches `reload_cord`, which loads again each
  * list held or asked for (a failed one included, so a load that failed
  * isn't stuck) for that cord, and the lent members, whose roles decide who
- * an owner or steward is: a list change, a member joining or leaving the
- * space, a role change, and a space closed to the reader (its list refused
- * as not found, and dropped) all arrive that way. One reload of a cord runs
- * at a time; asked again while one runs, it runs once more after it, so a
- * burst of pushes costs at most two rounds.
+ * an owner or steward is: a list change, a role change, and a space closed to
+ * the reader (its list refused as not found, and dropped) all arrive that way.
  *
  * Changes run per member (`change`, keyed by `to_cord_space_change_key`).
  * The server answers each with the list as it stands, and a socket's
@@ -27,13 +24,11 @@
  * comes (the changes still on their way draw over it, `is_listed`), and when
  * they overlapped the list is loaded again once the last is answered, to set
  * the order right. A load may predate a change that began during it, so it's
- * dropped. With no change on its way by then, it's asked again at once.
- * Otherwise the last change's answer stands in for it, and it's asked again
- * if that change fails, since a failure holds no list.
+ * dropped, and asked again unless a change's answer still to come stands in
+ * for it.
  *
- * Every method reads nothing trackably but `get`, `is_listed`, `members_of`,
- * `parts`, and `phrase`,
- * so a component may call the rest from an `$effect`.
+ * A component may call `ensure`, `fetch`, `reload_cord`, `lend_members`, and
+ * `reset` from an `$effect`: they read nothing trackably.
  *
  * @module
  */
@@ -111,7 +106,7 @@ export class CordSpaceAudienceState {
 	#epoch = 0;
 	/** Each space's changes on their way. */
 	readonly #changes: Map<Uuid, CordSpaceChanges> = new Map();
-	/** Bumped per space as each change begins, so a load that may predate it is asked again. */
+	/** Bumped per space as each change begins, so a load that may predate it is dropped. */
 	readonly #change_counts: Map<Uuid, number> = new Map();
 
 	constructor(options: CordSpaceAudienceStateOptions) {
@@ -146,7 +141,8 @@ export class CordSpaceAudienceState {
 	/**
 	 * Lend the members of `cord_id` (the cord layout's member list), so the
 	 * rail names a space's audience as its page does, with `refetch`, which
-	 * `reload_cord` calls to load them again.
+	 * `reload_cord` calls to load them again. One cord's are held at a time:
+	 * lending again replaces the last.
 	 *
 	 * @returns a function that takes them back
 	 */
@@ -227,7 +223,8 @@ export class CordSpaceAudienceState {
 
 	/**
 	 * Load again every list held or asked for `cord_id`, and its lent
-	 * members, as on `cord_spaces_changed`; asked while one runs, once more
+	 * members, as on `cord_spaces_changed`. One reload of a cord runs at a
+	 * time: however often it's asked again while one runs, it runs once more
 	 * after it. Untracked.
 	 *
 	 * @returns resolves once no reload of `cord_id` is running
@@ -265,9 +262,12 @@ export class CordSpaceAudienceState {
 	}
 
 	/**
-	 * Put `actor_id` on `space_id`'s list, or take them off it.
+	 * Put `actor_id` on `space_id`'s list, or take them off it. Reads what it
+	 * writes trackably, so not for an `$effect`.
 	 *
-	 * @returns whether the change succeeded (the error is on `change`)
+	 * @returns whether the change succeeded (a failure's error is on `change`);
+	 *   `false` with no error, though it may have landed, when a later change of
+	 *   the same member replaced it or a `reset` cut it off
 	 */
 	async set_listed(
 		cord_id: Uuid,

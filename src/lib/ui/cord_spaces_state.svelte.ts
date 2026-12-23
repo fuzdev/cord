@@ -12,23 +12,21 @@
  *
  * Only the spaces of the kinds the build knows and mounts (`mounts`) are
  * kept, typed `CordKnownSpace` (`is_cord_known_space`): one of a kind left
- * out reads as no space, as the server reads a kind it doesn't mount, and so
- * does one of a kind this build doesn't know at all, which a server's answer
- * carries as any string. So no view meets a kind the build doesn't mount or
- * know, even from a server that mounts more or knows kinds the build
- * doesn't; a kind it mounts but can't show yet
- * (`CORD_SPACE_KIND_DESCRIPTIONS` `null`) still reaches the rail and the
- * space page.
+ * out reads as no space, as the server reads a kind it doesn't mount, so no
+ * view meets one, even from a server that mounts or knows more. A kind the
+ * build mounts but can't show yet (`CORD_SPACE_KIND_DESCRIPTIONS` `null`) still
+ * reaches the rail and the space page.
  *
  * `fetch` reads no reactive state trackably, so a page may call it from an
- * `$effect`. A response for a cord the state has since moved off is
- * dropped, as is a write's result. A `cord_spaces_changed` push (any change
- * to the cord's spaces or to who sees them) reaches `reload`, which loads
- * the list again only when it's the cord the state holds, so a space closed
- * to the reader leaves the list, and its page shows it as not found. An open
- * space whose read was refused as if the space were gone asks
- * `recheck_space` whether it's still shown, which keeps trying until a load
- * of the list can say.
+ * `$effect`. A response for a cord the state has since moved off is dropped.
+ * A write answers `false` (`create_space`, `undefined`) with no error, though
+ * it may have landed, when the state moved to another cord meanwhile, a later
+ * write to the same slot replaced it, or a `reset` cut it off. One made before
+ * the first fetch sends nothing and answers the same.
+ *
+ * A `cord_spaces_changed` push (any change to the cord's spaces or to who sees
+ * them) reaches `reload`, so a space closed to the reader leaves the list, and
+ * its page shows it as not found.
  *
  * @module
  */
@@ -62,7 +60,7 @@ import type { CordsStateOptions } from './cords_state.svelte.ts';
 export interface CordSpacesStateOptions extends CordsStateOptions {
 	/** The space kinds the build mounts; a space of another kind, or of one it doesn't know, is left out. */
 	mounts: CordKindMounts;
-	/** What `recheck_space`'s next try waits on; the global timers by default. */
+	/** What `recheck_space`'s next try waits on. Defaults to the global timers. */
 	timers?: CordCatchUpTimers;
 }
 
@@ -81,7 +79,7 @@ export class CordSpacesState {
 	readonly restrict: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot();
 	/** Deletions, by space id. */
 	readonly delete: KeyedAsyncSlot<Uuid, CordSpaceDeleteOutput> = new KeyedAsyncSlot();
-	/** Changes to a space's approval switch, its cord's owners', by space id. */
+	/** Changes to a space's approval switch, by space id. */
 	readonly approval: KeyedAsyncSlot<Uuid, CordSpaceApprovalSetOutput> = new KeyedAsyncSlot();
 
 	/** The cord whose spaces the state is for, or `null` before the first fetch. */
@@ -149,9 +147,9 @@ export class CordSpacesState {
 	 * Load the spaces of `cord_id` again when the state holds that cord,
 	 * superseding a load on its way, which may have read the list before the
 	 * change that asked for this (`cord_spaces_changed`). One reload runs at
-	 * a time: asked again while one runs, it loads once more after it, so a
-	 * burst of pushes costs at most two loads. Another cord's changes are left
-	 * alone: its list loads when it's opened. Reads nothing trackably.
+	 * a time: however often it's asked again while one runs, it loads once more
+	 * after it. Another cord's changes are left alone: its list loads when it's
+	 * opened. Reads nothing trackably.
 	 *
 	 * @returns resolves once no reload of `cord_id` is running
 	 */
@@ -255,9 +253,9 @@ export class CordSpacesState {
 	 * to everyone in the cord, or with `audience`, restricted to the members
 	 * it names and the cord's owners and stewards.
 	 *
-	 * @returns the new space, or `undefined` when adding failed (the error is on `create`) or
-	 *   the server answered a kind the build doesn't know or mount, which the add form never
-	 *   reaches since it offers only the kinds both mounted and shown here
+	 * @returns the new space; `undefined` when adding failed (the error is on
+	 *   `create`), and with no error in the cases the module doc tells or when
+	 *   `kind` is one the build doesn't mount, though the space may then exist
 	 */
 	async create_space(
 		kind: CordSpaceKind,
@@ -291,7 +289,7 @@ export class CordSpacesState {
 	/**
 	 * Rename the space `space_id`.
 	 *
-	 * @returns whether the rename succeeded (the error is on `rename`)
+	 * @returns whether the rename succeeded (a failure's error is on `rename`)
 	 */
 	async rename_space(space_id: Uuid, name: string): Promise<boolean> {
 		const cord_id = this.cord_id;
@@ -317,7 +315,7 @@ export class CordSpacesState {
 	 * owners and stewards, or open it to everyone in the cord. Its list stays
 	 * either way.
 	 *
-	 * @returns whether the change succeeded (the error is on `restrict`)
+	 * @returns whether the change succeeded (a failure's error is on `restrict`)
 	 */
 	async set_restricted(space_id: Uuid, restricted: boolean): Promise<boolean> {
 		const cord_id = this.cord_id;
@@ -338,9 +336,9 @@ export class CordSpacesState {
 
 	/**
 	 * Set the space `space_id`'s approval switch: `cord`, following the
-	 * cord's, or `always`. The cord's owners' alone.
+	 * cord's, or `always`. Only the cord's owners may.
 	 *
-	 * @returns whether the change succeeded (the error is on `approval`)
+	 * @returns whether the change succeeded (a failure's error is on `approval`)
 	 */
 	async set_approval(space_id: Uuid, approval: CordSpaceApproval): Promise<boolean> {
 		const cord_id = this.cord_id;
@@ -370,7 +368,7 @@ export class CordSpacesState {
 	 * Delete the space `space_id`. A space the server no longer has counts
 	 * as deleted: it's gone either way, so it leaves the list.
 	 *
-	 * @returns whether the space is gone (the error is on `delete` otherwise)
+	 * @returns whether the space is gone (a failure's error is on `delete`)
 	 */
 	async delete_space(space_id: Uuid): Promise<boolean> {
 		const cord_id = this.cord_id;
@@ -417,9 +415,7 @@ export const CORD_SPACE_KIND_DESCRIPTIONS: Readonly<Record<CordSpaceKind, string
  * `CordSpaceKind`'s order. Empty when there's none, and then nothing offers
  * to add a space.
  *
- * @param mounts - the space kinds the build mounts
  * @param descriptions - each kind's words, `null` for one not shown yet
- * @returns the kinds to offer
  */
 export const cord_space_addable_kinds = (
 	mounts: CordKindMounts,

@@ -1,9 +1,6 @@
 /**
  * Who's online in a cord, in words: the actors a roster holds
- * (`CordSubscriptionsState.online`), each named from the cord's member list,
- * the signed-in actor as "you" and first, the rest by name, and anyone the
- * list doesn't hold yet (a member who joined since it loaded, or a list still
- * loading) by a stand-in, last. Pure, so it's tested without a page.
+ * (`CordSubscriptionsState.online`), named from the cord's member list.
  *
  * @module
  */
@@ -26,7 +23,8 @@ export interface CordOnlineEntry {
 
 /**
  * The actors in `online`, named and ordered: you first, then the members the
- * list names by name, then the ones it doesn't.
+ * list has, sorted by name, then the ones it lacks (joined since it loaded, or
+ * it's still loading), each named "someone", in `online`'s order.
  *
  * @param online - the actors online, each once
  * @param members - the cord's members, or `null` while they haven't loaded
@@ -54,5 +52,8 @@ export const to_cord_online_entries = (
 	return [...you, ...named, ...unnamed];
 };
 
-/** The most people the rail lists online under a cord; the rest it counts. */
+/**
+ * The most lines the rail's roster takes under a cord. With more people online
+ * than this, the last line counts the ones not listed.
+ */
 export const CORD_RAIL_ONLINE_SHOWN = 8;

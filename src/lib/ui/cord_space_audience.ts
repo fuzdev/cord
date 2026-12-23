@@ -2,14 +2,8 @@
  * Who sees a space, in words: a space names its audience rather than wearing
  * a tag. An open space is seen by everyone in its cord. A restricted one is
  * seen by the members listed on it and by the cord's owners and stewards,
- * always; its phrase names the listed members up to
- * `CORD_SPACE_AUDIENCE_NAMES_MAX`, then counts them, and ends with the
- * owners and stewards. The space's page shows the phrase, the rail's glyph
- * for a restricted space carries it as its name, and the full list is a
- * disclosure on the page.
- *
- * A listed member who's an owner or steward now is one of the owners and
- * stewards, so isn't named apart. The signed-in member is named "you", first.
+ * always. A listed member who's an owner or steward now is one of the owners
+ * and stewards, so isn't named apart.
  *
  * @module
  */
@@ -26,7 +20,7 @@ export const CORD_SPACE_AUDIENCE_NAMES_MAX = 5;
 /** An open space's audience. */
 export const CORD_SPACE_AUDIENCE_EVERYONE_PHRASE = 'everyone in this cord';
 
-/** The end of every restricted space's phrase: who always sees it. */
+/** Who always sees a restricted space: how its phrase ends, unless it counts the listed members. */
 export const CORD_SPACE_AUDIENCE_MANAGERS_PHRASE = "this cord's owners and stewards";
 
 /**
@@ -54,9 +48,8 @@ export interface CordSpaceViewer {
 export const CORD_SPACE_AUDIENCE_SECTION_ID = 'who-sees-it';
 
 /**
- * Whether `member` sees a space: every member sees an open one, and a
- * restricted one the members `listed` names and the cord's owners and
- * stewards.
+ * Whether `member` sees a space: everyone sees an open one; only the members
+ * in `listed` and the cord's owners and stewards see a restricted one.
  */
 export const cord_space_member_sees = (
 	member: Pick<CordMemberJson, 'actor_id' | 'role'>,
@@ -65,11 +58,10 @@ export const cord_space_member_sees = (
 ): boolean => !restricted || listed.has(member.actor_id) || cord_role_can_manage(member.role);
 
 /**
- * The members who see a restricted space, in `members`' order with you
- * first: the listed ones who don't manage the cord, then the owners and
- * stewards.
+ * The members who see a restricted space: the listed ones who don't manage
+ * the cord, then the owners and stewards. Each group keeps `members`' order,
+ * with you moved to the front of yours.
  *
- * @param members - the cord's members
  * @param listed - the actors on the space's list
  * @param self_actor_id - the signed-in actor, named "you"
  */
@@ -131,7 +123,6 @@ const join_parts = (items: ReadonlyArray<CordSpaceAudiencePart>): Array<CordSpac
  * members who don't manage the cord named up to `names_max` (else counted),
  * then the cord's owners and stewards.
  *
- * @param restricted - whether the space is restricted
  * @param chosen - the listed members who don't manage the cord, you first as
  *   "you" (not a name); `null` while unknown
  * @param names_max - the most named before they're counted

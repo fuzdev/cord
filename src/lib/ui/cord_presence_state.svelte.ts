@@ -6,9 +6,8 @@
  *
  * The root layout provides the one `CordPresenceState` through
  * `cord_presence_state_context`, forgotten when the account changes and
- * loaded (`cord_presence_get`) for whoever signs in. `/account` sets the
- * flag (`set_visible`) and a cord's overview its override (`set_cord`), each
- * through `cord_presence_set`, whose answer is the whole setting.
+ * loaded for whoever signs in. The flag and an override are set through one
+ * verb, `cord_presence_set`, whose answer is the whole setting.
  *
  * Joining a roster isn't this state's: when a set shows the member in a
  * cord, the server pushes `cord_presence_changed` to their subscribed
@@ -17,8 +16,12 @@
  * **Order.** A socket's requests run concurrently, so two sets on their way
  * at once can answer in either order: each answer is kept as it comes, and
  * once the last is answered the setting loads again, to set it right. A load
- * answered after a set began is dropped, since it may predate it, and asked
- * again once no set is on its way.
+ * may predate a set that began during it, so it's dropped, and asked again
+ * once no set is on its way.
+ *
+ * A set replaced by a later one of the same flag or cord, or cut off by
+ * `reset`, answers `false` with no error, its answer dropped, though it may
+ * have landed.
  *
  * Every method reads nothing trackably but `override` and `shown_in`, so a
  * component may call the rest from an `$effect`.
@@ -81,7 +84,6 @@ export class CordPresenceState {
 		this.#api = options.api;
 	}
 
-	/** Whether the setting has loaded. */
 	get loaded(): boolean {
 		return this.visible !== null;
 	}
@@ -116,7 +118,6 @@ export class CordPresenceState {
 		});
 	}
 
-	/** Load the setting. */
 	async fetch(): Promise<void> {
 		const epoch = this.#epoch;
 		const writes = this.#writes_begun;
@@ -136,7 +137,7 @@ export class CordPresenceState {
 	/**
 	 * Turn the flag on or off.
 	 *
-	 * @returns whether the set succeeded (the error is on `save`)
+	 * @returns whether the set succeeded (a failure's error is on `save`)
 	 */
 	async set_visible(visible: boolean): Promise<boolean> {
 		return this.#write(() => this.save.run(() => this.#api.cord_presence_set({ visible })));
@@ -146,7 +147,7 @@ export class CordPresenceState {
 	 * Set or clear the override in `cord_id`: `null` clears it, so the cord
 	 * follows the flag.
 	 *
-	 * @returns whether the set succeeded (the error is on `save_cord`)
+	 * @returns whether the set succeeded (a failure's error is on `save_cord`)
 	 */
 	async set_cord(cord_id: Uuid, visible: boolean | null): Promise<boolean> {
 		return this.#write(() =>

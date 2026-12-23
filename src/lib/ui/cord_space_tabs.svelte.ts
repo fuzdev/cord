@@ -4,19 +4,12 @@
  * until closed. The `selected` tab, the one showing, is the route's: a tab
  * is a link, and the page the URL names is the one selected.
  *
- * Opening a space as `'preview'` (a single click in the rail, or opening it
- * by URL) puts it in the preview tab, unless it's already permanent;
- * opening it as `'permanent'` (a double click in the rail, on the preview
- * tab, or the space page's keep control) keeps it. The strip shows the
- * permanent tabs in the order they were kept, then the preview tab.
- *
  * The tabs are one cord's for one account at a time (`load`), and the
  * permanent ones are remembered per browser in `localStorage`, keyed by
  * both; a blocked or unreadable store is fine, and the tabs then last the
  * page's life. Each page reads the store when its tabs load and writes its
  * own list on every change, so with one cord open in two browser tabs, the
- * last change in either is what the store keeps. Tabs for spaces the cord
- * no longer has drop when its list loads (`retain`).
+ * last change in either is what the store keeps.
  *
  * The root layout provides the one `CordSpaceTabs`, so the rail and the
  * cord's pages share it; the cord layout keys it to the route's cord.
@@ -54,7 +47,6 @@ export const to_cord_space_tabs_storage_key = (account_id: Uuid, cord_id: Uuid):
 /** What the store keeps: the permanent tabs' space ids, in strip order. */
 const CordSpaceTabsStored = array(Uuid);
 
-/** Options for `CordSpaceTabs`. */
 export interface CordSpaceTabsOptions {
 	/**
 	 * Reads the store for the permanent tabs, called only when the tabs load
@@ -110,11 +102,11 @@ export class CordSpaceTabs {
 
 	/**
 	 * Open the space `space_id` of the cord `cord_id`; a no-op for a cord the
-	 * tabs aren't keyed to. As `'preview'`, it takes the preview tab, unless
-	 * it's already permanent. As `'permanent'`, it's kept as a permanent tab
-	 * at the end of the permanent ones, and the preview tab goes: a preview of
-	 * this space became the permanent tab, and as in an editor, keeping a
-	 * space reuses the preview tab rather than opening another beside it.
+	 * tabs aren't keyed to, or a space with a permanent tab. As `'preview'`, it
+	 * takes the preview tab. As `'permanent'`, it goes at the end of the
+	 * permanent tabs, and the preview tab closes, whichever space it showed: as
+	 * in an editor, keeping a space reuses the preview tab rather than opening
+	 * another beside it.
 	 */
 	open(cord_id: Uuid, space_id: Uuid, mode: CordSpaceTabOpen): void {
 		untrack(() => {

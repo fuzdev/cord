@@ -1,9 +1,7 @@
 /**
  * cord's WebSocket on `/api/ws`: open while an account is signed in, the only
  * way that account's JSON-RPC requests reach the server, and the session
- * re-check when the server closes it. This module doc is where the socket's
- * whole story lives; `ui/rpc.ts`, the root layout, and the repo's docs point
- * here.
+ * re-check when the server closes it.
  *
  * **Routing.** `CordSocket` is the connection `ui/rpc.ts` hands fuz_app's
  * WebSocket transport (with `queue: true`), which takes a request while the
@@ -24,63 +22,53 @@
  * its handlers here once, and they follow each client. fuz_app's client
  * sends a `heartbeat` once either direction has been idle for
  * `DEFAULT_HEARTBEAT_INTERVAL`, and reconnects with backoff after any close
- * but a 4001 (terminal) or a 4004 (below).
+ * but a 4001 (terminal), a 4004 (below), or the role gate's
+ * `WS_CLOSE_PERMISSION_REVOKED` (4006), which can't reach cord: `/api/ws`
+ * mounts no required roles.
  *
  * **Waiting requests.** A request made while the socket is down
  * (connecting after a sign-in, a server restart, a dropped connection)
- * waits, in the client's own queue, for the socket to open, at most
- * `CORD_SOCKET_WAIT_TIMEOUT`, then fails as a `timeout`, unsent
- * (`CORD_SOCKET_WAIT_TIMEOUT_REASON`); one made while the socket is closed
- * as revoked waits on the re-check first. A sign-out or an account change
- * (`CORD_SOCKET_ACCOUNT_CHANGED_REASON`), even a sign-out and back in as the
- * same account, drops what's waiting, so nothing waiting is sent on the next
+ * waits in the client's own queue, at most `CORD_SOCKET_WAIT_TIMEOUT`.
+ * fuz_app's room and presence verbs (`queue: false`) fail instead. A
+ * sign-out or an account change, even a sign-out and back in as the same
+ * account, drops what's waiting, so nothing waiting is sent on the next
  * session's socket (a reconnect, like HTTP, goes as whoever the browser's
- * cookie now names). A request already sent when the connection drops, a
- * sign-out's or an account change's included, fails with
- * `CORD_SOCKET_LOST_REASON`: the server may or may not have run it,
- * whatever the close. That includes a 4001, which can
- * only close a socket that opened, and opening sends everything queued. The
- * reasons and their words live in `ui/cord_errors.ts`, and these errors
- * carry the words as their own messages.
+ * cookie now names). A request already sent when the connection drops has an
+ * unknown outcome, whatever the close. `CordSocket.request` tells how each
+ * fails, and `ui/cord_errors.ts` has the reasons and their words.
  *
  * **Superseded.** A socket the server closed to admit a newer one on the
  * account (`WS_CLOSE_CONNECTION_LIMIT`, 4004, `superseded`) stays closed
- * until something reopens it: the next request, since a request is the user
- * acting, or `reopen`. The rail says the tab is paused and offers a button
- * that calls `reopen`, and the call state calls it on its own while this tab
- * wants a seat on a line, since a call's pushes would otherwise stop
- * silently; a newer join moves an older seat, and a rejoin after it is
- * refused, so at most one tab keeps reopening unasked. Reopening may close
- * the account's oldest socket, never the one just opened, and a tab closed
- * that way reopens only on its own next request, its button, or its call, so
- * the tabs never close each other in a loop. The role gate's close
- * (`WS_CLOSE_PERMISSION_REVOKED`, 4006) can't reach cord: `/api/ws` mounts
- * no required roles.
+ * until something reopens it: the next request, a view's own retry included,
+ * or `reopen`, which the rail's button calls. The call state calls it on its
+ * own while this tab wants a seat on a line, since a call's pushes would
+ * otherwise stop silently; a newer join moves an older seat, and a rejoin
+ * after it is refused, so at most one tab keeps reopening for a call.
+ * Reopening may close the account's oldest socket, never the one just opened,
+ * and a tab closed that way reopens only on its own next request, its button,
+ * or its call.
  *
- * **The session re-check.** A 4001 means the session was revoked or expired
- * while the socket was open, but not always this tab's session: a
- * revocation that ends every session of the account (a logout elsewhere)
- * closes every socket on it, whichever session is still live elsewhere. And
- * an upgrade the server refuses for a dead session reads to the browser as a
- * dropped connection, so a session that expired while the socket was down
- * shows only as reconnects that keep failing
- * (`CORD_SOCKET_RECHECK_RECONNECTS`). Either one puts the session in doubt,
- * and the root layout calls `recheck_session_if_in_doubt` from an `$effect`;
- * `recheck_session` settles it through the auth state's `recheck_session`,
- * which reads `/api/account/status` as the auth state's account and applies
- * a definitive answer itself: a 401 signs the tab out as a logout would (the
- * root layout's reset: the cords, spaces, and tabs, and the rail signed
- * out), and a live session for another account moves it to whoever the
- * browser is now signed in as, without reconnecting, though the `on_logout`
- * listeners don't run. After every answer the socket follows the account
- * the auth state holds (`get_account_id`), since the answer is about that
- * account, which may already be ahead of the socket's; an account the
- * socket still has keeps its session, reopening a revoked socket on a fresh
- * client. A network failure or a 5xx is not a 401, so a server restart or
- * an outage never signs anyone out. A re-check answers only for the client
- * it began on, and gives up as unknown after `CORD_SOCKET_WAIT_TIMEOUT`. A
- * socket revoked again soon after such a reopen (`CORD_SOCKET_REOPEN_WINDOW`)
- * reopens on a backoff, never in a tight loop.
+ * **The session re-check.** A 4001 doesn't say whether the browser's session
+ * is still live. And an upgrade the server refuses for a dead session reads to
+ * the browser as a dropped connection, so a session that expired while the
+ * socket was down shows only as reconnects that keep failing
+ * (`CORD_SOCKET_RECHECK_RECONNECTS`). Either one puts the session in
+ * doubt, and the root layout calls `recheck_session_if_in_doubt` from an
+ * `$effect`; `recheck_session` settles it through the auth state's
+ * `recheck_session`, which reads `/api/account/status` as the auth state's
+ * account and applies a definitive answer itself: a 401 signs the tab out as a
+ * logout would (the root layout's reset: the cords, spaces, and tabs, and the
+ * rail signed out), and a live session for another account moves it to whoever
+ * the browser is now signed in as, though the `on_logout` listeners run for
+ * neither. After an answer the socket follows the account the auth state
+ * holds (`get_account_id`), since the answer is about that account, which may
+ * already be ahead of the socket's; an account the socket still has keeps its
+ * session, reopening a revoked socket on a fresh client. A network failure or
+ * a 5xx is not a 401, so a server restart or an outage never signs anyone out.
+ * A re-check answers only for the client it began on, and gives up as unknown
+ * after `CORD_SOCKET_WAIT_TIMEOUT`. A socket revoked again soon after such a
+ * reopen (`CORD_SOCKET_REOPEN_WINDOW`) reopens on a backoff, never in a tight
+ * loop.
  *
  * **What shows.** The rail (`CordNav`) says the socket is reconnecting once
  * it has been down for `CORD_SOCKET_RECONNECTING_DELAY`, and while it's
@@ -123,9 +111,10 @@ import {
 export const CORD_WS_PATH = '/api/ws';
 
 /**
- * Failed reconnects in a row after which the session is in doubt. The first
- * failure is usually a server restart or a network blip; a second makes a
- * refused upgrade likely enough to ask.
+ * How many closes in a row, with the socket never opening between, put the
+ * session in doubt (`CordSocket.reconnect_count`). The first is usually a
+ * server restart or a network blip; a second makes a refused upgrade likely
+ * enough to ask.
  */
 export const CORD_SOCKET_RECHECK_RECONNECTS = 2;
 
@@ -180,17 +169,15 @@ export interface CordSocketOptions {
 	 */
 	recheck_session: (signal: AbortSignal) => Promise<SessionRecheck>;
 	/**
-	 * The account signed in now, read when routing a request and after every
-	 * recheck, so the socket follows the session without waiting for the
-	 * layout's `set_account`. Required: a recheck changes the session only in
-	 * the auth state, so this is how the socket learns what it decided.
+	 * The account signed in now, read when routing a request and after a
+	 * recheck, which changes the session only in the auth state.
 	 */
 	get_account_id: () => string | null;
-	/** Builds the client for one sign-in. Defaults to a `FrontendWebsocketClient` on `/api/ws`. */
+	/** Builds a client, for each sign-in and each reopen after a revoke. Defaults to a `FrontendWebsocketClient` on `/api/ws`. */
 	create_client?: () => CordSocketClient;
 	/** Whether this runs in a browser; off it, nothing connects. Defaults to `esm-env`'s `BROWSER`. */
 	browser?: boolean;
-	/** Defaults to the global clock and timers. */
+	/** The clock and timers waits run on. Defaults to the global ones. */
 	timers?: CordSocketTimers;
 	/** Bounds a request's wait and a session recheck. Defaults to `CORD_SOCKET_WAIT_TIMEOUT`. */
 	wait_timeout?: number;
@@ -260,11 +247,15 @@ export class CordSocket implements WebsocketRpcConnection {
 	readonly revoked: boolean = $derived(this.#client?.revoked ?? false);
 	/**
 	 * Whether the server closed the socket to admit a newer one on the
-	 * account (4004). It stays closed, not trying, until the next request
-	 * reopens it.
+	 * account (4004). It stays closed, not trying, until the next request or
+	 * `reopen`.
 	 */
 	readonly superseded: boolean = $derived(this.#client?.superseded ?? false);
-	/** Failed reconnects in a row since the socket was last open. */
+	/**
+	 * Closes in a row since the socket was last open: the one that dropped it,
+	 * then each reconnect that failed. `0` while it's open, revoked, or
+	 * superseded.
+	 */
 	readonly reconnect_count: number = $derived(this.#client?.reconnect_count ?? 0);
 	/**
 	 * The client's current `WebSocket`, a new one per connection, else `null`:
@@ -283,11 +274,9 @@ export class CordSocket implements WebsocketRpcConnection {
 	}
 
 	/**
-	 * True while an account is signed in, in a browser: its socket is open or
-	 * coming back, or its session is being settled. fuz_app's transport
-	 * queues a request here while this holds, so a signed-in request waits
-	 * for the socket rather than going over HTTP; signed out, it's false, and
-	 * requests go over HTTP.
+	 * Whether an account is signed in, in a browser, whatever the socket's
+	 * state. While it holds, fuz_app's transport sends each request here, never
+	 * over HTTP.
 	 */
 	get will_reconnect(): boolean {
 		return this.#browser && this.#get_account_id() !== null;
@@ -301,7 +290,6 @@ export class CordSocket implements WebsocketRpcConnection {
 	 * only on what it passes.
 	 *
 	 * @param account_id - the signed-in account's id, or `null` when signed out
-	 * @mutates this - replaces or drops the client
 	 */
 	set_account(account_id: string | null): void {
 		if (account_id === (this.#session?.account_id ?? null)) return;
@@ -457,14 +445,22 @@ export class CordSocket implements WebsocketRpcConnection {
 	}
 
 	/**
-	 * Send a request over the socket. While it's open, at once; while it's
-	 * down, once it opens, failing as a `timeout` after the wait timeout;
-	 * while it's closed as revoked, once the re-check settles; while it's
-	 * closed as superseded, once it reopens, which this starts. Signed out,
-	 * or once the session it was made in ends before it's sent, it fails as
-	 * `unauthenticated`, unsent; one already sent when the connection drops,
-	 * a sign-out's or an account change's included, fails as lost
-	 * (`CORD_SOCKET_LOST_REASON`).
+	 * Send a request over the socket: at once while it's open, else once it
+	 * opens. If the socket is closed as revoked, the request waits on the
+	 * re-check first; if closed as superseded, the request reopens it.
+	 *
+	 * Besides the server's own errors, it fails:
+	 *
+	 * - as a `timeout`, unsent, when the wait passes the wait timeout
+	 * - as `unauthenticated`, unsent, when signed out, or when the session it was
+	 *   made in ends first
+	 * - as `request_cancelled` when `options.signal` aborts, sent or not
+	 * - as lost (`CORD_SOCKET_LOST_REASON`), its outcome unknown, when the
+	 *   connection drops after it's sent, by a sign-out or an account change too
+	 * - as lost too, though unsent, when `options.queue` is `false` and the
+	 *   socket is down
+	 * - unsent, as `queue_overflow` when the client's queue is full, or as
+	 *   `service_unavailable` off the browser
 	 */
 	async request(
 		method: string,
@@ -559,9 +555,8 @@ export class CordSocket implements WebsocketRpcConnection {
 				// arrives while connected, so this one never got its answer
 				if (!client.connected) throw to_lost_error();
 			}
-			// A 4001 rejects everything on the client, yet one session's
-			// revocation can close every socket on the account, so it says
-			// nothing yet about this tab's session: the re-check settles that.
+			// A 4001 rejects everything on the client, but it says nothing yet
+			// about the session the browser has now: the re-check settles that.
 			// It can only close a socket that opened, and opening sent all that
 			// was queued (and `request` hands a revoked client nothing), so
 			// whatever it rejects was sent, with its outcome unknown.

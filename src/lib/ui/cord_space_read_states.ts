@@ -29,9 +29,9 @@ export interface CordSpaceReadState {
 	space_unread: (space_id: Uuid) => CordSpaceUnread | null;
 	/** Whether any of the cord's spaces of the kind has something left to read. Reactive. */
 	cord_has_unread: (cord_id: Uuid) => boolean;
-	/** Whether anything left to read there mentions the reader. Reactive. */
+	/** Whether anything left to read in the cord's spaces of the kind mentions the reader. Reactive. */
 	cord_has_mention: (cord_id: Uuid) => boolean;
-	/** Load a cord's again, as when its spaces or who sees them changed. Untracked. */
+	/** Load a cord's unread again, as when its spaces or who sees them changed. Untracked. */
 	reload: (cord_id: Uuid) => void;
 	/** Forget everything, as on an account change, and load afresh. Untracked. */
 	reset: () => void;

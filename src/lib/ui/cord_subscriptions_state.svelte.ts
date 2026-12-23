@@ -8,31 +8,25 @@
  * cord list. It keeps one fuz_app `PresenceClient` over the account's socket
  * (`create_presence_rpc`), which follows the socket's connection and
  * converges each set's watch and hold one request at a time; this state
- * follows the cords the rail holds (`get_cord_ids`, the signed-in account's
- * `CordsState`, which creating, joining, leaving, and a cord's not-found drop
- * already keep) and tells the client what it wants of each: a cord the rail
- * gains is watched and held, and one it loses is unwatched, released, and
- * forgotten. A connection watches and holds at most `CORD_SUBSCRIPTION_MAX`
- * cords, so the state wants only the rail's first that many; any past them
- * aren't heard. A watch and a hold belong to one connection: when the socket
- * opens again, the client takes every wanted one again on the new
- * connection.
+ * follows the cords the rail holds (`get_cord_ids`) and tells the client what
+ * it wants of each: a cord the rail gains is watched and held, and one it
+ * loses is unwatched, released, and forgotten. A connection watches and holds
+ * at most `CORD_SUBSCRIPTION_MAX` cords, so the state wants only the rail's
+ * first that many; any past them aren't heard. A watch and a hold belong to
+ * one connection: when the socket opens again, the client takes every wanted
+ * one again on the new connection.
  *
  * **What the answer says.** A watch answers a snapshot for each cord it
  * watches; one it leaves out is one the caller isn't in (or that doesn't
  * exist, the server's mask). It isn't asked again on this connection, and the
  * rail is left alone, since the cord's own page finds it missing and drops it
- * (the cord layout's not-found drop). A refusal the client counts as
- * transient (`rate_limited`, a server error, a timeout) is retried on a
- * backoff; any other, past the socket's cap (`presence_watch_limit`)
- * included, gives up on its cords until the next connection.
+ * (the cord layout's not-found drop). The client retries a transient refusal
+ * on a backoff; any other gives up on its cords until the next connection.
  *
  * **Taken out of a cord.** A member removed from a cord, banned from it, or
  * leaving it from another tab is told `presence_watch_ended` with the cord's
  * id as the set's. That ends the subscription, and the cord leaves the rail
- * (`on_ended`, as leaving does), which lets its set go here. A line's watch
- * ends with its own notification, `room_watch_ended`, which only the call
- * state hears.
+ * (`on_ended`, as leaving does), which lets its set go here.
  *
  * **The roster.** Each cord's set says who's online there: `online` and
  * `is_online` read the client's members of the set, the snapshot its watch
@@ -44,9 +38,8 @@
  * this tab's own included, and the cord is held again
  * (`receive_presence_changed`); a set made here waits for that push rather
  * than holding on its answer, so the hold goes once. A hold the server ends
- * (`presence_hold_lost`, a hide or a removal) is not held again on this
- * connection: the next connection holds again, and the server decides, as
- * does the next push.
+ * for a hide (`presence_hold_lost`) waits for the next connection or the next
+ * such push.
  *
  * **Waiting on a subscription.** `subscribed_since(cord_id)` is a token, a
  * number that only grows, given each time the cord's watch is answered, or
@@ -55,25 +48,12 @@
  * is every message written after it certain to be pushed, so a read made
  * after it misses nothing a push won't bring.
  *
- * **Routing.** What's pushed about one space (`CordSpaceEventMethod`: a chat
- * message, a message's reactions, a change to a forum's thread or post) comes to
- * `receive_space_event`, which hands it to the listeners of its method: first
- * those on every space (`listen_all_spaces`, the root's for
- * `CordChatReadState` and `CordForumReadState`, which count what's unread
- * whether or not its space is open; a reaction is never unread), then those
- * on its space
- * (`listen`, an open space's or thread's page). One that throws keeps no
- * other from hearing. An event for a cord the tab no longer hears (`hears`)
- * is dropped.
- *
- * `receive_spaces_changed` hands every `cord_spaces_changed` to
- * `on_spaces_changed` (the root's, which loads the cord's unread counts
- * again), then to those listening for it (`listen_spaces_changed`: the
- * root's, which loads the cord's spaces and space lists again, and the cord
- * layout's, which reads the open cord again, since a flip of its approval
- * switch pushes it too). A change to who sees a space never ends the cord's
- * subscription: the server keeps the watch and filters what it pushes, and
- * only `presence_watch_ended` takes a cord out of the rail.
+ * **Routing.** What's pushed about one space (`CordSpaceEventMethod`) comes to
+ * `receive_space_event`, and a `cord_spaces_changed` to
+ * `receive_spaces_changed`. Each drops one for a cord the tab doesn't hear
+ * (`hears`), and a listener that throws keeps no other from hearing. A change
+ * to who sees a space never ends the cord's subscription: the server keeps the
+ * watch and filters what it pushes.
  *
  * **What a socket that was down missed.** A push sent while the socket was
  * down is lost, so each new subscription to a cord after its first one
@@ -85,9 +65,9 @@
  * reads it as it opens, and one the rail let go of and gained again starts
  * over.
  *
- * Every method reads nothing trackably but `sync`, which the state's own
- * effect calls, and the reads `subscribed`, `subscribed_since`, `online`, and
- * `is_online`, so a component may call the rest from an `$effect`.
+ * `sync`, `receive_presence_changed`, `subscribed_since`, `online`, and
+ * `is_online` read trackably. A component may call any other method from an
+ * `$effect`.
  *
  * @module
  */
@@ -128,12 +108,12 @@ export interface CordSubscriptionsStateOptions {
 	/** Called with a cord the server took this account out of (`presence_watch_ended`). */
 	on_ended?: (cord_id: Uuid) => void;
 	/**
-	 * Called with every cord whose spaces, or who sees them, changed
+	 * Called with a cord the tab hears whose spaces, or who sees them, changed
 	 * (`cord_spaces_changed`), as pushed, before the `listen_spaces_changed`
 	 * listeners; never for a new subscription.
 	 */
 	on_spaces_changed?: (params: CordSpacesChangedParams) => void;
-	/** Defaults to the global `setTimeout` and `clearTimeout`. */
+	/** The timers a refused watch or hold waits on. Defaults to the global ones. */
 	timers?: CordSubscriptionsTimers;
 	/** Where a failure goes; `null` or omitted, nowhere. */
 	log?: Logger | null;
@@ -228,10 +208,8 @@ export class CordSubscriptionsState {
 	}
 
 	/**
-	 * Whether the tab hears `cord_id`: watched on the current connection, or
-	 * wanted by the rail and not given up on there (a cord a watch left out,
-	 * whose watch ended, or past the cap), so a late event for a cord let go
-	 * of is no cord's. Untracked.
+	 * Whether the tab hears `cord_id`: it's watched on the current connection,
+	 * or wanted and not given up on there. Untracked.
 	 */
 	hears(cord_id: string): boolean {
 		return this.client.hears(cord_id);
@@ -255,11 +233,7 @@ export class CordSubscriptionsState {
 	/**
 	 * Read the rail's cords, the only read tracked, and tell the client what
 	 * changed: a cord gained is watched and held, one lost let go of. The
-	 * state's own effect calls it on every change; tests call it themselves.
-	 * It wants at most the first `CORD_SUBSCRIPTION_MAX` cords of the rail,
-	 * the server's cap on one connection's watches and holds, so a rail past
-	 * it hears its first cords alike on every connection rather than whatever
-	 * the batches the server refuses whole leave over.
+	 * state's own effect calls it on every change.
 	 */
 	sync(): void {
 		const cord_ids = this.#get_cord_ids();
@@ -308,8 +282,7 @@ export class CordSubscriptionsState {
 
 	/**
 	 * Hand a cord's `cord_spaces_changed` to `on_spaces_changed`, then to its
-	 * listeners, for a cord the tab hears; it never touches the cord's
-	 * subscription. One that throws keeps no other from hearing.
+	 * listeners, for a cord the tab hears.
 	 */
 	receive_spaces_changed(params: CordSpacesChangedParams): void {
 		if (!this.hears(params.cord_id)) return;
@@ -332,7 +305,8 @@ export class CordSubscriptionsState {
 
 	/**
 	 * Take `cord_presence_changed`: the member is now shown in the cord, so
-	 * this tab holds its set again, when it hears the cord.
+	 * this tab holds its set again, when it hears the cord. Reads the client's
+	 * sets trackably.
 	 */
 	receive_presence_changed(params: CordPresenceChangedParams): void {
 		if (!this.hears(params.cord_id)) return;
@@ -450,12 +424,8 @@ const to_space_event_handlers = (
 
 /**
  * The `receive` handlers the subscriptions take, for `create_cord_rpc`: every
- * presence notification, to the presence client (`presence_joined`,
- * `presence_left`, `presence_watch_ended`, `presence_hold_lost`), and
- * `cord_chat_event`, `cord_chat_reaction_event`, `cord_forum_event`,
- * `cord_hold_event`, `cord_spaces_changed`, and `cord_presence_changed`. The root layout merges
- * them with the call state's room handlers
- * (`merge_frontend_action_handlers`).
+ * presence notification, to the presence client, every `CordSpaceEventMethod`,
+ * `cord_spaces_changed`, and `cord_presence_changed`.
  */
 export const create_cord_subscription_handlers = (
 	subscriptions: CordSubscriptionsState

@@ -4,8 +4,7 @@
  *
  * The `/c/[cord_id]` layout creates one `CordPageState`, drives its fetches,
  * and provides it through `cord_page_state_context` to the tab pages under
- * it, so the cord and its member list load once for every tab, and the
- * members tab refreshes the list when it opens. Its derived views (`cord`,
+ * it, so they share the cord and its member list. Its derived views (`cord`,
  * `role`, `members_loaded`, and the rest) answer only for the cord the
  * route names, so a navigation to another cord drops the last one's in the
  * same update that changes the route; the held `cord_state` and
@@ -14,11 +13,10 @@
  * `CordInvitesState`.
  *
  * **Naming who wrote.** Someone can join the cord and write in it after its
- * member list loaded here, so a page showing what actors wrote tells the
- * state whose names it needs (`ensure_actors`): one the list lacks has it
- * loaded again, once for each such actor, since one still missing from a
- * list read after they were first seen is a former member. Until that read
- * lands they're "someone", not yet known to be anyone's former member.
+ * member list loaded here, so a page showing what actors wrote gives their
+ * ids to `ensure_actors`, which loads the list again for any it lacks. One
+ * still missing from that read is a former member; until it lands they're
+ * "someone".
  *
  * @module
  */
@@ -40,10 +38,6 @@ import {
 	type CordActorName
 } from './cord_names.ts';
 
-/**
- * Options for `CordPageState`: the RPC client, readers of its reactive
- * inputs, and `CordState`'s rename hook.
- */
 export interface CordPageStateOptions extends CordStateOptions {
 	/**
 	 * Reads the id of the cord the route names, `undefined` when the route's
@@ -64,23 +58,15 @@ export class CordPageState {
 
 	/** The id of the cord the route names, `undefined` for a malformed one. */
 	readonly cord_id: Uuid | undefined = $derived.by(() => this.#get_cord_id());
-	/** The viewer's actor id. */
 	readonly self_actor_id: Uuid | null = $derived.by(() => this.#get_self_actor_id());
 
-	/**
-	 * The route's cord once loaded; `null` while loading, when it isn't
-	 * found, and while the state still holds another cord, so a navigation
-	 * to another cord clears it in the same update that changes the route.
-	 */
+	/** The route's cord, `null` while it isn't loaded. */
 	readonly cord: CordJson | null = $derived.by(() => {
 		const cord = this.cord_state.cord;
 		return cord && cord.id === this.cord_id ? cord : null;
 	});
 
-	/**
-	 * Whether loading the route's cord failed; a failed load of a cord the
-	 * state has moved off says nothing about this one.
-	 */
+	/** Whether loading the route's cord failed, as when the server doesn't find it. */
 	readonly load_failed: boolean = $derived.by(
 		() => this.cord_state.cord_id === this.cord_id && this.cord_state.load.failed
 	);
@@ -98,8 +84,8 @@ export class CordPageState {
 	);
 
 	/**
-	 * Whether the member list is this cord's, loaded; a list still loading,
-	 * failed, or left from another cord says nothing about this one.
+	 * Whether the member list has loaded for this cord. A refresh keeps it
+	 * `true` while it runs, and if it fails.
 	 */
 	readonly members_loaded: boolean = $derived.by(
 		() => !!this.cord && this.members_state.loaded_cord_id === this.cord.id
@@ -107,7 +93,8 @@ export class CordPageState {
 
 	/**
 	 * The viewer's role, from this cord's member list once it's loaded (so
-	 * their own role change shows at once), else from the cord.
+	 * their own role change shows at once), else from the cord; `undefined`
+	 * until the cord loads.
 	 */
 	readonly role: CordRole | undefined = $derived.by(
 		() =>
@@ -115,7 +102,7 @@ export class CordPageState {
 			this.cord?.role
 	);
 
-	/** Whether the viewer's role manages the cord: renaming it, and its invite links. */
+	/** Whether the viewer's role manages the cord (`cord_role_can_manage`), `false` until it loads. */
 	readonly can_manage: boolean = $derived.by(
 		() => this.role !== undefined && cord_role_can_manage(this.role)
 	);
@@ -138,9 +125,10 @@ export class CordPageState {
 
 	/**
 	 * An actor as a log or a thread names them: "you" for the viewer, a
-	 * member by their name, and a stand-in for anyone else (`someone` before
-	 * the member list loads, and for one it's being loaded again for, a former
-	 * member, a deleted account for `null`).
+	 * member by their name, and a stand-in for anyone else: a deleted account
+	 * for `null`, "someone" before the member list loads, or until a load has
+	 * answered for an actor given to `ensure_actors`, and otherwise a former
+	 * member.
 	 */
 	actor_name(actor_id: Uuid | null): CordActorName {
 		if (actor_id === null) return to_cord_placeholder_name('deleted');
@@ -155,9 +143,9 @@ export class CordPageState {
 	 * Have the list hold everyone named among `actor_ids` in the cord
 	 * `cord_id`, loading it again for any it lacks (the module doc). One load
 	 * runs at a time, after any already running, which may have been read too
-	 * early: everyone asked for while it runs shares the next. An actor no
-	 * load finds is asked for once, a failed load's again with the next call.
-	 * A `null` id, a purged account's, names no one. Reads nothing trackably,
+	 * early: everyone asked for while it runs shares the next. An actor a load
+	 * doesn't find isn't asked for again. After a load that fails, the next
+	 * call asks again. A `null` id, a purged account's, names no one. Reads nothing trackably,
 	 * so an `$effect` may call it with the ids it read.
 	 */
 	ensure_actors(cord_id: Uuid, actor_ids: Iterable<Uuid | null>): void {
@@ -214,10 +202,9 @@ export class CordPageState {
 
 	/**
 	 * Load the member list of the cord `cord_id`, unless a load of it is
-	 * already running. The layout calls it when a cord loads and the members
-	 * page when it opens, so whichever comes first sends the one request. A
-	 * load for the cord the list already holds keeps the list up while it
-	 * runs. Reads nothing trackably, so an `$effect` may call it.
+	 * already running, so the layout and a page opening together send one
+	 * request. A refresh keeps the list up while it runs. Reads nothing
+	 * trackably, so an `$effect` may call it.
 	 */
 	async fetch_members(cord_id: Uuid): Promise<void> {
 		const running = untrack(

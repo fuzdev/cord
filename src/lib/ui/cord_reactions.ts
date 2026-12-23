@@ -1,8 +1,6 @@
 /**
  * The words reactions are shown with, a chat message's and a line text's
- * alike: each palette emoji's plain name, and a reaction's accessible name,
- * which names who reacted, collapsing the stand-ins for those the log can't
- * name (`cord_names.ts`). Pure, so it's tested without a page.
+ * alike.
  *
  * @module
  */
@@ -70,11 +68,9 @@ export const to_cord_names_collapsed = (names: ReadonlyArray<CordActorName>): Ar
 
 /**
  * A reaction chip's accessible name and tooltip: the emoji's plain name and
- * who reacted with it, as "thumbs up from ada and you", repeated stand-ins
- * collapsed ("thumbs up from ada and 2 former members"), each member's name
- * in a bidi isolate.
+ * who reacted with it, as "thumbs up from ada and you" or "thumbs up from ada
+ * and 2 former members" (`to_cord_names_collapsed`).
  *
- * @param emoji - the reaction's emoji
  * @param names - who reacted, in the order they reacted
  */
 export const to_cord_reaction_label = (
