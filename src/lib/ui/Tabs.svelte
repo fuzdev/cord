@@ -1,24 +1,13 @@
 <script lang="ts">
 	/**
-	 * A route-driven tab bar: a horizontal `<nav>` around `Tab` children,
-	 * each of which derives its own selection from the page's path.
+	 * A route-driven tab bar: a horizontal `<nav>` around `Tab` children.
 	 *
-	 * Deliberately not `role="tablist"`: ARIA tabs imply switching state
-	 * within a page, and here each tab is a real route, so plain `<nav>` and
-	 * `<a>` semantics match the interaction, and Tab moves through the links
-	 * and their controls in order.
+	 * Deliberately not `role="tablist"`: ARIA tabs imply switching state within a
+	 * page, and here each tab is a real route, so plain `<nav>` and `<a>`
+	 * semantics match the interaction.
 	 *
-	 * The bar never wraps: past its width it scrolls sideways, so a long
-	 * strip stays one row and never widens the page, and the selected tab
-	 * scrolls into view (`Tab`). An edge fades while tabs are hidden past
-	 * it, re-checked as the bar scrolls, resizes, or its tabs change; the
-	 * bar's scroll padding matches the fade, so a tab scrolled into view,
-	 * by selection or by focus, lands clear of it.
-	 *
-	 * Began from visiones' route tabs and grew editor-style tabs (`Tab`'s
-	 * preview, double click, and close);
-	 * unlike visiones, cord has no global stylesheet, so the look lives here
-	 * and in `Tab.svelte`.
+	 * The bar never wraps. Past its width it scrolls sideways, and an edge fades
+	 * while tabs are hidden past it.
 	 *
 	 * @module
 	 */

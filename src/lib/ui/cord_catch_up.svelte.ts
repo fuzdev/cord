@@ -1,27 +1,22 @@
 /**
- * Reading what a view could have missed, and when: the part an open chat
- * space, a forum's thread list, and an open thread share
- * (`cord_chat_state.svelte.ts`, `cord_forum_threads_state.svelte.ts`,
- * `cord_forum_thread_state.svelte.ts`), over a `read` each gives.
+ * When a view reads what it could have missed, over a `read` the view gives.
  *
  * A push reaches a view only while its cord is subscribed on the socket's
  * current connection, so a new subscription (`set_subscribed`, the token
  * `CordSubscriptionsState.subscribed_since` gives) is followed by a read,
- * unless one made after it was answered already covers it (`covered`, for
- * the view's own load). The page coming back into view reads too, for a view
- * that says so (`set_visible`), as does the view asking (`run`). Each read is
- * told whether pushes may have been missed since what's held was read
- * (`missed_since`), or it was only asked for.
+ * unless the view's own load, begun under that subscription, covers it
+ * (`covered`). The page coming back into view reads too, for a view
+ * that says so (`set_visible`), as does the view asking (`run`).
  *
  * One read runs at a time: asked while one runs, it reads once more after
  * that one ends. A read that fails is tried again on a backoff
  * (`CordBackoff`), its failure staying on `slot` until a read succeeds, so
  * its words don't come and go with each try. Being asked while the read that
- * failed ran doesn't cut the wait short, but a newer subscription does; a
- * view that asks on a push checks `retrying` first. A failure that says
- * there's nothing left to read for (`stops`, a space gone) ends it: nothing
- * reads again until `resume`, whose read counts as after missed pushes, since
- * what's written in a space closed to the reader isn't pushed to them.
+ * failed ran doesn't cut the wait short, but a newer subscription does.
+ *
+ * A failure that says there's nothing left to read for (`stops`, a space gone)
+ * ends the reads. The read `resume` then makes counts as after missed pushes,
+ * since what's written in a space closed to the reader isn't pushed to them.
  *
  * @module
  */
@@ -66,7 +61,7 @@ export class CordBackoff {
 		return this.#timer !== null;
 	}
 
-	/** Call `retry` once the wait ends, in place of any try waiting; the next wait is longer. */
+	/** Call `retry` once the wait ends, in place of any try waiting. */
 	wait(retry: () => void): void {
 		this.cancel();
 		const delay = this.#delay;
@@ -90,7 +85,6 @@ export class CordBackoff {
 	}
 }
 
-/** What a `CordCatchUp` needs. */
 export interface CordCatchUpOptions {
 	/**
 	 * Reads everything missed, page by page, merging as it goes; `signal`
@@ -101,7 +95,7 @@ export interface CordCatchUpOptions {
 	read: (signal: AbortSignal, missed_since: number | null) => Promise<void>;
 	/** Whether the view has loaded; until then nothing is read, its load covering it. */
 	is_ready: () => boolean;
-	/** Whether a failure ends the reads for good. */
+	/** Whether a failure ends the reads, as `stop` does. */
 	stops: (error: unknown) => boolean;
 	/** Called with a read's failure that `stops` accepts, also when that read was still running as `stop` was called. */
 	on_stopped?: (error: unknown) => void;
@@ -113,7 +107,7 @@ export class CordCatchUp {
 	readonly #options: CordCatchUpOptions;
 	readonly #backoff: CordBackoff;
 
-	/** The read: its failure stays until one succeeds. */
+	/** The read. Its failure stays through each retry, until one succeeds or `reset`. */
 	readonly slot: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
 
 	/** Bumped by `reset`, so a read begun before it stops. */
@@ -134,7 +128,10 @@ export class CordCatchUp {
 		this.#backoff = new CordBackoff(options.timers);
 	}
 
-	/** The token of the current subscription, for `covered`. */
+	/**
+	 * The token of the current subscription, or `null` without one. For `covered`,
+	 * take it before the load begins, so a subscription begun mid-load is read for.
+	 */
 	get since(): number | null {
 		return this.#since;
 	}
@@ -144,15 +141,16 @@ export class CordCatchUp {
 		return this.#backoff.waiting;
 	}
 
-	/** Whether the reads have ended, until `resume` or `covered`. */
+	/** Whether the reads have ended (`stop`). */
 	get stopped(): boolean {
 		return this.#stopped;
 	}
 
 	/**
 	 * The view has loaded, by a read begun under the subscription `since`: it
-	 * covers that one, and a later one is read for now. It starts the reads
-	 * again after a stop, since the load found something to read.
+	 * covers that one, and a later one is read for now. Pass `null` for a load that
+	 * may lack some of what was missed: it covers none. It starts the reads again
+	 * after a stop, since the load found something to read.
 	 */
 	covered(since: number | null): void {
 		this.#stopped = false;
@@ -185,10 +183,12 @@ export class CordCatchUp {
 	}
 
 	/**
-	 * Read what was missed, or once more after the read on its way. Does
-	 * nothing before the view has loaded, or once stopped.
+	 * Read what was missed, or once more after the read on its way. It doesn't wait
+	 * out a failed read's backoff, so a view that asks on a push checks `retrying`
+	 * first. Does nothing before the view has loaded, or once stopped.
 	 *
-	 * @returns resolves once no read is running; never rejects
+	 * @returns resolves once the reads under way have ended, at once when it did
+	 * nothing; never rejects
 	 */
 	run(): Promise<void> {
 		if (this.#stopped || !this.#options.is_ready()) return Promise.resolve();
@@ -232,7 +232,10 @@ export class CordCatchUp {
 		}
 	}
 
-	/** Read nothing more until `resume`, as when the view learns another way that its space is gone. */
+	/**
+	 * Read nothing more until `resume`, `covered`, or `reset`, as when the view
+	 * learns another way that its space is gone. A read on its way still finishes.
+	 */
 	stop(): void {
 		this.#stopped = true;
 		this.#again = false;

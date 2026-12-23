@@ -1,16 +1,8 @@
 <script lang="ts">
 	/**
-	 * One tab in a `Tabs` bar: a link with `MenuLink`'s selection, `selected`
-	 * on its own page and any page under it, with `aria-current="page"` on its
-	 * own page only, plus a `selected` override for a tab whose route doesn't
-	 * fit that. An index tab is the case here: it sits at its section's root,
-	 * so matching descendants would keep it lit on every sibling tab's page,
-	 * and its layout passes an exact-only override instead (the
-	 * `/c/[cord_id]` overview tab).
-	 *
-	 * A tab may also be a `preview` tab (italic), take a double click, and
-	 * carry a close control after its link, as a cord's space tabs do. The
-	 * selected tab scrolls into view in its bar.
+	 * One tab in a `Tabs` bar: a link, lit while selected, with
+	 * `aria-current="page"` on its own page only. The selected tab scrolls into
+	 * view in its bar.
 	 *
 	 * @module
 	 */
@@ -39,11 +31,14 @@
 		 * the subroute, which a template-literal path wouldn't.
 		 */
 		href: ResolvedPathname;
-		/** Overrides the selection derived from the page's path when given. */
+		/**
+		 * Overrides the default, which selects the tab on its own page and any page
+		 * under it. An index tab needs this: it sits at its section's root, so the
+		 * default would keep it lit on every sibling tab's page.
+		 */
 		selected?: boolean;
-		/** Whether this is the preview tab, which opening something else replaces. */
+		/** Whether this is the preview tab, shown in italics, which opening something else replaces. */
 		preview?: boolean;
-		/** The link's tooltip. */
 		title?: string;
 		/** Called on a double click on the link. */
 		ondblclick?: () => void;

@@ -1,63 +1,33 @@
 /**
  * The signed-in account's place in each chat space of the cords in the rail,
- * and what's left to read there: per space, the newest message's `seq`
- * (`last_seq`), the reader's marker (`read_seq`), and how many messages past
- * it someone else wrote (`unread`, at most `CORD_CHAT_UNREAD_COUNT_MAX`, so
- * a count at the cap means at least that many), and how many of those
- * mention the reader (`mentions`, under the same cap, never more than
- * `unread`). The rail shows the counts, marking a space that mentions you,
- * and an open chat space reads the marker as it opens, for its divider.
+ * and what's left to read there (`CordChatReadSpace`). The rail shows the
+ * counts, and an open chat space reads the marker as it opens, for its divider.
+ * When a cord's counts load, and how a load that fails is tried again, is
+ * `CordUnreadLoader`'s (`ui/cord_unread_loader.svelte.ts`).
  *
- * One `CordChatReadState` lives in the root layout's context in a build that
- * mounts chat, beside `CordSubscriptionsState`, and the rail reads it as one
- * of the mounted kinds' (`CordSpaceReadState`).
+ * **Pushes.** Every `cord_chat_event` comes here (`receive_chat_event`),
+ * whether or not anyone has its space open. A message past the marker that
+ * someone else wrote and nobody deleted counts one more unread, and one more
+ * mention when it mentions the reader. The reader's own counts nothing, as the
+ * server counts. Pushes can arrive out of order, so what's counted is each `seq`
+ * once, not only those past `last_seq`. A load's answer can be older than a push
+ * that came while it was on its way, so those pushes are kept and applied again
+ * over the answer. A push for a chat space the counts don't hold (one made since
+ * they loaded) loads them again.
  *
- * **Loading.** When a cord's counts (`cord_chat_unread_list`) load, and how
- * a load that fails is tried again, is `CordUnreadLoader`'s
- * (`cord_unread_loader.svelte.ts`). Beside what it follows, a push or a mark
- * may ask for a load, and so does a space opening, which doesn't wait out a
- * failed one's backoff.
- *
- * **Pushes.** Every `cord_chat_event` comes here (`receive_chat_event`,
- * which `CordSubscriptionsState` calls ahead of an open space's listeners),
- * whether or not anyone has its space open. A message the last load didn't
- * cover, past the marker, and not pushed before moves `last_seq` up to it,
- * and one someone else wrote and nobody deleted counts one more unread, up
- * to the cap, and one more mention when its `mentions` name the reader's
- * actor; the reader's own counts nothing, as the server counts. Pushes
- * race by a commit's few milliseconds, so they can arrive out of order:
- * what's counted is each `seq` once, not only those past `last_seq`. A
- * load's answer can be older than a push that came while it was on its way,
- * so the pushes that come meanwhile are kept and applied again over the
- * answer. A push for a chat space the cord's counts don't hold (one made
- * since they loaded) loads them again, once more after a load on its way.
  * An edit or a delete is pushed as its message again, the same `seq`, so it
- * counts nothing new; a delete of a message counted unread (someone else's,
- * past the marker, and counted by the last load or a push) loads the cord's
- * counts again rather than guessing whether it was counted, since a delete
- * is rare and loads coalesce. An edit can add or drop a mention of the
- * reader, so an edit of someone else's message past the marker, already
- * counted, loads them again too, when either its old copy might have
- * mentioned the reader (the space counts a mention) or the new one does.
+ * counts nothing new. One that may change what's already counted loads the
+ * cord's counts again rather than guessing (`#deletes_unread`,
+ * `#edits_mentions`), since those are rare and loads coalesce.
  *
- * **Marking read.** An open chat space says how far its reader has seen
- * (`mark_read`); the state sends `cord_chat_read_set` only past the marker
- * it holds, one at a time per space, the furthest asked winning once the
- * one on its way answers. The answer moves the marker; once it reaches
- * `last_seq` nothing is left unread or mentioning the reader, and short of
- * it the cord's counts load
- * again rather than guessing which messages in between were someone else's,
- * unless a mark already asked reaches `last_seq` and will answer for it. A
- * failed mark is logged at debug, and dropped unless a further one was asked
- * meanwhile, which is sent; the open space asks again on its next message,
- * scroll into view, or return to the page.
+ * **Marking read.** The answer to a mark (`mark_read`) moves the marker. Once it
+ * reaches `last_seq` nothing is left unread. Short of it, which messages in
+ * between were someone else's isn't guessed: the cord's counts load again, or a
+ * mark already asked that reaches `last_seq` settles it.
  *
- * **Spaces changing.** A `cord_spaces_changed` push loads the cord's counts
- * again (`reload`), so a chat space closed to the reader leaves them and one
- * opened to them, or made, joins.
- *
- * Every method reads nothing trackably but `sync`, which the state's own
- * effect calls, so a component may call them from an `$effect`.
+ * The methods that answer from the counts (`get`, `unread`, and the like) are
+ * reactive, and `sync` tracks what it follows. The rest read nothing trackably,
+ * so a component may call them from an `$effect`.
  *
  * @module
  */
@@ -84,13 +54,15 @@ export interface CordChatReadSpace {
 	last_seq: number;
 	/** The reader's marker: the `seq` read through, `0` with none. */
 	read_seq: number;
-	/** Messages past the marker someone else wrote, at most `CORD_CHAT_UNREAD_COUNT_MAX`. */
+	/**
+	 * Messages past the marker someone else wrote, at most
+	 * `CORD_CHAT_UNREAD_COUNT_MAX`, so a count at the cap means at least that many.
+	 */
 	unread: number;
 	/** Those of them that mention the reader, at most `unread`. */
 	mentions: number;
 }
 
-/** What `CordChatReadState` needs. */
 export interface CordChatReadStateOptions extends CordUnreadSources {
 	api: ThrowingApi<FrontendActionsApi>;
 	/** The signed-in actor, whose own messages count nothing; `null` while unknown. */
@@ -144,7 +116,7 @@ export class CordChatReadState implements CordSpaceReadState {
 		});
 	}
 
-	/** The reader's place in `space_id`, or `undefined` while its cord's counts haven't loaded. */
+	/** The reader's place in `space_id`, or `undefined` while the counts don't hold it. */
 	get(space_id: Uuid): CordChatReadSpace | undefined {
 		return this.spaces.get(space_id);
 	}
@@ -159,12 +131,12 @@ export class CordChatReadState implements CordSpaceReadState {
 		return this.spaces.get(space_id)?.unread ?? 0;
 	}
 
-	/** How many left to read in `space_id` mention the reader; `0` unknown. */
+	/** How many left to read in `space_id` mention the reader, `0` while unknown. */
 	mentions(space_id: Uuid): number {
 		return this.spaces.get(space_id)?.mentions ?? 0;
 	}
 
-	/** What the rail shows for `space_id`: its messages left to read, and how many mention the reader. */
+	/** What the rail shows for `space_id`, or `null` for nothing left to read, or while unknown. */
 	space_unread(space_id: Uuid): CordSpaceUnread | null {
 		const space = this.spaces.get(space_id);
 		if (!space?.unread) return null;
@@ -198,7 +170,7 @@ export class CordChatReadState implements CordSpaceReadState {
 	/**
 	 * Read the rail's cords, their subscriptions, and the page's visibility,
 	 * the only reads tracked, and load whatever counts they call for. The
-	 * state's own effect calls it on every change; tests call it themselves.
+	 * state's own effect calls it on every change.
 	 */
 	sync(): void {
 		this.#loader.sync();
@@ -228,7 +200,8 @@ export class CordChatReadState implements CordSpaceReadState {
 	/**
 	 * Load `cord_id`'s counts if they don't hold `space_id`, as for a chat
 	 * space opened that was made since they loaded; once more after a load
-	 * on its way, which may predate the space. Untracked.
+	 * on its way, which may predate the space. It doesn't wait out a failed
+	 * load's backoff. Untracked.
 	 */
 	ensure_space(cord_id: Uuid, space_id: Uuid): void {
 		untrack(() => {
@@ -240,7 +213,8 @@ export class CordChatReadState implements CordSpaceReadState {
 	 * Load `cord_id`'s counts again, once more after a load on its way, as
 	 * when its spaces or who sees them changed (`cord_spaces_changed`): a
 	 * space closed to the reader leaves the counts, and one opened to them
-	 * joins. A cord the state doesn't count is left alone. Untracked.
+	 * joins. While a failed load waits to be tried again, that try serves. A
+	 * cord the state doesn't count is left alone. Untracked.
 	 */
 	reload(cord_id: Uuid): void {
 		untrack(() => this.#loader.load(cord_id));
@@ -266,8 +240,10 @@ export class CordChatReadState implements CordSpaceReadState {
 	}
 
 	/**
-	 * Mark `space_id` read through `seq`, if that's past the marker held:
-	 * sent one at a time per space, the furthest asked winning. Untracked.
+	 * Mark `space_id` read through `seq`, if the counts hold the space and
+	 * that's past its marker: sent one at a time per space, the furthest asked
+	 * winning. A mark that fails is dropped, so ask again as the reader sees more.
+	 * Untracked.
 	 */
 	mark_read(cord_id: Uuid, space_id: Uuid, seq: number): void {
 		untrack(() => {
@@ -449,8 +425,8 @@ export class CordChatReadState implements CordSpaceReadState {
 }
 
 /**
- * A count as the rail shows it: the number, or past the server's cap, which
- * counts no further, the cap less one with a `+`.
+ * A count as the rail shows it: the number, or `99+` at
+ * `CORD_CHAT_UNREAD_COUNT_MAX` (100), where counting stops.
  */
 export const format_cord_chat_unread = (unread: number): string =>
 	unread > CORD_CHAT_UNREAD_COUNT_MAX - 1 ? `${CORD_CHAT_UNREAD_COUNT_MAX - 1}+` : String(unread);

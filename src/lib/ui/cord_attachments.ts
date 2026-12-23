@@ -1,13 +1,8 @@
 /**
- * The rules for a chat message's files on the client, apart from the state
- * that uploads them (`cord_attachment_uploads.svelte.ts`) so they can be
- * tested alone: what a file may be added as (`to_cord_attachment_check`, the
- * server's limits and name rule through their twins), the content type it's
- * declared as, whether it shows inline, and the words a picker and a log
- * show for one.
- *
- * A file's name is one its owner chose, so it's set apart from the app's
- * words wherever it's built into a string (`to_cord_isolated`).
+ * The rules for a chat message's files on the client: what a file may be added
+ * as, the server's limits and name rule through their twins, the content type
+ * it's declared as, and the words shown for one. The state that uploads them is
+ * `ui/cord_attachment_uploads.svelte.ts`.
  *
  * @module
  */
@@ -71,21 +66,18 @@ export interface CordAttachmentFileInfo {
 	readonly type: string;
 }
 
-/** What a file is added as: its name as the server will store it, and its content type. */
+/** What a file is added as: its name, trimmed as the server's rule trims it, and its declared content type. */
 export interface CordAttachmentAccepted {
 	name: string;
 	content_type: string;
 }
 
 /**
- * Whether a file may be added beside `count` others, and as what: refused
- * past `CORD_ATTACHMENT_MAX` files, over `CORD_ATTACHMENT_SIZE_MAX`
- * bytes, or with a name the server's rule (`CordAttachmentName`, the
- * cord name rules) refuses, each in words naming the file; else its name,
- * trimmed as the rule trims it, and its content type
- * (`to_cord_attachment_content_type`).
+ * Whether a file may be added to a message, and as what. It's refused, in words
+ * naming the file, past `CORD_ATTACHMENT_MAX` files, over
+ * `CORD_ATTACHMENT_SIZE_MAX` bytes, or with a name `CordAttachmentName`
+ * refuses. A content type never refuses it (`to_cord_attachment_content_type`).
  *
- * @param file - what the browser says of the file
  * @param count - how many files are already on the message
  */
 export const to_cord_attachment_check = (

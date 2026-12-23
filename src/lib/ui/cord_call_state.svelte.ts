@@ -1,107 +1,53 @@
 /**
  * The call state: the line this tab is on, and the watches that show who's on
  * the lines in view. One `CordCallState` lives in the root layout's context,
- * beside the cord list, so a call survives navigation, and the root layout
- * resets it on the same account change that resets the rest.
+ * so a call survives navigation, and the root layout resets it when the
+ * signed-in account changes.
  *
- * It holds one fuz_app `RoomClient` over the account's socket
- * (`create_room_rpc`), replaced on each reset, and one fuz_ui `RemoteAudio`,
- * which plays every peer of a call through one `AudioContext`. The room
- * notifications reach the room client through fuz_app's
- * `to_room_notification_handlers`, which the root layout passes to
+ * It holds one fuz_app `RoomClient` over the account's socket, replaced on each
+ * reset, and one fuz_ui `RemoteAudio`, which plays every peer of a call through
+ * one `AudioContext`. The room notifications reach the room client through
+ * fuz_app's `to_room_notification_handlers`, which the root layout passes to
  * `create_cord_rpc`.
  *
- * **Joining** (`join`) is one click, and it turns nothing on: it unlocks the
- * call's audio inside that click (a phone plays a peer who arrives later only
- * through a context the click resumed), wants a seat with the mic off in the
- * member state, and makes the call's `RtcMesh` there, never in an effect, so
- * a member coming or going can't remake it. Joining another line leaves the
- * one you're on first.
+ * **Joining** (`join`) is one click, and it turns nothing on. It unlocks the
+ * call's audio inside that click, since a phone plays a peer who arrives later
+ * only through a context the click resumed. It makes the call's `RtcMesh` there
+ * too, never in an effect, so a member coming or going can't remake it.
  *
- * **ICE servers** come from the server: each join answers them in its
- * `extra` (`{ice_servers}`, a TURN credential minted for the seat), which
- * the mesh reads on each seat (`ui/cord_line_wire.ts`, with the member
- * state's encoding), so a rejoin uses fresh credentials. An answer it
- * can't read is the mesh's `error`, and the call connects no one;
- * `connect_failed` says so in the call's controls, and the mesh's own
- * detail goes to the log.
+ * **ICE servers** come from the server: each join answers them in its `extra`
+ * (a TURN credential minted for the seat), which the mesh reads on each seat
+ * (`ui/cord_line_wire.ts`), so a rejoin uses fresh credentials.
  *
- * **The mic, the camera, and the screen** are each one fuz_ui `LocalMedia`,
- * off until `toggle_mic`, `toggle_camera`, or `toggle_screen`, released when
- * turned off or when the call ends; the browser's own "stop sharing" turns the
- * screen off the same way. The mic's level probe runs on the call's context.
- * `sync`, which an effect the state owns calls whenever what it reads
- * changes, sends each one's track to every peer in its slot
- * (`CORD_LINE_SLOTS`; the screen's sound, when it has any, in
- * `screen_audio`), keeps the member state saying whether the mic is live
- * (heard, not just starting), whether the camera is (`camera_live`), and
- * whether the screen is (`screen_live`), plays each peer's mic through
- * `RemoteAudio`, and each sharing peer's screen sound beside it under its own
- * id (`to_cord_screen_audio_id`), and reopens a socket closed as superseded
- * while a call is wanted (`ui/cord_socket.svelte.ts` tells why only then). On
- * the server the effect is a no-op, and tests call `sync` themselves. A
- * peer's camera and screen are theirs to show: the line's page reads them
- * from the mesh (`camera_tiles`, `screen_shares`).
+ * **The mic, the camera, and the screen** are each one fuz_ui `LocalMedia`, off
+ * until toggled, and released when turned off or when the call ends. The
+ * browser's own "stop sharing" turns the screen off the same way. `sync` sends
+ * their tracks, tells their state, and plays the peers' sound. A peer's camera
+ * and screen are for the line's page to show (`camera_tiles`, `stage_share`).
  *
- * **The stage** shows one peer's screen at a time: the newest share, as this
- * tab saw each one start (`sync` keeps the order), unless this tab pinned
- * another (`pin_screen`), until that one ends. Your own screen isn't on it.
+ * **Video is budgeted**, since every camera and screen goes to every peer
+ * (`cord_line_camera_size`, `CORD_LINE_SCREEN_OPTIONS`, `CORD_LINE_VIDEO_MAX`).
+ * The budget is this client's own: media goes browser to browser, so nothing on
+ * the server holds it.
  *
- * **Video is budgeted**, since every camera and screen goes to every peer:
- * the camera sends at a size that shrinks as the line fills
- * (`cord_line_camera_size`, applied to the live track as the seat count
- * changes), the screen at a low frame rate (`CORD_LINE_SCREEN_OPTIONS`), and
- * a camera or screen that's off can't turn on while `CORD_LINE_VIDEO_MAX`
- * are on, yours included (`video_capped`). These are this client's own
- * choices: media goes browser to browser, so nothing on the server holds
- * them.
+ * **How a call ends.** Leaving ends it here at once. A seat lost to a dropped
+ * connection isn't an end: the room client rejoins it on the next connection,
+ * naming the seat it held, and the mesh connects afresh. A seat the server ends,
+ * a join it refuses, or a rejoin it won't take back ends the call, and `ended`
+ * says why (`CordCallEnded`). Nothing rejoins then.
  *
- * **How a call ends.** Leaving ends it here at once. A seat lost to a
- * dropped connection isn't an end: the room client rejoins it on the next
- * connection, naming the seat it held, and the mesh connects afresh. A seat
- * the server ends, moved to a newer join of the same member (another tab or
- * device), removed (the member left the cord, or was removed or banned),
- * its access ended (the line was closed to them, while they stay in the
- * cord), or closed (the line was deleted), ends the call and records why in
- * `ended`, as does a join the server refuses, or a rejoin it won't take back
- * (the room client's `rejoin_refused`); nothing rejoins then. The room
- * client says when a seat is a rejoin (`seated`'s `rejoined`), which marks
- * the gap in the call's text.
- *
- * **Text** on a line goes to whoever's seated on it now, relayed by the
- * server, which keeps none of it, through the room's `room_send` beside the
- * mesh's signals (the envelopes tell them apart, `ui/cord_line_wire.ts`).
- * It lives in `texts`, for the call it came in: a message you send shows at
- * once as `pending` and settles as `sent` or `failed` (with words); one that
- * arrives is kept with its sender's actor, read from the room's members as it
- * lands, so a sender who leaves keeps their name. A rejoin keeps the call's
- * texts and adds a marker, since anything said while the seat was gone
- * never reached this tab; the last `CORD_LINE_TEXT_KEPT` are kept, and the
- * call's end clears them. `send_text` sends only while seated. `unread`
- * counts the messages that arrived while no view held `view_texts`, as the
- * line's page does while it shows the call; the call bar shows it.
+ * **Text** on a line goes to whoever's seated on it now, relayed by the server,
+ * which keeps none of it, through the room's `room_send` beside the mesh's
+ * signals (the envelopes tell them apart, `ui/cord_line_wire.ts`). It lives in
+ * `texts`, the last `CORD_LINE_TEXT_KEPT` entries, until the call ends. A rejoin
+ * keeps the texts and adds a marker (`CordLineRejoinMarker`).
  *
  * **Reactions** to a text ride `room_send` too, as on/off deltas each reactor
- * sends for their own (`ui/cord_line_wire.ts` has the envelope): one applies
- * to the held text whose key and sender's actor it names, its reactor the
- * room message's sender as the room's members say on arrival, and one for a
- * text not held is dropped. A text arriving with a key its sender already
- * used on a text held here takes none (its key is `null`), so a reaction
- * can't land on either, splitting views. A text's `reactions` stay across a
- * rejoin, a reactor leaving keeps theirs, and the call's end clears them with
- * the texts; they never count toward `unread`. `react` sends your own while
- * seated (`can_react`), showing it at once: the server never echoes a
- * payload to its sender, so nothing counts it twice. One that's refused or
- * lost with the connection is taken back, once nothing else of yours for
- * that text and emoji is on its way, to what the line last heard from you,
- * and the text says so (`reaction_error`), until its reactions next change.
- *
- * **Watches** are counted: the rail and a line's page may watch the same
- * line, and the watch goes once the last one lets go, after
- * `CORD_LINE_WATCH_LINGER`, so moving between pages doesn't re-watch every
- * line in view. A watch draws on the account's shared rate budget, and the
- * room client takes every watch again after a reconnect, so the rail
- * watches only the lines it shows.
+ * sends for their own. One applies to the held text whose key and sender's actor
+ * it names, its reactor the room message's sender as the room's members say on
+ * arrival, and one for a text not held is dropped. The server never echoes a
+ * payload to its sender, so your own shows at once and nothing counts it twice. A
+ * reactor who leaves keeps theirs.
  *
  * @module
  */
@@ -168,14 +114,15 @@ export const CORD_LINE_WATCH_LINGER = 30_000;
  * The most videos a line shows at once, each camera and each shared screen
  * counting as one: while this many are on, yours included, a camera or screen
  * that's off stays off (`CordCallState.video_capped`). Every video goes to
- * every peer, so each one adds an upload to every member's link and a decode
- * to every member's device. Advisory: each client counts for itself.
+ * every peer, so each one adds an upload per peer to its sender's link, and a
+ * download and a decode to every other member's device. Advisory: each client
+ * counts for itself.
  */
 export const CORD_LINE_VIDEO_MAX = 5;
 
 /**
  * The frame rate a shared screen sends at, at most: text and slides read as
- * well at a few frames a second, for a fraction of a camera's upload.
+ * well at a few frames a second, and cost less to upload.
  */
 export const CORD_LINE_SCREEN_FRAME_RATE = 5;
 
@@ -221,9 +168,7 @@ export interface CordLineCameraSize {
 /**
  * The size a camera sends at on a line with `seated` members, the sender
  * included: 720p for up to three, 540p for four or five, and 360p from six,
- * so a fuller line asks less of every member's upload.
- *
- * @param seated - the members on the line, the sender included
+ * since a camera uploads a copy to every peer.
  */
 export const cord_line_camera_size = (seated: number): CordLineCameraSize =>
 	seated <= 3
@@ -256,7 +201,8 @@ export interface CordCallEnded {
 	 * (they left the cord, or were removed or banned), `access_ended` (they're
 	 * still in the cord, but the line was closed to them), `room_closed` (the
 	 * line was deleted), or `refused` (the join or a rejoin was refused,
-	 * `error` says why). None is rejoined.
+	 * `error` says why). A rejoin refused because the seat moved is `moved`. None
+	 * is rejoined.
 	 */
 	reason: RoomSeatLostReason | 'refused';
 	/** The line a `moved` seat went to, `null` when the server didn't say. */
@@ -327,13 +273,15 @@ export interface CordLineMessage {
 	/** Unique for the page's life, so a view can key on it. */
 	id: number;
 	/**
-	 * The id its sender picked for it, which reactions name; `null` for a
-	 * received one without a key this client can read, which takes none.
+	 * The id its sender picked for it, which reactions name. `null` for a received
+	 * one without a key this client can read, or whose key its sender already used
+	 * on a text held here: it takes no reactions.
 	 */
 	key: string | null;
 	/**
-	 * The sender's actor, as the room's members said when it arrived; `self`
-	 * for this tab's own, and `null` for a sender the room didn't know.
+	 * The sender's actor, as the room's members said when it arrived, so it holds
+	 * after they leave; `self` for this tab's own, and `null` for a sender the room
+	 * didn't know.
 	 */
 	from: Uuid | 'self' | null;
 	/** Trimmed, at most `CORD_LINE_TEXT_MAX` code points; plain text. */
@@ -343,7 +291,10 @@ export interface CordLineMessage {
 	error: string | null;
 	/** Its reactions, in the palette's order; empty with none. */
 	reactions: ReadonlyArray<CordLineReaction>;
-	/** The words for your own reaction to it that didn't go through, else `null`. */
+	/**
+	 * The words for your own reaction to it that didn't go through, until its
+	 * reactions next change, else `null`.
+	 */
 	reaction_error: string | null;
 }
 
@@ -385,7 +336,7 @@ export interface CordCallStateOptions {
 	create_mesh?: (room: RtcMeshRoom) => CordCallMesh;
 	/** Defaults to one over the browser's Web Audio. */
 	remote_audio?: RemoteAudio;
-	/** Builds the mic; defaults to a `LocalMedia` probing on the call's context. */
+	/** Builds the mic; defaults to a `LocalMedia` probing through `create_cord_mic_level_probe`. */
 	create_mic?: (get_context: () => AudioContext | null) => LocalMedia;
 	/**
 	 * Builds the camera; defaults to a `LocalMedia` asking for
@@ -495,17 +446,26 @@ export class CordCallState {
 	rooms: RoomClient;
 	/** The call's remote audio, one for the page's life. */
 	readonly remote_audio: RemoteAudio;
-	/** The mic, off unless a call has it on. */
+	/**
+	 * The mic, off unless a call has it on. Its `error` says why a start failed or
+	 * it was cut off, until the next start or the call's end.
+	 */
 	readonly mic: LocalMedia;
-	/** The camera, off unless a call has it on. */
+	/** The camera, off unless a call has it on. Its `error` is as `mic`'s. */
 	readonly camera: LocalMedia;
-	/** The screen, off unless a call shares it. */
+	/**
+	 * The screen, off unless a call shares it. Its `error` says why a start failed,
+	 * a cancelled picker included, until the next start or the call's end.
+	 */
 	readonly screen: LocalMedia;
 	/** The peer whose screen this tab pinned to the stage, until their share ends. */
 	stage_pin: MemberId | null = $state.raw(null);
 	/** The line this tab is on, or `null`. */
 	call: CordCall | null = $state.raw(null);
-	/** Why the last call ended, when the server ended or refused it; cleared by the next `join` and by `dismiss_ended`. */
+	/**
+	 * Why the last call ended, when the server ended or refused it, until the next
+	 * `join`, `dismiss_ended`, or `reset`.
+	 */
 	ended: CordCallEnded | null = $state.raw(null);
 	/** The call's text, oldest first, at most `CORD_LINE_TEXT_KEPT`; empty with no call. */
 	texts: ReadonlyArray<CordLineTextEntry> = $state.raw([]);
@@ -566,18 +526,15 @@ export class CordCallState {
 	}
 
 	/**
-	 * Whether this tab's call can't connect: its mesh has an error (the ICE
-	 * servers the join answered couldn't be read, or a peer couldn't be made).
-	 * The detail is the mesh's, logged; the controls show cord's words.
+	 * Whether the call's mesh has failed since it was last seated: it connects no
+	 * one when the ICE servers couldn't be read, and misses a member whose peer
+	 * couldn't be made. The mesh's `error` is a diagnostic, not words to show.
 	 */
 	get connect_failed(): boolean {
 		return this.call !== null && this.call.mesh.error !== null;
 	}
 
-	/**
-	 * Where this tab's call stands, `null` with no call. A getter, since the
-	 * room's `seat_status` is one.
-	 */
+	/** Where this tab's call stands, `null` with no call. */
 	get phase(): CordCallPhase | null {
 		const { call } = this;
 		if (!call) return null;
@@ -614,10 +571,7 @@ export class CordCallState {
 		return this.screen_live && (this.screen.stream?.getAudioTracks().length ?? 0) > 0;
 	}
 
-	/**
-	 * Whether this browser can share a screen at all; phones can't, and the
-	 * share button hides there.
-	 */
+	/** Whether this browser can share a screen at all, which phone browsers can't. */
 	get can_share_screen(): boolean {
 		return this.screen.deps.get_display_media !== null;
 	}
@@ -745,8 +699,7 @@ export class CordCallState {
 	 * words and nothing sent. A taken one shows in `texts` at once as
 	 * `pending`, then settles as `sent`, or `failed` or `unknown` with words.
 	 *
-	 * @returns at once, whether it took the text, so a form clears its draft
-	 * then, and how it will settle, so a form can give the draft back
+	 * @returns at once, whether it took the text, and if so how it will settle
 	 */
 	send_text(text: string): CordTextSent {
 		return untrack((): CordTextSent => {
@@ -796,9 +749,9 @@ export class CordCallState {
 	 * once; one that doesn't go through (refused, or lost with the
 	 * connection) is taken back here once nothing else of yours for that text
 	 * and emoji is on its way, and the text says so (`reaction_error`).
-	 * Reactions never count toward `unread`.
 	 *
-	 * @returns whether it went out: `false` when `can_react` is
+	 * @returns whether it went out: `false` when the call doesn't hold the text, or
+	 * `can_react` is `false` for it
 	 */
 	react(text_id: number, emoji: CordReactionEmoji): boolean {
 		return untrack((): boolean => {
@@ -876,7 +829,7 @@ export class CordCallState {
 	}
 
 	/**
-	 * `space_id`'s room, while a watch or this tab's seat has made it. Makes
+	 * `space_id`'s room, once `watch` or `join` has made it, until `reset`. Makes
 	 * no room, so a template may call it before the watch does.
 	 */
 	line_room(space_id: Uuid): RoomState | undefined {
@@ -885,7 +838,7 @@ export class CordCallState {
 
 	/**
 	 * Why the server took `space_id`'s line from this tab, as far as it saw:
-	 * its watch's end, else the end of this tab's call on it (a refused join
+	 * its watch's end, else the end of this tab's call on it (a `refused` one
 	 * aside), else `null`. It outlives the line's page, so the not-found view
 	 * that replaces the page can say why; a new watch clears the watch's, and
 	 * `dismiss_ended` the call's.
@@ -915,11 +868,11 @@ export class CordCallState {
 	/**
 	 * Whether `space_id`'s line seats as many as it can and this tab isn't on
 	 * it, as its watch sees it, so the page can say so before a join the
-	 * server would refuse (`room_full` still covers a race). The viewer's own
-	 * seat from another tab or device doesn't count: joining here moves it.
+	 * server would refuse (`room_full` still covers a race). `false` while no
+	 * watch shows who's on it.
 	 *
-	 * @param space_id - the line
-	 * @param self_actor_id - the viewer's actor, whose seats don't count
+	 * @param self_actor_id - the viewer's actor, whose seat from another tab or
+	 * device doesn't count: joining here moves it
 	 */
 	is_full(space_id: Uuid, self_actor_id: Uuid | null): boolean {
 		if (this.is_on(space_id)) return false;
@@ -930,8 +883,8 @@ export class CordCallState {
 
 	/**
 	 * Join `line`. Call it synchronously from the Join click: it unlocks the
-	 * call's audio in that gesture. Leaves another line first; joining the one
-	 * you're on does nothing. The mic stays off.
+	 * call's audio in that gesture, which is all it does for the line you're on.
+	 * Leaves another line first. The mic stays off.
 	 */
 	join(line: CordLine): void {
 		// before anything else, so it's still inside the click
@@ -968,7 +921,7 @@ export class CordCallState {
 		});
 	}
 
-	/** Turn the mic on or off. Call it from a click: the browser asks for the mic then. */
+	/** Turn the mic on or off, on a call. Call it from a click: the browser asks for the mic then. */
 	toggle_mic(): void {
 		untrack(() => {
 			if (!this.call) return;
@@ -1020,7 +973,9 @@ export class CordCallState {
 
 	/**
 	 * Watch `space_id`'s line, counted with its other holders. A watch the
-	 * server refused or ended is asked for again when a holder takes it.
+	 * server refused or ended is asked for again when a holder takes it. Each
+	 * watched line draws on the account's shared rate budget, again on every
+	 * reconnect, so watch only the lines in view.
 	 *
 	 * @returns the release, which lets the watch go once nobody else holds it,
 	 * after `CORD_LINE_WATCH_LINGER`; safe to call twice, and after a `reset`
@@ -1033,7 +988,6 @@ export class CordCallState {
 					this.#timers.clear_timeout(entry.linger);
 					entry.linger = null;
 				}
-				// a watch the server refused or ended is taken again by a new holder
 				const room = this.rooms.room(space_id);
 				if (!room.want_watch && !room.watching) void room.watch();
 			} else {
@@ -1053,9 +1007,8 @@ export class CordCallState {
 	}
 
 	/**
-	 * The lines watched now, lingering ones included. No view reads it: it's
-	 * the counted watches as this state holds them, apart from the room
-	 * client's, for the tests to check a linger and a reset against.
+	 * The lines held by `watch`, lingering ones and ones the server refused or
+	 * ended included.
 	 */
 	get watched(): Array<string> {
 		return [...this.#watches.keys()];
@@ -1084,17 +1037,17 @@ export class CordCallState {
 	}
 
 	/**
-	 * Keep the call in step with what it reads: the mic's, the camera's, and
-	 * the screen's tracks to every peer, the camera sized for the seat count,
-	 * the member state saying whether each is live, each peer's mic playing and
-	 * each sharing peer's screen sound, the order the shares started in, and a
-	 * superseded socket reopened while a call is wanted. A call the server
-	 * ended or refused is ended by the room's listener, not here. The state's
-	 * own effect calls it; tests call it directly.
+	 * Bring the call in step with what it reads. Sends every peer the mic, the
+	 * camera, and the screen with its sound, sizes the camera for the seat count,
+	 * and tells the member state. Plays each peer's mic, and the screen sound of
+	 * those sharing, and keeps the order the shares started in. Reopens a
+	 * superseded socket while a call is wanted (`ui/cord_socket.svelte.ts` tells why
+	 * only then). The state's own effect calls it whenever what it reads changes.
 	 */
 	sync(): void {
 		const call = this.call;
 		if (!call) return;
+		// the server ended or refused it: `#check_ended` ends the call
 		if (!call.room.want_seat) return;
 		if (this.#socket.superseded) this.#socket.reopen();
 		const own = call.room.seat?.member_id;
@@ -1227,7 +1180,7 @@ export class CordCallState {
 
 	/**
 	 * Take a message from `call`'s room, if it's a text or a reaction for
-	 * everyone. Its sender is read from the room's members as it lands.
+	 * everyone.
 	 */
 	#receive_message(call: CordCall, message: RoomMessageParams): void {
 		if (this.call !== call) return;
@@ -1236,8 +1189,8 @@ export class CordCallState {
 		const sender = call.room.members.find((m) => m.member_id === message.from)?.actor_id ?? null;
 		const text = decode_cord_line_text(message.payload);
 		if (text !== null) {
-			// a key its sender already used on a text held here would let a
-			// reaction land on either, splitting views, so the later takes none
+			// a reaction names its text by key and sender, so of two held under one
+			// key only the first takes any
 			const key = text.key !== null && this.#find_keyed_text(text.key, sender) ? null : text.key;
 			this.#append_text({
 				kind: 'text',

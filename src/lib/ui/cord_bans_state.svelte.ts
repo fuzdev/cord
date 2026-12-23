@@ -3,11 +3,6 @@
  * and lifting a ban. Banning is `CordMembersState`'s, since it removes a
  * member.
  *
- * `fetch` reads no reactive state trackably, so a page may call it from an
- * `$effect`. A response for a cord the state has since moved off is
- * dropped, and an unban's follow-up reload is skipped once the state has
- * moved to another cord.
- *
  * @module
  */
 
@@ -27,24 +22,28 @@ export class CordBansState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
 	readonly list: AsyncSlot = new AsyncSlot();
-	/** Lifted bans, by the actor id the ban names. */
+	/** The calls that lift a ban, by the actor id it names. */
 	readonly unban: KeyedAsyncSlot<Uuid, CordBanDeleteOutput> = new KeyedAsyncSlot();
 
-	/** The cord whose bans are loaded, or `null` before the first fetch. */
+	/** The cord last fetched for, set as its fetch starts, or `null` before the first. */
 	cord_id: Uuid | null = $state.raw(null);
 	/** The cord `bans` came from, once a fetch has succeeded for it. */
 	loaded_cord_id: Uuid | null = $state.raw(null);
 	/** The bans, newest first. */
 	bans: Array<CordBanJson> = $state.raw([]);
 
-	// the bans being lifted, through the reload after, each with its call's token
+	/** The bans being lifted, through the reload after, each with its call's token. */
 	readonly #unbanning: SvelteMap<Uuid, symbol> = new SvelteMap();
 
 	constructor(options: CordsStateOptions) {
 		this.#api = options.api;
 	}
 
-	/** Load the bans of `cord_id`, forgetting another cord's. */
+	/**
+	 * Load the bans of `cord_id`, forgetting another cord's. A failure is on
+	 * `list`, and leaves the bans already held. Untracked, so a page may call it
+	 * from an `$effect`.
+	 */
 	async fetch(cord_id: Uuid): Promise<void> {
 		untrack(() => {
 			if (this.cord_id !== cord_id) {
@@ -69,10 +68,12 @@ export class CordBansState {
 	}
 
 	/**
-	 * Lift the ban on `actor_id`, then reload the list. Does nothing while
-	 * lifting it is already running.
+	 * Lift the ban on `actor_id`, then reload the list, after a failure too. Does
+	 * nothing before the first `fetch`, or while lifting it is already running.
 	 *
-	 * @returns whether the call succeeded (the error is on `unban`)
+	 * @returns `true` when the ban is gone, by this call or before it. A failure's
+	 * error is on `unban`, which a `fetch` of another cord clears. Such a fetch
+	 * before the server answers makes this `false`, though the ban may be lifted.
 	 */
 	async lift(actor_id: Uuid): Promise<boolean> {
 		const cord_id = this.cord_id;

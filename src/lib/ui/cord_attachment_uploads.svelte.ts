@@ -1,51 +1,25 @@
 /**
- * The files a chat space's form carries before its message is sent: each
- * one checked as it's added, uploaded, and held by the hash the server
- * answered until the message lands.
- *
- * A chat space's page (`CordChatSpace.svelte`) builds one for its space and
- * hands it to its `CordAttachmentPicker`. `add` takes files from the picker's
- * button, a drop, or a paste, checking each first (`cord_attachments.ts`:
- * the count, the size, the name rule, the content type, which falls back to
- * `application/octet-stream`): one refused is left out, with words naming it
- * in `refusals`, and the rest join `files` as `queued`. An image the log
- * would show inline gets a preview URL, revoked when the file goes.
+ * The files a chat space's form carries before its message is sent: each one
+ * checked as it's added, uploaded, and held by the hash the server answered
+ * until the message lands.
  *
  * **Uploading.** Files upload one at a time, in the order added, over the
- * injected `CordAttachmentTransport` (`create_cord_attachment_xhr_transport`
- * in a browser): the raw bytes to `POST /api/attachments` with the cord, the
- * space, the name, and the content type in the query. The server takes one
- * upload per account at a time, across every tab and actor, so a refusal
- * for that (`cord_chat_attachment_upload_busy`, a `429`, or a `503` when the
- * server is at its own bound) isn't a failure: the file goes back to
- * `waiting`, nothing else starts, and it's tried again after the server's
- * `Retry-After`, else after a wait that grows from
- * `CORD_ATTACHMENT_BUSY_RETRY_DELAY` to `CORD_ATTACHMENT_BUSY_RETRY_DELAY_MAX`,
- * for as long as the file stays. An upload names no acting actor, as no cord
- * request from this client does, so the server reads it as the same actor
- * the message's create will be, which only it may then name the file as
- * (the server's possession rule). Progress shows as `loaded`; `remove` takes
- * a file off, aborting its upload. Any other refusal, or no answer, leaves
- * the file `failed` with a `RequestError`, which a component words
- * through `cord_errors.ts` (`CORD_ATTACHMENT_UPLOAD_REQUEST_ERROR_REASONS`),
- * until `retry` queues it again.
+ * injected `CordAttachmentTransport`. The server takes one upload per account at
+ * a time, across every tab and actor, and only so many in all. Past either it
+ * answers `cord_chat_attachment_upload_busy`, which isn't a failure: the file is
+ * `waiting`, nothing else starts, and it's tried again for as long as it stays,
+ * after the server's `Retry-After` or a wait that grows to
+ * `CORD_ATTACHMENT_BUSY_RETRY_DELAY_MAX`. Any other refusal, or no answer, leaves
+ * the file `failed` until `retry` queues it again.
  *
- * **Sending.** `ready` waits until no file is still on its way, then answers
- * the files as the message's create names them (`hash`, `name`,
- * `content_type`), or, with a file `failed`, words for why the message can't
- * go. The message's nonce (`take_nonce`) is kept here with its files and
- * the text it was sent with, until `clear` or until the form changes (a
- * file added or taken off, other text), so a
- * send that failed or whose outcome is unknown is sent again under the same
- * key with the same hashes, nothing uploaded twice; the server answers a
- * repeat with the message it first wrote. `clear`, once the message lands,
- * takes every file off and starts a fresh nonce, as `landed` does when a
- * message under the nonce turns up some other way (a send whose outcome was
- * unknown, found written). `reupload` sends every uploaded file again, for a
- * create the server refused as naming a file it doesn't hold as the
- * uploader's. A busy server's `Retry-After` is never waited less than
- * `CORD_ATTACHMENT_BUSY_RETRY_DELAY`. `dispose`, as the page closes, aborts
- * what's on its way, settles a waiting `ready` as not sent, and stops.
+ * An upload names no acting actor, and neither does the message's create, so the
+ * server reads both as the same one. It must be: a message may name only files
+ * its own author uploaded.
+ *
+ * **Sending.** A send takes its nonce here (`take_nonce`), then waits for the
+ * files (`ready`). Both stay when the send fails or its outcome is unknown, so
+ * it goes again under the same nonce, and the server answers a repeat with the
+ * message it first wrote. `clear` lets them go once the message lands.
  *
  * @module
  */
@@ -68,7 +42,10 @@ import {
 	CORD_CHAT_MESSAGE_NOT_OPEN_MESSAGE
 } from './cord_errors.ts';
 
-/** The first wait before a busy upload is tried again, in milliseconds, absent a `Retry-After`. */
+/**
+ * The first wait before a busy upload is tried again, in milliseconds, and the
+ * least a `Retry-After` is waited, whatever it says.
+ */
 export const CORD_ATTACHMENT_BUSY_RETRY_DELAY = 1_000;
 
 /** The longest wait between a busy upload's tries, in milliseconds, absent a `Retry-After`. */
@@ -98,7 +75,7 @@ export interface CordAttachmentUploadAnswer {
 	status: number;
 	/** The answer's JSON body, `null` when it had none or it didn't parse. */
 	body: unknown;
-	/** The `Retry-After` header in seconds, `null` without one. */
+	/** The `Retry-After` header's seconds, `null` without one or when it isn't a number. */
 	retry_after: number | null;
 }
 
@@ -125,9 +102,8 @@ const default_timers: CordAttachmentTimers = {
 };
 
 /**
- * Where a file stands: `queued` for its turn, `uploading`, `waiting` while
- * the server is busy with another of the account's uploads, `uploaded`, or
- * `failed`.
+ * Where a file stands: `queued` for its turn, `uploading`, `waiting` to try
+ * again after the server was too busy to take it, `uploaded`, or `failed`.
  */
 export type CordAttachmentStatus = 'queued' | 'uploading' | 'waiting' | 'uploaded' | 'failed';
 
@@ -149,11 +125,13 @@ export interface CordAttachmentPending {
 	loaded: number;
 	/** The hash the server answered, once `uploaded`. */
 	hash: CordChatAttachmentUploadOutput['hash'] | null;
-	/** Why it `failed`, else `null`. */
+	/**
+	 * Why it `failed`, else `null`. Word it with
+	 * `CORD_ATTACHMENT_UPLOAD_REQUEST_ERROR_REASONS` (`ui/cord_errors.ts`).
+	 */
 	error: RequestError | null;
 }
 
-/** What `CordAttachmentUploads` needs. */
 export interface CordAttachmentUploadsOptions {
 	transport: CordAttachmentTransport;
 	/** The space's cord. */
@@ -175,7 +153,6 @@ const default_object_urls = (): CordAttachmentObjectUrls | null =>
 		? { create: (blob) => URL.createObjectURL(blob), revoke: (url) => URL.revokeObjectURL(url) }
 		: null;
 
-/** Whether a file is still on its way. */
 const is_on_its_way = (status: CordAttachmentStatus): boolean =>
 	status === 'queued' || status === 'uploading' || status === 'waiting';
 
@@ -205,7 +182,7 @@ export class CordAttachmentUploads {
 	/** The wait before a busy upload goes again; nothing else starts meanwhile. */
 	#busy_timer: unknown = null;
 	#busy_delay = CORD_ATTACHMENT_BUSY_RETRY_DELAY;
-	/** Called each time the files change, so `ready` can see whether they're done. */
+	/** Each waiting `ready`: `#changed` asks its `check` whether the files are done. */
 	#waiters: Array<{ check: () => boolean; close: () => void }> = [];
 	#disposed = false;
 
@@ -219,15 +196,9 @@ export class CordAttachmentUploads {
 	}
 
 	/**
-	 * The key the message's create is sent under: made with the first send,
-	 * kept through every retry until `clear`.
-	 */
-	/**
-	 * The nonce to send the files with `text` under: the one the last send
-	 * took while the form still holds what it sent, else a fresh one, so a
-	 * form changed since is a new message and never answered as the first.
-	 *
-	 * @param text - the text the send carries
+	 * The nonce to send the files with `text` under: the last send's while the
+	 * files and the text are the same, so sending again can't post twice, else a
+	 * fresh one.
 	 */
 	take_nonce(text: string): string {
 		if (this.#nonce === null || this.#sent_text !== text) {
@@ -237,7 +208,10 @@ export class CordAttachmentUploads {
 		return this.#nonce;
 	}
 
-	/** The nonce while the form holds what a send took it for, else `null`. */
+	/**
+	 * The nonce `take_nonce` would give again for the text it last took, or `null`
+	 * when it would make a fresh one.
+	 */
 	get peek_nonce(): string | null {
 		return this.#nonce;
 	}
@@ -246,9 +220,10 @@ export class CordAttachmentUploads {
 	 * Clear the files when the message sent under their nonce is found
 	 * written, as after a send whose outcome was unknown.
 	 *
-	 * @param nonce - the nonce of a message of the signed-in actor's just held
-	 * @returns the text that send carried when it was theirs, and they were
-	 * cleared, else `null`
+	 * @param nonce - of a message by the signed-in actor, since every reader sees
+	 * the nonces
+	 * @returns the text that send carried, or `null` when the nonce isn't the
+	 * files', and nothing was cleared
 	 */
 	landed(nonce: string): string | null {
 		if (this.#nonce === null || this.#nonce !== nonce) return null;
@@ -278,7 +253,8 @@ export class CordAttachmentUploads {
 	}
 
 	/**
-	 * Add files, checking each (the module doc), and start uploading them.
+	 * Add files, checking each (`to_cord_attachment_check`), and start uploading
+	 * them. One refused is left out, with words naming it in `refusals`.
 	 *
 	 * @returns how many were added
 	 */
@@ -317,7 +293,10 @@ export class CordAttachmentUploads {
 		return added.length;
 	}
 
-	/** Take a file off, aborting its upload or its wait. */
+	/**
+	 * Take a file off, aborting its upload or its wait. A send waiting in `ready`
+	 * goes on without it, under the same nonce.
+	 */
 	remove(key: number): void {
 		const file = this.files.find((f) => f.key === key);
 		if (!file) return;
@@ -340,7 +319,8 @@ export class CordAttachmentUploads {
 
 	/**
 	 * Wait until no file is on its way, then answer what the message's create
-	 * names, in the order added, or words for why it can't be sent.
+	 * names, in the order added, or words for why it can't be sent: a file
+	 * `failed`, or `dispose` was called.
 	 */
 	ready(): Promise<Result<CordAttachmentsReady, { message: string }>> {
 		return new Promise((resolve) => {
@@ -367,7 +347,7 @@ export class CordAttachmentUploads {
 		});
 	}
 
-	/** Take every file off, aborting what's on its way, and start a fresh nonce: the message landed. */
+	/** Take every file off, aborting what's on its way, and retire the nonce: the message landed. */
 	clear(): void {
 		const { files } = this;
 		this.files = [];
@@ -377,7 +357,7 @@ export class CordAttachmentUploads {
 		this.#changed();
 	}
 
-	/** Clear, and take no more files: the page closed. */
+	/** Clear, settle a waiting `ready` as not sent, and take no more files: the page closed. */
 	dispose(): void {
 		this.#disposed = true;
 		// a send still waiting on the files is for a page that's gone: it
@@ -462,9 +442,8 @@ export class CordAttachmentUploads {
 			return;
 		}
 		if (error_code === ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_BUSY) {
-			// not a failure: another of the account's uploads, maybe another
-			// tab's, holds the server's one slot; wait it out
-			// never sooner than the first wait, whatever a proxy's header says
+			// not a failure: the server is at a bound, the account's or its own; wait
+			// it out, never sooner than the first wait, whatever a proxy's header says
 			const delay =
 				retry_after === null
 					? this.#busy_delay
