@@ -116,6 +116,17 @@ describe('CordCatchUp', () => {
 		assert.strictEqual(reads[2]!.missed_since, 1);
 	});
 
+	test('a stop while a read runs drops the one asked for after it, and tells no failure', async () => {
+		const { catch_up, reads, stopped } = create_held();
+		void catch_up.run();
+		void catch_up.run();
+		catch_up.stop();
+		reads[0]!.done();
+		await wait();
+		assert.strictEqual(reads.length, 1);
+		assert.deepEqual(stopped, []);
+	});
+
 	test('a stop drops the retry, and a load since starts the reads again', async () => {
 		const { catch_up, reads, timers, stopped } = create_held();
 		catch_up.set_subscribed(1);

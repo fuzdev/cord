@@ -103,7 +103,7 @@ export interface CordCatchUpOptions {
 	is_ready: () => boolean;
 	/** Whether a failure ends the reads for good. */
 	stops: (error: unknown) => boolean;
-	/** Called with the failure that ended them. */
+	/** Called with a read's failure that `stops` accepts, also when that read was still running as `stop` was called. */
 	on_stopped?: (error: unknown) => void;
 	timers?: CordCatchUpTimers;
 }
@@ -204,6 +204,7 @@ export class CordCatchUp {
 
 	async #read_all(epoch: number): Promise<void> {
 		let newer: boolean;
+		let ended = false;
 		do {
 			this.#again = false;
 			const since = this.#since;
@@ -215,6 +216,7 @@ export class CordCatchUp {
 				if (since !== null && since === this.#reading_since) this.#covered_since = since;
 			} else if (this.#options.stops(this.slot.error_data)) {
 				this.stop();
+				ended = true;
 				break;
 			}
 			newer = this.#since !== null && this.#since !== since;
@@ -222,7 +224,7 @@ export class CordCatchUp {
 		this.#promise = null;
 		this.#reading_since = null;
 		if (this.#stopped) {
-			this.#options.on_stopped?.(this.slot.error_data);
+			if (ended) this.#options.on_stopped?.(this.slot.error_data);
 		} else if (this.slot.status === 'success') {
 			this.#backoff.reset();
 		} else {
@@ -233,6 +235,7 @@ export class CordCatchUp {
 	/** Read nothing more until `resume`, as when the view learns another way that its space is gone. */
 	stop(): void {
 		this.#stopped = true;
+		this.#again = false;
 		this.#covered_since = null;
 		this.#reading_since = null;
 		this.#backoff.cancel();
