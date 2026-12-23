@@ -2,12 +2,10 @@
 	/**
 	 * A chat or forum space's approval switch, on its settings page: whether
 	 * its members' posts follow the cord's switch or always wait for approval
-	 * (`cord_space_approval_set`). A line never asks, so its page shows none.
-	 * The cord's owners change it, picking from two buttons, each option's
-	 * meaning beside them so what one opens reads before it's pressed; its
-	 * stewards see how it stands, what that means, and that the owners change
-	 * it. "follow the cord" says which way the cord has it now, live as the
-	 * cord's switch flips.
+	 * (`cord_space_approval_set`). Don't render it for a line, whose text never
+	 * waits.
+	 *
+	 * The cord's owners change it, and its stewards see how it stands.
 	 *
 	 * @module
 	 */

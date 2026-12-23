@@ -1,15 +1,14 @@
 <script lang="ts">
 	/**
 	 * Changing who sees a space, on its settings page, for the cord's owners and
-	 * stewards. A restricted space shows its list as a checkbox per plain
-	 * member (`CordMemberPicker`; the owners and stewards always see it),
-	 * each change sent as it's made (`cord_space_member_add` or `_remove`),
-	 * and a button that opens it to everyone in the cord. An open space
-	 * offers to choose who sees it: the picker opens over the space's list,
-	 * which an open space keeps as its draft (changes to it reach no one
-	 * while it's open), and a button keeps the space to the people chosen.
-	 * Opening a space keeps its list, so restricting it again brings the
-	 * same people back.
+	 * stewards: a checkbox per plain member (`CordMemberPicker`; the owners and
+	 * stewards always see it), and a button that keeps the space to the people
+	 * chosen or opens it to everyone in the cord.
+	 *
+	 * Each change to the list is sent as it's made (`cord_space_member_add` or
+	 * `_remove`), an open space's too, though the list decides who sees the space
+	 * only while it's restricted. So "cancel" undoes none of them, and opening a
+	 * space keeps its list for when it's restricted again.
 	 *
 	 * @module
 	 */

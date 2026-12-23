@@ -1,16 +1,9 @@
 <script lang="ts">
 	/**
-	 * Who sees a space, at the top of its page: "Seen by everyone in this
-	 * cord." for an open one, and for a restricted one its audience in words,
-	 * each name in a bidi isolate (`<bdi>`), as `CordMessageLog` names authors
-	 * (`CordSpaceAudienceState.parts`: the members chosen, named up to a few
-	 * and then counted, then the cord's owners and stewards), under the
-	 * page's header, which carries the glyph the rail shows it with. The full
-	 * list of who sees a restricted space, each owner and steward marked as
-	 * one, is a disclosure under it, which opens by keyboard as by pointer.
-	 * A restricted space's list loads as the page opens. For the cord's
-	 * owners and stewards, a quiet "change" link beside the line goes to
-	 * where it's changed (`change_href`).
+	 * Who sees a space, in words (`CordSpaceAudienceState.parts`), at the top of its
+	 * page. For a restricted one it loads the space's list. Once that and the cord's
+	 * members are in, a disclosure under the line lists everyone who sees the space.
+	 * A failed load shows no error here: until one succeeds, the line has no names.
 	 *
 	 * @module
 	 */

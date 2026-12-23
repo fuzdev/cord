@@ -4,7 +4,8 @@
 	 * peer connections in this page and plays back as a call would, with the
 	 * receiver's stats each second. The network is perfect here, so trouble
 	 * in these numbers comes from this machine's audio or load, not a
-	 * connection. It reads one stream for its lifetime; key it on the stream.
+	 * connection. A call keeps the stream it started with, so remount this for
+	 * a new one.
 	 *
 	 * @module
 	 */

@@ -1,12 +1,13 @@
 <script lang="ts">
 	/**
-	 * The reaction palette under a message, a chat message's and a line
-	 * text's alike, in the log's flow so its scroll box never clips it, framed
-	 * as its own surface so it doesn't read as the chips: each emoji of
-	 * `CORD_REACTION_EMOJIS` named in words, pressed where you've reacted
-	 * with it. Its first option takes focus as it opens. A pick, or Escape
-	 * (heard as it bubbles from its buttons), is the owner's to close it on,
-	 * focus going back to its control.
+	 * The reaction palette under a message, for a chat message and a line's text
+	 * alike: each emoji of `CORD_REACTION_EMOJIS` named in words, pressed where
+	 * you've reacted with it. It sits in the log's flow so its scroll box never
+	 * clips it, framed as its own surface so it doesn't read as the chips. Its
+	 * first option takes focus as it opens.
+	 *
+	 * It doesn't close itself: on `onpick` and `onclose` its owner closes it and
+	 * gives focus back to its control.
 	 *
 	 * @module
 	 */
@@ -25,13 +26,13 @@
 	}: {
 		/** The id its control's `aria-controls` names. */
 		id: string;
-		/** Its accessible name, its control's. */
+		/** Its accessible name, the same as its control's. */
 		label: string;
 		/** Whether you've reacted with `emoji`. */
 		reacted: (emoji: CordReactionEmoji) => boolean;
-		/** A pick of `emoji`. */
+		/** An emoji was pressed: add your reaction, or take it back if you've `reacted`. */
 		onpick: (emoji: CordReactionEmoji) => void;
-		/** Escape. */
+		/** Escape was pressed on one of its buttons. */
 		onclose: () => void;
 		/** The palette's element while it's mounted, so its owner can tell whether focus is in it. */
 		el?: HTMLElement | null;

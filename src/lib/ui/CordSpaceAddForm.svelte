@@ -1,14 +1,10 @@
 <script lang="ts">
 	/**
-	 * The form for adding a space to a cord: its kind, chosen from `kinds`
-	 * (the overview's `cord_space_addable_kinds`, the kinds the build mounts
-	 * and this frontend can show; never empty, the first chosen at first),
-	 * who sees it, everyone in the cord (the default) or only the people
-	 * chosen, the second opening a checkbox per plain member (`members`;
-	 * the cord's owners and stewards always see it, and the form says so),
-	 * then its name, through `CordNameForm`. The overview shows it open when
-	 * the cord has no spaces, and behind an "add a space" button otherwise,
-	 * with `oncancel` closing it again.
+	 * The form for adding a space to a cord: its kind (the first of `kinds` to
+	 * start with), who sees it, and its name, through `CordNameForm`. Everyone
+	 * in the cord sees it by default. "Only the people you choose" opens a
+	 * checkbox per member in `members`, and choosing no one, or submitting while
+	 * `members` is `null`, adds a space only the cord's owners and stewards see.
 	 *
 	 * @module
 	 */
@@ -35,7 +31,7 @@
 		pending = false,
 		error = null
 	}: {
-		/** The kinds to offer, in order; not empty. */
+		/** The kinds to offer, in order (`cord_space_addable_kinds`). Must not be empty. */
 		kinds: ReadonlyArray<CordSpaceKind>;
 		/**
 		 * The members who can be chosen to see a restricted space: the cord's
@@ -61,8 +57,7 @@
 		error?: RequestError | null;
 	} = $props();
 
-	// the first kind offered, chosen once: the overview keys no form to a
-	// changing list (the build's kinds are fixed)
+	// the first kind offered, read once, since the build's kinds are fixed
 	let kind: CordSpaceKind = $state.raw(untrack(() => kinds[0]!));
 	let restricted = $state.raw(false);
 	const chosen: SvelteSet<Uuid> = new SvelteSet();

@@ -5,9 +5,7 @@
 	 * now), to show you here, or to hide you here, whatever the account's
 	 * setting says. Choosing changes nothing until "save", since arrowing
 	 * through radio buttons picks each one on the way; the save sets or
-	 * clears the cord's override (`CordPresenceState.set_cord`). Links to
-	 * `/account`, where the account's setting lives. A failed load offers to
-	 * try again, as `/account` does.
+	 * clears the cord's override (`CordPresenceState.set_cord`).
 	 *
 	 * @module
 	 */

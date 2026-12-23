@@ -1,17 +1,12 @@
 <script lang="ts">
 	/**
-	 * Who's online in the cord you're on, under it in the rail: a short list,
-	 * you first while you're shown, then the members by name, each with a
-	 * ring (`CordOnlineMark`), under the words "online here", which name the
-	 * list (with the cord's name, for a screen reader), so the ring means
-	 * nothing by itself. Past
-	 * `CORD_RAIL_ONLINE_SHOWN` people, the rest are counted, linking to the
-	 * members tab, which marks everyone online. Nobody online, or no roster
-	 * yet, says nothing.
+	 * Who's online in the cord you're on, under it in the rail, each with a ring
+	 * (`CordOnlineMark`), named and ordered by `to_cord_online_entries`. Past
+	 * `CORD_RAIL_ONLINE_SHOWN` people, the last line counts the rest and links to
+	 * the members tab. Nobody online, or no roster yet, renders nothing.
 	 *
-	 * Names come from the cord's member list, which the cord layout lends to
-	 * `CordSpaceAudienceState`; someone it doesn't hold yet is "someone"
-	 * until it loads again.
+	 * Names come from the member list the cord layout lends to
+	 * `CordSpaceAudienceState`.
 	 *
 	 * @module
 	 */

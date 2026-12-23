@@ -1,12 +1,9 @@
 <script lang="ts">
 	/**
-	 * A message's reactions as a row of chips, a chat message's and a line
-	 * text's alike: an emoji and a count each, a toggle that adds or takes
-	 * back your own (pressed while you have it, a ring inside its edge as well
-	 * as the fill, so not colour alone), named for who reacted
-	 * (`to_cord_reaction_label`'s words, each named as the log names an
-	 * author, repeated stand-ins collapsed into a count by kind, never by the
-	 * words). Nothing renders for a message with none. A log renders it out of
+	 * A message's reactions as a row of chips, for a chat message and a line's
+	 * text alike: an emoji and a count each, named for who reacted
+	 * (`to_cord_reaction_label`). A chip is a toggle that adds or takes back your
+	 * own reaction. Nothing renders for a message with none. A log renders it out of
 	 * its live region, so a reaction doesn't read the message aloud again.
 	 *
 	 * @module

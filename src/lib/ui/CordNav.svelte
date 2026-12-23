@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
-	 * The rail on every page: home, the signed-in account's cords, and the
-	 * account, admin, a/v check, about, and log-out links, or for someone
-	 * signed out, log in, sign up, a/v check, and about.
+	 * The rail on every page: home, your cords, the spaces and roster of the cord
+	 * you're on, and the links for signed in or signed out. While this tab is on a
+	 * line it holds the call bar (`CordCallControls`).
 	 *
 	 * Pages prerender signed out, so until the first session check settles,
 	 * and between a login's `verified` and its account loading, the rail
@@ -11,51 +11,10 @@
 	 * site (`cord_site.ts`) never checks a session, so it keeps that shape,
 	 * which links only to its own pages.
 	 *
-	 * Signed in, a quiet line under the home link says the socket is
-	 * reconnecting, once it has been down for `CORD_SOCKET_RECONNECTING_DELAY`;
-	 * requests wait for it meanwhile. A socket closed as superseded (the
-	 * account opened more sockets than the server keeps) isn't trying, so the
-	 * line says the tab is paused, with a button that reopens it; a call
-	 * reopens it on its own.
-	 *
-	 * While this tab is on a line, the call bar sits under the home link: the
-	 * line and its cord, where the call stands (the camera and a shared screen
-	 * included), and its controls, so the call carries on as you move around; a
-	 * camera or screen turns on only on the line's page, so the bar offers only
-	 * to turn it off. While the line's page isn't open, the bar counts the
-	 * messages that came on the call meanwhile (`CordCallState.unread`), as a
-	 * plain link to the line. A call the server ended says why there until
-	 * dismissed, whatever page you're on. The lines nested under the cord
-	 * you're on show how many are on each, from a watch the rail holds while
-	 * the line shows (`CordCallState.watch`); a line deleted, or closed to you,
-	 * meanwhile ends its watch, and the cord's spaces load again. A build
-	 * without lines (`CordRpc.mounts`) has
-	 * no call state, so the rail has no call bar and watches nothing.
-	 *
-	 * A space nested under the cord you're on shows what's left to read in it,
-	 * as a plain count, in the terms of its kind: a chat's messages, a forum's
-	 * threads with something unread. The rail asks whichever kinds' read states
-	 * the build mounts (`CordSpaceReadStates`), and names no kind. A cord whose
-	 * spaces aren't nested under it shows a quiet dot while any of its spaces
-	 * has something unread. The cord you're on
-	 * shows no dot while its spaces are nested, since their counts are there.
-	 * While something unread in a space mentions you, its count reads `@3`,
-	 * and its name for a screen reader says how many mention you; a cord's dot
-	 * becomes an `@` while any of its spaces mentions you. A shape, not a
-	 * colour, tells the two apart.
-	 *
-	 * A restricted space nested under the cord you're on carries a small
-	 * figure of two people (`CordAudienceGlyph`), and its link's name says
-	 * who sees it, the same words its page shows
-	 * (`CordSpaceAudienceState.phrase`, "seen by …"), so the figure never
-	 * means anything by its shape alone; the rail loads each such space's
-	 * list to name them.
-	 *
-	 * Under the cord you're on, after its spaces, the rail lists who's online
-	 * there (`CordNavRoster`, from `CordSubscriptionsState`): the members who chose
-	 * to be seen, you among them while you're shown, each with a ring under
-	 * the words "online here", which name the list. A ring, not the unread
-	 * dot, so the two differ by shape. Nobody online says nothing.
+	 * A space's link says how many are on a line (`CordCallState.occupancy`),
+	 * what's left to read (`CordSpaceReadStates`), and who sees a restricted one
+	 * (`CordSpaceAudienceState.phrase`). A cord's own unread mark shows only while
+	 * no spaces are nested under it.
 	 *
 	 * @module
 	 */
@@ -120,12 +79,12 @@
 
 	const paused = $derived(auth_state.signed_in && socket.superseded);
 
-	/** The cord you're on, whose spaces nest under it. */
+	// the cord you're on, whose spaces nest under it
 	const selected_cord_id = $derived(
 		cords_state.cords.find((cord) => is_selected(resolve('/c/[cord_id]', { cord_id: cord.id })))
 			?.id ?? null
 	);
-	/** The lines the rail shows, which it watches. */
+	// the lines the rail shows, which it watches
 	const shown_line_ids = $derived.by((): Array<Uuid> => {
 		if (!call_state || !auth_state.signed_in || !selected_cord_id) return [];
 		const spaces = spaces_state.loaded_spaces(selected_cord_id) ?? [];
@@ -193,15 +152,19 @@
 		const screen = call_state.screen_live ? ', sharing your screen' : '';
 		return words + camera + screen;
 	});
-	// a line by its name in whichever cord's list is loaded; a seat is
-	// instance-wide, so a move may go to another cord's line
+	/**
+	 * A line's name from whichever cord's list is loaded: a seat is
+	 * instance-wide, so a move may go to another cord's line.
+	 */
 	const line_name = (space_id: string): string | null =>
 		spaces_state.find_loaded_space(space_id)?.name ?? null;
 
 	let logging_out = $state.raw(false);
 
-	// `logout` runs the root layout's `on_logout` listeners; the signed-in
-	// page left behind has nothing to show, so land on home
+	/**
+	 * Log out, then go home, since the signed-in page left behind has nothing
+	 * to show.
+	 */
 	const log_out = async (): Promise<void> => {
 		if (logging_out) return;
 		logging_out = true;

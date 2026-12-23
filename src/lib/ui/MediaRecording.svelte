@@ -2,8 +2,8 @@
 	/**
 	 * A short recording of the stream played back through an ordinary media
 	 * element, for `MediaCheck`: playback buffers generously, so a clean
-	 * recording rules out the mic and points at live playback. It reads one
-	 * stream for its lifetime; key it on the stream.
+	 * recording rules out the mic and points at live playback. A recording
+	 * keeps the stream it started with, so remount this for a new one.
 	 *
 	 * @module
 	 */

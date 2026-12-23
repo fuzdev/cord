@@ -1,11 +1,10 @@
 <script lang="ts">
 	/**
-	 * A one-field form for a name, shared by creating and renaming a cord
-	 * or a space. Checks the name against its schema (`CordName` unless
-	 * given another, as `CordSpaceName` for a space) before calling
-	 * `onsubmit`, and clears the field after a successful create. While a
-	 * submit runs the field is `readonly` and the button `aria-disabled`, so
-	 * focus stays put and a failed attempt keeps its input.
+	 * A one-field form for a name, shared by creating and renaming a cord or a
+	 * space. A name `schema` refuses never reaches `onsubmit`, and its message
+	 * shows in place of `error`. While `pending` the field is `readonly` and the
+	 * button `aria-disabled`, so focus stays put and a failed attempt keeps its
+	 * input.
 	 *
 	 * @module
 	 */
@@ -32,17 +31,15 @@
 	}: {
 		/** Called with the trimmed, valid name; resolves to whether it succeeded. */
 		onsubmit: (name: string) => Promise<boolean>;
-		/** The submit button's label. */
 		submit_label: string;
 		/** The name's rules, checked before submitting; `CordName` by default. */
 		schema?: Schema<string>;
-		/** The field's placeholder. */
 		placeholder?: string;
-		/** The field's starting value. */
+		/** The field's starting value, read once at mount: key the form on what it names. */
 		initial_name?: string;
 		/** Empty the field after a successful submit. */
 		clear_on_success?: boolean;
-		/** True while the submitted request runs. */
+		/** True while the submitted request runs. Only this holds back a second submit. */
 		pending?: boolean;
 		/** The server's error for the last submit, if any. */
 		error?: RequestError | null;

@@ -1,10 +1,9 @@
 <script lang="ts">
 	/**
-	 * The account's roster setting, on `/account`: one checkbox, whether the
-	 * members of your cords see you online, with what it shows and to whom,
-	 * that it's off until you turn it on, that each cord can differ, and what
-	 * the instance sees either way. A change saves at once; a refused one
-	 * puts the box back and says why.
+	 * The account's roster setting, on `/account`: one checkbox, whether the members
+	 * of your cords see you online where a cord has no setting of its own
+	 * (`CordPresenceCordForm`). A change saves at once; a refused one puts the box
+	 * back and says why.
 	 *
 	 * @module
 	 */

@@ -5,14 +5,7 @@
 	 * itself, the devices the browser offers, and what each track actually
 	 * got. Nothing leaves the browser, so it needs no account.
 	 *
-	 * The mic, the camera, and the screen are each a fuz_ui `LocalMedia`,
-	 * and the devices, permissions, and picks a `MediaDevicesState`; the
-	 * failures read through fuz_ui's media error words. The mic's level and
-	 * the recording and loopback read the mic's and camera's tracks as one
-	 * stream.
-	 *
-	 * Browser APIs run only from the mount and the buttons, so the page
-	 * prerenders.
+	 * Browser APIs are called only after the mount, so the page prerenders.
 	 *
 	 * @module
 	 */
@@ -77,8 +70,8 @@
 	let frame_rate: number | null = $state.raw(null);
 	let video_error: string | null = $state.raw(null);
 
-	// each off until started, and released by stop; the processing and the
-	// picked devices are read at each start
+	// each off until started, and released by its own `stop`; the processing
+	// and the picked devices are read at each start
 	const mic = new LocalMedia({
 		kind: 'mic',
 		track_constraints: () => ({
@@ -145,7 +138,7 @@
 		state: track.readyState,
 		muted,
 		settings: to_rows(track.getSettings()),
-		// Firefox has no `getCapabilities`
+		// not every browser has `getCapabilities`
 		capabilities: 'getCapabilities' in track ? to_rows(track.getCapabilities()) : []
 	});
 
@@ -169,7 +162,7 @@
 		frameRate: frame_rate === null ? undefined : { ideal: frame_rate }
 	});
 
-	// the camera's size and rate change live, without a restart
+	/** Apply the camera's size, shape, and rate live, without a restart. */
 	const apply_video_constraints = async (): Promise<void> => {
 		const track = camera.track;
 		if (!track) return;
@@ -187,6 +180,7 @@
 	// bumped by each stop, so a start a stop overtook acquires nothing more
 	let generation = 0;
 
+	/** Stop the mic and the camera. The screen share has a stop of its own. */
 	const stop = (): void => {
 		generation++;
 		mic.stop();
@@ -257,7 +251,7 @@
 	const selected_label = (list: Array<MediaDeviceInfo>, id: string): string =>
 		list.find((d) => d.deviceId === id)?.label || '(unnamed)';
 
-	// Firefox asks the viewer for an output it hasn't listed yet
+	/** Ask the viewer for an output the browser hasn't listed yet, as Firefox can. */
 	const pick_output = async (): Promise<void> => {
 		output_error = null;
 		const picked = await devices.pick_audio_output();

@@ -1,11 +1,8 @@
 <script lang="ts">
 	/**
-	 * The small ring beside someone online, in the rail's roster and on the
-	 * members tab: never on its own, since a ring means nothing by itself.
-	 * The word "online" goes with it, as a heading over the rail's list or
-	 * beside a member's name, so it's hidden from screen readers. It takes
-	 * the text's own colour, and is a ring, not the filled dot the rail marks
-	 * a cord with something unread by, so the two differ by shape.
+	 * The small ring beside someone online. It's hidden from screen readers, so put
+	 * the word "online" with it, as a heading or beside the name. A ring, not the
+	 * filled dot the rail marks unread by, so the two differ by shape.
 	 *
 	 * @module
 	 */

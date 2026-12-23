@@ -1,31 +1,25 @@
 <script lang="ts">
 	/**
 	 * The button that says what has come in since a page was last put in
-	 * order, and puts it there when pressed: a forum thread's new replies, and
-	 * a forum's new threads and activity. The page holds them back so nothing
-	 * moves under its reader, and this is how they ask for them.
+	 * order, and puts it there when pressed: a forum thread's new replies, or a
+	 * forum's new threads, new activity, or changed order. The page holds them
+	 * back so nothing moves under its reader.
 	 *
 	 * It sits at the bottom of the view over the content, and keeps a place of
 	 * its own where the page renders it, below what it speaks for: scrolled
 	 * that far, it rests there, above whatever follows (a thread's reply
 	 * form). The place is there whether or not the button is, so nothing moves
-	 * as it comes and goes. A control that has focus is never under it: it
-	 * moves up above the control's form, or the control alone where the form
-	 * leaves no room, and hides while neither leaves any
-	 * (`to_cord_toast_lift`). It's narrower than its column, which leaves the
-	 * app shell's sidebar toggle clear in the bottom-left corner.
-	 *
-	 * A press leaves focus where it is until the page moves it, so a toast
-	 * lifted off a field doesn't drop from under the pointer as the field
-	 * loses focus. It doesn't move while it's pressed, and a press that ends
-	 * where it began counts even when the page moved the button meanwhile (a
-	 * reply form closing above it, its words growing).
+	 * as it comes and goes. It moves up clear of a focused control: above the
+	 * control's form, or the control alone where the form leaves no room, and it
+	 * hides while neither leaves any (`to_cord_toast_lift`). It's narrower than its
+	 * column, which leaves the app shell's sidebar toggle clear in the bottom-left
+	 * corner.
 	 *
 	 * `words` are announced politely as they change, from a live region that
 	 * stays mounted while they're empty, so render this for as long as the
-	 * page could have something waiting, and not only once it does. The
-	 * button goes with its words; focus on it then moves to its place, for the
-	 * page to take on to what it put in order.
+	 * page could have something waiting, and not only once it does. The button goes
+	 * with its words. Focus on it then moves to its place, and the page should move
+	 * it on to what it put in order.
 	 *
 	 * @module
 	 */
@@ -45,7 +39,7 @@
 		onpress: () => void;
 	} = $props();
 
-	/** The least space between the toast and the focused control, in pixels. */
+	// the least space between the toast and the focused control, in pixels
 	const GAP = 8;
 
 	const CONTROL_SELECTOR =
@@ -53,18 +47,16 @@
 
 	let place_el: HTMLElement | undefined = $state.raw();
 	let button_el: HTMLButtonElement | undefined = $state.raw();
-	/** How far up it has moved, in pixels, or `null` while there's no room for it. */
+	// how far up it has moved, in pixels, or `null` while there's no room for it
 	let lift: number | null = $state.raw(0);
 
 	const shown = $derived(words !== '');
 
-	/**
-	 * Where the button was as a press on it began, until the click that ends
-	 * it, or until that press can't end in one: let go elsewhere, turned into
-	 * a swipe, or followed by another.
-	 */
+	// where the button was as a press on it began, until the click that ends
+	// it, or until that press can't end in one: let go elsewhere, turned into
+	// a swipe, or followed by another
 	let pressed_box: DOMRect | null = null;
-	/** Whether a pointer is down on the button, which holds it in place. */
+	// whether a pointer is down on the button, which holds it in place
 	let pressing = false;
 
 	/** Move clear of the focused control. */
@@ -93,7 +85,10 @@
 		y >= pressed_box.top &&
 		y <= pressed_box.bottom;
 
-	/** Take a press whose click missed the button, moved from under a pointer that hasn't. */
+	/**
+	 * Take a press whose click missed the button, moved from under a pointer that
+	 * hasn't, as when a reply form above it closes.
+	 */
 	const finish_press = (e: MouseEvent): void => {
 		const over = is_over_pressed(e);
 		pressed_box = null;
@@ -162,6 +157,8 @@
 <div role="status" class="sr_only">{words}</div>
 <div class="place" bind:this={place_el} tabindex="-1">
 	{#if shown}
+		<!-- `onmousedown` leaves focus be until the page moves it, so a toast lifted off a
+			field doesn't drop from under the pointer as the field loses focus -->
 		<button
 			type="button"
 			class="toast"

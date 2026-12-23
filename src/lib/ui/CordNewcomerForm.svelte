@@ -1,12 +1,14 @@
 <script lang="ts">
 	/**
 	 * The join page's form for someone new to the instance: a username and a
-	 * password, checked here first, then handed to `onsubmit`, which runs
-	 * redeem, signup, and accept back to back. The form stays mounted with its
-	 * input through a failure; while a submit runs its fields are `readonly`
-	 * and its button `aria-disabled`, so focus stays put. Once a redemption
-	 * has reserved a username, the field shows it read-only: a retry finishes
-	 * with that name and never spends another use on a new one.
+	 * password, handed to `onsubmit`, which checks them, then runs redeem,
+	 * signup, and accept back to back. A field it refuses says why and takes
+	 * focus. While a submit runs the fields are `readonly` and the button
+	 * `aria-disabled`, so focus stays put and a failure keeps the input.
+	 *
+	 * While a redemption holds a username, the field shows it read-only, so a
+	 * retry doesn't spend another use on a new name. If the server refuses that
+	 * name, the field opens again.
 	 *
 	 * @module
 	 */
@@ -36,7 +38,7 @@
 		) => Promise<CordNewcomerOutcome>;
 		/** True while the flow runs. */
 		pending?: boolean;
-		/** Signup's own refusal, when that's where the flow stopped. */
+		/** Signup's own refusal, shown only after a `signup_failed` outcome. */
 		signup_error?: AuthError | null;
 		/** The username a redemption of this link already reserved, which the form keeps read-only. */
 		reserved_username?: string | null;

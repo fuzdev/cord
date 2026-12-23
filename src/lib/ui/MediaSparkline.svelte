@@ -1,7 +1,8 @@
 <script lang="ts">
 	/**
 	 * One measure over the last minute as a small line, for `MediaLoopback`,
-	 * with the newest value and the worst, and a readout under the pointer.
+	 * with the newest value and the worst (the greatest), and a readout under
+	 * the pointer.
 	 *
 	 * @module
 	 */
@@ -14,7 +15,7 @@
 		floor_max = 1
 	}: {
 		label: string;
-		/** oldest first, one a second */
+		/** oldest first, one a second, at most `capacity`: older ones run off the left edge */
 		values: Array<number>;
 		format: (value: number) => string;
 		/** how many values the line spans */

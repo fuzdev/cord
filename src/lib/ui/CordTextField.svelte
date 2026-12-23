@@ -1,23 +1,18 @@
 <script lang="ts">
 	/**
-	 * The field a message or a post is written in, with its mention picker:
-	 * `CordMessageForm`'s and `CordForumThreadForm`'s alike, so every body
-	 * field offers mentions the same way. The form keeps its own keys
-	 * (`onkeydown`), which hear whatever the picker doesn't take.
+	 * The field a message or a post is written in, with its mention picker.
 	 *
-	 * With `mention_candidates`, typing an `@username` where a mention can
-	 * start offers the matching members (`cord_mention_picker.ts`'s rules, in a
-	 * `CordMentionPicker`): Up and Down choose, Enter or Tab picks, writing
-	 * `@username ` in the run's place, and Escape closes the list, leaving the
-	 * form open. Ctrl+Enter and Cmd+Enter pass to the form, so a form that
-	 * sends by them still sends with the list open. The list closes when
-	 * there's nothing to offer, so Enter then does what the form gives it,
-	 * and when the field loses focus. While the list is out of view (its
-	 * field scrolled out of the log), it takes no keys and the field names no
-	 * option. Picking replaces the text by `setRangeText` and fires an
-	 * `input`, as typing does, so the bound value and the form's refusal
-	 * follow; the browser's undo doesn't take the pick back. No key acts
-	 * while an input method holds it (`is_key_composing`).
+	 * With `mention_candidates`, typing an `@username` where a mention can start
+	 * offers the matching members (`cord_mention_picker.ts`'s rules, in a
+	 * `CordMentionPicker`): Up and Down choose, Enter or Tab picks
+	 * (`cord_mention_insert`), and Escape closes the list, leaving the form open.
+	 * Ctrl+Enter and Cmd+Enter pass to the form, so a form that sends by them still
+	 * sends with the list open. The list closes when there's nothing to offer, so
+	 * Enter then does what the form gives it, and when the field loses focus. While
+	 * the list is out of view (its field scrolled away), it takes no keys and the
+	 * field names no option. Picking replaces the text by `setRangeText` and fires an
+	 * `input`, as typing does, so the bound value and the form's refusal follow; the
+	 * browser's undo doesn't take the pick back.
 	 *
 	 * The picker sits after the field in its parent, so the field mustn't sit
 	 * inside a `<label>`, whose name would take in the options' words: label
@@ -76,7 +71,7 @@
 		 * offers none.
 		 */
 		mention_candidates?: (query: string) => ReadonlyArray<CordMentionCandidate>;
-		/** The form's keys, for whatever the picker doesn't take. */
+		/** The form's keys, for whatever the picker doesn't take. Never called while an input method is composing. */
 		onkeydown?: (e: KeyboardEvent) => void;
 		onpaste?: (e: ClipboardEvent) => void;
 	} = $props();
@@ -104,8 +99,7 @@
 			mention.start !== dismissed &&
 			candidates.length > 0
 	);
-	// whether the open list is in view: out of it while its field is, and then
-	// it takes no keys and the field names no option
+	// whether the open list is in view, as `CordMentionPicker` tells it
 	let list_shown = $state.raw(true);
 	const offering = $derived(picking && list_shown);
 	$effect.pre(() => {
@@ -182,8 +176,10 @@
 		onkeydown?.(e);
 	};
 
-	// the caret moves without a key the form sees (a click, a drag, the
-	// platform's own moves), so the mention is read as the selection changes
+	/**
+	 * Read the mention as the selection changes, since the caret moves without
+	 * a key the form sees (a click, a drag, the platform's own moves).
+	 */
 	const follow_selection: Attachment<HTMLTextAreaElement> = (el) => {
 		if (!mention_candidates) return;
 		const listener = (): void => {

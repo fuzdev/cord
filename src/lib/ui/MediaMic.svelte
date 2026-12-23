@@ -35,12 +35,13 @@
 	const CLIP_LEVEL = 0.99;
 	// a run of exact zeros this long, amid signal, is a gap in the input
 	const DROPOUT_MIN_SAMPLES = 96;
-	// a frame this late means the page itself stalled
+	// a frame this late counts as a page stall
+	// TODO: a tab coming back from hidden counts one too, since its frames pause
 	const STALL_MS = 100;
 	// the room's noise and the loudest speech are read over this many readouts
 	const HISTORY_READOUTS = 40;
 	const READOUT_MS = 250;
-	// below any real mic's noise, so only digital silence reads lower
+	// a level under this is a muted or gated source's silence, not the room's noise
 	const SILENCE_DB = -100;
 
 	let level_db = $state.raw(-Infinity);
@@ -168,8 +169,9 @@
 			window_min_db = Math.min(window_min_db, rms_db);
 			window_max_db = Math.max(window_max_db, rms_db);
 
-			// a real mic never reads exact zero, so a run of them amid signal is a
-			// gap; only the samples new since the last frame are scanned
+			// only the samples new since the last frame are scanned
+			// TODO: carry the run across frames, since a gap that spans two is
+			// missed or counted twice
 			if (max > 0.001) {
 				const fresh = Math.min(samples.length, Math.round((dt / 1000) * ctx.sampleRate));
 				let run = 0;
@@ -194,7 +196,6 @@
 				maxes.push(window_max_db);
 				if (mins.length > HISTORY_READOUTS) mins.shift();
 				if (maxes.length > HISTORY_READOUTS) maxes.shift();
-				// digital silence, from a muted or gated source, isn't the room
 				const heard = mins.filter((db) => db > SILENCE_DB);
 				noise_db = heard.length ? Math.min(...heard) : -Infinity;
 				loudest_db = Math.max(...maxes);

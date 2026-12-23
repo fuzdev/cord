@@ -238,7 +238,8 @@ an input method, and touch. Don't describe it as verified:
   goes once it's pressed, the marks, "{n} unread" and the next one's button,
   "@{n}" above it and what its next button offers, a post's mention marks
   and the rule beside one mentioning you, the row's and the rail's "@" words,
-  the picker in every body field, the thread form's post among them,
+  the picker in the body fields that offer mentions, the thread form's post
+  among them,
   "mark all read", a post's controls and its edit forms, the pin and lock
   buttons and their words, and the words kept to copy where a thread can't
   take them

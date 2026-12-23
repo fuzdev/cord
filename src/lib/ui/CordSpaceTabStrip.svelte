@@ -9,13 +9,10 @@
 	 * The strip shows the permanent tabs, then the preview tab: a double click
 	 * on the preview tab keeps it, and the space page offers the same from the
 	 * keyboard. Closing the selected tab goes to its neighbour, else the
-	 * overview, and focus follows to the selected tab in the bar `strip_id`
-	 * names.
+	 * overview. Closing any tab puts focus on the selected one, in the bar
+	 * `strip_id` names.
 	 *
-	 * The layout mounts this only while it shows the route's loaded cord
-	 * (signed in, found, not failed), so a sign-out or a failed load unmounts
-	 * it; the tabs live in the root's `CordSpaceTabs`, and these effects are
-	 * idempotent, so a remount picks up where it left off.
+	 * It keeps no tabs of its own: they live in the root's `CordSpaceTabs`.
 	 *
 	 * @module
 	 */
@@ -54,7 +51,6 @@
 		if (account_id) space_tabs.load(account_id, cord_id);
 	});
 
-	// tabs for spaces this cord no longer has drop whenever its list loads or changes
 	const loaded_spaces = $derived(spaces_state.loaded_spaces(cord_id));
 	$effect(() => {
 		if (loaded_spaces) {
@@ -65,10 +61,8 @@
 		}
 	});
 
-	// a space opened by URL (a link, a reload, the rail, the overview) takes
-	// the preview tab unless it's permanent; only a space the loaded list has,
-	// so a missing one gets no tab, and keyed on the id alone, so a rename
-	// doesn't reopen a tab closed meanwhile
+	// only a space the loaded list has, so a missing one gets no tab, and keyed
+	// on the id alone, so a rename doesn't reopen a tab closed meanwhile
 	const route_space_id = $derived(to_uuid_param(page.params.space_id));
 	const opened_space_id = $derived(
 		route_space_id ? spaces_state.get_space(cord_id, route_space_id)?.id : undefined
@@ -84,8 +78,6 @@
 		return space_tabs.tab_ids.flatMap((id) => by_id.get(id) ?? []);
 	});
 
-	// closing the selected tab goes to its neighbour, else the overview; focus,
-	// which the close control took with it, lands on the selected tab
 	const close_space_tab = async (space_id: Uuid): Promise<void> => {
 		const was_selected = route_space_id === space_id;
 		const neighbour = space_tabs.close(cord_id, space_id);
@@ -97,6 +89,7 @@
 			);
 		}
 		await tick();
+		// the close control took focus with it
 		document.getElementById(strip_id)?.querySelector<HTMLElement>('.selected a')?.focus();
 	};
 </script>
