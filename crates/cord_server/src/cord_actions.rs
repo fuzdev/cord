@@ -167,10 +167,10 @@ fn update_forbidden() -> JsonrpcError {
 
 /// The caller's role in the cord, read afresh in the action's transaction
 /// ([`query_cord_manager_role`]) rather than from the request's snapshot, for
-/// the managing verbs that take no cord lock (rename, invite create and
-/// revoke): `cord_not_found` outside the cord (the IDOR mask), and the
-/// verb's own refusal, `member_forbidden()`, for a plain member, who already
-/// knows the cord exists.
+/// the managing verbs that hold no cord lock when they read it (rename,
+/// invite create and revoke): `cord_not_found` outside the cord (the IDOR
+/// mask), and the verb's own refusal, `member_forbidden()`, for a plain
+/// member, who already knows the cord exists.
 pub(crate) async fn require_cord_manager_fresh<C: GenericClient + ?Sized>(
     client: &C,
     method: &str,

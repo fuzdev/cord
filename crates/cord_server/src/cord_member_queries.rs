@@ -20,10 +20,12 @@
 //! ([`crate::invite::queries`]).
 //!
 //! The other managing verbs (renaming the cord, minting and revoking its
-//! links) take no cord lock: they read the caller's role afresh with a plain
-//! SELECT ([`query_cord_manager_role`]). A demotion that committed before
-//! that read is honored; one that commits while the verb runs is ordered
-//! after it, as if the verb had finished first.
+//! links) hold no cord lock when they read the caller's role afresh, with a
+//! plain SELECT ([`query_cord_manager_role`]): minting and revoking take
+//! none, and a rename takes it only after that read, to write the cord's
+//! `data` ([`crate::cord_queries::query_cord_rename`]). A demotion that
+//! committed before that read is honored; one that commits while the verb
+//! runs is ordered after it, as if the verb had finished first.
 //!
 //! Changes go through the spine's role-grant queries
 //! (`query_create_role_grant`, through `query_cord_role_grant_create`, and
@@ -409,10 +411,11 @@ pub async fn query_cord_ids_for_member<C: GenericClient + ?Sized>(
 /// Read the caller's role in the cord afresh ([`query_cord_member_role`])
 /// and require that it may manage the cord ([`CordRole::can_manage`]).
 ///
-/// The gate for the managing verbs that take no cord lock (rename, invite
-/// create and revoke). It reads the database inside the verb's transaction,
-/// never the request's role-grant snapshot, which the dispatcher takes
-/// before the transaction opens.
+/// The gate for the managing verbs that hold no cord lock when they read the
+/// role (rename, which locks the cord after it, and invite create and
+/// revoke, which never do). It reads the database inside the verb's
+/// transaction, never the request's role-grant snapshot, which the
+/// dispatcher takes before the transaction opens.
 ///
 /// # Errors
 ///

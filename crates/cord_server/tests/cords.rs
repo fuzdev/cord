@@ -8,8 +8,14 @@
 //!
 //! Its scenarios run in order from one test function, over a database of
 //! its own (`crate::common::DB`).
+//!
+//! On PostgreSQL, a rename racing a flip of the cord's approval switch, both
+//! written in the one `data`.
 
-use crate::common::{DB, account_of, cell_list_shows};
+use crate::common::{
+    CordDispatcher, DB, account_of, cell_list_shows, commit_once_waited_on, held_tx,
+};
+use cord_server::cord_approval::query_cord_approval_set;
 use cord_server::cord_queries::{
     CORD_CELL_KIND, CORD_STAMPED_GRANTS, query_cord_admin_list, query_cord_create, query_cord_get,
     query_cord_rename, query_cords_by_ids,
@@ -19,7 +25,8 @@ use fuz_auth::query_create_role_grant;
 use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
-use fuz_testing::{execute_sql, query_scalar, seed_actor};
+use fuz_testing::{assert_rpc_ok, execute_sql, query_scalar, seed_actor};
+use serde_json::json;
 use uuid::Uuid;
 
 #[tokio::test]
@@ -229,6 +236,41 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
             .await
             .expect("rename a missing cord"),
         None
+    );
+}
+
+/// A rename racing a flip of the cord's approval switch: the flip holds the
+/// cord's row first, the rename waits on it, then keeps what it set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "postgres-only: waits on row locks"]
+async fn a_rename_keeps_an_approval_flip_it_waited_on() {
+    let pool = DB.postgres_only().open().await;
+    let owner = seed_actor(&pool, "flip_owner").await;
+    let cord = crate::common::create_cord(&pool, "the porch", owner).await;
+    assert!(!cord.approval_required);
+    let d = CordDispatcher::new(pool.clone());
+
+    held_tx!(pool, flip);
+    query_cord_approval_set(&flip, cord.id, owner, true)
+        .await
+        .expect("the flip");
+    let renaming = d.spawn_call(
+        owner,
+        "cord_update",
+        json!({ "cord_id": cord.id, "name": "the stoop" }),
+    );
+    let renamed =
+        commit_once_waited_on(&pool, flip, renaming, "the rename waits on the flip").await;
+    assert_rpc_ok(renamed);
+
+    let client = pool.get().await.expect("pool.get");
+    let after = query_cord_get(&client, cord.id)
+        .await
+        .expect("cord_get")
+        .expect("the cord exists");
+    assert_eq!(
+        (after.name.as_str(), after.approval_required),
+        ("the stoop", true)
     );
 }
 

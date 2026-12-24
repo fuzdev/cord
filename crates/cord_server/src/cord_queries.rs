@@ -46,7 +46,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::cord_authz::CordRole;
-use crate::cord_member_queries::{live_cord_grant_sql, query_cord_role_grant_create};
+use crate::cord_member_queries::{
+    live_cord_grant_sql, query_cord_lock, query_cord_role_grant_create,
+};
 use crate::roles::{CORD_MEMBER, CORD_OWNER, CORD_ROLES, CORD_SCOPE_KIND, CORD_STEWARD};
 
 /// The `cell.kind` of a cord.
@@ -395,6 +397,10 @@ pub async fn query_cords_by_ids<C: GenericClient + ?Sized>(
 /// Rename a cord, keeping the rest of its `data`. `name` must already be
 /// validated. Returns `None` when no active cord has that id.
 ///
+/// Locks the cord's row ([`query_cord_lock`]) before reading the `data` it
+/// writes back whole, so a flip of the approval switch, kept in the same
+/// `data`, that commits meanwhile isn't undone.
+///
 /// The cell's `updated_by` stays `NULL`, as its `created_by` does, so no
 /// purge reaches a cord's row, which accept and the member verbs hold while
 /// waiting on account rows; the caller records the renamer in an audit
@@ -408,12 +414,13 @@ pub async fn query_cord_rename<C: GenericClient + ?Sized>(
     cord_id: Uuid,
     name: &str,
 ) -> Result<Option<CordRow>, CellError> {
+    if query_cord_lock(client, cord_id).await?.is_none() {
+        return Ok(None);
+    }
+    // a statement of its own, so it reads what committed during the wait
     let Some(cell) = query_cell_get(client, cord_id).await? else {
         return Ok(None);
     };
-    if CordRow::from_cell(&cell).is_none() {
-        return Ok(None);
-    }
     let mut data = cell.data;
     let Value::Object(fields) = &mut data else {
         return Err(CellError::Decode("cord data is not an object".to_owned()));
