@@ -279,7 +279,7 @@ secret or TTL set without a TURN URL, refuses the boot.
 
 It runs its migrations on start. With the server up, the frontend dev
 server proxies `/api` (WebSocket included) and `/health` to port 4061, so
-the two work together on one origin; if you move `cordd` with `PORT`,
+the two work together on one origin; if you move `cordd` with `HOST` or `PORT`,
 change the proxy target in `vite.config.ts` too. On a fresh database,
 write a token to the file at `FUZ_BOOTSTRAP_TOKEN_PATH` before starting
 `cordd`; it must be owner-only (mode `0600`), which

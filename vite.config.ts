@@ -132,12 +132,13 @@ export default defineConfig(({ mode }) => {
 			// alone can exhaust the user's `max_user_watches` budget
 			watch: { ignored: ['**/target/**', '**/.gro/**'] },
 			// in dev, `cordd` (the Rust server) listens on 4061; nginx does this in production
+			// `127.0.0.1`, where `cordd` binds: another process can hold the port on `::1`, where `localhost` can lead
 			proxy: {
 				// `ws: true` proxies the `/api/ws` WebSocket upgrade through Vite to
 				// `cordd`, so the browser connects same-origin — no cross-origin WS or
 				// hardcoded server port in the client.
-				'/api': { target: 'http://localhost:4061', ws: true },
-				'/health': 'http://localhost:4061'
+				'/api': { target: 'http://127.0.0.1:4061', ws: true },
+				'/health': 'http://127.0.0.1:4061'
 			}
 		},
 		// `vite preview` serves the build and proxies as `server` does, on its own pinned
