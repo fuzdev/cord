@@ -19,7 +19,7 @@
 	import { cord_text_length, cord_text_trim } from '../cord_text.ts';
 	import { CordTextDraft, type CordTextSent } from './cord_text_draft.svelte.ts';
 	import type { CordMentionCandidate } from './cord_mention_picker.ts';
-	import { is_key_composing, is_key_send } from './keyboard.ts';
+	import { is_key_composing, is_key_next_field, is_key_send } from './keyboard.ts';
 	import CordTextField from './CordTextField.svelte';
 
 	const {
@@ -101,7 +101,7 @@
 		if (is_key_send(e, false)) {
 			e.preventDefault();
 			submit();
-		} else if (e.key === 'Enter' && !e.shiftKey && e.currentTarget instanceof HTMLInputElement) {
+		} else if (e.currentTarget instanceof HTMLInputElement && is_key_next_field(e)) {
 			// the title is one line: Enter moves on to the post
 			e.preventDefault();
 			body_el?.focus();

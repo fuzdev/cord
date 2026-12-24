@@ -1,6 +1,11 @@
 import { assert, describe, test } from 'vitest';
 
-import { is_key_composing, is_key_send, type CordEnterKey } from '#lib/ui/keyboard.ts';
+import {
+	is_key_composing,
+	is_key_next_field,
+	is_key_send,
+	type CordEnterKey
+} from '#lib/ui/keyboard.ts';
 
 /** A key event with no modifier held and no input method, overridden by `keys`. */
 const key = (keys: Partial<CordEnterKey> = {}): CordEnterKey => ({
@@ -38,5 +43,23 @@ describe('is_key_send', () => {
 	test.each(cases)('%s', (_label, keys, enter_sends, forum) => {
 		assert.strictEqual(is_key_send(key(keys), true), enter_sends, 'with enter_sends');
 		assert.strictEqual(is_key_send(key(keys), false), forum, 'without enter_sends');
+	});
+});
+
+describe('is_key_next_field', () => {
+	const cases: Array<[label: string, keys: Partial<CordEnterKey>, next: boolean]> = [
+		['Enter', {}, true],
+		['Shift+Enter', { shiftKey: true }, true],
+		['Ctrl+Shift+Enter', { ctrlKey: true, shiftKey: true }, true],
+		['Cmd+Shift+Enter', { metaKey: true, shiftKey: true }, true],
+		['Ctrl+Enter, which sends', { ctrlKey: true }, false],
+		['Cmd+Enter, which sends', { metaKey: true }, false],
+		['Enter while composing', { isComposing: true }, false],
+		['Shift+Enter while composing', { shiftKey: true, isComposing: true }, false],
+		['Enter by key code 229', { keyCode: 229 }, false],
+		['another key', { key: 'a' }, false]
+	];
+	test.each(cases)('%s', (_label, keys, next) => {
+		assert.strictEqual(is_key_next_field(key(keys)), next);
 	});
 });
