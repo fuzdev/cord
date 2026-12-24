@@ -13,8 +13,9 @@
 //! the cap, approved after all, or dismissed; the list's readers, never an
 //! author outside the cord; the masks; approval writing as the author, at the
 //! revision its decider read, and refused for an author who can no longer
-//! post there or who decides; the author's own changes, never blank where
-//! the message has no file; the cap; and the drops (leave, a ban, a space's
+//! post there or who decides; an account's other actor deciding none of its
+//! posts; the author's own changes, never blank where the message has no
+//! file; the cap; and the drops (leave, a ban, a space's
 //! delete, a message's delete, an edit written over a held one, a purge).
 //!
 //! The forum routed the same way: its thread, reply, and edit held for a
@@ -76,7 +77,7 @@ use cord_server::cord_space_write::CordSpaceWriter;
 use fuz_db::Pool;
 use fuz_testing::{
     RpcResult, assert_rpc_err, assert_rpc_ok, execute_sql, query_scalar, seed_account_actor,
-    until_blocked_by, until_lock_waiters,
+    seed_extra_actor, until_blocked_by, until_lock_waiters,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -815,6 +816,49 @@ async fn an_author_changes_what_waits_and_nobody_decides_their_own() {
         "written"
     );
     assert_rpc_ok(p.approve(p.steward, &mine).await);
+}
+
+/// "Their own" is the account's: a steward who is another actor of the
+/// author's account approves and refuses none of its posts. Withdrawing
+/// stays the author's alone, and another account still decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_account_decides_no_post_of_its_other_actor() {
+    let db = full_chain_db().await;
+    let p = Porch::new(db.pool().clone()).await;
+    let first = p.hold(p.member, "one", "alt-one").await;
+    let second = p.hold(p.member, "two", "alt-two").await;
+    let third = p.hold(p.member, "three", "alt-three").await;
+    let account = account_of(p.pool(), p.member).await;
+    let alt = seed_extra_actor(p.pool(), account, "porch member alt").await;
+    add_member(p.pool(), p.cord, alt, CordRole::Steward).await;
+    // an account with two actors names which one acts
+    let call = |actor: Uuid, method: &'static str, hold: &Value, extra: Value| {
+        let mut params = crate::common::with_params(p.hold_params(hold), extra);
+        params["acting"] = json!(actor);
+        p.d.call(actor, method, params)
+    };
+
+    for method in ["cord_hold_approve", "cord_hold_refuse"] {
+        assert_rpc_err(
+            &call(alt, method, &first, json!({ "revision": 0 })).await,
+            StatusCode::FORBIDDEN,
+            ERROR_CORD_HOLD_OWN,
+        );
+    }
+    assert_eq!(p.hold_rows().await, 3);
+    assert!(p.bodies().await.is_empty());
+
+    assert_rpc_err(
+        &call(alt, "cord_hold_withdraw", &first, json!({})).await,
+        StatusCode::NOT_FOUND,
+        ERROR_CORD_HOLD_NOT_FOUND,
+    );
+    let withdrawn = assert_rpc_ok(call(p.member, "cord_hold_withdraw", &first, json!({})).await);
+    assert_eq!(withdrawn["hold"]["state"], "withdrawn");
+
+    assert_rpc_ok(p.approve(p.steward, &second).await);
+    assert_eq!(p.bodies().await, ["two"]);
+    assert_eq!(p.refused(p.steward, &third).await["state"], "refused");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

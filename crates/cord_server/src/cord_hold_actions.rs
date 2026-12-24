@@ -73,7 +73,9 @@
 //! refusal at the revision it names, and another member's to anyone but its
 //! deciders, and to its deciders for the author's own verbs). Deciding one's
 //! own hold is `cord_hold_own`, after the masks, then a decision naming
-//! another revision is `cord_hold_changed`.
+//! another revision is `cord_hold_changed`. For a decision, one's own is any
+//! hold written by an actor of the caller's account; reading, withdrawing,
+//! and updating one as its author go by the actor.
 //!
 //! **Locks.** Approval reads the hold with no lock, then locks the decider's
 //! and the author's accounts `FOR KEY SHARE` in id order (lib.rs §Lock order,
@@ -94,6 +96,7 @@
 
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionHandler, ActionHandlerFuture, ActionSpec, action_handler};
+use fuz_auth::actor_queries::query_actor_on_account;
 use fuz_auth::{AuthSpec, CredentialGate, IdAccess, RateLimitClass, RequestActorContext};
 use fuz_cell::CellError;
 use fuz_http::{
@@ -481,6 +484,21 @@ fn own_hold() -> JsonrpcError {
     forbidden("nobody decides their own post", Some(ERROR_CORD_HOLD_OWN))
 }
 
+/// Whether `hold` is the caller's own, for a decision: whether its author is
+/// an actor of the caller's account, whichever of its actors is acting. A
+/// purged author is on no account. A plain read, since an actor never
+/// changes accounts.
+async fn is_own_hold<C: GenericClient + ?Sized>(
+    client: &C,
+    method: &str,
+    auth: &RequestActorContext,
+    hold: &CordHoldRow,
+) -> Result<bool, JsonrpcError> {
+    query_actor_on_account(client, &hold.author_id, &auth.account.id)
+        .await
+        .map_err(|e| internal_error_with_source(method, &e))
+}
+
 /// The caller's role read afresh and the space they name, a live space they
 /// see of a kind that holds: the first two masks (module doc §Masks).
 async fn caller_space<C: GenericClient + ?Sized>(
@@ -648,7 +666,7 @@ async fn handle_cord_hold_approve<C: GenericClient + ?Sized>(
         .map_err(|e| internal_error_with_source(METHOD, &e))?
         .filter(|hold| hold.keeps_words() && reads(hold, role, auth.actor.id))
         .ok_or_else(hold_not_found)?;
-    if hold.author_id == auth.actor.id {
+    if is_own_hold(client, METHOD, auth, &hold).await? {
         return Err(own_hold());
     }
     let revision = decided_revision(METHOD, &hold, input.revision)?;
@@ -754,10 +772,11 @@ async fn handle_cord_hold_close<C: GenericClient + ?Sized>(
         .map_err(|e| internal_error_with_source(method, &e))?
         .filter(|hold| hold.keeps_words() && reads(hold, role, auth.actor.id))
         .ok_or_else(hold_not_found)?;
-    let own = hold.author_id == auth.actor.id;
-    let state = match (input.refuse_at, own) {
-        (Some(_), true) => return Err(own_hold()),
-        (Some(named), false) => {
+    let state = match input.refuse_at {
+        Some(named) => {
+            if is_own_hold(client, method, auth, &hold).await? {
+                return Err(own_hold());
+            }
             // a stale copy learns it changed, before whether it's refused
             decided_revision(method, &hold, named)?;
             if !hold.is_open() {
@@ -766,9 +785,9 @@ async fn handle_cord_hold_close<C: GenericClient + ?Sized>(
             }
             CordHoldState::Refused
         }
-        (None, true) => CordHoldState::Withdrawn,
+        None if hold.author_id == auth.actor.id => CordHoldState::Withdrawn,
         // a decider withdraws nothing of another's
-        (None, false) => return Err(hold_not_found()),
+        None => return Err(hold_not_found()),
     };
     let closed = query_cord_hold_close(client, &hold, state)
         .await
