@@ -66,7 +66,7 @@
 			(not_found && space_id && call_state?.line_ended(space_id)) || null
 		)
 	);
-	const list_error = $derived(cord ? spaces_state.list_error_for(cord.id) : null);
+	const load_error = $derived(cord ? spaces_state.load_error_for(cord.id) : null);
 	const preview = $derived(!!space && space_tabs.preview_id === space.id);
 
 	// the keep control leaves once the tab is permanent, so focus moves to
@@ -94,8 +94,8 @@
 	<h2>space not found</h2>
 	<p>{not_found_message}</p>
 {:else if !space}
-	{#if list_error !== null}
-		<Alert status="error"><p>Couldn't load the spaces: {format_error(list_error)}</p></Alert>
+	{#if load_error !== null}
+		<Alert status="error"><p>Couldn't load the spaces: {format_error(load_error)}</p></Alert>
 	{:else}
 		<p class="text_50">loading space...</p>
 	{/if}

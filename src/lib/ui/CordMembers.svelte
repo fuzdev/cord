@@ -165,11 +165,11 @@
 
 <section>
 	<h2 tabindex="-1" bind:this={heading_el}>members</h2>
-	{#if members_state.list.failed && members_state.members.length === 0}
+	{#if members_state.load.failed && members_state.members.length === 0}
 		<Alert status="error">
-			<p>Couldn't load the members: {format_error(members_state.list.error)}</p>
+			<p>Couldn't load the members: {format_error(members_state.load.error)}</p>
 		</Alert>
-	{:else if !members_state.list.succeeded && members_state.members.length === 0}
+	{:else if !members_state.load.succeeded && members_state.members.length === 0}
 		<p class="text_50">loading members...</p>
 	{:else}
 		<ul class="unstyled">
@@ -333,9 +333,9 @@
 		{#if is_online}
 			<p class="text_50 font_size_sm">Only members who chose to be seen show as online.</p>
 		{/if}
-		{#if members_state.list.failed}
+		{#if members_state.load.failed}
 			<p class="negative_60 font_size_sm">
-				Couldn't refresh the members: {format_error(members_state.list.error)}
+				Couldn't refresh the members: {format_error(members_state.load.error)}
 			</p>
 		{/if}
 

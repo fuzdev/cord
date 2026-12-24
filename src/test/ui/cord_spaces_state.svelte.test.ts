@@ -77,7 +77,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({ mounts: CORD_KIND_MOUNTS_ALL, api });
 		assert.isNull(state.loaded_spaces(PORCH), 'nothing loaded yet');
 		await state.fetch(PORCH);
-		assert.isTrue(state.list.succeeded);
+		assert.isTrue(state.load.succeeded);
 		assert.deepEqual(
 			state.loaded_spaces(PORCH)?.map((s) => s.name),
 			['hearth']
@@ -591,7 +591,7 @@ describe('CordSpacesState', () => {
 			await wait();
 			await advance(timers);
 			assert.strictEqual(finds.length, 3);
-			assert.isNotNull(state.list_error_for(PORCH));
+			assert.isNotNull(state.load_error_for(PORCH));
 			finds[2]!.fail(rpc_error('internal_error'));
 			await wait();
 			await advance(timers);
@@ -599,7 +599,7 @@ describe('CordSpacesState', () => {
 			await advance(timers);
 			finds[3]!.answer([space(HEARTH, 'hearth')]);
 			assert.isTrue(await shown);
-			assert.isNull(state.list_error_for(PORCH));
+			assert.isNull(state.load_error_for(PORCH));
 		});
 
 		test('a load a newer one supersedes says nothing, so it asks again', async () => {
@@ -643,7 +643,7 @@ describe('CordSpacesState', () => {
 			await wait();
 			closed.abort();
 			void state.fetch(YARD);
-			assert.isNull(state.list_error_for(YARD));
+			assert.isNull(state.load_error_for(YARD));
 		});
 	});
 
@@ -654,7 +654,7 @@ describe('CordSpacesState', () => {
 		state.reset();
 		assert.isNull(state.cord_id);
 		assert.isNull(state.loaded_spaces(PORCH));
-		assert.isTrue(state.list.initial);
+		assert.isTrue(state.load.initial);
 	});
 });
 

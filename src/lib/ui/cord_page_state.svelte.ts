@@ -188,7 +188,7 @@ export class CordPageState {
 			const landed = await members_state.fetch(cord_id);
 			if (this.#lookup !== token) return;
 			if (!landed) {
-				if (members_state.list.failed) break;
+				if (members_state.load.failed) break;
 				// a later fetch took its place, so that one is waited for
 				continue;
 			}
@@ -208,7 +208,7 @@ export class CordPageState {
 	 */
 	async fetch_members(cord_id: Uuid): Promise<void> {
 		const running = untrack(
-			() => this.members_state.cord_id === cord_id && this.members_state.list.loading
+			() => this.members_state.cord_id === cord_id && this.members_state.load.loading
 		);
 		if (running) return;
 		await this.members_state.fetch(cord_id);

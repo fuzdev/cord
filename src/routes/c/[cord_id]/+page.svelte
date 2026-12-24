@@ -48,7 +48,7 @@
 			if (space.restricted) audience_state.ensure(space.cord_id, space.id);
 		}
 	});
-	const list_error = $derived(cord_id ? spaces_state.list_error_for(cord_id) : null);
+	const load_error = $derived(cord_id ? spaces_state.load_error_for(cord_id) : null);
 
 	// with spaces, the add form opens from a button; an empty cord shows it open
 	let adding = $state.raw(false);
@@ -102,11 +102,11 @@
 <section>
 	<h2>spaces</h2>
 	<!-- a refresh keeps the loaded list up, and its error shows beside it -->
-	{#if list_error !== null}
-		<Alert status="error"><p>Couldn't load the spaces: {format_error(list_error)}</p></Alert>
+	{#if load_error !== null}
+		<Alert status="error"><p>Couldn't load the spaces: {format_error(load_error)}</p></Alert>
 	{/if}
 	{#if !cord_id || !spaces}
-		{#if list_error === null}
+		{#if load_error === null}
 			<p class="text_50">loading spaces...</p>
 		{/if}
 	{:else if spaces.length > 0}

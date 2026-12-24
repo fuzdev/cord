@@ -106,7 +106,7 @@ export class CordHoldsState {
 	readonly #catch_up: CordCatchUp;
 
 	/** `fetch`'s read of the cord's holds. */
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	/**
 	 * The reads after a new subscription, or after a decision on a hold that had
 	 * changed. A failed one is retried, its failure staying until one succeeds.
@@ -189,7 +189,7 @@ export class CordHoldsState {
 	/**
 	 * Load the holds of `cord_id`, forgetting another cord's (`reset`).
 	 *
-	 * @returns resolves once the read settles; its failure is on `list`
+	 * @returns resolves once the read settles; its failure is on `load`
 	 */
 	async fetch(cord_id: Uuid): Promise<void> {
 		const since = this.#catch_up.since;
@@ -199,9 +199,9 @@ export class CordHoldsState {
 				this.reset();
 				this.cord_id = cord_id;
 			}
-			return this.list.run((signal) => this.#read(signal));
+			return this.load.run((signal) => this.#read(signal));
 		});
-		if (this.cord_id === cord_id && this.list.status === 'success') {
+		if (this.cord_id === cord_id && this.load.status === 'success') {
 			this.loaded_cord_id = cord_id;
 			this.#catch_up.covered(since);
 		}
@@ -220,7 +220,7 @@ export class CordHoldsState {
 			this.entries = new Map();
 			this.#pushed_during_reads.clear();
 			this.#catch_up.reset();
-			this.list.reset();
+			this.load.reset();
 			for (const slot of [
 				this.hold_update,
 				this.hold_withdraw,

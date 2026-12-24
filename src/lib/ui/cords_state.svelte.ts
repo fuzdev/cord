@@ -35,7 +35,7 @@ export class CordsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
 	/** Keeps its error through a retry, so a retry control stays mounted. */
-	readonly list: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
+	readonly load: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
 	readonly create: AsyncSlot<CordCreateOutput> = new AsyncSlot();
 
 	/**
@@ -55,7 +55,7 @@ export class CordsState {
 
 	/** Load the caller's cords. */
 	async fetch(): Promise<void> {
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const { cords } = await this.#api.cord_find({}, { signal });
 			// a superseded fetch, or one a reset cut off, keeps out
 			if (signal.aborted) return;
@@ -66,7 +66,7 @@ export class CordsState {
 
 	/** Forget the loaded cords, as when the account signs out. */
 	reset(): void {
-		this.list.reset();
+		this.load.reset();
 		this.create.reset();
 		this.cords = [];
 		this.loaded = false;
@@ -88,7 +88,7 @@ export class CordsState {
 			this.cords = [...this.cords, result.cord];
 		}
 		// a refresh in flight may have read the list before this cord existed
-		if (this.list.loading) void this.fetch();
+		if (this.load.loading) void this.fetch();
 		return result.cord;
 	}
 
@@ -252,7 +252,7 @@ export class CordState {
 export class AdminCordsState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 
 	/** Every cord, newest first. */
 	cords: Array<CordAdminJson> = $state.raw([]);
@@ -262,7 +262,7 @@ export class AdminCordsState {
 	}
 
 	async fetch(): Promise<void> {
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const { cords } = await this.#api.cord_admin_find({}, { signal });
 			// a superseded fetch keeps out
 			if (signal.aborted) return;

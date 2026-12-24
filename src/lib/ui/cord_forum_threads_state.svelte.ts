@@ -154,7 +154,7 @@ export class CordForumThreadsState {
 	readonly #catch_up: CordCatchUp;
 
 	/** The first page's load. */
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	/** A later page's load. */
 	readonly more: AsyncSlot = new AsyncSlot();
 	/**
@@ -293,7 +293,7 @@ export class CordForumThreadsState {
 			this.#pushed_since_fetch = [];
 			return this.#catch_up.since;
 		});
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const page = await this.#api.cord_forum_thread_find({ cord_id, space_id, order }, { signal });
 			if (signal.aborted) return;
 			const started_through = await this.#read_started_through(order, page, signal);
@@ -323,7 +323,7 @@ export class CordForumThreadsState {
 			this.loaded = true;
 			this.#catch_up.covered(since);
 		});
-		this.#check_gone(this.list.error_data);
+		this.#check_gone(this.load.error_data);
 	}
 
 	/** Load the page after the last one, unless one is loading or there's none. */
@@ -358,7 +358,7 @@ export class CordForumThreadsState {
 			if (this.cord_id !== params.cord_id || this.space_id !== params.space_id) return;
 			if (thread.space_id !== params.space_id) return;
 			this.#learn([thread]);
-			if (this.list.loading) this.#pushed_since_fetch.push(thread);
+			if (this.load.loading) this.#pushed_since_fetch.push(thread);
 			if (!post) return;
 			const self = this.#get_self_actor_id();
 			if (post.parent_id !== null || self === null || post.author_id !== self) return;
@@ -455,7 +455,7 @@ export class CordForumThreadsState {
 						if (!this.#disposed) {
 							if (thread) {
 								this.#learn([thread]);
-								if (this.list.loading) this.#pushed_since_fetch.push(thread);
+								if (this.load.loading) this.#pushed_since_fetch.push(thread);
 								this.#list_started(thread);
 							}
 							if (sent.outcome === 'waiting') this.#on_held?.(sent.hold);
@@ -479,7 +479,7 @@ export class CordForumThreadsState {
 	/** Abort what's loading, stop the timers, and take nothing more: the page closed. */
 	dispose(): void {
 		this.#disposed = true;
-		this.list.reset();
+		this.load.reset();
 		this.more.reset();
 		this.#catch_up.reset();
 	}
@@ -489,7 +489,7 @@ export class CordForumThreadsState {
 	 * through, and the threads gone stay.
 	 */
 	#forget(): void {
-		this.list.reset();
+		this.load.reset();
 		this.more.reset();
 		this.#catch_up.reset();
 		this.#known = to_gone(this.#known);

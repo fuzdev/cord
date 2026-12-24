@@ -37,7 +37,7 @@ import type { CordsStateOptions } from './cords_state.svelte.ts';
 export class CordMembersState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	/** Role changes, by the member's actor id. */
 	readonly role_set: KeyedAsyncSlot<Uuid, CordMemberRoleSetOutput> = new KeyedAsyncSlot();
 	/** Removals, by the member's actor id. */
@@ -101,7 +101,7 @@ export class CordMembersState {
 			}
 			this.cord_id = cord_id;
 		});
-		const fetching = this.list.run(async (signal) => {
+		const fetching = this.load.run(async (signal) => {
 			const { members } = await this.#api.cord_member_find({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;

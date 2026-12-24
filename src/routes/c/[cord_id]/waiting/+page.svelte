@@ -187,9 +187,9 @@
 {#if !holds}
 	<p class="text_50">Nothing is waiting.</p>
 {:else if !loaded}
-	{#if holds.list.error}
+	{#if holds.load.error}
 		<Alert status="error">
-			<p>Couldn't load what's waiting: {format_error(holds.list.error)}</p>
+			<p>Couldn't load what's waiting: {format_error(holds.load.error)}</p>
 		</Alert>
 		<button type="button" onclick={() => cord_id && holds.fetch(cord_id)}>try again</button>
 	{:else}

@@ -503,8 +503,8 @@
 	operator keeps.
 </p>
 {#if !loaded}
-	{#if chat.list.error}
-		<Alert status="error"><p>Couldn't load the messages: {format_error(chat.list.error)}</p></Alert>
+	{#if chat.load.error}
+		<Alert status="error"><p>Couldn't load the messages: {format_error(chat.load.error)}</p></Alert>
 		<button type="button" onclick={() => chat.fetch()}>try again</button>
 	{:else}
 		<p class="text_50">loading messages…</p>

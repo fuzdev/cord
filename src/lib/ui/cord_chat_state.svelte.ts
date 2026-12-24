@@ -358,7 +358,7 @@ export class CordChatState {
 	readonly #catch_up: CordCatchUp;
 
 	/** The newest page's load. */
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	/** An earlier page's load. */
 	readonly earlier: AsyncSlot = new AsyncSlot();
 	/** A read of what pushes could have missed; a failure stays until one succeeds. */
@@ -483,14 +483,14 @@ export class CordChatState {
 	}
 
 	/**
-	 * Load the newest page of the space's messages; a failure is on `list`.
+	 * Load the newest page of the space's messages; a failure is on `load`.
 	 * Untracked, so a component may call it from an `$effect`.
 	 */
 	async fetch(): Promise<void> {
 		const { cord_id, space_id } = this;
 		// the subscription this page is read under: a page read after it covers it
 		const { since } = this.#catch_up;
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const page = await this.#api.cord_chat_message_find({ cord_id, space_id }, { signal });
 			if (signal.aborted) return;
 			const first = !this.loaded;
@@ -508,8 +508,8 @@ export class CordChatState {
 			this.#catch_up.covered(first ? since : null);
 		});
 		// the newest page refused for a space that isn't there is told as a
-		// catch-up's is; its error stays on `list`
-		if (!this.#catch_up.stopped) this.#check_space_gone(this.list.error_data);
+		// catch-up's is; its error stays on `load`
+		if (!this.#catch_up.stopped) this.#check_space_gone(this.load.error_data);
 		this.#replay_held_pushes();
 	}
 
@@ -733,7 +733,7 @@ export class CordChatState {
 	 */
 	async load_earlier(): Promise<void> {
 		const before_seq = untrack(() => {
-			if (!this.loaded || !this.has_earlier || this.list.loading || this.earlier.loading) {
+			if (!this.loaded || !this.has_earlier || this.load.loading || this.earlier.loading) {
 				return undefined;
 			}
 			return this.messages[0]?.message.seq;
@@ -1155,7 +1155,7 @@ export class CordChatState {
 	 */
 	dispose(): void {
 		this.#disposed = true;
-		this.list.reset();
+		this.load.reset();
 		this.earlier.reset();
 		this.message_update.reset();
 		this.message_delete.reset();

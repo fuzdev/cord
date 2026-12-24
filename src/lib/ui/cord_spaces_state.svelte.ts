@@ -7,7 +7,7 @@
  * `CordPageState`, because the rail sits in the root layout and nests the
  * spaces of the cord you're on. The cord layout drives its fetches for the
  * route's cord, and its readers ask for a cord by id (`loaded_spaces`,
- * `get_space`, `list_error_for`), so a list left from another cord answers
+ * `get_space`, `load_error_for`), so a list left from another cord answers
  * for none.
  *
  * Only the spaces of the kinds the build knows and mounts (`mounts`) are
@@ -71,7 +71,7 @@ export class CordSpacesState {
 	readonly #timers: CordCatchUpTimers | undefined;
 
 	/** The list's load: its failure stays until one succeeds, so a retry doesn't blink its words. */
-	readonly list: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
+	readonly load: AsyncSlot = new AsyncSlot({ preserve_error_on_retry: true });
 	readonly create: AsyncSlot<CordSpaceCreateOutput> = new AsyncSlot();
 	/** Renames, by space id. */
 	readonly rename: KeyedAsyncSlot<Uuid, CordSpaceUpdateOutput> = new KeyedAsyncSlot();
@@ -113,7 +113,7 @@ export class CordSpacesState {
 			if (this.cord_id !== cord_id) {
 				this.spaces = [];
 				this.loaded_cord_id = null;
-				this.list.reset();
+				this.load.reset();
 				this.create.reset();
 				this.rename.reset();
 				this.restrict.reset();
@@ -122,7 +122,7 @@ export class CordSpacesState {
 			}
 			this.cord_id = cord_id;
 		});
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const { spaces } = await this.#api.cord_space_find({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;
@@ -138,7 +138,7 @@ export class CordSpacesState {
 	 * it runs. Reads nothing trackably.
 	 */
 	async refresh(cord_id: Uuid): Promise<void> {
-		const running = untrack(() => this.cord_id === cord_id && this.list.loading);
+		const running = untrack(() => this.cord_id === cord_id && this.load.loading);
 		if (running) return;
 		await this.fetch(cord_id);
 	}
@@ -192,8 +192,8 @@ export class CordSpacesState {
 			await this.reload(cord_id);
 			if (ended.aborted || this.cord_id !== cord_id) return false;
 			// a load that failed can't say, nor can one a newer load has superseded
-			if (this.list.succeeded) return this.get_space(cord_id, space_id) !== undefined;
-			if (this.list.failed && is_cord_space_gone(this.list.error_data)) return false;
+			if (this.load.succeeded) return this.get_space(cord_id, space_id) !== undefined;
+			if (this.load.failed && is_cord_space_gone(this.load.error_data)) return false;
 			await new Promise<void>((resolve) => {
 				backoff.wait(resolve);
 				ended.addEventListener('abort', () => resolve(), { once: true });
@@ -207,7 +207,7 @@ export class CordSpacesState {
 	reset(): void {
 		this.#account.abort();
 		this.#account = new AbortController();
-		this.list.reset();
+		this.load.reset();
 		this.create.reset();
 		this.rename.reset();
 		this.restrict.reset();
@@ -229,8 +229,8 @@ export class CordSpacesState {
 	 * another cord's. A failed refresh keeps the loaded list, so the error
 	 * may show beside it.
 	 */
-	list_error_for(cord_id: Uuid): RequestError | null {
-		return this.cord_id === cord_id ? this.list.error : null;
+	load_error_for(cord_id: Uuid): RequestError | null {
+		return this.cord_id === cord_id ? this.load.error : null;
 	}
 
 	/**
@@ -279,7 +279,7 @@ export class CordSpacesState {
 		if (result === undefined || this.cord_id !== cord_id) return undefined;
 		const { space } = result;
 		// a refresh in flight may have read the list before this space existed
-		if (this.list.loading) void this.fetch(cord_id);
+		if (this.load.loading) void this.fetch(cord_id);
 		if (!is_cord_known_space(space, this.#mounts)) return undefined;
 		if (this.loaded_cord_id === cord_id && !this.spaces.some((s) => s.id === space.id)) {
 			this.spaces = [...this.spaces, space];
@@ -307,7 +307,7 @@ export class CordSpacesState {
 		}
 		this.#replace(result.space);
 		// a refresh in flight may have read the list before the rename
-		if (this.list.loading) void this.fetch(cord_id);
+		if (this.load.loading) void this.fetch(cord_id);
 		return true;
 	}
 
@@ -331,7 +331,7 @@ export class CordSpacesState {
 			return false;
 		}
 		this.#replace(result.space);
-		if (this.list.loading) void this.fetch(cord_id);
+		if (this.load.loading) void this.fetch(cord_id);
 		return true;
 	}
 
@@ -354,7 +354,7 @@ export class CordSpacesState {
 			return false;
 		}
 		this.#replace(result.space);
-		if (this.list.loading) void this.fetch(cord_id);
+		if (this.load.loading) void this.fetch(cord_id);
 		return true;
 	}
 
@@ -385,7 +385,7 @@ export class CordSpacesState {
 		this.delete.delete(space_id);
 		this.spaces = this.spaces.filter((s) => s.id !== space_id);
 		// a refresh in flight may have read the list before the delete
-		if (this.list.loading) void this.fetch(cord_id);
+		if (this.load.loading) void this.fetch(cord_id);
 		return true;
 	}
 }

@@ -242,7 +242,7 @@ describe('CordForumThreadsState listing', () => {
 		await first;
 		assert.strictEqual(gone.count, 1);
 		assert.strictEqual(
-			cord_error_text(state.list.error),
+			cord_error_text(state.load.error),
 			"That space is gone, or isn't open to you."
 		);
 		const again = state.fetch('new');

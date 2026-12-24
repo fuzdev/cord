@@ -52,7 +52,7 @@
 	let deleting_id: Uuid | null = $state.raw(null);
 	const deleted = $derived(!!space_id && space_id === deleting_id && !space);
 	const not_found = $derived(!deleted && (!space_id || (!!spaces && !space)));
-	const list_error = $derived(cord ? spaces_state.list_error_for(cord.id) : null);
+	const load_error = $derived(cord ? spaces_state.load_error_for(cord.id) : null);
 
 	// goes to the overview only while the route still shows the deleted space
 	const delete_space = async (): Promise<void> => {
@@ -86,8 +86,8 @@
 	<h2>space not found</h2>
 	<p>{CORD_SPACE_NOT_FOUND_MESSAGE}</p>
 {:else if !space}
-	{#if list_error !== null}
-		<Alert status="error"><p>Couldn't load the spaces: {format_error(list_error)}</p></Alert>
+	{#if load_error !== null}
+		<Alert status="error"><p>Couldn't load the spaces: {format_error(load_error)}</p></Alert>
 	{:else}
 		<p class="text_50">loading space...</p>
 	{/if}

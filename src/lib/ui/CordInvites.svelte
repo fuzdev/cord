@@ -113,11 +113,11 @@
 	/>
 
 	<h3>links</h3>
-	{#if invites_state.list.failed && invites_state.invites.length === 0}
+	{#if invites_state.load.failed && invites_state.invites.length === 0}
 		<Alert status="error">
-			<p>Couldn't load the links: {format_error(invites_state.list.error)}</p>
+			<p>Couldn't load the links: {format_error(invites_state.load.error)}</p>
 		</Alert>
-	{:else if !invites_state.list.succeeded && invites_state.invites.length === 0}
+	{:else if !invites_state.load.succeeded && invites_state.invites.length === 0}
 		<p class="text_50">loading links...</p>
 	{:else if invites_state.invites.length === 0}
 		<p>No links yet.</p>
@@ -203,9 +203,9 @@
 				</li>
 			{/each}
 		</ul>
-		{#if invites_state.list.failed}
+		{#if invites_state.load.failed}
 			<p class="negative_60 font_size_sm">
-				Couldn't refresh the links: {format_error(invites_state.list.error)}
+				Couldn't refresh the links: {format_error(invites_state.load.error)}
 			</p>
 		{/if}
 	{/if}

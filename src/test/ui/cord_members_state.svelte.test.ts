@@ -59,7 +59,7 @@ describe('CordMembersState', () => {
 		]);
 		const state = new CordMembersState({ api });
 		await state.fetch(CORD_ID);
-		assert.isTrue(state.list.succeeded);
+		assert.isTrue(state.load.succeeded);
 		assert.strictEqual(state.cord_id, CORD_ID);
 		assert.deepEqual(
 			state.members.map((m) => m.username),
@@ -107,7 +107,7 @@ describe('CordMembersState', () => {
 		// the call is done, and the reload is waiting
 		await wait();
 		assert.isFalse(state.role_set.loading(BOB));
-		assert.isTrue(state.list.loading);
+		assert.isTrue(state.load.loading);
 		assert.isTrue(state.role_changing(BOB), 'pending until the list shows the change');
 		assert.strictEqual(
 			state.get_member(BOB)?.role,
@@ -327,7 +327,7 @@ describe('CordMembersState', () => {
 		assert.strictEqual(state.loaded_cord_id, CORD_ID);
 		fail = true;
 		await state.fetch(CORD_ID);
-		assert.isTrue(state.list.failed);
+		assert.isTrue(state.load.failed);
 		assert.strictEqual(state.loaded_cord_id, CORD_ID, 'the list it loaded stands');
 		await state.fetch(OTHER_CORD_ID);
 		assert.isNull(state.loaded_cord_id, 'another cord, failed, has no list');

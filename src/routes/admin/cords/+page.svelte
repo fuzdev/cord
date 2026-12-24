@@ -25,11 +25,11 @@
 		Every cord on this instance, for operations. Cords you aren't in stay out of your everyday view,
 		but as this instance's operator you can read everything in its database.
 	</p>
-	{#if admin_cords_state.list.failed}
+	{#if admin_cords_state.load.failed}
 		<Alert status="error">
-			<p>Couldn't load the cords: {format_error(admin_cords_state.list.error)}</p>
+			<p>Couldn't load the cords: {format_error(admin_cords_state.load.error)}</p>
 		</Alert>
-	{:else if !admin_cords_state.list.succeeded}
+	{:else if !admin_cords_state.load.succeeded}
 		<p class="text_50">loading cords...</p>
 	{:else if admin_cords_state.cords.length === 0}
 		<p>No cords yet. Create the first one from the <a href={resolve('/')}>home page</a>.</p>

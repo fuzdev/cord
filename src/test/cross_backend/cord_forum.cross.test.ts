@@ -1004,7 +1004,7 @@ describe("the forum's client states over a socket", () => {
 			await threads.load_more();
 			assert.deepEqual(titles(), ['the picnic', 'c', 'b', 'a']);
 			assert.isFalse(threads.has_more);
-			assert.isNull(threads.list.error);
+			assert.isNull(threads.load.error);
 			assert.isNull(threads.more.error);
 		} finally {
 			await socket.close();
@@ -1045,7 +1045,7 @@ describe("the forum's client states over a socket", () => {
 			});
 			await state.fetch();
 			assert.isTrue(state.loaded);
-			assert.isNull(state.list.error);
+			assert.isNull(state.load.error);
 			assert.strictEqual(pages.length, 3, 'two, two, then one');
 			assert.strictEqual(state.tree.posts.size, 5);
 			assert.strictEqual(state.opening?.id, opening.id);
@@ -1235,7 +1235,7 @@ describe("the forum's client states over a socket", () => {
 			assert.deepEqual(gone, [board], 'the list told once, by the start');
 
 			await threads.fetch('activity');
-			assert.strictEqual(rpc_error_reason(threads.list.error_data), ERROR_CORD_SPACE_NOT_FOUND);
+			assert.strictEqual(rpc_error_reason(threads.load.error_data), ERROR_CORD_SPACE_NOT_FOUND);
 			assert.deepEqual(gone, [board], 'each state tells once');
 
 			const fresh = new CordForumThreadState({ ...options, thread_id: thread.id });

@@ -178,12 +178,12 @@ describe('CordChatState', () => {
 			const first = chat.fetch();
 			held.finds[0]!.fail(new Error('down'));
 			await first;
-			assert.deepEqual(chat.list.error, { kind: 'unexpected', message: 'down' });
+			assert.deepEqual(chat.load.error, { kind: 'unexpected', message: 'down' });
 			assert.isFalse(chat.loaded);
 			const retry = chat.fetch();
 			held.finds[1]!.answer({ messages: [message(1)], has_more: false });
 			await retry;
-			assert.isNull(chat.list.error);
+			assert.isNull(chat.load.error);
 			assert.deepEqual(seqs(chat), [1]);
 		});
 	});

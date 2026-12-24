@@ -24,7 +24,7 @@
 	onMount(() => {
 		// the rail keeps the list for the visit; coming home refreshes it, once
 		// the root layout's own load has settled
-		if (cords_state.list.succeeded || cords_state.list.failed) void cords_state.fetch();
+		if (cords_state.load.succeeded || cords_state.load.failed) void cords_state.fetch();
 	});
 
 	const create_cord = async (name: string): Promise<boolean> => {
@@ -61,13 +61,13 @@
 			<h2>your cords</h2>
 			<!-- a refresh keeps the loaded list up, and a failure keeps its error
 				through a retry -->
-			{#if cords_state.list.error !== null}
+			{#if cords_state.load.error !== null}
 				<Alert status="error">
-					<p>Couldn't load your cords: {format_error(cords_state.list.error)}</p>
+					<p>Couldn't load your cords: {format_error(cords_state.load.error)}</p>
 				</Alert>
 			{/if}
 			{#if !cords_state.loaded}
-				{#if cords_state.list.error === null}
+				{#if cords_state.load.error === null}
 					<p class="text_50">loading cords...</p>
 				{/if}
 			{:else if cords_state.cords.length > 0}

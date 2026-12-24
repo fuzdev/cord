@@ -68,11 +68,11 @@
 
 <section>
 	<h3 tabindex="-1" bind:this={heading_el}>former members</h3>
-	{#if former_members_state.list.failed && former_members_state.former_members.length === 0}
+	{#if former_members_state.load.failed && former_members_state.former_members.length === 0}
 		<Alert status="error">
-			<p>Couldn't load the former members: {format_error(former_members_state.list.error)}</p>
+			<p>Couldn't load the former members: {format_error(former_members_state.load.error)}</p>
 		</Alert>
-	{:else if !former_members_state.list.succeeded &&
+	{:else if !former_members_state.load.succeeded &&
 		former_members_state.former_members.length === 0
 	}
 		<p class="text_50">loading former members...</p>
@@ -128,9 +128,9 @@
 				</li>
 			{/each}
 		</ul>
-		{#if former_members_state.list.failed}
+		{#if former_members_state.load.failed}
 			<p class="negative_60 font_size_sm">
-				Couldn't refresh the former members: {format_error(former_members_state.list.error)}
+				Couldn't refresh the former members: {format_error(former_members_state.load.error)}
 			</p>
 		{/if}
 	{/if}

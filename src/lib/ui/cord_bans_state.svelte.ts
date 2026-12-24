@@ -21,7 +21,7 @@ import type { CordsStateOptions } from './cords_state.svelte.ts';
 export class CordBansState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	/** The calls that lift a ban, by the actor id it names. */
 	readonly unban: KeyedAsyncSlot<Uuid, CordBanDeleteOutput> = new KeyedAsyncSlot();
 
@@ -41,7 +41,7 @@ export class CordBansState {
 
 	/**
 	 * Load the bans of `cord_id`, forgetting another cord's. A failure is on
-	 * `list`, and leaves the bans already held. Untracked, so a page may call it
+	 * `load`, and leaves the bans already held. Untracked, so a page may call it
 	 * from an `$effect`.
 	 */
 	async fetch(cord_id: Uuid): Promise<void> {
@@ -54,7 +54,7 @@ export class CordBansState {
 			}
 			this.cord_id = cord_id;
 		});
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const { bans } = await this.#api.cord_ban_find({ cord_id }, { signal });
 			if (signal.aborted || this.cord_id !== cord_id) return;
 			this.bans = bans;

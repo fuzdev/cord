@@ -30,7 +30,7 @@ describe('CordsState', () => {
 			})
 		});
 		await state.fetch();
-		assert.isTrue(state.list.succeeded);
+		assert.isTrue(state.load.succeeded);
 		assert.deepEqual(
 			state.cords.map((c) => c.name),
 			['the porch']
@@ -74,7 +74,7 @@ describe('CordsState', () => {
 		resolvers[1]!({ cords: [cord('the porch')] });
 		await refreshing;
 		await wait();
-		assert.isTrue(state.list.succeeded);
+		assert.isTrue(state.load.succeeded);
 		assert.deepEqual(
 			state.cords.map((c) => c.name),
 			['the porch']
@@ -167,7 +167,7 @@ describe('CordsState', () => {
 		await state.fetch();
 		state.reset();
 		assert.deepEqual(state.cords, []);
-		assert.isTrue(state.list.initial);
+		assert.isTrue(state.load.initial);
 	});
 
 	test('a failed refresh keeps the loaded list, and a retry keeps the error until it settles', async () => {
@@ -187,7 +187,7 @@ describe('CordsState', () => {
 		await state.fetch();
 		fail = true;
 		await state.fetch();
-		assert.isTrue(state.list.failed);
+		assert.isTrue(state.load.failed);
 		assert.isTrue(state.loaded);
 		assert.deepEqual(
 			state.cords.map((c) => c.name),
@@ -195,11 +195,11 @@ describe('CordsState', () => {
 		);
 		retrying = true;
 		const retry = state.fetch();
-		assert.isTrue(state.list.loading);
-		assert.deepEqual(state.list.error, { kind: 'unexpected', message: 'unreachable' });
+		assert.isTrue(state.load.loading);
+		assert.deepEqual(state.load.error, { kind: 'unexpected', message: 'unreachable' });
 		resolve_retry({ cords: [cord('the stoop')] });
 		await retry;
-		assert.isNull(state.list.error);
+		assert.isNull(state.load.error);
 		assert.deepEqual(
 			state.cords.map((c) => c.name),
 			['the stoop']
@@ -219,7 +219,7 @@ describe('CordsState', () => {
 		await fetching;
 		assert.deepEqual(state.cords, []);
 		assert.isFalse(state.loaded);
-		assert.isTrue(state.list.initial);
+		assert.isTrue(state.load.initial);
 	});
 });
 
@@ -487,7 +487,7 @@ describe('the cord read slots', () => {
 		const admin = new AdminCordsState({ api });
 		await admin.fetch();
 		assert.deepEqual(
-			[cords.list.error, one.load.error, admin.list.error].map((error) => cord_error_text(error)),
+			[cords.load.error, one.load.error, admin.load.error].map((error) => cord_error_text(error)),
 			[CORD_SOCKET_LOST_MESSAGE, CORD_SOCKET_LOST_MESSAGE, CORD_SOCKET_LOST_MESSAGE]
 		);
 	});

@@ -195,7 +195,7 @@ export class CordForumThreadState {
 	readonly #catch_up: CordCatchUp;
 
 	/** The thread's load, every page of it. */
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	/** A read of what changed since the thread loaded; a failure stays until one succeeds. */
 	readonly catching_up: AsyncSlot;
 	/** Each post's delete, by its id. */
@@ -269,7 +269,7 @@ export class CordForumThreadState {
 		this.#timers = options.timers ?? default_cord_catch_up_timers;
 		this.#catch_up = new CordCatchUp({
 			read: (signal) => this.#read_new(signal),
-			is_ready: () => this.loaded && !this.list.loading && !this.#disposed,
+			is_ready: () => this.loaded && !this.load.loading && !this.#disposed,
 			stops: (error) => is_cord_space_gone(error) || is_thread_not_found(error),
 			on_stopped: (error) => this.#check_refusal(error),
 			timers: this.#timers
@@ -291,7 +291,7 @@ export class CordForumThreadState {
 		const { cord_id, space_id, thread_id } = this;
 		// the subscription its pages are read under: ones read after it cover it
 		const { since } = this.#catch_up;
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			let tree = CORD_FORUM_TREE_EMPTY;
 			let thread: CordForumThreadJson;
 			let has_more: boolean;
@@ -331,12 +331,12 @@ export class CordForumThreadState {
 			this.not_found = false;
 			this.loaded = true;
 		});
-		if (this.list.succeeded) {
+		if (this.load.succeeded) {
 			this.#catch_up.covered(since);
 			this.#check_gone();
 			this.#check_short();
 		} else {
-			this.#check_refusal(this.list.error_data);
+			this.#check_refusal(this.load.error_data);
 		}
 	}
 
@@ -601,7 +601,7 @@ export class CordForumThreadState {
 	/** Abort what's loading, stop the timers, and take nothing more: the page closed. */
 	dispose(): void {
 		this.#disposed = true;
-		this.list.reset();
+		this.load.reset();
 		this.post_delete.reset();
 		this.thread_update.reset();
 		this.#catch_up.reset();

@@ -333,18 +333,18 @@
 			{:else}
 				<!-- the slot keeps its error through a retry, so the button stays
 					mounted, and `aria-disabled` rather than `disabled` keeps it focusable -->
-				{#if cords_state.list.error !== null}
+				{#if cords_state.load.error !== null}
 					<li>
 						<button
 							type="button"
 							class="plain menuitem text_50"
-							title={format_error(cords_state.list.error)}
-							aria-disabled={cords_state.list.loading}
+							title={format_error(cords_state.load.error)}
+							aria-disabled={cords_state.load.loading}
 							onclick={() => {
-								if (!cords_state.list.loading) void cords_state.fetch();
+								if (!cords_state.load.loading) void cords_state.fetch();
 							}}
 						>
-							{cords_state.list.loading ? 'retrying…' : "couldn't load, retry"}
+							{cords_state.load.loading ? 'retrying…' : "couldn't load, retry"}
 						</button>
 					</li>
 				{:else if cords_state.loaded}

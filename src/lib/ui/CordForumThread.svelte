@@ -554,9 +554,9 @@
 	<p>{CORD_FORUM_THREAD_NOT_FOUND_MESSAGE}</p>
 	{@render kept()}
 {:else if !thread_state.loaded || !thread || !opening}
-	{#if thread_state.list.error}
+	{#if thread_state.load.error}
 		<Alert status="error">
-			<p>Couldn't load the thread: {format_error(thread_state.list.error)}</p>
+			<p>Couldn't load the thread: {format_error(thread_state.load.error)}</p>
 		</Alert>
 		<button type="button" onclick={() => thread_state.fetch()}>try again</button>
 	{:else}

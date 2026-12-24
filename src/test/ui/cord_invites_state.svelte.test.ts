@@ -271,7 +271,7 @@ describe('CordInvitesState', () => {
 		assert.strictEqual(finds.calls.length, 3, 'read again');
 		finds.calls[2]!.answer({ invites: [revoked] });
 		await wait();
-		assert.isTrue(state.list.succeeded);
+		assert.isTrue(state.load.succeeded);
 		assert.strictEqual(state.invites[0]?.status, 'revoked');
 	});
 

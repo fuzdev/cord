@@ -71,11 +71,11 @@
 
 <section>
 	<h3 tabindex="-1" bind:this={heading_el}>banned</h3>
-	{#if bans_state.list.failed && bans_state.bans.length === 0}
+	{#if bans_state.load.failed && bans_state.bans.length === 0}
 		<Alert status="error">
-			<p>Couldn't load the bans: {format_error(bans_state.list.error)}</p>
+			<p>Couldn't load the bans: {format_error(bans_state.load.error)}</p>
 		</Alert>
-	{:else if !bans_state.list.succeeded && bans_state.bans.length === 0}
+	{:else if !bans_state.load.succeeded && bans_state.bans.length === 0}
 		<p class="text_50">loading bans...</p>
 	{:else if bans_state.bans.length === 0}
 		<p class="text_50">Nobody is banned from this cord.</p>
@@ -123,9 +123,9 @@
 				</li>
 			{/each}
 		</ul>
-		{#if bans_state.list.failed}
+		{#if bans_state.load.failed}
 			<p class="negative_60 font_size_sm">
-				Couldn't refresh the bans: {format_error(bans_state.list.error)}
+				Couldn't refresh the bans: {format_error(bans_state.load.error)}
 			</p>
 		{/if}
 	{/if}

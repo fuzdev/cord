@@ -171,7 +171,7 @@ export interface CordInviteMinted {
 export class CordInvitesState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	readonly create: AsyncSlot<CordInviteCreateOutput> = new AsyncSlot();
 	/** Revokes, by the link's id. */
 	readonly revoke: KeyedAsyncSlot<Uuid, CordInviteRevokeOutput> = new KeyedAsyncSlot();
@@ -187,7 +187,7 @@ export class CordInvitesState {
 		this.#api = options.api;
 	}
 
-	/** Load the links of `cord_id`, forgetting another cord's. A failure is on `list`. */
+	/** Load the links of `cord_id`, forgetting another cord's. A failure is on `load`. */
 	async fetch(cord_id: Uuid): Promise<void> {
 		// untracked: an effect calling this must not depend on the `cord_id` it writes
 		untrack(() => {
@@ -199,7 +199,7 @@ export class CordInvitesState {
 			}
 			this.cord_id = cord_id;
 		});
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const { invites } = await this.#api.cord_invite_find({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;
@@ -221,7 +221,7 @@ export class CordInvitesState {
 		// a request for a cord other than the one last fetched: nothing here shows it
 		if (this.cord_id !== request.cord_id) return true;
 		this.minted = { invite: result.invite, token: result.token };
-		if (this.list.succeeded) {
+		if (this.load.succeeded) {
 			// a read since the mint may list it already, as a copy no older than this one
 			if (!this.invites.some((i) => i.id === result.invite.id)) {
 				this.invites = [result.invite, ...this.invites];
@@ -260,7 +260,7 @@ export class CordInvitesState {
 		}
 		this.invites = this.invites.map((i) => (i.id === invite_id ? result.invite : i));
 		// a read in flight may have read the list before the revoke
-		if (this.list.loading) void this.fetch(cord_id);
+		if (this.load.loading) void this.fetch(cord_id);
 		return true;
 	}
 }

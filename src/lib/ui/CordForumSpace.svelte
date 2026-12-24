@@ -357,9 +357,9 @@
 {/if}
 
 {#if !threads.loaded}
-	{#if threads.list.error}
+	{#if threads.load.error}
 		<Alert status="error">
-			<p>Couldn't load the threads: {format_error(threads.list.error)}</p>
+			<p>Couldn't load the threads: {format_error(threads.load.error)}</p>
 		</Alert>
 		<button type="button" onclick={() => threads.fetch(order)}>try again</button>
 	{:else}

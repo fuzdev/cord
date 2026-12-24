@@ -21,7 +21,7 @@ import type { CordsStateOptions } from './cords_state.svelte.ts';
 export class CordFormerMembersState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
-	readonly list: AsyncSlot = new AsyncSlot();
+	readonly load: AsyncSlot = new AsyncSlot();
 	/** Bans, by the former member's actor id. */
 	readonly ban: KeyedAsyncSlot<Uuid, CordMemberBanOutput> = new KeyedAsyncSlot();
 
@@ -41,7 +41,7 @@ export class CordFormerMembersState {
 
 	/**
 	 * Load the former members of `cord_id`, forgetting another cord's; a failure
-	 * is on `list`. An answer for a cord the state has since moved off is dropped.
+	 * is on `load`. An answer for a cord the state has since moved off is dropped.
 	 * Untracked, so a page may call it from an `$effect`.
 	 */
 	async fetch(cord_id: Uuid): Promise<void> {
@@ -54,7 +54,7 @@ export class CordFormerMembersState {
 			}
 			this.cord_id = cord_id;
 		});
-		await this.list.run(async (signal) => {
+		await this.load.run(async (signal) => {
 			const { former_members } = await this.#api.cord_former_member_find({ cord_id }, { signal });
 			if (signal.aborted || this.cord_id !== cord_id) return;
 			this.former_members = former_members;
