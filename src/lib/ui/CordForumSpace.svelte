@@ -10,7 +10,8 @@
 	 *
 	 * **What waits for approval.** A thread of yours that waits, or wasn't
 	 * approved, has no place in the list's order, so it shows in a section of its
-	 * own above the list (`CordHeldPost`).
+	 * own above the list (`CordHeldPost`). The form it was sent from closes, or
+	 * clears where it stays open because no thread is listed.
 	 *
 	 * @module
 	 */
@@ -170,7 +171,8 @@
 	const space_href = resolve('/c/[cord_id]/s/[space_id]', { cord_id, space_id });
 
 	let starting = $state.raw(false);
-	// whether the form was opened by its button, and so takes focus
+	// whether the form takes focus as it mounts: opened by its button, or
+	// cleared with focus in it
 	let focus_form = $state.raw(false);
 	const form_open = $derived(starting || (threads.loaded && !threads.threads.length));
 
@@ -179,6 +181,20 @@
 		starting = false;
 		// focus goes back to the button that opened the form, once it's back
 		queueMicrotask(() => start_button?.focus());
+	};
+
+	// the section holding the form, a new element each time the form opens
+	let form_el: HTMLElement | undefined = $state.raw();
+	// remounts the form as it changes, emptying its fields
+	let form_key = $state.raw(0);
+	/** Empty the form where it stands, sending focus that was in it to its title. */
+	const clear_form = (): void => {
+		// focus that was elsewhere stays there
+		const active = document.activeElement;
+		focus_form = !active || active === document.body || !!form_el?.contains(active);
+		// it stays once a thread is listed, whatever's in it
+		starting = true;
+		form_key++;
 	};
 
 	let list_el: HTMLElement | undefined = $state.raw();
@@ -233,15 +249,18 @@
 	const start_thread = (title: string, body: string): CordTextSent => {
 		const sent = threads.start_thread(title, body);
 		if (!sent.ok) return sent;
+		const sent_from = form_el;
 		return {
 			ok: true,
 			keep: true,
 			settled: sent.settled.then((settled) => {
 				if (settled.ok && settled.thread) open_started(settled.thread);
-				// waiting for approval: it shows among yours waiting, and the form closes
-				// TODO in an empty forum it stays open with its words, so a second press
-				// starts a second thread
-				else if (settled.ok && starting && mounted) close_form();
+				// waiting for approval: it shows among yours waiting, and the form closes,
+				// or clears where the empty list keeps it open; one opened since stays
+				else if (settled.ok && mounted && form_el && form_el === sent_from) {
+					if (threads.loaded && !threads.threads.length) clear_form();
+					else close_form();
+				}
 				return settled;
 			})
 		};
@@ -286,15 +305,17 @@
 </div>
 
 {#if form_open}
-	<section>
+	<section bind:this={form_el}>
 		<h3>start a thread</h3>
-		<CordForumThreadForm
-			send={start_thread}
-			oncancel={threads.threads.length ? close_form : undefined}
-			autofocus={focus_form}
-			note={posts_wait_note}
-			mention_candidates={(query) => mentions.candidates(query)}
-		/>
+		{#key form_key}
+			<CordForumThreadForm
+				send={start_thread}
+				oncancel={threads.threads.length ? close_form : undefined}
+				autofocus={focus_form}
+				note={posts_wait_note}
+				mention_candidates={(query) => mentions.candidates(query)}
+			/>
+		{/key}
 	</section>
 {:else if threads.loaded}
 	<p>
