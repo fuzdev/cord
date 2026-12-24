@@ -191,8 +191,9 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
 - Shapes tell states apart, colour only beside them: a pressed chip has a
   ring, a mention is bold, the roster's ring isn't the unread dot.
 - History and reactions sit outside the log's live region.
-- While a form submits, its fields are `readonly` and its button
-  `aria-disabled`, so focus stays and a failure keeps what was typed.
+- While a form submits, its fields are `readonly` (`CordMessageForm`'s
+  stays editable) and its button `aria-disabled`, so focus stays and a
+  failure keeps what was typed.
 
 ## Routes
 

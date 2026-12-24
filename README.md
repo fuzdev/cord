@@ -113,9 +113,9 @@ database.
   same rules as removing a member, a note taking the message's place; the
   instance saves each member's place in each chat space, so a space opens
   at their first unread message, and the rail counts what's unread; an
-  `@username` mentions a member, typing an `@` offers the cord's members
-  to pick from, and a message mentioning you is marked, as is its count in
-  the rail; members react to messages from a small set of emoji, each
+  `@username` mentions a member, typing an `@` offers the members who see
+  the space to pick from, and a message mentioning you is marked, as is its
+  count in the rail; members react to messages from a small set of emoji, each
   reaction showing who it's from
 - forums: a cord's members start threads in a forum space, each with a title
   and an opening post, and reply to any post, the replies nesting under it;
