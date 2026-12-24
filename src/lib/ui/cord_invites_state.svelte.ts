@@ -83,7 +83,7 @@ export interface CordInviteDraft {
 	admits_newcomers: boolean;
 }
 
-/** A mint request, less the `acting` actor the client fills in. */
+/** A mint request without `acting`, which cord's client never sends. */
 export type CordInviteCreateRequest = Omit<CordInviteCreateInput, 'acting'>;
 
 /**
