@@ -25,7 +25,27 @@ parts:
 `ROADMAP.md` is the public order of the work. When a step lands or the
 order changes, it changes in the same commit.
 
-For coding conventions, see Skill(fuz-stack).
+Conventions and standing rules: the [fuz-stack skill](https://docs.fuz.dev/skills/fuz-stack).
+
+The gate has two sides, and the TS side's twin tests read the Rust sources, so
+a change to either twin needs both:
+
+```bash
+gro check # typecheck, test, gen --check, format check
+```
+
+For Rust, use cargo directly:
+
+```bash
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo xtask check-release
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
+```
+
+`gro check` runs neither ESLint nor a build, which CI adds, and neither side
+runs the cross-backend suites or the PostgreSQL leg (§ Testing).
 
 ## Vocabulary and voice
 
@@ -42,14 +62,16 @@ For coding conventions, see Skill(fuz-stack).
 - **Who it's for**: your people, the ones you already know and chose, not
   strangers or an audience. The tagline is "plug unplug".
 - **Views**: two switchable desktop layouts (sidebar plus main, column
-  dashboard) and a phone single column, all over the same spaces. The
-  dashboard is planned.
+  dashboard) and a phone single column, all over the same spaces. Only
+  the sidebar layout is built: the dashboard, switching between the two, and
+  the phone layout are planned.
 - **Accounts**: the instance's own (operator-gated signup, cookie sessions);
   each cord is invite-gated, with three fixed roles (owner, steward,
   member); a space is visible to all members or a listed subset. Members
   control their own presence visibility, and the instance is honest about
   what it can see. A connected Bluesky or ActivityPub account, planned, is
-  for feeds and posting, never a way to log in.
+  for feeds and posting, not for logging in; signing in with Bluesky comes
+  later (`ROADMAP.md`).
 - **Self-hosting**: one instance hosts several cords. Not federation, not a
   hosted service, not engagement-driven: never streaks, scores, or
   reputation, and no push notifications yet.
@@ -66,26 +88,21 @@ path in `src/lib/`.
   `tests/` holds the database suites, `expected_schema*.json` the
   `/ready` fixtures, and `schema_description.txt` the whole schema
 - `crates/testing_cord_server/` — `testing_cordd`, the test-only server
-- `crates/xtask/` — `cargo xtask check-release`
 - `src/lib/cord_action_specs.ts` — the wire's TS twin: cord's specs, error
   reasons, and limits
 - `src/lib/cord_roles.ts`, `src/lib/cord_text.ts`,
   `src/lib/cord_text_word_chars.ts` — the twins of the member rules and of
   the rules for written text
 - `src/lib/action_specs.ts` — every spec the server mounts and every
-  notification it pushes, from which the `*.gen.ts` files generate
-  `action_collections.ts`, `action_metatypes.ts`, and
-  `frontend_action_types.ts`
-- `src/lib/ui/` — the state classes, their pure modules, and the components
-- `src/routes/` — the pages
+  notification it pushes, from which `gro gen` writes `action_metatypes.ts` and
+  `frontend_action_types.ts`. `action_collections.gen.ts`, which writes
+  `action_collections.ts`, lists the spec groups again, so a new group goes in
+  both
 - `src/test/` — vitest tests; `cross_backend/` holds the end-to-end suites
 - `src/env.ts`, `src/hooks.ts`, `src/lib/cord_site.ts` — the static site
 - `zap.ts`, `DEPLOY.md`, `.env.production.example` — the deploy
 - `static/logo.svg`, `static/favicon.png` — the logo, drawn from `logo_cord`
   in `@fuzdev/fuz_ui/logos.ts`, its source, and changed with it
-
-Library code imports relatively; routes and tests use the `#lib/*` subpath
-import.
 
 ## Invariants
 
@@ -237,19 +254,21 @@ the server mounts.
 `cord_action_specs()`, or from the kind's `action_specs` for a kind's own;
 the TS twin in `cord_action_specs.ts`, added to
 `all_cord_domain_action_specs` (a kind's own in its list,
-`cord_chat_action_specs` or `cord_forum_action_specs`); any new `ERROR_CORD_*` reason or `CORD_*`
-limit as a `pub const` on both sides (the twin sweep fails otherwise); its
-credential gate by § Session only; its `with_id_access` and rate class on
-the Rust spec, with its params in `inputs()` in `tests/pool_census.rs` and,
-for an id it masks, a seeder in `tests/id_seeding.rs` and
-`src/test/cross_backend/cord_id_seeders.ts`; the session and budget lists in
+`cord_chat_action_specs` or `cord_forum_action_specs`, and one over what waits
+for approval in `cord_hold_action_specs`); any new `ERROR_CORD_*` reason or
+`CORD_*` limit as a `pub const` on both sides (the twin sweep fails
+otherwise); its credential gate by § Session only; its `with_id_access` and
+rate class on the Rust spec, with its params in `inputs()` in
+`tests/pool_census.rs` and, for an id it masks, a seeder in
+`tests/id_seeding.rs` and `src/test/cross_backend/cord_id_seeders.ts`; the
+side-effect, session, and budget lists in
 `src/test/cord_action_specs.test.ts`; words for new reasons in
 `ui/cord_errors.ts`; `gro gen`; then a cross test.
 
 **A cord table**: append a `Migration` in `migrations.rs` (its module doc says
 when a shipped one may be rewritten); give it a `*_COLUMNS` const and register
-it in `CORD_COLUMN_PROJECTIONS`, which the `columns.rs` guard checks and
-`_testing_reset` truncates by; regenerate `expected_schema.json` and
+it in `CORD_COLUMN_PROJECTIONS`, which the `tests/columns.rs` guard checks
+and `_testing_reset` truncates by; regenerate `expected_schema.json` and
 `schema_description.txt` (`crates/cord_server/CLAUDE.md` has both commands). A
 table only one kind uses goes in the kind's namespace and registry instead.
 
@@ -260,7 +279,10 @@ table only one kind uses goes in the kind's namespace and registry instead.
    `testing_cordd`'s `CORD_TESTING_KINDS` parse gains its arm
 2. its state on `CordKinds`, an `Option` built in `CordKinds::new`, its verbs
    in `CordKinds::action_specs`, and its arms in the hooks
-   (`crates/cord_server/CLAUDE.md` § The kinds' hooks)
+   (`crates/cord_server/CLAUDE.md` § The kinds' hooks). A kind whose posts
+   can wait for approval also joins `holding_kinds` and the condition that
+   mounts the hold verbs, in `CordKinds::action_specs`, `to_cord_action_specs`,
+   and the cord's layout and settings page
 3. its tables, if any, in a `cord_<kind>` namespace returned by
    `CordKindMounts::schemas`, with the fragment
    `expected_schema.<namespace>.json` (`migrations.rs` § Kind namespaces has
@@ -281,29 +303,6 @@ unknown method; `gro gen`; then a `receive` handler in the
 **A test seam**: a `RunAppOptions` field, which `cordd` passes as `None`, or
 a required choice like `invite_sweep`, where `cordd` names its production
 value.
-
-## Commands
-
-```bash
-gro check     # typecheck, test, gen --check, format check
-gro typecheck # typecheck only (faster iteration)
-gro test      # vitest, the unit project
-gro gen       # regenerate the action_* modules
-gro build     # the static frontend
-```
-
-For Rust, use cargo directly:
-
-```bash
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo xtask check-release
-RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
-```
-
-`git add` and `git commit` are pre-approved here once the work is reviewed,
-following the ecosystem's commit conventions.
 
 ## Testing
 
@@ -397,4 +396,4 @@ cord.fuz.dev is this same frontend built with `PUBLIC_CORD_SITE=true`
 `npm run deploy:site`. It has no server and never points at one, so nothing
 there may request `/api`. `src/lib/cord_site.ts` tells how, and the instance
 build is unchanged when the flag is unset. A new site page goes in
-`CORD_SITE_PATHS` and needs a link the crawler can follow.
+`CORD_SITE_PATHS`.

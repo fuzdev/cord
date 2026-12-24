@@ -144,10 +144,11 @@ pub struct RunAppOptions {
     /// [`crate::cord_chat_attachment_sweep::CORD_CHAT_ATTACHMENT_SWEEP_INTERVAL`];
     /// `testing_cordd` turns it off.
     pub attachment_sweep: CordChatAttachmentSweepSchedule,
-    /// The space kinds mounted ([`crate::cord_kinds`]). `cordd` and
-    /// `testing_cordd` mount every kind ([`CordKindMounts::ALL`]); a binary
-    /// that leaves one out mounts none of its verbs, nor migrates its tables,
-    /// and its spaces read as none.
+    /// The space kinds mounted ([`crate::cord_kinds`]). `cordd` mounts every
+    /// kind ([`CordKindMounts::ALL`]), and `testing_cordd` those its
+    /// `CORD_TESTING_KINDS` names, every one when it's unset; a binary that
+    /// leaves one out mounts none of its verbs, nor migrates its tables, and
+    /// its spaces read as none.
     pub kinds: CordKindMounts,
     /// Where the fact store keeps its files. `cordd` names
     /// [`CordFactsDir::UnderHome`]; `testing_cordd` a directory of its run's.

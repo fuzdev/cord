@@ -48,6 +48,8 @@ before adding a lock, and add the lock's place to it.
 - `cord_space_gate.rs` — the gate every read and write of a kind's space
   passes
 - `cord_space_write.rs` — the steps every write takes over the gate
+- `cord_account_lock.rs` — the `account` row locks a write takes against a
+  purge, several in id order
 - `cord_space_counter_queries.rs` — the counters that number what's written,
   and starting someone read through a space
 - `cord_read_marker_queries.rs` — each actor's place in a space, one table
@@ -118,9 +120,10 @@ In the transaction:
   for it: a chat or forum space's counter
 - `member_joined_rows` — an accept brought someone in: chat and the forum
   read them through their spaces
-- `write_hold`, `hold_draft_validate` — approving a hold writes it through
-  its kind's ordinary write as its author; an author's new words for one
-  follow its kind's rules
+- `write_hold`, `hold_draft_validate`, `hold_edit_is_written` — approving a
+  hold writes it through its kind's ordinary write as its author; an author's
+  new words for one follow its kind's rules, and a held edit changed back to
+  its post's own words is withdrawn
 - `hold_contexts` — what holds are about, for a decision: a held edit's
   post, a held reply's parent, their thread's title, one read per table for
   the batch (a plain read, in the read's transaction)
@@ -139,14 +142,12 @@ After it:
 ## Tests
 
 Unit tests are in each module's `#[cfg(test)]`. The suites in `tests/` are
-one per module family (`cords`, `cord_members`, `cord_invites`,
-`cord_newcomers`, `cord_spaces`, `cord_kinds`, `cord_lines`, `cord_sets`,
-`cord_roster`, `cord_chat`, `cord_attachments`, `cord_forum`,
-`cord_forum_read`, `cord_approval`), beside:
+one per module family, beside:
 
 - `cord_rpc` — every verb through the assembled router
-- `schema_ready`, `kind_schemas`, `columns` — the `/ready` fixtures, the
-  kinds' namespaces, and the column registries
+- `schema_ready`, `schema_description`, `kind_schemas`, `columns` — the
+  `/ready` fixtures, the whole schema, the kinds' namespaces, and the column
+  registries
 - `transaction_isolation`, `cordd_args` — the isolation check at boot, and the
   command line with its exit codes
 - `request_reads_census`, `rate_limit_census`, `id_access_census`,
@@ -204,5 +205,6 @@ what each is. What to know when changing the server:
 - It runs no sweep; the database suites drive the passes directly.
 - `CORD_TESTING_KINDS` names the kinds it mounts (comma-separated names, or
   `none`; every kind when unset). `cordd` reads no such variable.
-- It binds `127.0.0.1:4161` and needs `CORD_DAEMON_TOKEN_DIR`.
+- It binds `127.0.0.1:4161` unless `HOST` and `PORT` say otherwise, as the
+  cross-backend suites' do, and needs `CORD_DAEMON_TOKEN_DIR`.
 - **Never ship it.** It's the only runtime dependent of `fuz_testing`.
