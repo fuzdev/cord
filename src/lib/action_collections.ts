@@ -62,62 +62,62 @@ export const ActionSpecs: ActionSpecs = {
 	role_grant_offer_supersede: role_grant_notifications.role_grant_offer_supersede_action_spec,
 	role_grant_revoked: role_grant_notifications.role_grant_revoked_action_spec,
 	cord_create: cord_specs.cord_create_action_spec,
-	cord_list: cord_specs.cord_list_action_spec,
+	cord_find: cord_specs.cord_find_action_spec,
 	cord_get: cord_specs.cord_get_action_spec,
 	cord_update: cord_specs.cord_update_action_spec,
-	cord_admin_list: cord_specs.cord_admin_list_action_spec,
+	cord_admin_find: cord_specs.cord_admin_find_action_spec,
 	cord_invite_create: cord_specs.cord_invite_create_action_spec,
-	cord_invite_list: cord_specs.cord_invite_list_action_spec,
+	cord_invite_find: cord_specs.cord_invite_find_action_spec,
 	cord_invite_revoke: cord_specs.cord_invite_revoke_action_spec,
 	cord_invite_preview: cord_specs.cord_invite_preview_action_spec,
 	cord_invite_redeem: cord_specs.cord_invite_redeem_action_spec,
 	cord_invite_accept: cord_specs.cord_invite_accept_action_spec,
-	cord_member_list: cord_specs.cord_member_list_action_spec,
+	cord_member_find: cord_specs.cord_member_find_action_spec,
 	cord_member_role_set: cord_specs.cord_member_role_set_action_spec,
 	cord_member_remove: cord_specs.cord_member_remove_action_spec,
 	cord_leave: cord_specs.cord_leave_action_spec,
 	cord_member_ban: cord_specs.cord_member_ban_action_spec,
-	cord_ban_list: cord_specs.cord_ban_list_action_spec,
-	cord_former_member_list: cord_specs.cord_former_member_list_action_spec,
+	cord_ban_find: cord_specs.cord_ban_find_action_spec,
+	cord_former_member_find: cord_specs.cord_former_member_find_action_spec,
 	cord_ban_delete: cord_specs.cord_ban_delete_action_spec,
-	cord_space_list: cord_specs.cord_space_list_action_spec,
+	cord_space_find: cord_specs.cord_space_find_action_spec,
 	cord_space_create: cord_specs.cord_space_create_action_spec,
 	cord_space_update: cord_specs.cord_space_update_action_spec,
 	cord_space_delete: cord_specs.cord_space_delete_action_spec,
 	cord_space_member_add: cord_specs.cord_space_member_add_action_spec,
 	cord_space_member_remove: cord_specs.cord_space_member_remove_action_spec,
-	cord_space_member_list: cord_specs.cord_space_member_list_action_spec,
+	cord_space_member_find: cord_specs.cord_space_member_find_action_spec,
 	cord_approval_set: cord_specs.cord_approval_set_action_spec,
 	cord_space_approval_set: cord_specs.cord_space_approval_set_action_spec,
 	cord_presence_get: cord_specs.cord_presence_get_action_spec,
 	cord_presence_set: cord_specs.cord_presence_set_action_spec,
 	cord_chat_message_create: cord_specs.cord_chat_message_create_action_spec,
-	cord_chat_message_list: cord_specs.cord_chat_message_list_action_spec,
+	cord_chat_message_find: cord_specs.cord_chat_message_find_action_spec,
 	cord_chat_message_update: cord_specs.cord_chat_message_update_action_spec,
 	cord_chat_message_delete: cord_specs.cord_chat_message_delete_action_spec,
 	cord_chat_reaction_add: cord_specs.cord_chat_reaction_add_action_spec,
 	cord_chat_reaction_remove: cord_specs.cord_chat_reaction_remove_action_spec,
 	cord_chat_read_set: cord_specs.cord_chat_read_set_action_spec,
-	cord_chat_unread_list: cord_specs.cord_chat_unread_list_action_spec,
+	cord_chat_unread_find: cord_specs.cord_chat_unread_find_action_spec,
 	cord_forum_thread_create: cord_specs.cord_forum_thread_create_action_spec,
-	cord_forum_thread_list: cord_specs.cord_forum_thread_list_action_spec,
+	cord_forum_thread_find: cord_specs.cord_forum_thread_find_action_spec,
 	cord_forum_post_create: cord_specs.cord_forum_post_create_action_spec,
-	cord_forum_post_list: cord_specs.cord_forum_post_list_action_spec,
+	cord_forum_post_find: cord_specs.cord_forum_post_find_action_spec,
 	cord_forum_post_update: cord_specs.cord_forum_post_update_action_spec,
 	cord_forum_post_delete: cord_specs.cord_forum_post_delete_action_spec,
 	cord_forum_thread_update: cord_specs.cord_forum_thread_update_action_spec,
-	cord_forum_thread_change_list: cord_specs.cord_forum_thread_change_list_action_spec,
-	cord_forum_post_change_list: cord_specs.cord_forum_post_change_list_action_spec,
+	cord_forum_thread_change_find: cord_specs.cord_forum_thread_change_find_action_spec,
+	cord_forum_post_change_find: cord_specs.cord_forum_post_change_find_action_spec,
 	cord_forum_read_set: cord_specs.cord_forum_read_set_action_spec,
 	cord_forum_read_through: cord_specs.cord_forum_read_through_action_spec,
 	cord_forum_thread_read_through: cord_specs.cord_forum_thread_read_through_action_spec,
-	cord_forum_unread_list: cord_specs.cord_forum_unread_list_action_spec,
-	cord_hold_list: cord_specs.cord_hold_list_action_spec,
+	cord_forum_unread_find: cord_specs.cord_forum_unread_find_action_spec,
+	cord_hold_find: cord_specs.cord_hold_find_action_spec,
 	cord_hold_approve: cord_specs.cord_hold_approve_action_spec,
 	cord_hold_refuse: cord_specs.cord_hold_refuse_action_spec,
 	cord_hold_withdraw: cord_specs.cord_hold_withdraw_action_spec,
 	cord_hold_update: cord_specs.cord_hold_update_action_spec,
-	cord_hold_context_list: cord_specs.cord_hold_context_list_action_spec,
+	cord_hold_context_find: cord_specs.cord_hold_context_find_action_spec,
 	cord_chat_event: cord_specs.cord_chat_event_action_spec,
 	cord_chat_reaction_event: cord_specs.cord_chat_reaction_event_action_spec,
 	cord_forum_event: cord_specs.cord_forum_event_action_spec,
@@ -186,62 +186,62 @@ export type ActionSpecs = {
 	readonly role_grant_offer_supersede: typeof role_grant_notifications.role_grant_offer_supersede_action_spec;
 	readonly role_grant_revoked: typeof role_grant_notifications.role_grant_revoked_action_spec;
 	readonly cord_create: typeof cord_specs.cord_create_action_spec;
-	readonly cord_list: typeof cord_specs.cord_list_action_spec;
+	readonly cord_find: typeof cord_specs.cord_find_action_spec;
 	readonly cord_get: typeof cord_specs.cord_get_action_spec;
 	readonly cord_update: typeof cord_specs.cord_update_action_spec;
-	readonly cord_admin_list: typeof cord_specs.cord_admin_list_action_spec;
+	readonly cord_admin_find: typeof cord_specs.cord_admin_find_action_spec;
 	readonly cord_invite_create: typeof cord_specs.cord_invite_create_action_spec;
-	readonly cord_invite_list: typeof cord_specs.cord_invite_list_action_spec;
+	readonly cord_invite_find: typeof cord_specs.cord_invite_find_action_spec;
 	readonly cord_invite_revoke: typeof cord_specs.cord_invite_revoke_action_spec;
 	readonly cord_invite_preview: typeof cord_specs.cord_invite_preview_action_spec;
 	readonly cord_invite_redeem: typeof cord_specs.cord_invite_redeem_action_spec;
 	readonly cord_invite_accept: typeof cord_specs.cord_invite_accept_action_spec;
-	readonly cord_member_list: typeof cord_specs.cord_member_list_action_spec;
+	readonly cord_member_find: typeof cord_specs.cord_member_find_action_spec;
 	readonly cord_member_role_set: typeof cord_specs.cord_member_role_set_action_spec;
 	readonly cord_member_remove: typeof cord_specs.cord_member_remove_action_spec;
 	readonly cord_leave: typeof cord_specs.cord_leave_action_spec;
 	readonly cord_member_ban: typeof cord_specs.cord_member_ban_action_spec;
-	readonly cord_ban_list: typeof cord_specs.cord_ban_list_action_spec;
-	readonly cord_former_member_list: typeof cord_specs.cord_former_member_list_action_spec;
+	readonly cord_ban_find: typeof cord_specs.cord_ban_find_action_spec;
+	readonly cord_former_member_find: typeof cord_specs.cord_former_member_find_action_spec;
 	readonly cord_ban_delete: typeof cord_specs.cord_ban_delete_action_spec;
-	readonly cord_space_list: typeof cord_specs.cord_space_list_action_spec;
+	readonly cord_space_find: typeof cord_specs.cord_space_find_action_spec;
 	readonly cord_space_create: typeof cord_specs.cord_space_create_action_spec;
 	readonly cord_space_update: typeof cord_specs.cord_space_update_action_spec;
 	readonly cord_space_delete: typeof cord_specs.cord_space_delete_action_spec;
 	readonly cord_space_member_add: typeof cord_specs.cord_space_member_add_action_spec;
 	readonly cord_space_member_remove: typeof cord_specs.cord_space_member_remove_action_spec;
-	readonly cord_space_member_list: typeof cord_specs.cord_space_member_list_action_spec;
+	readonly cord_space_member_find: typeof cord_specs.cord_space_member_find_action_spec;
 	readonly cord_approval_set: typeof cord_specs.cord_approval_set_action_spec;
 	readonly cord_space_approval_set: typeof cord_specs.cord_space_approval_set_action_spec;
 	readonly cord_presence_get: typeof cord_specs.cord_presence_get_action_spec;
 	readonly cord_presence_set: typeof cord_specs.cord_presence_set_action_spec;
 	readonly cord_chat_message_create: typeof cord_specs.cord_chat_message_create_action_spec;
-	readonly cord_chat_message_list: typeof cord_specs.cord_chat_message_list_action_spec;
+	readonly cord_chat_message_find: typeof cord_specs.cord_chat_message_find_action_spec;
 	readonly cord_chat_message_update: typeof cord_specs.cord_chat_message_update_action_spec;
 	readonly cord_chat_message_delete: typeof cord_specs.cord_chat_message_delete_action_spec;
 	readonly cord_chat_reaction_add: typeof cord_specs.cord_chat_reaction_add_action_spec;
 	readonly cord_chat_reaction_remove: typeof cord_specs.cord_chat_reaction_remove_action_spec;
 	readonly cord_chat_read_set: typeof cord_specs.cord_chat_read_set_action_spec;
-	readonly cord_chat_unread_list: typeof cord_specs.cord_chat_unread_list_action_spec;
+	readonly cord_chat_unread_find: typeof cord_specs.cord_chat_unread_find_action_spec;
 	readonly cord_forum_thread_create: typeof cord_specs.cord_forum_thread_create_action_spec;
-	readonly cord_forum_thread_list: typeof cord_specs.cord_forum_thread_list_action_spec;
+	readonly cord_forum_thread_find: typeof cord_specs.cord_forum_thread_find_action_spec;
 	readonly cord_forum_post_create: typeof cord_specs.cord_forum_post_create_action_spec;
-	readonly cord_forum_post_list: typeof cord_specs.cord_forum_post_list_action_spec;
+	readonly cord_forum_post_find: typeof cord_specs.cord_forum_post_find_action_spec;
 	readonly cord_forum_post_update: typeof cord_specs.cord_forum_post_update_action_spec;
 	readonly cord_forum_post_delete: typeof cord_specs.cord_forum_post_delete_action_spec;
 	readonly cord_forum_thread_update: typeof cord_specs.cord_forum_thread_update_action_spec;
-	readonly cord_forum_thread_change_list: typeof cord_specs.cord_forum_thread_change_list_action_spec;
-	readonly cord_forum_post_change_list: typeof cord_specs.cord_forum_post_change_list_action_spec;
+	readonly cord_forum_thread_change_find: typeof cord_specs.cord_forum_thread_change_find_action_spec;
+	readonly cord_forum_post_change_find: typeof cord_specs.cord_forum_post_change_find_action_spec;
 	readonly cord_forum_read_set: typeof cord_specs.cord_forum_read_set_action_spec;
 	readonly cord_forum_read_through: typeof cord_specs.cord_forum_read_through_action_spec;
 	readonly cord_forum_thread_read_through: typeof cord_specs.cord_forum_thread_read_through_action_spec;
-	readonly cord_forum_unread_list: typeof cord_specs.cord_forum_unread_list_action_spec;
-	readonly cord_hold_list: typeof cord_specs.cord_hold_list_action_spec;
+	readonly cord_forum_unread_find: typeof cord_specs.cord_forum_unread_find_action_spec;
+	readonly cord_hold_find: typeof cord_specs.cord_hold_find_action_spec;
 	readonly cord_hold_approve: typeof cord_specs.cord_hold_approve_action_spec;
 	readonly cord_hold_refuse: typeof cord_specs.cord_hold_refuse_action_spec;
 	readonly cord_hold_withdraw: typeof cord_specs.cord_hold_withdraw_action_spec;
 	readonly cord_hold_update: typeof cord_specs.cord_hold_update_action_spec;
-	readonly cord_hold_context_list: typeof cord_specs.cord_hold_context_list_action_spec;
+	readonly cord_hold_context_find: typeof cord_specs.cord_hold_context_find_action_spec;
 	readonly cord_chat_event: typeof cord_specs.cord_chat_event_action_spec;
 	readonly cord_chat_reaction_event: typeof cord_specs.cord_chat_reaction_event_action_spec;
 	readonly cord_forum_event: typeof cord_specs.cord_forum_event_action_spec;
@@ -343,68 +343,68 @@ export interface ActionInputs {
 	>;
 	role_grant_revoked: Infer<typeof role_grant_notifications.role_grant_revoked_action_spec.input>;
 	cord_create: Infer<typeof cord_specs.cord_create_action_spec.input>;
-	cord_list: Infer<typeof cord_specs.cord_list_action_spec.input>;
+	cord_find: Infer<typeof cord_specs.cord_find_action_spec.input>;
 	cord_get: Infer<typeof cord_specs.cord_get_action_spec.input>;
 	cord_update: Infer<typeof cord_specs.cord_update_action_spec.input>;
-	cord_admin_list: Infer<typeof cord_specs.cord_admin_list_action_spec.input>;
+	cord_admin_find: Infer<typeof cord_specs.cord_admin_find_action_spec.input>;
 	cord_invite_create: Infer<typeof cord_specs.cord_invite_create_action_spec.input>;
-	cord_invite_list: Infer<typeof cord_specs.cord_invite_list_action_spec.input>;
+	cord_invite_find: Infer<typeof cord_specs.cord_invite_find_action_spec.input>;
 	cord_invite_revoke: Infer<typeof cord_specs.cord_invite_revoke_action_spec.input>;
 	cord_invite_preview: Infer<typeof cord_specs.cord_invite_preview_action_spec.input>;
 	cord_invite_redeem: Infer<typeof cord_specs.cord_invite_redeem_action_spec.input>;
 	cord_invite_accept: Infer<typeof cord_specs.cord_invite_accept_action_spec.input>;
-	cord_member_list: Infer<typeof cord_specs.cord_member_list_action_spec.input>;
+	cord_member_find: Infer<typeof cord_specs.cord_member_find_action_spec.input>;
 	cord_member_role_set: Infer<typeof cord_specs.cord_member_role_set_action_spec.input>;
 	cord_member_remove: Infer<typeof cord_specs.cord_member_remove_action_spec.input>;
 	cord_leave: Infer<typeof cord_specs.cord_leave_action_spec.input>;
 	cord_member_ban: Infer<typeof cord_specs.cord_member_ban_action_spec.input>;
-	cord_ban_list: Infer<typeof cord_specs.cord_ban_list_action_spec.input>;
-	cord_former_member_list: Infer<typeof cord_specs.cord_former_member_list_action_spec.input>;
+	cord_ban_find: Infer<typeof cord_specs.cord_ban_find_action_spec.input>;
+	cord_former_member_find: Infer<typeof cord_specs.cord_former_member_find_action_spec.input>;
 	cord_ban_delete: Infer<typeof cord_specs.cord_ban_delete_action_spec.input>;
-	cord_space_list: Infer<typeof cord_specs.cord_space_list_action_spec.input>;
+	cord_space_find: Infer<typeof cord_specs.cord_space_find_action_spec.input>;
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.input>;
 	cord_space_update: Infer<typeof cord_specs.cord_space_update_action_spec.input>;
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.input>;
 	cord_space_member_add: Infer<typeof cord_specs.cord_space_member_add_action_spec.input>;
 	cord_space_member_remove: Infer<typeof cord_specs.cord_space_member_remove_action_spec.input>;
-	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.input>;
+	cord_space_member_find: Infer<typeof cord_specs.cord_space_member_find_action_spec.input>;
 	cord_approval_set: Infer<typeof cord_specs.cord_approval_set_action_spec.input>;
 	cord_space_approval_set: Infer<typeof cord_specs.cord_space_approval_set_action_spec.input>;
 	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.input>;
 	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.input>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.input>;
-	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.input>;
+	cord_chat_message_find: Infer<typeof cord_specs.cord_chat_message_find_action_spec.input>;
 	cord_chat_message_update: Infer<typeof cord_specs.cord_chat_message_update_action_spec.input>;
 	cord_chat_message_delete: Infer<typeof cord_specs.cord_chat_message_delete_action_spec.input>;
 	cord_chat_reaction_add: Infer<typeof cord_specs.cord_chat_reaction_add_action_spec.input>;
 	cord_chat_reaction_remove: Infer<typeof cord_specs.cord_chat_reaction_remove_action_spec.input>;
 	cord_chat_read_set: Infer<typeof cord_specs.cord_chat_read_set_action_spec.input>;
-	cord_chat_unread_list: Infer<typeof cord_specs.cord_chat_unread_list_action_spec.input>;
+	cord_chat_unread_find: Infer<typeof cord_specs.cord_chat_unread_find_action_spec.input>;
 	cord_forum_thread_create: Infer<typeof cord_specs.cord_forum_thread_create_action_spec.input>;
-	cord_forum_thread_list: Infer<typeof cord_specs.cord_forum_thread_list_action_spec.input>;
+	cord_forum_thread_find: Infer<typeof cord_specs.cord_forum_thread_find_action_spec.input>;
 	cord_forum_post_create: Infer<typeof cord_specs.cord_forum_post_create_action_spec.input>;
-	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.input>;
+	cord_forum_post_find: Infer<typeof cord_specs.cord_forum_post_find_action_spec.input>;
 	cord_forum_post_update: Infer<typeof cord_specs.cord_forum_post_update_action_spec.input>;
 	cord_forum_post_delete: Infer<typeof cord_specs.cord_forum_post_delete_action_spec.input>;
 	cord_forum_thread_update: Infer<typeof cord_specs.cord_forum_thread_update_action_spec.input>;
-	cord_forum_thread_change_list: Infer<
-		typeof cord_specs.cord_forum_thread_change_list_action_spec.input
+	cord_forum_thread_change_find: Infer<
+		typeof cord_specs.cord_forum_thread_change_find_action_spec.input
 	>;
-	cord_forum_post_change_list: Infer<
-		typeof cord_specs.cord_forum_post_change_list_action_spec.input
+	cord_forum_post_change_find: Infer<
+		typeof cord_specs.cord_forum_post_change_find_action_spec.input
 	>;
 	cord_forum_read_set: Infer<typeof cord_specs.cord_forum_read_set_action_spec.input>;
 	cord_forum_read_through: Infer<typeof cord_specs.cord_forum_read_through_action_spec.input>;
 	cord_forum_thread_read_through: Infer<
 		typeof cord_specs.cord_forum_thread_read_through_action_spec.input
 	>;
-	cord_forum_unread_list: Infer<typeof cord_specs.cord_forum_unread_list_action_spec.input>;
-	cord_hold_list: Infer<typeof cord_specs.cord_hold_list_action_spec.input>;
+	cord_forum_unread_find: Infer<typeof cord_specs.cord_forum_unread_find_action_spec.input>;
+	cord_hold_find: Infer<typeof cord_specs.cord_hold_find_action_spec.input>;
 	cord_hold_approve: Infer<typeof cord_specs.cord_hold_approve_action_spec.input>;
 	cord_hold_refuse: Infer<typeof cord_specs.cord_hold_refuse_action_spec.input>;
 	cord_hold_withdraw: Infer<typeof cord_specs.cord_hold_withdraw_action_spec.input>;
 	cord_hold_update: Infer<typeof cord_specs.cord_hold_update_action_spec.input>;
-	cord_hold_context_list: Infer<typeof cord_specs.cord_hold_context_list_action_spec.input>;
+	cord_hold_context_find: Infer<typeof cord_specs.cord_hold_context_find_action_spec.input>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.input>;
 	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.input>;
@@ -508,25 +508,25 @@ export interface ActionCallInputs {
 		typeof role_grant_notifications.role_grant_revoked_action_spec.input
 	>;
 	cord_create: InferInput<typeof cord_specs.cord_create_action_spec.input>;
-	cord_list: InferInput<typeof cord_specs.cord_list_action_spec.input>;
+	cord_find: InferInput<typeof cord_specs.cord_find_action_spec.input>;
 	cord_get: InferInput<typeof cord_specs.cord_get_action_spec.input>;
 	cord_update: InferInput<typeof cord_specs.cord_update_action_spec.input>;
-	cord_admin_list: InferInput<typeof cord_specs.cord_admin_list_action_spec.input>;
+	cord_admin_find: InferInput<typeof cord_specs.cord_admin_find_action_spec.input>;
 	cord_invite_create: InferInput<typeof cord_specs.cord_invite_create_action_spec.input>;
-	cord_invite_list: InferInput<typeof cord_specs.cord_invite_list_action_spec.input>;
+	cord_invite_find: InferInput<typeof cord_specs.cord_invite_find_action_spec.input>;
 	cord_invite_revoke: InferInput<typeof cord_specs.cord_invite_revoke_action_spec.input>;
 	cord_invite_preview: InferInput<typeof cord_specs.cord_invite_preview_action_spec.input>;
 	cord_invite_redeem: InferInput<typeof cord_specs.cord_invite_redeem_action_spec.input>;
 	cord_invite_accept: InferInput<typeof cord_specs.cord_invite_accept_action_spec.input>;
-	cord_member_list: InferInput<typeof cord_specs.cord_member_list_action_spec.input>;
+	cord_member_find: InferInput<typeof cord_specs.cord_member_find_action_spec.input>;
 	cord_member_role_set: InferInput<typeof cord_specs.cord_member_role_set_action_spec.input>;
 	cord_member_remove: InferInput<typeof cord_specs.cord_member_remove_action_spec.input>;
 	cord_leave: InferInput<typeof cord_specs.cord_leave_action_spec.input>;
 	cord_member_ban: InferInput<typeof cord_specs.cord_member_ban_action_spec.input>;
-	cord_ban_list: InferInput<typeof cord_specs.cord_ban_list_action_spec.input>;
-	cord_former_member_list: InferInput<typeof cord_specs.cord_former_member_list_action_spec.input>;
+	cord_ban_find: InferInput<typeof cord_specs.cord_ban_find_action_spec.input>;
+	cord_former_member_find: InferInput<typeof cord_specs.cord_former_member_find_action_spec.input>;
 	cord_ban_delete: InferInput<typeof cord_specs.cord_ban_delete_action_spec.input>;
-	cord_space_list: InferInput<typeof cord_specs.cord_space_list_action_spec.input>;
+	cord_space_find: InferInput<typeof cord_specs.cord_space_find_action_spec.input>;
 	cord_space_create: InferInput<typeof cord_specs.cord_space_create_action_spec.input>;
 	cord_space_update: InferInput<typeof cord_specs.cord_space_update_action_spec.input>;
 	cord_space_delete: InferInput<typeof cord_specs.cord_space_delete_action_spec.input>;
@@ -534,7 +534,7 @@ export interface ActionCallInputs {
 	cord_space_member_remove: InferInput<
 		typeof cord_specs.cord_space_member_remove_action_spec.input
 	>;
-	cord_space_member_list: InferInput<typeof cord_specs.cord_space_member_list_action_spec.input>;
+	cord_space_member_find: InferInput<typeof cord_specs.cord_space_member_find_action_spec.input>;
 	cord_approval_set: InferInput<typeof cord_specs.cord_approval_set_action_spec.input>;
 	cord_space_approval_set: InferInput<typeof cord_specs.cord_space_approval_set_action_spec.input>;
 	cord_presence_get: InferInput<typeof cord_specs.cord_presence_get_action_spec.input>;
@@ -542,7 +542,7 @@ export interface ActionCallInputs {
 	cord_chat_message_create: InferInput<
 		typeof cord_specs.cord_chat_message_create_action_spec.input
 	>;
-	cord_chat_message_list: InferInput<typeof cord_specs.cord_chat_message_list_action_spec.input>;
+	cord_chat_message_find: InferInput<typeof cord_specs.cord_chat_message_find_action_spec.input>;
 	cord_chat_message_update: InferInput<
 		typeof cord_specs.cord_chat_message_update_action_spec.input
 	>;
@@ -554,36 +554,36 @@ export interface ActionCallInputs {
 		typeof cord_specs.cord_chat_reaction_remove_action_spec.input
 	>;
 	cord_chat_read_set: InferInput<typeof cord_specs.cord_chat_read_set_action_spec.input>;
-	cord_chat_unread_list: InferInput<typeof cord_specs.cord_chat_unread_list_action_spec.input>;
+	cord_chat_unread_find: InferInput<typeof cord_specs.cord_chat_unread_find_action_spec.input>;
 	cord_forum_thread_create: InferInput<
 		typeof cord_specs.cord_forum_thread_create_action_spec.input
 	>;
-	cord_forum_thread_list: InferInput<typeof cord_specs.cord_forum_thread_list_action_spec.input>;
+	cord_forum_thread_find: InferInput<typeof cord_specs.cord_forum_thread_find_action_spec.input>;
 	cord_forum_post_create: InferInput<typeof cord_specs.cord_forum_post_create_action_spec.input>;
-	cord_forum_post_list: InferInput<typeof cord_specs.cord_forum_post_list_action_spec.input>;
+	cord_forum_post_find: InferInput<typeof cord_specs.cord_forum_post_find_action_spec.input>;
 	cord_forum_post_update: InferInput<typeof cord_specs.cord_forum_post_update_action_spec.input>;
 	cord_forum_post_delete: InferInput<typeof cord_specs.cord_forum_post_delete_action_spec.input>;
 	cord_forum_thread_update: InferInput<
 		typeof cord_specs.cord_forum_thread_update_action_spec.input
 	>;
-	cord_forum_thread_change_list: InferInput<
-		typeof cord_specs.cord_forum_thread_change_list_action_spec.input
+	cord_forum_thread_change_find: InferInput<
+		typeof cord_specs.cord_forum_thread_change_find_action_spec.input
 	>;
-	cord_forum_post_change_list: InferInput<
-		typeof cord_specs.cord_forum_post_change_list_action_spec.input
+	cord_forum_post_change_find: InferInput<
+		typeof cord_specs.cord_forum_post_change_find_action_spec.input
 	>;
 	cord_forum_read_set: InferInput<typeof cord_specs.cord_forum_read_set_action_spec.input>;
 	cord_forum_read_through: InferInput<typeof cord_specs.cord_forum_read_through_action_spec.input>;
 	cord_forum_thread_read_through: InferInput<
 		typeof cord_specs.cord_forum_thread_read_through_action_spec.input
 	>;
-	cord_forum_unread_list: InferInput<typeof cord_specs.cord_forum_unread_list_action_spec.input>;
-	cord_hold_list: InferInput<typeof cord_specs.cord_hold_list_action_spec.input>;
+	cord_forum_unread_find: InferInput<typeof cord_specs.cord_forum_unread_find_action_spec.input>;
+	cord_hold_find: InferInput<typeof cord_specs.cord_hold_find_action_spec.input>;
 	cord_hold_approve: InferInput<typeof cord_specs.cord_hold_approve_action_spec.input>;
 	cord_hold_refuse: InferInput<typeof cord_specs.cord_hold_refuse_action_spec.input>;
 	cord_hold_withdraw: InferInput<typeof cord_specs.cord_hold_withdraw_action_spec.input>;
 	cord_hold_update: InferInput<typeof cord_specs.cord_hold_update_action_spec.input>;
-	cord_hold_context_list: InferInput<typeof cord_specs.cord_hold_context_list_action_spec.input>;
+	cord_hold_context_find: InferInput<typeof cord_specs.cord_hold_context_find_action_spec.input>;
 	cord_chat_event: InferInput<typeof cord_specs.cord_chat_event_action_spec.input>;
 	cord_chat_reaction_event: InferInput<
 		typeof cord_specs.cord_chat_reaction_event_action_spec.input
@@ -685,68 +685,68 @@ export interface ActionOutputs {
 	>;
 	role_grant_revoked: Infer<typeof role_grant_notifications.role_grant_revoked_action_spec.output>;
 	cord_create: Infer<typeof cord_specs.cord_create_action_spec.output>;
-	cord_list: Infer<typeof cord_specs.cord_list_action_spec.output>;
+	cord_find: Infer<typeof cord_specs.cord_find_action_spec.output>;
 	cord_get: Infer<typeof cord_specs.cord_get_action_spec.output>;
 	cord_update: Infer<typeof cord_specs.cord_update_action_spec.output>;
-	cord_admin_list: Infer<typeof cord_specs.cord_admin_list_action_spec.output>;
+	cord_admin_find: Infer<typeof cord_specs.cord_admin_find_action_spec.output>;
 	cord_invite_create: Infer<typeof cord_specs.cord_invite_create_action_spec.output>;
-	cord_invite_list: Infer<typeof cord_specs.cord_invite_list_action_spec.output>;
+	cord_invite_find: Infer<typeof cord_specs.cord_invite_find_action_spec.output>;
 	cord_invite_revoke: Infer<typeof cord_specs.cord_invite_revoke_action_spec.output>;
 	cord_invite_preview: Infer<typeof cord_specs.cord_invite_preview_action_spec.output>;
 	cord_invite_redeem: Infer<typeof cord_specs.cord_invite_redeem_action_spec.output>;
 	cord_invite_accept: Infer<typeof cord_specs.cord_invite_accept_action_spec.output>;
-	cord_member_list: Infer<typeof cord_specs.cord_member_list_action_spec.output>;
+	cord_member_find: Infer<typeof cord_specs.cord_member_find_action_spec.output>;
 	cord_member_role_set: Infer<typeof cord_specs.cord_member_role_set_action_spec.output>;
 	cord_member_remove: Infer<typeof cord_specs.cord_member_remove_action_spec.output>;
 	cord_leave: Infer<typeof cord_specs.cord_leave_action_spec.output>;
 	cord_member_ban: Infer<typeof cord_specs.cord_member_ban_action_spec.output>;
-	cord_ban_list: Infer<typeof cord_specs.cord_ban_list_action_spec.output>;
-	cord_former_member_list: Infer<typeof cord_specs.cord_former_member_list_action_spec.output>;
+	cord_ban_find: Infer<typeof cord_specs.cord_ban_find_action_spec.output>;
+	cord_former_member_find: Infer<typeof cord_specs.cord_former_member_find_action_spec.output>;
 	cord_ban_delete: Infer<typeof cord_specs.cord_ban_delete_action_spec.output>;
-	cord_space_list: Infer<typeof cord_specs.cord_space_list_action_spec.output>;
+	cord_space_find: Infer<typeof cord_specs.cord_space_find_action_spec.output>;
 	cord_space_create: Infer<typeof cord_specs.cord_space_create_action_spec.output>;
 	cord_space_update: Infer<typeof cord_specs.cord_space_update_action_spec.output>;
 	cord_space_delete: Infer<typeof cord_specs.cord_space_delete_action_spec.output>;
 	cord_space_member_add: Infer<typeof cord_specs.cord_space_member_add_action_spec.output>;
 	cord_space_member_remove: Infer<typeof cord_specs.cord_space_member_remove_action_spec.output>;
-	cord_space_member_list: Infer<typeof cord_specs.cord_space_member_list_action_spec.output>;
+	cord_space_member_find: Infer<typeof cord_specs.cord_space_member_find_action_spec.output>;
 	cord_approval_set: Infer<typeof cord_specs.cord_approval_set_action_spec.output>;
 	cord_space_approval_set: Infer<typeof cord_specs.cord_space_approval_set_action_spec.output>;
 	cord_presence_get: Infer<typeof cord_specs.cord_presence_get_action_spec.output>;
 	cord_presence_set: Infer<typeof cord_specs.cord_presence_set_action_spec.output>;
 	cord_chat_message_create: Infer<typeof cord_specs.cord_chat_message_create_action_spec.output>;
-	cord_chat_message_list: Infer<typeof cord_specs.cord_chat_message_list_action_spec.output>;
+	cord_chat_message_find: Infer<typeof cord_specs.cord_chat_message_find_action_spec.output>;
 	cord_chat_message_update: Infer<typeof cord_specs.cord_chat_message_update_action_spec.output>;
 	cord_chat_message_delete: Infer<typeof cord_specs.cord_chat_message_delete_action_spec.output>;
 	cord_chat_reaction_add: Infer<typeof cord_specs.cord_chat_reaction_add_action_spec.output>;
 	cord_chat_reaction_remove: Infer<typeof cord_specs.cord_chat_reaction_remove_action_spec.output>;
 	cord_chat_read_set: Infer<typeof cord_specs.cord_chat_read_set_action_spec.output>;
-	cord_chat_unread_list: Infer<typeof cord_specs.cord_chat_unread_list_action_spec.output>;
+	cord_chat_unread_find: Infer<typeof cord_specs.cord_chat_unread_find_action_spec.output>;
 	cord_forum_thread_create: Infer<typeof cord_specs.cord_forum_thread_create_action_spec.output>;
-	cord_forum_thread_list: Infer<typeof cord_specs.cord_forum_thread_list_action_spec.output>;
+	cord_forum_thread_find: Infer<typeof cord_specs.cord_forum_thread_find_action_spec.output>;
 	cord_forum_post_create: Infer<typeof cord_specs.cord_forum_post_create_action_spec.output>;
-	cord_forum_post_list: Infer<typeof cord_specs.cord_forum_post_list_action_spec.output>;
+	cord_forum_post_find: Infer<typeof cord_specs.cord_forum_post_find_action_spec.output>;
 	cord_forum_post_update: Infer<typeof cord_specs.cord_forum_post_update_action_spec.output>;
 	cord_forum_post_delete: Infer<typeof cord_specs.cord_forum_post_delete_action_spec.output>;
 	cord_forum_thread_update: Infer<typeof cord_specs.cord_forum_thread_update_action_spec.output>;
-	cord_forum_thread_change_list: Infer<
-		typeof cord_specs.cord_forum_thread_change_list_action_spec.output
+	cord_forum_thread_change_find: Infer<
+		typeof cord_specs.cord_forum_thread_change_find_action_spec.output
 	>;
-	cord_forum_post_change_list: Infer<
-		typeof cord_specs.cord_forum_post_change_list_action_spec.output
+	cord_forum_post_change_find: Infer<
+		typeof cord_specs.cord_forum_post_change_find_action_spec.output
 	>;
 	cord_forum_read_set: Infer<typeof cord_specs.cord_forum_read_set_action_spec.output>;
 	cord_forum_read_through: Infer<typeof cord_specs.cord_forum_read_through_action_spec.output>;
 	cord_forum_thread_read_through: Infer<
 		typeof cord_specs.cord_forum_thread_read_through_action_spec.output
 	>;
-	cord_forum_unread_list: Infer<typeof cord_specs.cord_forum_unread_list_action_spec.output>;
-	cord_hold_list: Infer<typeof cord_specs.cord_hold_list_action_spec.output>;
+	cord_forum_unread_find: Infer<typeof cord_specs.cord_forum_unread_find_action_spec.output>;
+	cord_hold_find: Infer<typeof cord_specs.cord_hold_find_action_spec.output>;
 	cord_hold_approve: Infer<typeof cord_specs.cord_hold_approve_action_spec.output>;
 	cord_hold_refuse: Infer<typeof cord_specs.cord_hold_refuse_action_spec.output>;
 	cord_hold_withdraw: Infer<typeof cord_specs.cord_hold_withdraw_action_spec.output>;
 	cord_hold_update: Infer<typeof cord_specs.cord_hold_update_action_spec.output>;
-	cord_hold_context_list: Infer<typeof cord_specs.cord_hold_context_list_action_spec.output>;
+	cord_hold_context_find: Infer<typeof cord_specs.cord_hold_context_find_action_spec.output>;
 	cord_chat_event: Infer<typeof cord_specs.cord_chat_event_action_spec.output>;
 	cord_chat_reaction_event: Infer<typeof cord_specs.cord_chat_reaction_event_action_spec.output>;
 	cord_forum_event: Infer<typeof cord_specs.cord_forum_event_action_spec.output>;
@@ -971,10 +971,10 @@ export interface ActionEventDatas {
 		ActionInputs['cord_create'],
 		ActionOutputs['cord_create']
 	>;
-	cord_list: ActionEventRequestResponseData<
-		'cord_list',
-		ActionInputs['cord_list'],
-		ActionOutputs['cord_list']
+	cord_find: ActionEventRequestResponseData<
+		'cord_find',
+		ActionInputs['cord_find'],
+		ActionOutputs['cord_find']
 	>;
 	cord_get: ActionEventRequestResponseData<
 		'cord_get',
@@ -986,20 +986,20 @@ export interface ActionEventDatas {
 		ActionInputs['cord_update'],
 		ActionOutputs['cord_update']
 	>;
-	cord_admin_list: ActionEventRequestResponseData<
-		'cord_admin_list',
-		ActionInputs['cord_admin_list'],
-		ActionOutputs['cord_admin_list']
+	cord_admin_find: ActionEventRequestResponseData<
+		'cord_admin_find',
+		ActionInputs['cord_admin_find'],
+		ActionOutputs['cord_admin_find']
 	>;
 	cord_invite_create: ActionEventRequestResponseData<
 		'cord_invite_create',
 		ActionInputs['cord_invite_create'],
 		ActionOutputs['cord_invite_create']
 	>;
-	cord_invite_list: ActionEventRequestResponseData<
-		'cord_invite_list',
-		ActionInputs['cord_invite_list'],
-		ActionOutputs['cord_invite_list']
+	cord_invite_find: ActionEventRequestResponseData<
+		'cord_invite_find',
+		ActionInputs['cord_invite_find'],
+		ActionOutputs['cord_invite_find']
 	>;
 	cord_invite_revoke: ActionEventRequestResponseData<
 		'cord_invite_revoke',
@@ -1021,10 +1021,10 @@ export interface ActionEventDatas {
 		ActionInputs['cord_invite_accept'],
 		ActionOutputs['cord_invite_accept']
 	>;
-	cord_member_list: ActionEventRequestResponseData<
-		'cord_member_list',
-		ActionInputs['cord_member_list'],
-		ActionOutputs['cord_member_list']
+	cord_member_find: ActionEventRequestResponseData<
+		'cord_member_find',
+		ActionInputs['cord_member_find'],
+		ActionOutputs['cord_member_find']
 	>;
 	cord_member_role_set: ActionEventRequestResponseData<
 		'cord_member_role_set',
@@ -1046,25 +1046,25 @@ export interface ActionEventDatas {
 		ActionInputs['cord_member_ban'],
 		ActionOutputs['cord_member_ban']
 	>;
-	cord_ban_list: ActionEventRequestResponseData<
-		'cord_ban_list',
-		ActionInputs['cord_ban_list'],
-		ActionOutputs['cord_ban_list']
+	cord_ban_find: ActionEventRequestResponseData<
+		'cord_ban_find',
+		ActionInputs['cord_ban_find'],
+		ActionOutputs['cord_ban_find']
 	>;
-	cord_former_member_list: ActionEventRequestResponseData<
-		'cord_former_member_list',
-		ActionInputs['cord_former_member_list'],
-		ActionOutputs['cord_former_member_list']
+	cord_former_member_find: ActionEventRequestResponseData<
+		'cord_former_member_find',
+		ActionInputs['cord_former_member_find'],
+		ActionOutputs['cord_former_member_find']
 	>;
 	cord_ban_delete: ActionEventRequestResponseData<
 		'cord_ban_delete',
 		ActionInputs['cord_ban_delete'],
 		ActionOutputs['cord_ban_delete']
 	>;
-	cord_space_list: ActionEventRequestResponseData<
-		'cord_space_list',
-		ActionInputs['cord_space_list'],
-		ActionOutputs['cord_space_list']
+	cord_space_find: ActionEventRequestResponseData<
+		'cord_space_find',
+		ActionInputs['cord_space_find'],
+		ActionOutputs['cord_space_find']
 	>;
 	cord_space_create: ActionEventRequestResponseData<
 		'cord_space_create',
@@ -1091,10 +1091,10 @@ export interface ActionEventDatas {
 		ActionInputs['cord_space_member_remove'],
 		ActionOutputs['cord_space_member_remove']
 	>;
-	cord_space_member_list: ActionEventRequestResponseData<
-		'cord_space_member_list',
-		ActionInputs['cord_space_member_list'],
-		ActionOutputs['cord_space_member_list']
+	cord_space_member_find: ActionEventRequestResponseData<
+		'cord_space_member_find',
+		ActionInputs['cord_space_member_find'],
+		ActionOutputs['cord_space_member_find']
 	>;
 	cord_approval_set: ActionEventRequestResponseData<
 		'cord_approval_set',
@@ -1121,10 +1121,10 @@ export interface ActionEventDatas {
 		ActionInputs['cord_chat_message_create'],
 		ActionOutputs['cord_chat_message_create']
 	>;
-	cord_chat_message_list: ActionEventRequestResponseData<
-		'cord_chat_message_list',
-		ActionInputs['cord_chat_message_list'],
-		ActionOutputs['cord_chat_message_list']
+	cord_chat_message_find: ActionEventRequestResponseData<
+		'cord_chat_message_find',
+		ActionInputs['cord_chat_message_find'],
+		ActionOutputs['cord_chat_message_find']
 	>;
 	cord_chat_message_update: ActionEventRequestResponseData<
 		'cord_chat_message_update',
@@ -1151,30 +1151,30 @@ export interface ActionEventDatas {
 		ActionInputs['cord_chat_read_set'],
 		ActionOutputs['cord_chat_read_set']
 	>;
-	cord_chat_unread_list: ActionEventRequestResponseData<
-		'cord_chat_unread_list',
-		ActionInputs['cord_chat_unread_list'],
-		ActionOutputs['cord_chat_unread_list']
+	cord_chat_unread_find: ActionEventRequestResponseData<
+		'cord_chat_unread_find',
+		ActionInputs['cord_chat_unread_find'],
+		ActionOutputs['cord_chat_unread_find']
 	>;
 	cord_forum_thread_create: ActionEventRequestResponseData<
 		'cord_forum_thread_create',
 		ActionInputs['cord_forum_thread_create'],
 		ActionOutputs['cord_forum_thread_create']
 	>;
-	cord_forum_thread_list: ActionEventRequestResponseData<
-		'cord_forum_thread_list',
-		ActionInputs['cord_forum_thread_list'],
-		ActionOutputs['cord_forum_thread_list']
+	cord_forum_thread_find: ActionEventRequestResponseData<
+		'cord_forum_thread_find',
+		ActionInputs['cord_forum_thread_find'],
+		ActionOutputs['cord_forum_thread_find']
 	>;
 	cord_forum_post_create: ActionEventRequestResponseData<
 		'cord_forum_post_create',
 		ActionInputs['cord_forum_post_create'],
 		ActionOutputs['cord_forum_post_create']
 	>;
-	cord_forum_post_list: ActionEventRequestResponseData<
-		'cord_forum_post_list',
-		ActionInputs['cord_forum_post_list'],
-		ActionOutputs['cord_forum_post_list']
+	cord_forum_post_find: ActionEventRequestResponseData<
+		'cord_forum_post_find',
+		ActionInputs['cord_forum_post_find'],
+		ActionOutputs['cord_forum_post_find']
 	>;
 	cord_forum_post_update: ActionEventRequestResponseData<
 		'cord_forum_post_update',
@@ -1191,15 +1191,15 @@ export interface ActionEventDatas {
 		ActionInputs['cord_forum_thread_update'],
 		ActionOutputs['cord_forum_thread_update']
 	>;
-	cord_forum_thread_change_list: ActionEventRequestResponseData<
-		'cord_forum_thread_change_list',
-		ActionInputs['cord_forum_thread_change_list'],
-		ActionOutputs['cord_forum_thread_change_list']
+	cord_forum_thread_change_find: ActionEventRequestResponseData<
+		'cord_forum_thread_change_find',
+		ActionInputs['cord_forum_thread_change_find'],
+		ActionOutputs['cord_forum_thread_change_find']
 	>;
-	cord_forum_post_change_list: ActionEventRequestResponseData<
-		'cord_forum_post_change_list',
-		ActionInputs['cord_forum_post_change_list'],
-		ActionOutputs['cord_forum_post_change_list']
+	cord_forum_post_change_find: ActionEventRequestResponseData<
+		'cord_forum_post_change_find',
+		ActionInputs['cord_forum_post_change_find'],
+		ActionOutputs['cord_forum_post_change_find']
 	>;
 	cord_forum_read_set: ActionEventRequestResponseData<
 		'cord_forum_read_set',
@@ -1216,15 +1216,15 @@ export interface ActionEventDatas {
 		ActionInputs['cord_forum_thread_read_through'],
 		ActionOutputs['cord_forum_thread_read_through']
 	>;
-	cord_forum_unread_list: ActionEventRequestResponseData<
-		'cord_forum_unread_list',
-		ActionInputs['cord_forum_unread_list'],
-		ActionOutputs['cord_forum_unread_list']
+	cord_forum_unread_find: ActionEventRequestResponseData<
+		'cord_forum_unread_find',
+		ActionInputs['cord_forum_unread_find'],
+		ActionOutputs['cord_forum_unread_find']
 	>;
-	cord_hold_list: ActionEventRequestResponseData<
-		'cord_hold_list',
-		ActionInputs['cord_hold_list'],
-		ActionOutputs['cord_hold_list']
+	cord_hold_find: ActionEventRequestResponseData<
+		'cord_hold_find',
+		ActionInputs['cord_hold_find'],
+		ActionOutputs['cord_hold_find']
 	>;
 	cord_hold_approve: ActionEventRequestResponseData<
 		'cord_hold_approve',
@@ -1246,10 +1246,10 @@ export interface ActionEventDatas {
 		ActionInputs['cord_hold_update'],
 		ActionOutputs['cord_hold_update']
 	>;
-	cord_hold_context_list: ActionEventRequestResponseData<
-		'cord_hold_context_list',
-		ActionInputs['cord_hold_context_list'],
-		ActionOutputs['cord_hold_context_list']
+	cord_hold_context_find: ActionEventRequestResponseData<
+		'cord_hold_context_find',
+		ActionInputs['cord_hold_context_find'],
+		ActionOutputs['cord_hold_context_find']
 	>;
 	cord_chat_event: ActionEventRemoteNotificationData<
 		'cord_chat_event',

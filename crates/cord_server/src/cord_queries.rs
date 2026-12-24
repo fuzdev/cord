@@ -9,7 +9,7 @@
 //! on the cord cell at creation ([`CORD_STAMPED_GRANTS`]).
 //!
 //! The stamped grants make the spine agree with Cord on **viewing** only:
-//! the spine's one cell read, `cell_list`, and fact serving admit exactly the cord's
+//! the spine's one cell read, `cell_find`, and fact serving admit exactly the cord's
 //! members, plus a global `admin` through the spine's admin bypass (nothing
 //! cord mounts serves cells through those paths today: the spine's generic
 //! cell verbs, `fuz_cell_actions`, aren't mounted).
@@ -37,7 +37,7 @@ use deadpool_postgres::GenericClient;
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_queries::{
-    query_cell_create, query_cell_get, query_cell_list_by_kind, query_cell_load_many,
+    query_cell_create, query_cell_find_by_kind, query_cell_get, query_cell_load_many,
     query_cell_update,
 };
 use fuz_cell::{CellError, CellRow, CellVisibility};
@@ -442,10 +442,10 @@ pub async fn query_cord_rename<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError`] on a driver or decode failure.
-pub async fn query_cord_admin_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_admin_find<C: GenericClient + ?Sized>(
     client: &C,
 ) -> Result<Vec<CordAdminRow>, CellError> {
-    let cords: Vec<CordRow> = query_cell_list_by_kind(client, CORD_CELL_KIND, None, 0)
+    let cords: Vec<CordRow> = query_cell_find_by_kind(client, CORD_CELL_KIND, None, 0)
         .await?
         .iter()
         .filter_map(CordRow::from_cell)

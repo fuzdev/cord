@@ -29,7 +29,7 @@ describe('CordBansState', () => {
 		const lifted: Array<string> = [];
 		const state = new CordBansState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_ban_list: () => Promise.resolve({ bans }),
+				cord_ban_find: () => Promise.resolve({ bans }),
 				cord_ban_delete: (input: { actor_id: string }) => {
 					lifted.push(input.actor_id);
 					bans = bans.filter((b) => b.actor_id !== input.actor_id);
@@ -52,7 +52,7 @@ describe('CordBansState', () => {
 	test('a refused lift keeps its reason, in words, per ban', async () => {
 		const state = new CordBansState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_ban_list: () => Promise.resolve({ bans: [ban(BOB, 'bob')] }),
+				cord_ban_find: () => Promise.resolve({ bans: [ban(BOB, 'bob')] }),
 				cord_ban_delete: () => Promise.reject(rpc_error(ERROR_CORD_MEMBER_FORBIDDEN))
 			})
 		});
@@ -64,7 +64,7 @@ describe('CordBansState', () => {
 	test("a fetch for another cord drops the last one's bans", async () => {
 		const state = new CordBansState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_ban_list: (input: { cord_id: string }) =>
+				cord_ban_find: (input: { cord_id: string }) =>
 					Promise.resolve({ bans: input.cord_id === CORD_ID ? [ban(BOB, 'bob')] : [] })
 			})
 		});

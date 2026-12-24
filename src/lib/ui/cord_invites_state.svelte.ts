@@ -200,7 +200,7 @@ export class CordInvitesState {
 			this.cord_id = cord_id;
 		});
 		await this.list.run(async (signal) => {
-			const { invites } = await this.#api.cord_invite_list({ cord_id }, { signal });
+			const { invites } = await this.#api.cord_invite_find({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;
 			this.invites = invites;

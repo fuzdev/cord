@@ -194,7 +194,7 @@ impl World {
     ) -> Value {
         self.ok(
             actor,
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             json!({ "cord_id": cord, "space_id": board, "thread_id": thread_id }),
         )
         .await["thread"]
@@ -506,7 +506,7 @@ async fn scenario_a_message_reaches_every_subscriber_once(
     let listed = world
         .ok(
             owner,
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             json!({ "cord_id": cord, "space_id": table }),
         )
         .await;

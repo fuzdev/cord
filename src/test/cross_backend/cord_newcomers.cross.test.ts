@@ -25,11 +25,11 @@ import {
 import {
 	CordCreateOutput,
 	CordInviteAcceptOutput,
-	CordInviteListOutput,
+	CordInviteFindOutput,
 	CordInvitePreviewOutput,
 	CordInviteRedeemOutput,
 	CordInviteRevokeOutput,
-	CordListOutput,
+	CordFindOutput,
 	CordMemberRoleSetOutput,
 	CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX,
 	ERROR_CORD_INVITE_EXHAUSTED,
@@ -68,8 +68,8 @@ const mint_newcomer = (fixture: Fixture, cord_id: string, max_uses = 3) =>
 	mint(fixture, fixture, cord_id, { expires_in_seconds: 3600, max_uses, admits_newcomers: true });
 
 /** The cord's links as the keeper lists them. */
-const list_invites = async (fixture: Fixture, cord_id: string) =>
-	expect_output(await call(fixture, fixture, 'cord_invite_list', { cord_id }), CordInviteListOutput)
+const find_invites = async (fixture: Fixture, cord_id: string) =>
+	expect_output(await call(fixture, fixture, 'cord_invite_find', { cord_id }), CordInviteFindOutput)
 		.invites;
 
 type Transport = ReturnType<Fixture['fresh_transport']>;
@@ -150,7 +150,7 @@ describe('the newcomer path', () => {
 			CordInviteRedeemOutput
 		);
 		assert.isFalse(again.created);
-		const [after_redeem] = await list_invites(fixture, cord.id);
+		const [after_redeem] = await find_invites(fixture, cord.id);
 		assert.deepInclude(after_redeem, {
 			use_count: 1,
 			redemption_count: 1,
@@ -193,8 +193,8 @@ describe('the newcomer path', () => {
 		);
 		assert.deepEqual(accepted, { cord: { ...cord, role: CORD_MEMBER }, joined: true });
 		const cords = expect_output(
-			await cross_rpc_call(transport, rpc_path, 'cord_list', {}, {}),
-			CordListOutput
+			await cross_rpc_call(transport, rpc_path, 'cord_find', {}, {}),
+			CordFindOutput
 		).cords;
 		assert.deepEqual(
 			cords.map((c) => [c.id, c.role]),
@@ -202,7 +202,7 @@ describe('the newcomer path', () => {
 		);
 
 		// the accept spent nothing: the redemption had
-		const [after_accept] = await list_invites(fixture, cord.id);
+		const [after_accept] = await find_invites(fixture, cord.id);
 		assert.deepInclude(after_accept, {
 			use_count: 1,
 			redemption_count: 1,
@@ -254,7 +254,7 @@ describe('the newcomer path', () => {
 			CordInviteAcceptOutput
 		);
 		assert.isTrue(accepted.joined);
-		const [link] = await list_invites(fixture, cord.id);
+		const [link] = await find_invites(fixture, cord.id);
 		assert.deepInclude(link, { use_count: 1, status: 'exhausted', redemption_accepted_count: 1 });
 	});
 
@@ -290,7 +290,7 @@ describe('the newcomer path', () => {
 		);
 		const transport = await sign_up(fixture, { username: 'newcomer' });
 		assert.isTrue((await accept_on(transport, minted.token)).joined);
-		const [link] = await list_invites(fixture, cord.id);
+		const [link] = await find_invites(fixture, cord.id);
 		assert.deepInclude(link, {
 			status: 'expired',
 			use_count: 1,
@@ -309,7 +309,7 @@ describe('the newcomer path', () => {
 			CordInviteAcceptOutput
 		);
 		assert.isTrue(accepted.joined);
-		const [link] = await list_invites(fixture, cord.id);
+		const [link] = await find_invites(fixture, cord.id);
 		assert.deepInclude(link, { use_count: 1, redemption_count: 0 });
 	});
 });
@@ -359,7 +359,7 @@ describe('minting newcomer links', () => {
 			JSONRPC_ERROR_CODES.not_found
 		);
 		assert.deepEqual(
-			(await list_invites(fixture, cord.id)).map((i) => i.admits_newcomers),
+			(await find_invites(fixture, cord.id)).map((i) => i.admits_newcomers),
 			[false, false]
 		);
 	});
@@ -378,7 +378,7 @@ describe('minting newcomer links', () => {
 				JSONRPC_ERROR_CODES.invalid_params
 			);
 		}
-		assert.deepEqual(await list_invites(fixture, cord.id), []);
+		assert.deepEqual(await find_invites(fixture, cord.id), []);
 	});
 });
 
@@ -424,7 +424,7 @@ describe('redeeming', () => {
 			JSONRPC_ERROR_CODES.conflict
 		);
 		assert.deepEqual(
-			(await list_invites(fixture, cord.id)).map((i) => [i.use_count, i.redemption_count]),
+			(await find_invites(fixture, cord.id)).map((i) => [i.use_count, i.redemption_count]),
 			[
 				[0, 0],
 				[0, 0]
@@ -514,7 +514,7 @@ describe('a signup that claims no reservation', () => {
 
 		const accepted = await accept_on(transport, token);
 		assert.isTrue(accepted.joined);
-		const [link] = await list_invites(fixture, cord.id);
+		const [link] = await find_invites(fixture, cord.id);
 		assert.deepInclude(link, {
 			id: invite.id,
 			use_count: 1,
@@ -561,7 +561,7 @@ describe('a signup that claims no reservation', () => {
 			['newcomer', 'newcomer'],
 			['newcomer@example.com', 'newcomer']
 		]);
-		const [link] = await list_invites(fixture, cord.id);
+		const [link] = await find_invites(fixture, cord.id);
 		assert.deepInclude(link, { use_count: 1, redemption_count: 1, redemption_accepted_count: 1 });
 	});
 
@@ -601,7 +601,7 @@ describe('a signup that claims no reservation', () => {
 				}
 			]
 		);
-		const link = (await list_invites(fixture, cord.id)).find(
+		const link = (await find_invites(fixture, cord.id)).find(
 			(i) => i.id === newcomer_link.invite.id
 		);
 		assert.deepInclude(link, { use_count: 1, redemption_accepted_count: 1 });
@@ -657,7 +657,7 @@ describe('revoking a newcomer link', () => {
 				(redeemed!.metadata as { signup_invite_id: string }).signup_invite_id
 			]
 		});
-		const [link] = await list_invites(fixture, cord.id);
+		const [link] = await find_invites(fixture, cord.id);
 		assert.deepInclude(link, { use_count: 1, redemption_count: 1, redemption_accepted_count: 0 });
 	});
 });
@@ -712,8 +712,8 @@ describe('newcomer links and their minter', () => {
 			role: null
 		});
 		const [link] = expect_output(
-			await call(fixture, second, 'cord_invite_list', { cord_id: cord.id }),
-			CordInviteListOutput
+			await call(fixture, second, 'cord_invite_find', { cord_id: cord.id }),
+			CordInviteFindOutput
 		).invites;
 		assert.deepInclude(link, { use_count: 1, redemption_count: 1 });
 	});
@@ -764,8 +764,8 @@ describe('redeeming with a session', () => {
 		assert.strictEqual(redeem_event!.account_id, null);
 		// the keeper holding a session didn't join or reserve anything for themself
 		const cords = expect_output(
-			await call(fixture, fixture, 'cord_list', {}),
-			CordListOutput
+			await call(fixture, fixture, 'cord_find', {}),
+			CordFindOutput
 		).cords;
 		assert.deepEqual(
 			cords.map((c) => [c.id, c.role]),

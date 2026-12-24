@@ -11,9 +11,9 @@ import { assert_frontend_specs_registered } from '@fuzdev/fuz_app/testing/cross_
 import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.ts';
 import {
 	cord_hold_action_specs,
-	CordListOutput,
+	CordFindOutput,
+	CordSpaceFindOutput,
 	CordSpaceKind,
-	CordSpaceListOutput,
 	type CordKindMounts
 } from '#lib/cord_action_specs.ts';
 
@@ -46,7 +46,7 @@ const MOUNTS: CordKindMounts = { line: false, chat: false, forum: false };
 
 /**
  * Each kind's own requests, which a server mounts only with the kind, and the
- * hold verbs, `cord_hold_context_list` among them, which mount only with a
+ * hold verbs, `cord_hold_context_find` among them, which mount only with a
  * kind that holds posts.
  */
 const unmounted_methods = [
@@ -89,8 +89,8 @@ describe('a build with no space kinds', () => {
 			assert.strictEqual(await create(kind), unknown, kind);
 		}
 		const { spaces } = expect_output(
-			await call(fixture, fixture, 'cord_space_list', { cord_id: cord.id }),
-			CordSpaceListOutput
+			await call(fixture, fixture, 'cord_space_find', { cord_id: cord.id }),
+			CordSpaceFindOutput
 		);
 		assert.deepEqual(spaces, []);
 	});
@@ -139,7 +139,7 @@ describe('a build with no space kinds', () => {
 		const first = await setup_test();
 		await create_cord(first);
 		const second = await setup_test();
-		const { cords } = expect_output(await call(second, second, 'cord_list', {}), CordListOutput);
+		const { cords } = expect_output(await call(second, second, 'cord_find', {}), CordFindOutput);
 		assert.deepEqual(cords, []);
 	});
 

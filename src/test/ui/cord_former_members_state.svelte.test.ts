@@ -42,7 +42,7 @@ describe('CordFormerMembersState', () => {
 		const banned: Array<{ cord_id: string; actor_id: string }> = [];
 		const state = new CordFormerMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_former_member_list: () => Promise.resolve({ former_members }),
+				cord_former_member_find: () => Promise.resolve({ former_members }),
 				cord_member_ban: (input: { cord_id: string; actor_id: string }) => {
 					banned.push(input);
 					former_members = former_members.filter((f) => f.actor_id !== input.actor_id);
@@ -65,7 +65,7 @@ describe('CordFormerMembersState', () => {
 	test('a refused ban keeps its reason, in words, per former member', async () => {
 		const state = new CordFormerMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_former_member_list: () => Promise.resolve({ former_members: [former(BOB, 'bob')] }),
+				cord_former_member_find: () => Promise.resolve({ former_members: [former(BOB, 'bob')] }),
 				cord_member_ban: () => Promise.reject(rpc_error(ERROR_CORD_MEMBER_FORBIDDEN))
 			})
 		});
@@ -78,7 +78,7 @@ describe('CordFormerMembersState', () => {
 	test("a fetch for another cord drops the last one's former members", async () => {
 		const state = new CordFormerMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_former_member_list: (input: { cord_id: string }) =>
+				cord_former_member_find: (input: { cord_id: string }) =>
 					Promise.resolve({
 						former_members: input.cord_id === CORD_ID ? [former(BOB, 'bob')] : []
 					})

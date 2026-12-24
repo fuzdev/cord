@@ -1,5 +1,5 @@
 /**
- * What the holds the waiting page shows are about (`cord_hold_context_list`):
+ * What the holds the waiting page shows are about (`cord_hold_context_find`):
  * the words a held edit would replace, the post a held reply answers, and the
  * thread a forum hold is in. It's read apart from the holds, so the cord's
  * list and its pushes carry none of it.
@@ -189,7 +189,7 @@ export class CordHoldContexts {
 		const { cord_id } = this;
 		let contexts: ReadonlyArray<CordHoldContextJson> | null = null;
 		try {
-			contexts = (await this.#api.cord_hold_context_list({ cord_id, hold_ids }, { signal }))
+			contexts = (await this.#api.cord_hold_context_find({ cord_id, hold_ids }, { signal }))
 				.contexts;
 		} catch {
 			// worded by the page, the same for any cause

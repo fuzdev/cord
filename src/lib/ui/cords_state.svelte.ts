@@ -56,7 +56,7 @@ export class CordsState {
 	/** Load the caller's cords. */
 	async fetch(): Promise<void> {
 		await this.list.run(async (signal) => {
-			const { cords } = await this.#api.cord_list({}, { signal });
+			const { cords } = await this.#api.cord_find({}, { signal });
 			// a superseded fetch, or one a reset cut off, keeps out
 			if (signal.aborted) return;
 			this.cords = cords;
@@ -263,7 +263,7 @@ export class AdminCordsState {
 
 	async fetch(): Promise<void> {
 		await this.list.run(async (signal) => {
-			const { cords } = await this.#api.cord_admin_list({}, { signal });
+			const { cords } = await this.#api.cord_admin_find({}, { signal });
 			// a superseded fetch keeps out
 			if (signal.aborted) return;
 			this.cords = cords;

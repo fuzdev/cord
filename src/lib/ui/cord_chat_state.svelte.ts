@@ -83,7 +83,7 @@
  * Where the log opens (`opened_at`) is settled once the newest page has loaded
  * and the marker is known. When something is unread and the newest page
  * doesn't reach the marker, the state first reads back to it, in one page of
- * at most `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX` messages, the one read just before
+ * at most `CORD_CHAT_MESSAGE_FIND_LIMIT_MAX` messages, the one read just before
  * the first unread included. A marker further back than that page reaches
  * leaves the divider above the first unread message loaded. The log opens at
  * the `divider` when there is one, else at the `bottom`.
@@ -111,14 +111,14 @@ import type { Result } from '@fuzdev/fuz_util/result.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
-	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
+	CORD_CHAT_MESSAGE_FIND_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	CORD_REACTION_EMOJIS,
 	type CordChatAttachmentInput,
 	type CordChatEventParams,
 	type CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
-	type CordChatMessageListInput,
+	type CordChatMessageFindInput,
 	type CordChatMessageUpdateOutput,
 	type CordHoldJson,
 	type CordReactionEmoji,
@@ -491,7 +491,7 @@ export class CordChatState {
 		// the subscription this page is read under: a page read after it covers it
 		const { since } = this.#catch_up;
 		await this.list.run(async (signal) => {
-			const page = await this.#api.cord_chat_message_list({ cord_id, space_id }, { signal });
+			const page = await this.#api.cord_chat_message_find({ cord_id, space_id }, { signal });
 			if (signal.aborted) return;
 			const first = !this.loaded;
 			if (first) {
@@ -704,7 +704,7 @@ export class CordChatState {
 							cord_id,
 							space_id,
 							before_seq: first,
-							limit: Math.min(first - read_seq, CORD_CHAT_MESSAGE_LIST_LIMIT_MAX)
+							limit: Math.min(first - read_seq, CORD_CHAT_MESSAGE_FIND_LIMIT_MAX)
 						},
 						signal
 					)
@@ -747,10 +747,10 @@ export class CordChatState {
 	}
 
 	/** Read the page `input` names, before the earliest message loaded, and merge it. */
-	async #read_earlier(input: CordChatMessageListInput, signal: AbortSignal): Promise<void> {
+	async #read_earlier(input: CordChatMessageFindInput, signal: AbortSignal): Promise<void> {
 		for (;;) {
 			const since = this.#catch_up.since;
-			const page = await this.#api.cord_chat_message_list(input, { signal });
+			const page = await this.#api.cord_chat_message_find(input, { signal });
 			if (signal.aborted) return;
 			// subscribed since it was asked for, it may predate a change no push
 			// brought, and the window is read again without it
@@ -1430,8 +1430,8 @@ export class CordChatState {
 		let after_seq = reread?.after_seq ?? this.#edge();
 		try {
 			for (;;) {
-				const page = await this.#api.cord_chat_message_list(
-					{ cord_id, space_id, after_seq, limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX },
+				const page = await this.#api.cord_chat_message_find(
+					{ cord_id, space_id, after_seq, limit: CORD_CHAT_MESSAGE_FIND_LIMIT_MAX },
 					{ signal }
 				);
 				if (signal.aborted) return;

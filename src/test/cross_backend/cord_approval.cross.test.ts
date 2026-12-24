@@ -29,19 +29,19 @@ import {
 	CordChatEventParams,
 	CordChatMessageCreateOutput,
 	CordChatMessageDeleteOutput,
-	CordChatMessageListOutput,
+	CordChatMessageFindOutput,
 	CordChatMessageUpdateOutput,
 	CordForumEventParams,
 	CordForumPostCreateOutput,
-	CordForumPostListOutput,
+	CordForumPostFindOutput,
 	CordForumPostUpdateOutput,
 	CordForumThreadCreateOutput,
-	CordForumThreadListOutput,
-	CordHoldContextListOutput,
+	CordForumThreadFindOutput,
+	CordHoldContextFindOutput,
 	CordHoldEventParams,
-	CordHoldListOutput,
+	CordHoldFindOutput,
 	CordHoldOutput,
-	CordSpaceListOutput,
+	CordSpaceFindOutput,
 	ERROR_CORD_HOLD_CHANGED,
 	ERROR_CORD_NOT_FOUND,
 	ERROR_CORD_HOLD_NOT_FOUND,
@@ -69,7 +69,7 @@ import { CORD_MEMBER, CORD_OWNER, CORD_STEWARD } from '#lib/cord_roles.ts';
  * pushed as `cord_forum_event` and listed; a reply refused is reopened by its
  * author's change, then approved; an opening post's edit waits beside it,
  * retitled by its author, and approved writes both. What a hold is about
- * (`cord_hold_context_list`): a decider and the author read a held edit's
+ * (`cord_hold_context_find`): a decider and the author read a held edit's
  * words as they stand and a held reply's parent, another member nothing, and
  * someone outside the cord is masked. Each test starts from a fresh keeper
  * and no cords (`_testing_reset`).
@@ -106,8 +106,8 @@ const hold = async (
 /** The ids of the holds `caller` lists in `cord_id`. */
 const listed = async (fixture: Fixture, caller: Caller, cord_id: string): Promise<Array<string>> =>
 	expect_output(
-		await call(fixture, caller, 'cord_hold_list', { cord_id }),
-		CordHoldListOutput
+		await call(fixture, caller, 'cord_hold_find', { cord_id }),
+		CordHoldFindOutput
 	).holds.map((h) => h.id);
 
 const hold_params = (h: CordHoldJson) => ({
@@ -138,8 +138,8 @@ describe('approval', () => {
 		// the space says whose posts wait
 		const spaces = async (caller: Caller) =>
 			expect_output(
-				await call(fixture, caller, 'cord_space_list', { cord_id: cord.id }),
-				CordSpaceListOutput
+				await call(fixture, caller, 'cord_space_find', { cord_id: cord.id }),
+				CordSpaceFindOutput
 			).spaces[0]!;
 		assert.include(await spaces(ada), { approval: 'cord', posts_wait: true });
 		assert.include(await spaces(cyd), { approval: 'cord', posts_wait: false });
@@ -171,8 +171,8 @@ describe('approval', () => {
 		);
 		const bodies = async () =>
 			expect_output(
-				await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-				CordChatMessageListOutput
+				await call(fixture, bea, 'cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+				CordChatMessageFindOutput
 			)
 				.messages.toSorted((a, b) => a.seq - b.seq)
 				.map((m) => m.body);
@@ -207,8 +207,8 @@ describe('approval', () => {
 		);
 		assert.include(closed.hold, { state: 'refused', body: 'not this', revision: 1 });
 		const kept = expect_output(
-			await call(fixture, ada, 'cord_hold_list', { cord_id: cord.id }),
-			CordHoldListOutput
+			await call(fixture, ada, 'cord_hold_find', { cord_id: cord.id }),
+			CordHoldFindOutput
 		).holds;
 		assert.deepEqual(kept, [closed.hold], 'its author reads it, marked refused');
 		assert_refused(
@@ -405,8 +405,8 @@ describe('approval', () => {
 				JSONRPC_ERROR_CODES.not_found
 			);
 			const messages = expect_output(
-				await call(fixture, ada, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-				CordChatMessageListOutput
+				await call(fixture, ada, 'cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+				CordChatMessageFindOutput
 			).messages;
 			assert.deepEqual(
 				messages.map((m) => m.body),
@@ -531,8 +531,8 @@ describe('approval in a forum', () => {
 		await join_cord(fixture, cord.id, cyd, CORD_STEWARD);
 		const spaces = async (caller: Caller) =>
 			expect_output(
-				await call(fixture, caller, 'cord_space_list', { cord_id: cord.id }),
-				CordSpaceListOutput
+				await call(fixture, caller, 'cord_space_find', { cord_id: cord.id }),
+				CordSpaceFindOutput
 			).spaces[0]!;
 		assert.include(await spaces(ada), { posts_wait: true });
 		assert.include(await spaces(cyd), { posts_wait: false });
@@ -564,12 +564,12 @@ describe('approval in a forum', () => {
 			assert.deepEqual(await listed(fixture, ada, cord.id), [held.id]);
 			const titles = async () =>
 				expect_output(
-					await call(fixture, ada, 'cord_forum_thread_list', {
+					await call(fixture, ada, 'cord_forum_thread_find', {
 						cord_id: cord.id,
 						space_id: board,
 						order: 'new'
 					}),
-					CordForumThreadListOutput
+					CordForumThreadFindOutput
 				).threads.map((t) => t.title);
 			assert.deepEqual(await titles(), []);
 
@@ -658,12 +658,12 @@ describe('approval in a forum', () => {
 			CordHoldOutput
 		);
 		const posts = expect_output(
-			await call(fixture, ada, 'cord_forum_post_list', {
+			await call(fixture, ada, 'cord_forum_post_find', {
 				cord_id: cord.id,
 				space_id: board,
 				thread_id: opened.thread.id
 			}),
-			CordForumPostListOutput
+			CordForumPostFindOutput
 		).posts;
 		assert.deepEqual(
 			posts.map((p) => [p.parent_id, p.author_id, p.body, p.nonce]),
@@ -697,20 +697,20 @@ describe('approval in a forum', () => {
 			CordHoldOutput
 		);
 		const thread = expect_output(
-			await call(fixture, ada, 'cord_forum_thread_list', {
+			await call(fixture, ada, 'cord_forum_thread_find', {
 				cord_id: cord.id,
 				space_id: board,
 				order: 'new'
 			}),
-			CordForumThreadListOutput
+			CordForumThreadFindOutput
 		).threads[0]!;
 		const opening = expect_output(
-			await call(fixture, ada, 'cord_forum_post_list', {
+			await call(fixture, ada, 'cord_forum_post_find', {
 				cord_id: cord.id,
 				space_id: board,
 				thread_id: thread.id
 			}),
-			CordForumPostListOutput
+			CordForumPostFindOutput
 		).posts[0]!;
 		const edit = to_hold(
 			expect_output(
@@ -878,8 +878,8 @@ describe('approval in a forum', () => {
 			socket.messages.filter(is_notification('cord_spaces_changed')).length;
 		const posts_wait = async (caller: Caller) =>
 			expect_output(
-				await call(fixture, caller, 'cord_space_list', { cord_id: cord.id }),
-				CordSpaceListOutput
+				await call(fixture, caller, 'cord_space_find', { cord_id: cord.id }),
+				CordSpaceFindOutput
 			).spaces.find((space) => space.id === table)?.posts_wait;
 		/** Run `step`, then wait until each socket has heard one more `cord_spaces_changed`. */
 		const each_told = async (step: () => Promise<unknown>) => {
@@ -1012,11 +1012,11 @@ describe('what a hold is about', () => {
 
 		const read = async (caller: Caller) =>
 			expect_output(
-				await call(fixture, caller, 'cord_hold_context_list', {
+				await call(fixture, caller, 'cord_hold_context_find', {
 					cord_id: cord.id,
 					hold_ids: [edited.hold.id, replied.hold.id, message.id]
 				}),
-				CordHoldContextListOutput
+				CordHoldContextFindOutput
 			).contexts.toSorted((a, b) => a.hold_id.localeCompare(b.hold_id));
 		const expected = [
 			{
@@ -1042,7 +1042,7 @@ describe('what a hold is about', () => {
 		assert.deepEqual(await read(ada), expected, 'its author reads them too');
 		assert.deepEqual(await read(bea), [], "another member reads nothing of someone else's");
 		assert_refused(
-			await call(fixture, dov, 'cord_hold_context_list', {
+			await call(fixture, dov, 'cord_hold_context_find', {
 				cord_id: cord.id,
 				hold_ids: [edited.hold.id]
 			}),

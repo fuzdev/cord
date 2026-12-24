@@ -450,9 +450,9 @@ pub async fn query_cord_members<C: GenericClient + ?Sized>(
 }
 
 /// The most rows [`query_cord_former_members`] answers: the cord's most
-/// recent leavers. The twin of `CORD_FORMER_MEMBER_LIST_MAX` in
+/// recent leavers. The twin of `CORD_FORMER_MEMBER_FIND_MAX` in
 /// `cord_action_specs.ts`.
-pub const CORD_FORMER_MEMBER_LIST_MAX: u32 = 200;
+pub const CORD_FORMER_MEMBER_FIND_MAX: u32 = 200;
 
 /// A former member of a cord: an actor who held a cord role on it and whose
 /// account holds none now.

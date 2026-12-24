@@ -50,62 +50,62 @@ export const ActionMethod = literals([
 	'role_grant_offer_supersede',
 	'role_grant_revoked',
 	'cord_create',
-	'cord_list',
+	'cord_find',
 	'cord_get',
 	'cord_update',
-	'cord_admin_list',
+	'cord_admin_find',
 	'cord_invite_create',
-	'cord_invite_list',
+	'cord_invite_find',
 	'cord_invite_revoke',
 	'cord_invite_preview',
 	'cord_invite_redeem',
 	'cord_invite_accept',
-	'cord_member_list',
+	'cord_member_find',
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
 	'cord_member_ban',
-	'cord_ban_list',
-	'cord_former_member_list',
+	'cord_ban_find',
+	'cord_former_member_find',
 	'cord_ban_delete',
-	'cord_space_list',
+	'cord_space_find',
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
 	'cord_space_member_add',
 	'cord_space_member_remove',
-	'cord_space_member_list',
+	'cord_space_member_find',
 	'cord_approval_set',
 	'cord_space_approval_set',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
-	'cord_chat_message_list',
+	'cord_chat_message_find',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
 	'cord_chat_reaction_add',
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
-	'cord_chat_unread_list',
+	'cord_chat_unread_find',
 	'cord_forum_thread_create',
-	'cord_forum_thread_list',
+	'cord_forum_thread_find',
 	'cord_forum_post_create',
-	'cord_forum_post_list',
+	'cord_forum_post_find',
 	'cord_forum_post_update',
 	'cord_forum_post_delete',
 	'cord_forum_thread_update',
-	'cord_forum_thread_change_list',
-	'cord_forum_post_change_list',
+	'cord_forum_thread_change_find',
+	'cord_forum_post_change_find',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
-	'cord_forum_unread_list',
-	'cord_hold_list',
+	'cord_forum_unread_find',
+	'cord_hold_find',
 	'cord_hold_approve',
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
-	'cord_hold_context_list',
+	'cord_hold_context_find',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
@@ -172,62 +172,62 @@ export const RequestResponseActionMethod = literals([
 	'role_grant_revoke',
 	'role_grant_assign',
 	'cord_create',
-	'cord_list',
+	'cord_find',
 	'cord_get',
 	'cord_update',
-	'cord_admin_list',
+	'cord_admin_find',
 	'cord_invite_create',
-	'cord_invite_list',
+	'cord_invite_find',
 	'cord_invite_revoke',
 	'cord_invite_preview',
 	'cord_invite_redeem',
 	'cord_invite_accept',
-	'cord_member_list',
+	'cord_member_find',
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
 	'cord_member_ban',
-	'cord_ban_list',
-	'cord_former_member_list',
+	'cord_ban_find',
+	'cord_former_member_find',
 	'cord_ban_delete',
-	'cord_space_list',
+	'cord_space_find',
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
 	'cord_space_member_add',
 	'cord_space_member_remove',
-	'cord_space_member_list',
+	'cord_space_member_find',
 	'cord_approval_set',
 	'cord_space_approval_set',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
-	'cord_chat_message_list',
+	'cord_chat_message_find',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
 	'cord_chat_reaction_add',
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
-	'cord_chat_unread_list',
+	'cord_chat_unread_find',
 	'cord_forum_thread_create',
-	'cord_forum_thread_list',
+	'cord_forum_thread_find',
 	'cord_forum_post_create',
-	'cord_forum_post_list',
+	'cord_forum_post_find',
 	'cord_forum_post_update',
 	'cord_forum_post_delete',
 	'cord_forum_thread_update',
-	'cord_forum_thread_change_list',
-	'cord_forum_post_change_list',
+	'cord_forum_thread_change_find',
+	'cord_forum_post_change_find',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
-	'cord_forum_unread_list',
-	'cord_hold_list',
+	'cord_forum_unread_find',
+	'cord_hold_find',
 	'cord_hold_approve',
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
-	'cord_hold_context_list',
+	'cord_hold_context_find',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -315,62 +315,62 @@ export const FrontendActionMethod = literals([
 	'role_grant_offer_supersede',
 	'role_grant_revoked',
 	'cord_create',
-	'cord_list',
+	'cord_find',
 	'cord_get',
 	'cord_update',
-	'cord_admin_list',
+	'cord_admin_find',
 	'cord_invite_create',
-	'cord_invite_list',
+	'cord_invite_find',
 	'cord_invite_revoke',
 	'cord_invite_preview',
 	'cord_invite_redeem',
 	'cord_invite_accept',
-	'cord_member_list',
+	'cord_member_find',
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
 	'cord_member_ban',
-	'cord_ban_list',
-	'cord_former_member_list',
+	'cord_ban_find',
+	'cord_former_member_find',
 	'cord_ban_delete',
-	'cord_space_list',
+	'cord_space_find',
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
 	'cord_space_member_add',
 	'cord_space_member_remove',
-	'cord_space_member_list',
+	'cord_space_member_find',
 	'cord_approval_set',
 	'cord_space_approval_set',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
-	'cord_chat_message_list',
+	'cord_chat_message_find',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
 	'cord_chat_reaction_add',
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
-	'cord_chat_unread_list',
+	'cord_chat_unread_find',
 	'cord_forum_thread_create',
-	'cord_forum_thread_list',
+	'cord_forum_thread_find',
 	'cord_forum_post_create',
-	'cord_forum_post_list',
+	'cord_forum_post_find',
 	'cord_forum_post_update',
 	'cord_forum_post_delete',
 	'cord_forum_thread_update',
-	'cord_forum_thread_change_list',
-	'cord_forum_post_change_list',
+	'cord_forum_thread_change_find',
+	'cord_forum_post_change_find',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
-	'cord_forum_unread_list',
-	'cord_hold_list',
+	'cord_forum_unread_find',
+	'cord_hold_find',
 	'cord_hold_approve',
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
-	'cord_hold_context_list',
+	'cord_hold_context_find',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
@@ -444,62 +444,62 @@ export const BackendActionMethod = literals([
 	'role_grant_offer_supersede',
 	'role_grant_revoked',
 	'cord_create',
-	'cord_list',
+	'cord_find',
 	'cord_get',
 	'cord_update',
-	'cord_admin_list',
+	'cord_admin_find',
 	'cord_invite_create',
-	'cord_invite_list',
+	'cord_invite_find',
 	'cord_invite_revoke',
 	'cord_invite_preview',
 	'cord_invite_redeem',
 	'cord_invite_accept',
-	'cord_member_list',
+	'cord_member_find',
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
 	'cord_member_ban',
-	'cord_ban_list',
-	'cord_former_member_list',
+	'cord_ban_find',
+	'cord_former_member_find',
 	'cord_ban_delete',
-	'cord_space_list',
+	'cord_space_find',
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
 	'cord_space_member_add',
 	'cord_space_member_remove',
-	'cord_space_member_list',
+	'cord_space_member_find',
 	'cord_approval_set',
 	'cord_space_approval_set',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
-	'cord_chat_message_list',
+	'cord_chat_message_find',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
 	'cord_chat_reaction_add',
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
-	'cord_chat_unread_list',
+	'cord_chat_unread_find',
 	'cord_forum_thread_create',
-	'cord_forum_thread_list',
+	'cord_forum_thread_find',
 	'cord_forum_post_create',
-	'cord_forum_post_list',
+	'cord_forum_post_find',
 	'cord_forum_post_update',
 	'cord_forum_post_delete',
 	'cord_forum_thread_update',
-	'cord_forum_thread_change_list',
-	'cord_forum_post_change_list',
+	'cord_forum_thread_change_find',
+	'cord_forum_post_change_find',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
-	'cord_forum_unread_list',
-	'cord_hold_list',
+	'cord_forum_unread_find',
+	'cord_hold_find',
 	'cord_hold_approve',
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
-	'cord_hold_context_list',
+	'cord_hold_context_find',
 	'cord_chat_event',
 	'cord_chat_reaction_event',
 	'cord_forum_event',
@@ -564,62 +564,62 @@ export const BackendRequestResponseMethod = literals([
 	'role_grant_revoke',
 	'role_grant_assign',
 	'cord_create',
-	'cord_list',
+	'cord_find',
 	'cord_get',
 	'cord_update',
-	'cord_admin_list',
+	'cord_admin_find',
 	'cord_invite_create',
-	'cord_invite_list',
+	'cord_invite_find',
 	'cord_invite_revoke',
 	'cord_invite_preview',
 	'cord_invite_redeem',
 	'cord_invite_accept',
-	'cord_member_list',
+	'cord_member_find',
 	'cord_member_role_set',
 	'cord_member_remove',
 	'cord_leave',
 	'cord_member_ban',
-	'cord_ban_list',
-	'cord_former_member_list',
+	'cord_ban_find',
+	'cord_former_member_find',
 	'cord_ban_delete',
-	'cord_space_list',
+	'cord_space_find',
 	'cord_space_create',
 	'cord_space_update',
 	'cord_space_delete',
 	'cord_space_member_add',
 	'cord_space_member_remove',
-	'cord_space_member_list',
+	'cord_space_member_find',
 	'cord_approval_set',
 	'cord_space_approval_set',
 	'cord_presence_get',
 	'cord_presence_set',
 	'cord_chat_message_create',
-	'cord_chat_message_list',
+	'cord_chat_message_find',
 	'cord_chat_message_update',
 	'cord_chat_message_delete',
 	'cord_chat_reaction_add',
 	'cord_chat_reaction_remove',
 	'cord_chat_read_set',
-	'cord_chat_unread_list',
+	'cord_chat_unread_find',
 	'cord_forum_thread_create',
-	'cord_forum_thread_list',
+	'cord_forum_thread_find',
 	'cord_forum_post_create',
-	'cord_forum_post_list',
+	'cord_forum_post_find',
 	'cord_forum_post_update',
 	'cord_forum_post_delete',
 	'cord_forum_thread_update',
-	'cord_forum_thread_change_list',
-	'cord_forum_post_change_list',
+	'cord_forum_thread_change_find',
+	'cord_forum_post_change_find',
 	'cord_forum_read_set',
 	'cord_forum_read_through',
 	'cord_forum_thread_read_through',
-	'cord_forum_unread_list',
-	'cord_hold_list',
+	'cord_forum_unread_find',
+	'cord_hold_find',
 	'cord_hold_approve',
 	'cord_hold_refuse',
 	'cord_hold_withdraw',
 	'cord_hold_update',
-	'cord_hold_context_list',
+	'cord_hold_context_find',
 	'presence_watch',
 	'presence_unwatch',
 	'presence_hold',
@@ -849,10 +849,10 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_create'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_create'] }, { error: JsonrpcErrorObject }>>;
-	cord_list: (
-		input?: ActionCallInputs['cord_list'],
+	cord_find: (
+		input?: ActionCallInputs['cord_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['cord_find'] }, { error: JsonrpcErrorObject }>>;
 	cord_get: (
 		input: ActionCallInputs['cord_get'],
 		options?: RpcClientCallOptions
@@ -861,20 +861,20 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_update'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_update'] }, { error: JsonrpcErrorObject }>>;
-	cord_admin_list: (
-		input?: ActionCallInputs['cord_admin_list'],
+	cord_admin_find: (
+		input?: ActionCallInputs['cord_admin_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_admin_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['cord_admin_find'] }, { error: JsonrpcErrorObject }>>;
 	cord_invite_create: (
 		input: ActionCallInputs['cord_invite_create'],
 		options?: RpcClientCallOptions
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_invite_create'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_invite_list: (
-		input: ActionCallInputs['cord_invite_list'],
+	cord_invite_find: (
+		input: ActionCallInputs['cord_invite_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_invite_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['cord_invite_find'] }, { error: JsonrpcErrorObject }>>;
 	cord_invite_revoke: (
 		input: ActionCallInputs['cord_invite_revoke'],
 		options?: RpcClientCallOptions
@@ -899,10 +899,10 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_invite_accept'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_member_list: (
-		input: ActionCallInputs['cord_member_list'],
+	cord_member_find: (
+		input: ActionCallInputs['cord_member_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_member_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['cord_member_find'] }, { error: JsonrpcErrorObject }>>;
 	cord_member_role_set: (
 		input: ActionCallInputs['cord_member_role_set'],
 		options?: RpcClientCallOptions
@@ -923,24 +923,24 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_member_ban'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_member_ban'] }, { error: JsonrpcErrorObject }>>;
-	cord_ban_list: (
-		input: ActionCallInputs['cord_ban_list'],
+	cord_ban_find: (
+		input: ActionCallInputs['cord_ban_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_ban_list'] }, { error: JsonrpcErrorObject }>>;
-	cord_former_member_list: (
-		input: ActionCallInputs['cord_former_member_list'],
+	) => Promise<Result<{ value: ActionOutputs['cord_ban_find'] }, { error: JsonrpcErrorObject }>>;
+	cord_former_member_find: (
+		input: ActionCallInputs['cord_former_member_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_former_member_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_former_member_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_ban_delete: (
 		input: ActionCallInputs['cord_ban_delete'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_ban_delete'] }, { error: JsonrpcErrorObject }>>;
-	cord_space_list: (
-		input: ActionCallInputs['cord_space_list'],
+	cord_space_find: (
+		input: ActionCallInputs['cord_space_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_space_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['cord_space_find'] }, { error: JsonrpcErrorObject }>>;
 	cord_space_create: (
 		input: ActionCallInputs['cord_space_create'],
 		options?: RpcClientCallOptions
@@ -971,11 +971,11 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_space_member_remove'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_space_member_list: (
-		input: ActionCallInputs['cord_space_member_list'],
+	cord_space_member_find: (
+		input: ActionCallInputs['cord_space_member_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_space_member_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_space_member_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_approval_set: (
 		input: ActionCallInputs['cord_approval_set'],
@@ -1007,11 +1007,11 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_chat_message_create'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_chat_message_list: (
-		input: ActionCallInputs['cord_chat_message_list'],
+	cord_chat_message_find: (
+		input: ActionCallInputs['cord_chat_message_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_chat_message_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_chat_message_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_chat_message_update: (
 		input: ActionCallInputs['cord_chat_message_update'],
@@ -1043,11 +1043,11 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_chat_read_set'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_chat_unread_list: (
-		input: ActionCallInputs['cord_chat_unread_list'],
+	cord_chat_unread_find: (
+		input: ActionCallInputs['cord_chat_unread_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_chat_unread_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_chat_unread_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_forum_thread_create: (
 		input: ActionCallInputs['cord_forum_thread_create'],
@@ -1055,11 +1055,11 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_forum_thread_create'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_forum_thread_list: (
-		input: ActionCallInputs['cord_forum_thread_list'],
+	cord_forum_thread_find: (
+		input: ActionCallInputs['cord_forum_thread_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_forum_thread_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_forum_thread_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_forum_post_create: (
 		input: ActionCallInputs['cord_forum_post_create'],
@@ -1067,11 +1067,11 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_forum_post_create'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_forum_post_list: (
-		input: ActionCallInputs['cord_forum_post_list'],
+	cord_forum_post_find: (
+		input: ActionCallInputs['cord_forum_post_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_forum_post_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_forum_post_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_forum_post_update: (
 		input: ActionCallInputs['cord_forum_post_update'],
@@ -1091,17 +1091,17 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['cord_forum_thread_update'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_forum_thread_change_list: (
-		input: ActionCallInputs['cord_forum_thread_change_list'],
+	cord_forum_thread_change_find: (
+		input: ActionCallInputs['cord_forum_thread_change_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_forum_thread_change_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_forum_thread_change_find'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_forum_post_change_list: (
-		input: ActionCallInputs['cord_forum_post_change_list'],
+	cord_forum_post_change_find: (
+		input: ActionCallInputs['cord_forum_post_change_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_forum_post_change_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_forum_post_change_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	cord_forum_read_set: (
 		input: ActionCallInputs['cord_forum_read_set'],
@@ -1124,16 +1124,16 @@ export interface FrontendActionsApi {
 			{ error: JsonrpcErrorObject }
 		>
 	>;
-	cord_forum_unread_list: (
-		input: ActionCallInputs['cord_forum_unread_list'],
+	cord_forum_unread_find: (
+		input: ActionCallInputs['cord_forum_unread_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_forum_unread_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_forum_unread_find'] }, { error: JsonrpcErrorObject }>
 	>;
-	cord_hold_list: (
-		input: ActionCallInputs['cord_hold_list'],
+	cord_hold_find: (
+		input: ActionCallInputs['cord_hold_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['cord_hold_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['cord_hold_find'] }, { error: JsonrpcErrorObject }>>;
 	cord_hold_approve: (
 		input: ActionCallInputs['cord_hold_approve'],
 		options?: RpcClientCallOptions
@@ -1154,11 +1154,11 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['cord_hold_update'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['cord_hold_update'] }, { error: JsonrpcErrorObject }>>;
-	cord_hold_context_list: (
-		input: ActionCallInputs['cord_hold_context_list'],
+	cord_hold_context_find: (
+		input: ActionCallInputs['cord_hold_context_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['cord_hold_context_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['cord_hold_context_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	presence_watch: (
 		input: ActionCallInputs['presence_watch'],

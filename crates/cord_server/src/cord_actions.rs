@@ -11,13 +11,13 @@
 //!   rows, in the action's one transaction, then audits `cord_create`. It
 //!   takes any credential: the instance `admin` grant gates it, as it gates
 //!   the spine's own `role_grant_assign`.
-//! - `cord_list`: the caller's cords with their role in each, derived from
+//! - `cord_find`: the caller's cords with their role in each, derived from
 //!   the caller's cord-scoped role grants.
 //! - `cord_get`: one cord, for its members only.
 //! - `cord_update`: rename a cord; its owner or stewards only, over a cookie
 //!   session only, by their role read afresh in the action's transaction, not
 //!   the request's snapshot.
-//! - `cord_admin_list`: every cord with its member count, for instance
+//! - `cord_admin_find`: every cord with its member count, for instance
 //!   admins' operations. It's the one verb that shows an instance admin a
 //!   cord they aren't in; the admin audit log also names such cords,
 //!   through their `cord_create` and `cord_update` events.
@@ -48,7 +48,7 @@ use crate::cord_kinds::CordKinds;
 use crate::cord_member_queries::{CordMemberError, query_cord_manager_role};
 use crate::cord_nonce::{CORD_NONCE_LENGTH_MAX, is_cord_nonce};
 use crate::cord_queries::{
-    CordAdminRow, CordCreated, CordNameError, CordRow, query_cord_admin_list, query_cord_create,
+    CordAdminRow, CordCreated, CordNameError, CordRow, query_cord_admin_find, query_cord_create,
     query_cord_get, query_cord_rename, query_cords_by_ids, validate_cord_name,
 };
 use crate::cord_sets::CordSets;
@@ -82,7 +82,7 @@ struct CordCreateInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordListInput {
+struct CordFindInput {
     #[serde(
         default,
         rename = "acting",
@@ -116,7 +116,7 @@ struct CordUpdateInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordAdminListInput {
+struct CordAdminFindInput {
     #[serde(
         default,
         rename = "acting",
@@ -386,7 +386,7 @@ async fn handle_cord_create<C: GenericClient + ?Sized>(
     Ok(json!({ "cord": to_cord_json(&cord, CordRole::Owner) }))
 }
 
-async fn handle_cord_list<C: GenericClient + ?Sized>(
+async fn handle_cord_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
 ) -> Result<Value, JsonrpcError> {
@@ -394,7 +394,7 @@ async fn handle_cord_list<C: GenericClient + ?Sized>(
     let ids: Vec<Uuid> = memberships.iter().map(|(id, _)| *id).collect();
     let rows = query_cords_by_ids(client, &ids)
         .await
-        .map_err(|e| internal_error_with_source("cord_list", &e))?;
+        .map_err(|e| internal_error_with_source("cord_find", &e))?;
     // keep the membership order; a grant whose cord is gone drops out
     let cords: Vec<Value> = memberships
         .iter()
@@ -448,7 +448,7 @@ async fn handle_cord_update<C: GenericClient + ?Sized>(
     Ok(json!({ "cord": to_cord_json(&cord, role) }))
 }
 
-async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
+async fn handle_cord_admin_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
 ) -> Result<Value, JsonrpcError> {
@@ -458,9 +458,9 @@ async fn handle_cord_admin_list<C: GenericClient + ?Sized>(
             Some(fuz_http::INSUFFICIENT_PERMISSIONS_REASON),
         ));
     }
-    let rows = query_cord_admin_list(client)
+    let rows = query_cord_admin_find(client)
         .await
-        .map_err(|e| internal_error_with_source("cord_admin_list", &e))?;
+        .map_err(|e| internal_error_with_source("cord_admin_find", &e))?;
     let cords: Vec<Value> = rows.iter().map(to_cord_admin_json).collect();
     Ok(json!({ "cords": cords }))
 }
@@ -518,14 +518,14 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
         )
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
-            "cord_list",
+            "cord_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let _input: CordListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_list(auth))
+                    let _input: CordFindInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_find(auth))
                 })
             }),
         ),
@@ -558,14 +558,14 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
         .with_id_access(&[("cord_id", IdAccess::Manage)])
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
-            "cord_admin_list",
+            "cord_admin_find",
             AuthSpec::authenticated_gated(CredentialGate::Any, INSTANCE_ADMIN_ROLES),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let _input: CordAdminListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_admin_list(auth))
+                    let _input: CordAdminFindInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_admin_find(auth))
                 })
             }),
         ),
@@ -585,14 +585,14 @@ mod tests {
                 .find(|s| s.method == method)
                 .unwrap_or_else(|| panic!("missing {method}"))
         };
-        for method in ["cord_create", "cord_admin_list"] {
+        for method in ["cord_create", "cord_admin_find"] {
             assert_eq!(
                 find(method).auth.roles,
                 Some(INSTANCE_ADMIN_ROLES),
                 "{method}"
             );
         }
-        for method in ["cord_list", "cord_get", "cord_update"] {
+        for method in ["cord_find", "cord_get", "cord_update"] {
             assert_eq!(find(method).auth.roles, None, "{method}");
             assert!(find(method).auth.needs_actor(), "{method}");
         }
@@ -607,7 +607,7 @@ mod tests {
         for method in ["cord_create", "cord_update"] {
             assert!(find(method).side_effects, "{method}");
         }
-        for method in ["cord_list", "cord_get", "cord_admin_list"] {
+        for method in ["cord_find", "cord_get", "cord_admin_find"] {
             assert!(!find(method).side_effects, "{method}");
         }
     }
@@ -625,7 +625,7 @@ mod tests {
             parsed.cord_id,
             Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111)
         );
-        let _: CordListInput = parse_strict_params(Value::Null).unwrap();
+        let _: CordFindInput = parse_strict_params(Value::Null).unwrap();
     }
 
     fn assert_name_invalid(result: Result<impl std::fmt::Debug, JsonrpcError>, case: &str) {

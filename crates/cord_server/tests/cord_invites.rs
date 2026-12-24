@@ -32,7 +32,7 @@ use cord_server::cord_member_queries::{
 use cord_server::cord_queries::CordRow;
 use cord_server::invite::queries::{
     CORD_INVITE_END_REASON_MINTER_LOST_AUTHORITY, CordInviteError, CordInviteStatus,
-    hash_cord_invite_token, query_cord_invite_list, query_cord_invite_revoke,
+    hash_cord_invite_token, query_cord_invite_find, query_cord_invite_revoke,
 };
 use cord_server::invite::sweep::cord_invite_end_pass;
 use cord_server::roles::CORD_SCOPE_KIND;
@@ -321,9 +321,9 @@ async fn scenario_an_unknown_token(pool: &Pool, cord: &CordRow, third: Uuid) {
 /// expired, revoked, and exhausted links' ids, newest first.
 async fn scenario_the_list(pool: &Pool, cord: &CordRow, expected: &[Uuid; 3]) {
     let client = pool.get().await.expect("pool.get");
-    let listed: Vec<(Uuid, CordInviteStatus)> = query_cord_invite_list(&client, cord.id)
+    let listed: Vec<(Uuid, CordInviteStatus)> = query_cord_invite_find(&client, cord.id)
         .await
-        .expect("list")
+        .expect("find")
         .iter()
         .map(|r| (r.invite.id, r.invite.status()))
         .collect();

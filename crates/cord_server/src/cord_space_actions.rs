@@ -1,6 +1,6 @@
 //! Cord's space actions.
 //!
-//! - `cord_space_list`: any member. The cord's live spaces the caller may
+//! - `cord_space_find`: any member. The cord's live spaces the caller may
 //!   see, oldest first: every open space, and each restricted one they're
 //!   listed on, or every one for the cord's owners and stewards
 //!   ([`crate::cord_space_queries`] §Who sees a space). Each carries its
@@ -36,7 +36,7 @@
 //!   on it, changes nothing. Someone the add lets see a chat or forum
 //!   space starts read through it. Audited as the verb, with the actors
 //!   it changed, when it changed any.
-//! - `cord_space_member_list`: anyone who may see the space. Its list
+//! - `cord_space_member_find`: anyone who may see the space. Its list
 //!   (`{restricted, actor_ids}`, the listed live members); on an open space
 //!   the list is the managers' draft, answered empty to anyone else.
 //!
@@ -136,7 +136,7 @@ pub(crate) fn queue_cord_spaces_changed(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordSpaceListInput {
+struct CordSpaceFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(
@@ -192,10 +192,10 @@ struct CordSpaceMembersInput {
     _acting: Option<Uuid>,
 }
 
-/// The input of `cord_space_member_list`.
+/// The input of `cord_space_member_find`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordSpaceMemberListInput {
+struct CordSpaceMemberFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
@@ -294,7 +294,7 @@ pub(crate) fn to_cord_space_json_for_manager(space: &CordSpaceRow) -> Value {
     to_cord_space_json(space, false)
 }
 
-/// A space's list as its viewers see it: `CordSpaceMemberListOutput` in
+/// A space's list as its viewers see it: `CordSpaceMemberFindOutput` in
 /// `cord_action_specs.ts`.
 fn to_cord_space_list_json(list: &CordSpaceList) -> Value {
     json!({ "restricted": list.restricted, "actor_ids": list.actor_ids })
@@ -461,13 +461,13 @@ fn parse_cord_space_name_param(params: &Value) -> Result<String, JsonrpcError> {
 
 // -- Handlers -----------------------------------------------------------------
 
-async fn handle_cord_space_list<C: GenericClient + ?Sized>(
+async fn handle_cord_space_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordSpaceListInput,
+    input: &CordSpaceFindInput,
     kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
-    const METHOD: &str = "cord_space_list";
+    const METHOD: &str = "cord_space_find";
     let role = cord_role_in(&auth.role_grants, input.cord_id).ok_or_else(cord_not_found)?;
     let spaces = query_cord_spaces(client, input.cord_id, auth.actor.id, kinds.mounts())
         .await
@@ -711,10 +711,10 @@ async fn handle_cord_space_members_set<C: GenericClient + ?Sized>(
     }))
 }
 
-async fn handle_cord_space_member_list<C: GenericClient + ?Sized>(
+async fn handle_cord_space_member_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordSpaceMemberListInput,
+    input: &CordSpaceMemberFindInput,
     mounts: CordKindMounts,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
@@ -726,7 +726,7 @@ async fn handle_cord_space_member_list<C: GenericClient + ?Sized>(
         mounts,
     )
     .await
-    .map_err(|e| space_error("cord_space_member_list", e))?;
+    .map_err(|e| space_error("cord_space_member_find", e))?;
     Ok(to_cord_space_list_json(&list))
 }
 
@@ -755,14 +755,14 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec
     let mounts = kinds.mounts();
     vec![
         ActionSpec::read_only(
-            "cord_space_list",
+            "cord_space_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             space_handler(kinds, sets, |params, ctx, kinds, _| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input: CordSpaceListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_space_list(auth, &input, &kinds))
+                    let input: CordSpaceFindInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_space_find(auth, &input, &kinds))
                 })
             }),
         )
@@ -862,16 +862,16 @@ pub(crate) fn cord_space_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec
         .with_id_access(SPACE_MEMBERS_ACCESS)
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
-            "cord_space_member_list",
+            "cord_space_member_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(move |params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input: CordSpaceMemberListInput = parse_strict_params(params)?;
+                    let input: CordSpaceMemberFindInput = parse_strict_params(params)?;
                     fuz_db::action_db_call!(
                         ctx,
-                        handle_cord_space_member_list(auth, &input, mounts)
+                        handle_cord_space_member_find(auth, &input, mounts)
                     )
                 })
             }),
@@ -914,7 +914,7 @@ mod tests {
         for spec in &specs {
             assert_eq!(spec.auth.roles, None, "{}", spec.method);
             assert!(spec.auth.needs_actor(), "{}", spec.method);
-            let reads = matches!(spec.method, "cord_space_list" | "cord_space_member_list");
+            let reads = matches!(spec.method, "cord_space_find" | "cord_space_member_find");
             assert_eq!(spec.side_effects, !reads, "{}", spec.method);
             // every write takes a session: they decide who sees a space, or
             // delete it
@@ -925,8 +925,8 @@ mod tests {
             };
             assert_eq!(spec.auth, AuthSpec::authenticated(gate), "{}", spec.method);
             let budget = match spec.method {
-                "cord_space_list" => None,
-                "cord_space_member_list" => Some(RateLimitClass::Account),
+                "cord_space_find" => None,
+                "cord_space_member_find" => Some(RateLimitClass::Account),
                 _ => Some(RateLimitClass::Mutation),
             };
             assert_eq!(spec.rate_limit, budget, "{}", spec.method);
@@ -935,13 +935,13 @@ mod tests {
         assert_eq!(
             methods,
             [
-                "cord_space_list",
+                "cord_space_find",
                 "cord_space_create",
                 "cord_space_update",
                 "cord_space_delete",
                 "cord_space_member_add",
                 "cord_space_member_remove",
-                "cord_space_member_list"
+                "cord_space_member_find"
             ]
         );
     }
@@ -1198,8 +1198,8 @@ mod tests {
         ] {
             assert!(parse_strict_params::<CordSpaceDeleteInput>(params).is_err());
         }
-        let _: CordSpaceListInput = parse_strict_params(json!({ "cord_id": CORD_ID })).unwrap();
-        assert!(parse_strict_params::<CordSpaceListInput>(json!({})).is_err());
+        let _: CordSpaceFindInput = parse_strict_params(json!({ "cord_id": CORD_ID })).unwrap();
+        assert!(parse_strict_params::<CordSpaceFindInput>(json!({})).is_err());
     }
 
     #[test]

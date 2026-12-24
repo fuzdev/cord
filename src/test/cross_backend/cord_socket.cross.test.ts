@@ -2,7 +2,7 @@ import { assert, describe, test } from 'vitest';
 import { parse_or_throw } from '@fuzdev/fuz_schema/schema.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 
-import { CordCreateOutput, CordListOutput, ERROR_CORD_NOT_FOUND } from '#lib/cord_action_specs.ts';
+import { CordCreateOutput, CordFindOutput, ERROR_CORD_NOT_FOUND } from '#lib/cord_action_specs.ts';
 import { CORD_OWNER } from '#lib/cord_roles.ts';
 import { call, create_cord, setup_test, ws_target, request_frame } from './cord_cross_helpers.ts';
 
@@ -26,7 +26,7 @@ describe('cord verbs over the WebSocket', () => {
 				await socket.request('cord_create', { name: 'the porch' })
 			);
 			assert.strictEqual(cord.role, CORD_OWNER);
-			const { cords } = parse_or_throw(CordListOutput, await socket.request('cord_list', {}));
+			const { cords } = parse_or_throw(CordFindOutput, await socket.request('cord_find', {}));
 			assert.deepEqual(
 				cords.map((c) => c.id),
 				[cord.id]

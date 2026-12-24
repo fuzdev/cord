@@ -27,8 +27,8 @@ const create_members_api = (initial: Array<CordMemberJson>) => {
 	let members = initial;
 	const calls: Array<string> = [];
 	const api = create_stub_api<ThrowingApi<FrontendActionsApi>>({
-		cord_member_list: () => {
-			calls.push('list');
+		cord_member_find: () => {
+			calls.push('find');
 			return Promise.resolve({ members });
 		},
 		cord_member_role_set: (input: { actor_id: string; role: CordRole }) => {
@@ -80,20 +80,20 @@ describe('CordMembersState', () => {
 		assert.isTrue(await state.set_role(BOB, 'cord_owner'));
 		assert.strictEqual(state.get_member(BOB)?.role, 'cord_owner');
 		assert.strictEqual(state.owner_count, 2);
-		assert.deepEqual(calls, ['list', `role_set:${BOB}:cord_owner`, 'list']);
+		assert.deepEqual(calls, ['find', `role_set:${BOB}:cord_owner`, 'find']);
 	});
 
 	test('a role change stays pending through the reload, so it runs once', async () => {
-		let finish_list!: () => void;
-		let lists = 0;
+		let finish_find!: () => void;
+		let finds = 0;
 		let role_sets = 0;
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () =>
-					++lists === 1
+				cord_member_find: () =>
+					++finds === 1
 						? Promise.resolve({ members: [member(BOB, 'bob', 'cord_member')] })
 						: new Promise((resolve) => {
-								finish_list = () => resolve({ members: [member(BOB, 'bob', 'cord_steward')] });
+								finish_find = () => resolve({ members: [member(BOB, 'bob', 'cord_steward')] });
 							}),
 				cord_member_role_set: () => {
 					role_sets++;
@@ -115,7 +115,7 @@ describe('CordMembersState', () => {
 			'the row still shows the old role'
 		);
 		assert.isFalse(await state.set_role(BOB, 'cord_steward'), 'a second apply does nothing');
-		finish_list();
+		finish_find();
 		assert.isTrue(await changing);
 		assert.isFalse(state.role_changing(BOB));
 		assert.strictEqual(state.get_member(BOB)?.role, 'cord_steward');
@@ -123,16 +123,16 @@ describe('CordMembersState', () => {
 	});
 
 	test('a removal stays pending through the reload, so it runs once', async () => {
-		let finish_list!: () => void;
-		let lists = 0;
+		let finish_find!: () => void;
+		let finds = 0;
 		let removes = 0;
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () =>
-					++lists === 1
+				cord_member_find: () =>
+					++finds === 1
 						? Promise.resolve({ members: [member(BOB, 'bob', 'cord_member')] })
 						: new Promise((resolve) => {
-								finish_list = () => resolve({ members: [] });
+								finish_find = () => resolve({ members: [] });
 							}),
 				cord_member_remove: () => {
 					removes++;
@@ -146,18 +146,18 @@ describe('CordMembersState', () => {
 		assert.isFalse(state.remove.loading(BOB));
 		assert.isTrue(state.removing(BOB));
 		assert.isFalse(await state.remove_member(BOB));
-		finish_list();
+		finish_find();
 		assert.isTrue(await removing);
 		assert.isFalse(state.removing(BOB));
 		assert.strictEqual(removes, 1);
 	});
 
 	test('a refused role change keeps its reason, in words, and still reloads', async () => {
-		let lists = 0;
+		let finds = 0;
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () => {
-					lists++;
+				cord_member_find: () => {
+					finds++;
 					return Promise.resolve({ members: [member(ALICE, 'alice', 'cord_owner')] });
 				},
 				cord_member_role_set: () => Promise.reject(rpc_error(ERROR_CORD_LAST_OWNER))
@@ -166,7 +166,7 @@ describe('CordMembersState', () => {
 		await state.fetch(CORD_ID);
 		assert.isFalse(await state.set_role(ALICE, 'cord_member'));
 		assert.match(cord_error_text(state.role_set.error(ALICE))!, /always keeps an owner/);
-		assert.strictEqual(lists, 2);
+		assert.strictEqual(finds, 2);
 	});
 
 	test('remove_member removes and reloads; a refusal keeps its reason per member', async () => {
@@ -184,7 +184,7 @@ describe('CordMembersState', () => {
 
 		const refused = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () => Promise.resolve({ members: [] }),
+				cord_member_find: () => Promise.resolve({ members: [] }),
 				cord_member_remove: () => Promise.reject(rpc_error(ERROR_CORD_MEMBER_FORBIDDEN))
 			})
 		});
@@ -199,7 +199,7 @@ describe('CordMembersState', () => {
 		const bans: Array<string> = [];
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () => Promise.resolve({ members }),
+				cord_member_find: () => Promise.resolve({ members }),
 				cord_member_ban: (input: { actor_id: string }) => {
 					bans.push(input.actor_id);
 					members = members.filter((m) => m.actor_id !== input.actor_id);
@@ -227,7 +227,7 @@ describe('CordMembersState', () => {
 
 		const refused = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () => Promise.resolve({ members: [] }),
+				cord_member_find: () => Promise.resolve({ members: [] }),
 				cord_member_ban: () => Promise.reject(rpc_error(ERROR_CORD_MEMBER_FORBIDDEN))
 			})
 		});
@@ -241,13 +241,13 @@ describe('CordMembersState', () => {
 		const state = new CordMembersState({ api });
 		await state.fetch(CORD_ID);
 		assert.isTrue(await state.leave_cord());
-		assert.deepEqual(calls, ['list', 'leave']);
+		assert.deepEqual(calls, ['find', 'leave']);
 	});
 
 	test('a refused leave keeps its reason', async () => {
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () => Promise.resolve({ members: [] }),
+				cord_member_find: () => Promise.resolve({ members: [] }),
 				cord_leave: () => Promise.reject(rpc_error(ERROR_CORD_LAST_OWNER))
 			})
 		});
@@ -270,7 +270,7 @@ describe('CordMembersState', () => {
 		let release!: () => void;
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: async () => {
+				cord_member_find: async () => {
 					if (answer.length === 0) await new Promise<void>((r) => (release = r));
 					return { members: answer };
 				}
@@ -289,7 +289,7 @@ describe('CordMembersState', () => {
 		let release_first!: () => void;
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: async (input: { cord_id: string }) => {
+				cord_member_find: async (input: { cord_id: string }) => {
 					if (input.cord_id === CORD_ID) {
 						await new Promise<void>((r) => (release_first = r));
 						return { members: [member(ALICE, 'alice', 'cord_owner')] };
@@ -314,7 +314,7 @@ describe('CordMembersState', () => {
 		let fail = false;
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () =>
+				cord_member_find: () =>
 					fail
 						? Promise.reject(new TypeError('fetch failed'))
 						: Promise.resolve({ members: [member(ALICE, 'alice', 'cord_owner')] })
@@ -335,11 +335,11 @@ describe('CordMembersState', () => {
 
 	test('a write finishing after a move to another cord doesn’t reload the first', async () => {
 		let release_role_set!: () => void;
-		const lists: Array<string> = [];
+		const finds: Array<string> = [];
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: (input: { cord_id: string }) => {
-					lists.push(input.cord_id);
+				cord_member_find: (input: { cord_id: string }) => {
+					finds.push(input.cord_id);
 					return Promise.resolve({ members: [] });
 				},
 				cord_member_role_set: async () => {
@@ -353,7 +353,7 @@ describe('CordMembersState', () => {
 		await state.fetch(OTHER_CORD_ID);
 		release_role_set();
 		await setting;
-		assert.deepEqual(lists, [CORD_ID, OTHER_CORD_ID]);
+		assert.deepEqual(finds, [CORD_ID, OTHER_CORD_ID]);
 		assert.strictEqual(state.cord_id, OTHER_CORD_ID);
 	});
 
@@ -363,7 +363,7 @@ describe('CordMembersState', () => {
 			new Promise<T>((resolve) => releases.push(() => resolve(value)));
 		const state = new CordMembersState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_member_list: () => Promise.resolve({ members: [member(BOB, 'bob', 'cord_member')] }),
+				cord_member_find: () => Promise.resolve({ members: [member(BOB, 'bob', 'cord_member')] }),
 				cord_member_role_set: () => held({ member: member(BOB, 'bob', 'cord_steward') }),
 				cord_member_remove: () => held({ ok: true })
 			})

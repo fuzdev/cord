@@ -51,39 +51,39 @@
 //!   `pinned`, `locked`, or both, at least one, and answers `{thread}`,
 //!   publishing it with a null `post`. Flags already as asked change nothing.
 //!   Audited as [`CORD_FORUM_THREAD_UPDATE_AUDIT_EVENT`].
-//! - `cord_forum_thread_list`: any member who sees the space, any
+//! - `cord_forum_thread_find`: any member who sees the space, any
 //!   credential. A page of the space's threads, each with its opening post's
 //!   author: by `order` `activity` (pinned threads first, then the most
 //!   recently active, past `before_pinned` and `before_activity_seq`, the
 //!   last thread of the page before) or `new` (the newest first, below
 //!   `before_seq`), at most `limit`
-//!   ([`CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT`] when absent, at most
-//!   [`CORD_FORUM_THREAD_LIST_LIMIT_MAX`]), with `has_more`; beside them,
+//!   ([`CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT`] when absent, at most
+//!   [`CORD_FORUM_THREAD_FIND_LIMIT_MAX`]), with `has_more`; beside them,
 //!   `last_change`, the forum's newest change number as of the page, to read
 //!   later changes from (the first page's when reading several, since a later
 //!   page's is past changes to the pages before it), and `unread`, what the
 //!   caller has left to read in each of the page's threads that has anything,
-//!   in `cord_forum_unread_list`'s shape. A thread with no post left isn't
+//!   in `cord_forum_unread_find`'s shape. A thread with no post left isn't
 //!   listed.
-//! - `cord_forum_thread_change_list`: any member who sees the space, any
+//! - `cord_forum_thread_change_find`: any member who sees the space, any
 //!   credential. The threads that changed past `after_changed_seq`, in the
-//!   order they changed, answered as `cord_forum_thread_list` answers them
+//!   order they changed, answered as `cord_forum_thread_find` answers them
 //!   with the same `limit`s, a thread with no post left among them
 //!   (`live_count` `0`). A client reads on from the last one's `changed_seq`
 //!   while `has_more`, and is caught up to `last_change` once it's false.
-//! - `cord_forum_post_list`: any member who sees the space, any credential.
+//! - `cord_forum_post_find`: any member who sees the space, any credential.
 //!   A thread and a page of its posts, oldest first, after `after_seq` when
-//!   given, at most `limit` ([`CORD_FORUM_POST_LIST_LIMIT_DEFAULT`] when
-//!   absent, at most [`CORD_FORUM_POST_LIST_LIMIT_MAX`]), with `has_more`; a
+//!   given, at most `limit` ([`CORD_FORUM_POST_FIND_LIMIT_DEFAULT`] when
+//!   absent, at most [`CORD_FORUM_POST_FIND_LIMIT_MAX`]), with `has_more`; a
 //!   parent always comes before its replies. Beside them, `last_change`, as
 //!   the thread list answers it, the first page's again the one to read later
 //!   changes from, and `unread`, the `seq`s of the page's posts the caller
 //!   hasn't read. A thread with no post left is
 //!   [`ERROR_CORD_FORUM_THREAD_NOT_FOUND`].
-//! - `cord_forum_post_change_list`: any member who sees the space, any
+//! - `cord_forum_post_change_find`: any member who sees the space, any
 //!   credential. The thread and its posts that changed past
 //!   `after_changed_seq`, in the order they changed, tombstones among them,
-//!   answered as `cord_forum_post_list` answers them with the same `limit`s. A
+//!   answered as `cord_forum_post_find` answers them with the same `limit`s. A
 //!   reply may come before its parent here, when the parent changed after it.
 //! - `cord_forum_read_set`: any member who sees the space, any credential.
 //!   Marks posts of a thread read for the caller (`seqs`, 1 to
@@ -99,7 +99,7 @@
 //!   the client knows of. A verb of its own, not the forum's with an optional
 //!   thread: a client that dropped the thread's id by mistake would mark the
 //!   whole forum read, which nothing undoes.
-//! - `cord_forum_unread_list`: any member, any credential. For each live forum
+//! - `cord_forum_unread_find`: any member, any credential. For each live forum
 //!   space of a cord they see, its newest number (`last_seq`) and the threads
 //!   with something unread, the most recently active first (`threads`, at most
 //!   [`crate::cord_forum_read_queries::CORD_FORUM_UNREAD_THREADS_MAX`], with
@@ -113,7 +113,7 @@
 //! member's thread, reply, and edit wait for an owner's or steward's approval
 //! ([`crate::cord_forum_queries`] §Approval), each asked only once the
 //! forum's own rules pass, so what waits could have been written. Each then
-//! answers `{outcome: 'waiting', hold}`, the hold as `cord_hold_list` answers
+//! answers `{outcome: 'waiting', hold}`, the hold as `cord_hold_find` answers
 //! it, pushed only to its author and the cord's owners and stewards as
 //! `cord_hold_event` ([`crate::cord_hold_actions`]), and takes no number, so
 //! it's in no list, no change list, and nobody's unread. A create repeating the
@@ -203,15 +203,15 @@ use crate::cord_actions::{
     audit_cord_event, cord_not_found, parse_limit_param, parse_nonce_param, parse_seq_param,
 };
 use crate::cord_forum_queries::{
-    CORD_FORUM_POST_LIST_LIMIT_DEFAULT, CORD_FORUM_POST_LIST_LIMIT_MAX,
-    CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT, CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+    CORD_FORUM_POST_FIND_LIMIT_DEFAULT, CORD_FORUM_POST_FIND_LIMIT_MAX,
+    CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT, CORD_FORUM_THREAD_FIND_LIMIT_MAX,
     CordForumActivityCursor, CordForumChangePage, CordForumError, CordForumPostChanged,
     CordForumPostPage, CordForumPostRow, CordForumPostTarget, CordForumPosts, CordForumReplyDraft,
     CordForumThreadDraft, CordForumThreadFlags, CordForumThreadOrder, CordForumThreadPage,
-    CordForumThreadRow, CordForumThreads, query_cord_forum_post_change_list,
-    query_cord_forum_post_delete, query_cord_forum_post_list, query_cord_forum_post_update,
-    query_cord_forum_reply_create, query_cord_forum_thread_change_list,
-    query_cord_forum_thread_create, query_cord_forum_thread_list, query_cord_forum_thread_update,
+    CordForumThreadRow, CordForumThreads, query_cord_forum_post_change_find,
+    query_cord_forum_post_delete, query_cord_forum_post_find, query_cord_forum_post_update,
+    query_cord_forum_reply_create, query_cord_forum_thread_change_find,
+    query_cord_forum_thread_create, query_cord_forum_thread_find, query_cord_forum_thread_update,
     validate_cord_forum_post_body, validate_cord_forum_thread_title,
 };
 use crate::cord_forum_queries::{
@@ -221,7 +221,7 @@ use crate::cord_forum_queries::{
 use crate::cord_forum_read_queries::{
     CORD_FORUM_READ_SEQS_MAX, CordForumThreadUnread, CordForumUnread, query_cord_forum_read_set,
     query_cord_forum_read_through, query_cord_forum_thread_read_through,
-    query_cord_forum_unread_list,
+    query_cord_forum_unread_find,
 };
 use crate::cord_hold_actions::{
     author_cannot_post, hold_error, post_not_approved, queue_cord_hold_event, to_cord_hold_json,
@@ -437,7 +437,7 @@ struct CordForumThreadUpdateInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordForumThreadChangeListInput {
+struct CordForumThreadChangeFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
@@ -456,7 +456,7 @@ struct CordForumThreadChangeListInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordForumPostChangeListInput {
+struct CordForumPostChangeFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
@@ -478,19 +478,19 @@ struct CordForumPostChangeListInput {
 /// The order a thread list names, its wire spelling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum CordForumThreadListOrder {
+enum CordForumThreadFindOrder {
     Activity,
     New,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordForumThreadListInput {
+struct CordForumThreadFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     space_id: Uuid,
-    order: CordForumThreadListOrder,
+    order: CordForumThreadFindOrder,
     #[serde(default, deserialize_with = "deserialize_optional_bool")]
     before_pinned: Option<bool>,
     // the twin's integer schemas: any integral spelling, never negative
@@ -518,7 +518,7 @@ fn deserialize_optional_bool<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordForumPostListInput {
+struct CordForumPostFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
@@ -600,7 +600,7 @@ struct CordForumThreadReadThroughInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordForumUnreadListInput {
+struct CordForumUnreadFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(
@@ -682,7 +682,7 @@ fn to_cord_forum_post_changed_json(changed: &CordForumPostChanged) -> Value {
     })
 }
 
-/// What each list of threads answers: `CordForumThreadListOutput` in
+/// What each list of threads answers: `CordForumThreadFindOutput` in
 /// `cord_action_specs.ts`.
 fn to_cord_forum_threads_json(listed: &CordForumThreads) -> Value {
     let threads: Vec<Value> = listed
@@ -703,7 +703,7 @@ fn to_cord_forum_threads_json(listed: &CordForumThreads) -> Value {
     })
 }
 
-/// What each list of a thread's posts answers: `CordForumPostListOutput` in
+/// What each list of a thread's posts answers: `CordForumPostFindOutput` in
 /// `cord_action_specs.ts`.
 fn to_cord_forum_posts_json(listed: &CordForumPosts) -> Value {
     let posts: Vec<Value> = listed.posts.iter().map(to_cord_forum_post_json).collect();
@@ -952,30 +952,30 @@ fn parse_change_page(
     })
 }
 
-/// Decode `cord_forum_thread_change_list`'s params and read them as a page.
-fn parse_cord_forum_thread_change_list_params(
+/// Decode `cord_forum_thread_change_find`'s params and read them as a page.
+fn parse_cord_forum_thread_change_find_params(
     params: Value,
-) -> Result<(CordForumThreadChangeListInput, CordForumChangePage), JsonrpcError> {
-    let input: CordForumThreadChangeListInput = parse_strict_params(params)?;
+) -> Result<(CordForumThreadChangeFindInput, CordForumChangePage), JsonrpcError> {
+    let input: CordForumThreadChangeFindInput = parse_strict_params(params)?;
     let page = parse_change_page(
         input.after_changed_seq,
         input.limit,
-        CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT,
-        CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+        CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT,
+        CORD_FORUM_THREAD_FIND_LIMIT_MAX,
     )?;
     Ok((input, page))
 }
 
-/// Decode `cord_forum_post_change_list`'s params and read them as a page.
-fn parse_cord_forum_post_change_list_params(
+/// Decode `cord_forum_post_change_find`'s params and read them as a page.
+fn parse_cord_forum_post_change_find_params(
     params: Value,
-) -> Result<(CordForumPostChangeListInput, CordForumChangePage), JsonrpcError> {
-    let input: CordForumPostChangeListInput = parse_strict_params(params)?;
+) -> Result<(CordForumPostChangeFindInput, CordForumChangePage), JsonrpcError> {
+    let input: CordForumPostChangeFindInput = parse_strict_params(params)?;
     let page = parse_change_page(
         input.after_changed_seq,
         input.limit,
-        CORD_FORUM_POST_LIST_LIMIT_DEFAULT,
-        CORD_FORUM_POST_LIST_LIMIT_MAX,
+        CORD_FORUM_POST_FIND_LIMIT_DEFAULT,
+        CORD_FORUM_POST_FIND_LIMIT_MAX,
     )?;
     Ok((input, page))
 }
@@ -1004,21 +1004,21 @@ fn parse_body_param(params: &Value) -> Result<String, JsonrpcError> {
     validate_cord_forum_post_body(body).map_err(|e| invalid(&e.to_string()))
 }
 
-/// Decode `cord_forum_thread_list`'s params and read them as a page: the
+/// Decode `cord_forum_thread_find`'s params and read them as a page: the
 /// activity order's cursor is `before_pinned` and `before_activity_seq`,
 /// both or neither, and the new order's `before_seq`, and neither order
 /// takes the other's.
-fn parse_cord_forum_thread_list_params(
+fn parse_cord_forum_thread_find_params(
     params: Value,
-) -> Result<(CordForumThreadListInput, CordForumThreadPage), JsonrpcError> {
-    let input: CordForumThreadListInput = parse_strict_params(params)?;
+) -> Result<(CordForumThreadFindInput, CordForumThreadPage), JsonrpcError> {
+    let input: CordForumThreadFindInput = parse_strict_params(params)?;
     let limit = parse_limit_param(
         input.limit,
-        CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT,
-        CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+        CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT,
+        CORD_FORUM_THREAD_FIND_LIMIT_MAX,
     )?;
     let order = match input.order {
-        CordForumThreadListOrder::Activity => {
+        CordForumThreadFindOrder::Activity => {
             if input.before_seq.is_some() {
                 return Err(invalid_input_params(
                     "before_seq is the new order's cursor",
@@ -1043,7 +1043,7 @@ fn parse_cord_forum_thread_list_params(
             };
             CordForumThreadOrder::Activity { before }
         }
-        CordForumThreadListOrder::New => {
+        CordForumThreadFindOrder::New => {
             if input.before_pinned.is_some() || input.before_activity_seq.is_some() {
                 return Err(invalid_input_params(
                     "before_pinned and before_activity_seq are the activity order's cursor",
@@ -1058,17 +1058,17 @@ fn parse_cord_forum_thread_list_params(
     Ok((input, CordForumThreadPage { order, limit }))
 }
 
-/// Decode `cord_forum_post_list`'s params and read them as a page.
-fn parse_cord_forum_post_list_params(
+/// Decode `cord_forum_post_find`'s params and read them as a page.
+fn parse_cord_forum_post_find_params(
     params: Value,
-) -> Result<(CordForumPostListInput, CordForumPostPage), JsonrpcError> {
-    let input: CordForumPostListInput = parse_strict_params(params)?;
+) -> Result<(CordForumPostFindInput, CordForumPostPage), JsonrpcError> {
+    let input: CordForumPostFindInput = parse_strict_params(params)?;
     let page = CordForumPostPage {
         after_seq: input.after_seq.map(parse_seq_param).transpose()?,
         limit: parse_limit_param(
             input.limit,
-            CORD_FORUM_POST_LIST_LIMIT_DEFAULT,
-            CORD_FORUM_POST_LIST_LIMIT_MAX,
+            CORD_FORUM_POST_FIND_LIMIT_DEFAULT,
+            CORD_FORUM_POST_FIND_LIMIT_MAX,
         )?,
     };
     Ok((input, page))
@@ -1375,28 +1375,28 @@ fn to_cord_forum_thread_update_audit(
     metadata
 }
 
-async fn handle_cord_forum_thread_list<C: GenericClient + ?Sized>(
+async fn handle_cord_forum_thread_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordForumThreadListInput,
+    input: &CordForumThreadFindInput,
     page: CordForumThreadPage,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
     let listed =
-        query_cord_forum_thread_list(client, input.cord_id, input.space_id, auth.actor.id, page)
+        query_cord_forum_thread_find(client, input.cord_id, input.space_id, auth.actor.id, page)
             .await
-            .map_err(|e| forum_error("cord_forum_thread_list", e))?;
+            .map_err(|e| forum_error("cord_forum_thread_find", e))?;
     Ok(to_cord_forum_threads_json(&listed))
 }
 
-async fn handle_cord_forum_thread_change_list<C: GenericClient + ?Sized>(
+async fn handle_cord_forum_thread_change_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordForumThreadChangeListInput,
+    input: &CordForumThreadChangeFindInput,
     page: CordForumChangePage,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let listed = query_cord_forum_thread_change_list(
+    let listed = query_cord_forum_thread_change_find(
         client,
         input.cord_id,
         input.space_id,
@@ -1404,18 +1404,18 @@ async fn handle_cord_forum_thread_change_list<C: GenericClient + ?Sized>(
         page,
     )
     .await
-    .map_err(|e| forum_error("cord_forum_thread_change_list", e))?;
+    .map_err(|e| forum_error("cord_forum_thread_change_find", e))?;
     Ok(to_cord_forum_threads_json(&listed))
 }
 
-async fn handle_cord_forum_post_list<C: GenericClient + ?Sized>(
+async fn handle_cord_forum_post_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordForumPostListInput,
+    input: &CordForumPostFindInput,
     page: CordForumPostPage,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let listed = query_cord_forum_post_list(
+    let listed = query_cord_forum_post_find(
         client,
         input.cord_id,
         input.space_id,
@@ -1424,18 +1424,18 @@ async fn handle_cord_forum_post_list<C: GenericClient + ?Sized>(
         page,
     )
     .await
-    .map_err(|e| forum_error("cord_forum_post_list", e))?;
+    .map_err(|e| forum_error("cord_forum_post_find", e))?;
     Ok(to_cord_forum_posts_json(&listed))
 }
 
-async fn handle_cord_forum_post_change_list<C: GenericClient + ?Sized>(
+async fn handle_cord_forum_post_change_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordForumPostChangeListInput,
+    input: &CordForumPostChangeFindInput,
     page: CordForumChangePage,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let listed = query_cord_forum_post_change_list(
+    let listed = query_cord_forum_post_change_find(
         client,
         input.cord_id,
         input.space_id,
@@ -1444,7 +1444,7 @@ async fn handle_cord_forum_post_change_list<C: GenericClient + ?Sized>(
         page,
     )
     .await
-    .map_err(|e| forum_error("cord_forum_post_change_list", e))?;
+    .map_err(|e| forum_error("cord_forum_post_change_find", e))?;
     Ok(to_cord_forum_posts_json(&listed))
 }
 
@@ -1499,15 +1499,15 @@ async fn handle_cord_forum_thread_read_through<C: GenericClient + ?Sized>(
     Ok(json!({ "read_seq": read_seq }))
 }
 
-async fn handle_cord_forum_unread_list<C: GenericClient + ?Sized>(
+async fn handle_cord_forum_unread_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordForumUnreadListInput,
+    input: &CordForumUnreadFindInput,
 ) -> Result<Value, JsonrpcError> {
     require_member(auth, input.cord_id)?;
-    let unread = query_cord_forum_unread_list(client, input.cord_id, auth.actor.id)
+    let unread = query_cord_forum_unread_find(client, input.cord_id, auth.actor.id)
         .await
-        .map_err(|e| forum_error("cord_forum_unread_list", e))?;
+        .map_err(|e| forum_error("cord_forum_unread_find", e))?;
     let spaces: Vec<Value> = unread.iter().map(to_cord_forum_unread_json).collect();
     Ok(json!({ "spaces": spaces }))
 }
@@ -1552,14 +1552,14 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
         .with_id_access(space_access)
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let (input, page) = parse_cord_forum_thread_list_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_forum_thread_list(auth, &input, page))
+                    let (input, page) = parse_cord_forum_thread_find_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_forum_thread_find(auth, &input, page))
                 })
             }),
         )
@@ -1588,14 +1588,14 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
         ])
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let (input, page) = parse_cord_forum_post_list_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_forum_post_list(auth, &input, page))
+                    let (input, page) = parse_cord_forum_post_find_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_forum_post_find(auth, &input, page))
                 })
             }),
         )
@@ -1656,16 +1656,16 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
         .with_id_access(thread_access)
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
-            "cord_forum_thread_change_list",
+            "cord_forum_thread_change_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let (input, page) = parse_cord_forum_thread_change_list_params(params)?;
+                    let (input, page) = parse_cord_forum_thread_change_find_params(params)?;
                     fuz_db::action_db_call!(
                         ctx,
-                        handle_cord_forum_thread_change_list(auth, &input, page)
+                        handle_cord_forum_thread_change_find(auth, &input, page)
                     )
                 })
             }),
@@ -1673,16 +1673,16 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
         .with_id_access(space_access)
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
-            "cord_forum_post_change_list",
+            "cord_forum_post_change_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let (input, page) = parse_cord_forum_post_change_list_params(params)?;
+                    let (input, page) = parse_cord_forum_post_change_find_params(params)?;
                     fuz_db::action_db_call!(
                         ctx,
-                        handle_cord_forum_post_change_list(auth, &input, page)
+                        handle_cord_forum_post_change_find(auth, &input, page)
                     )
                 })
             }),
@@ -1735,14 +1735,14 @@ fn cord_forum_action_specs(sets: &CordSets) -> Vec<ActionSpec> {
         .with_id_access(thread_access)
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
-            "cord_forum_unread_list",
+            "cord_forum_unread_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input: CordForumUnreadListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_forum_unread_list(auth, &input))
+                    let input: CordForumUnreadFindInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_forum_unread_find(auth, &input))
                 })
             }),
         )
@@ -1770,34 +1770,34 @@ mod tests {
             methods,
             [
                 "cord_forum_thread_create",
-                "cord_forum_thread_list",
+                "cord_forum_thread_find",
                 "cord_forum_post_create",
-                "cord_forum_post_list",
+                "cord_forum_post_find",
                 "cord_forum_post_update",
                 "cord_forum_post_delete",
                 "cord_forum_thread_update",
-                "cord_forum_thread_change_list",
-                "cord_forum_post_change_list",
+                "cord_forum_thread_change_find",
+                "cord_forum_post_change_find",
                 "cord_forum_read_set",
                 "cord_forum_read_through",
                 "cord_forum_thread_read_through",
-                "cord_forum_unread_list",
+                "cord_forum_unread_find",
             ]
         );
         let [
             thread_create,
-            thread_list,
+            thread_find,
             post_create,
-            post_list,
+            post_find,
             post_update,
             post_delete,
             thread_update,
-            thread_change_list,
-            post_change_list,
+            thread_change_find,
+            post_change_find,
             read_set,
             read_through,
             thread_read_through,
-            unread_list,
+            unread_find,
         ] = specs.as_slice()
         else {
             panic!("the forum specs");
@@ -1823,11 +1823,11 @@ mod tests {
             );
         }
         for read in [
-            thread_list,
-            post_list,
-            thread_change_list,
-            post_change_list,
-            unread_list,
+            thread_find,
+            post_find,
+            thread_change_find,
+            post_change_find,
+            unread_find,
         ] {
             assert!(!read.side_effects, "{}", read.method);
             assert_eq!(
@@ -2070,7 +2070,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_list_reads_its_page() {
+    fn a_change_find_reads_its_page() {
         let threads = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID });
         let mut posts = threads.clone();
         posts["thread_id"] = json!(PARENT_ID);
@@ -2083,32 +2083,32 @@ mod tests {
         };
         let cursor = json!({ "after_changed_seq": 0 });
         let (_, page) =
-            parse_cord_forum_thread_change_list_params(with(&threads, &cursor)).expect("parses");
+            parse_cord_forum_thread_change_find_params(with(&threads, &cursor)).expect("parses");
         assert_eq!(
             (page.after_changed_seq, page.limit),
-            (0, CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT)
+            (0, CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT)
         );
         let (_, page) =
-            parse_cord_forum_post_change_list_params(with(&posts, &cursor)).expect("parses");
+            parse_cord_forum_post_change_find_params(with(&posts, &cursor)).expect("parses");
         assert_eq!(
             (page.after_changed_seq, page.limit),
-            (0, CORD_FORUM_POST_LIST_LIMIT_DEFAULT)
+            (0, CORD_FORUM_POST_FIND_LIMIT_DEFAULT)
         );
         for extra in [
             json!({}),
             json!({ "after_changed_seq": null }),
             json!({ "after_changed_seq": -1 }),
             json!({ "after_changed_seq": 1, "limit": 0 }),
-            json!({ "after_changed_seq": 1, "limit": CORD_FORUM_POST_LIST_LIMIT_MAX + 1 }),
+            json!({ "after_changed_seq": 1, "limit": CORD_FORUM_POST_FIND_LIMIT_MAX + 1 }),
             json!({ "after_changed_seq": 1, "after_seq": 1 }),
         ] {
             assert_refused(
-                parse_cord_forum_thread_change_list_params(with(&threads, &extra)),
+                parse_cord_forum_thread_change_find_params(with(&threads, &extra)),
                 None,
                 &extra.to_string(),
             );
             assert_refused(
-                parse_cord_forum_post_change_list_params(with(&posts, &extra)),
+                parse_cord_forum_post_change_find_params(with(&posts, &extra)),
                 None,
                 &extra.to_string(),
             );
@@ -2147,7 +2147,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_list_reads_its_order_and_cursor() {
+    fn a_thread_find_reads_its_order_and_cursor() {
         let ids = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID });
         let with = |extra: Value| {
             let mut params = ids.clone();
@@ -2161,7 +2161,7 @@ mod tests {
                 with(json!({ "order": "activity" })),
                 CordForumThreadPage {
                     order: CordForumThreadOrder::Activity { before: None },
-                    limit: CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT,
+                    limit: CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT,
                 },
             ),
             (
@@ -2169,7 +2169,7 @@ mod tests {
                     "order": "activity",
                     "before_pinned": true,
                     "before_activity_seq": 9,
-                    "limit": CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+                    "limit": CORD_FORUM_THREAD_FIND_LIMIT_MAX,
                 })),
                 CordForumThreadPage {
                     order: CordForumThreadOrder::Activity {
@@ -2178,7 +2178,7 @@ mod tests {
                             activity_seq: 9,
                         }),
                     },
-                    limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+                    limit: CORD_FORUM_THREAD_FIND_LIMIT_MAX,
                 },
             ),
             (
@@ -2191,10 +2191,10 @@ mod tests {
                 },
             ),
         ] {
-            let (_, parsed) = parse_cord_forum_thread_list_params(params.clone()).expect("parses");
+            let (_, parsed) = parse_cord_forum_thread_find_params(params.clone()).expect("parses");
             assert_eq!(parsed, page, "{params}");
         }
-        let max = CORD_FORUM_THREAD_LIST_LIMIT_MAX;
+        let max = CORD_FORUM_THREAD_FIND_LIMIT_MAX;
         for params in [
             ids.clone(),
             with(json!({ "order": "top" })),
@@ -2212,7 +2212,7 @@ mod tests {
             with(json!({ "order": "new", "extra": 1 })),
         ] {
             assert_refused(
-                parse_cord_forum_thread_list_params(params.clone()),
+                parse_cord_forum_thread_find_params(params.clone()),
                 None,
                 &params.to_string(),
             );
@@ -2220,25 +2220,25 @@ mod tests {
     }
 
     #[test]
-    fn a_post_list_reads_its_page() {
+    fn a_post_find_reads_its_page() {
         let ids = json!({ "cord_id": CORD_ID, "space_id": SPACE_ID, "thread_id": PARENT_ID });
-        let (_, page) = parse_cord_forum_post_list_params(ids.clone()).expect("parses");
+        let (_, page) = parse_cord_forum_post_find_params(ids.clone()).expect("parses");
         assert_eq!(
             page,
             CordForumPostPage {
                 after_seq: None,
-                limit: CORD_FORUM_POST_LIST_LIMIT_DEFAULT,
+                limit: CORD_FORUM_POST_FIND_LIMIT_DEFAULT,
             }
         );
         let mut params = ids.clone();
         params["after_seq"] = json!(0);
-        params["limit"] = json!(CORD_FORUM_POST_LIST_LIMIT_MAX);
-        let (input, page) = parse_cord_forum_post_list_params(params).expect("parses");
+        params["limit"] = json!(CORD_FORUM_POST_FIND_LIMIT_MAX);
+        let (input, page) = parse_cord_forum_post_find_params(params).expect("parses");
         assert_eq!(
             page,
             CordForumPostPage {
                 after_seq: Some(0),
-                limit: CORD_FORUM_POST_LIST_LIMIT_MAX,
+                limit: CORD_FORUM_POST_FIND_LIMIT_MAX,
             }
         );
         assert_eq!(
@@ -2249,14 +2249,14 @@ mod tests {
             ("after_seq", json!(-1)),
             ("after_seq", json!(1.5)),
             ("limit", json!(0)),
-            ("limit", json!(CORD_FORUM_POST_LIST_LIMIT_MAX + 1)),
+            ("limit", json!(CORD_FORUM_POST_FIND_LIMIT_MAX + 1)),
             ("before_seq", json!(1)),
             ("thread_id", json!("x")),
         ] {
             let mut params = ids.clone();
             params[key] = value;
             assert_refused(
-                parse_cord_forum_post_list_params(params.clone()),
+                parse_cord_forum_post_find_params(params.clone()),
                 None,
                 &params.to_string(),
             );

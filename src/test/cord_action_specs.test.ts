@@ -20,7 +20,7 @@ import {
 	CORD_PRESENCE_CORDS_MAX,
 	is_forbidden_cord_name_char,
 	all_cord_domain_action_specs,
-	cord_admin_list_action_spec,
+	cord_admin_find_action_spec,
 	cord_create_action_spec,
 	CORD_INVITE_EXPIRES_IN_SECONDS_MAX,
 	CORD_INVITE_EXPIRES_IN_SECONDS_MIN,
@@ -39,7 +39,7 @@ import {
 	CordInviteJson,
 	CordHoldJson,
 	CordHoldContextJson,
-	CordHoldContextListInput,
+	CordHoldContextFindInput,
 	CORD_HOLD_CONTEXT_IDS_MAX,
 	CordForumPostCreateOutput,
 	CordForumPostUpdateOutput,
@@ -50,7 +50,7 @@ import {
 	CORD_KIND_MOUNTS_ALL,
 	CORD_SPACE_NAME_LENGTH_MAX,
 	CordSpaceCreateInput,
-	CordSpaceMemberListOutput,
+	CordSpaceMemberFindOutput,
 	CordSpaceMembersInput,
 	CORD_SPACE_MEMBER_IDS_MAX,
 	CordSpaceKind,
@@ -60,12 +60,12 @@ import {
 	ERROR_CORD_INVITE_USERNAME_INVALID,
 	ERROR_CORD_NAME_INVALID,
 	ERROR_CORD_SPACE_NAME_INVALID,
-	CORD_CHAT_MESSAGE_LIST_LIMIT_MAX,
+	CORD_CHAT_MESSAGE_FIND_LIMIT_MAX,
 	CORD_CHAT_MESSAGE_MAX,
 	CordChatMessageBody,
 	CordChatMessageCreateInput,
 	CordChatMessageJson,
-	CordChatMessageListInput,
+	CordChatMessageFindInput,
 	CordNonce,
 	CordChatEventParams,
 	CORD_MENTION_MAX,
@@ -89,28 +89,28 @@ import {
 	CordAttachmentName,
 	CordChatAttachmentUploadOutput,
 	to_cord_chat_attachment_path,
-	CORD_FORUM_POST_LIST_LIMIT_MAX,
+	CORD_FORUM_POST_FIND_LIMIT_MAX,
 	CORD_FORUM_POST_MAX,
 	CORD_FORUM_READ_SEQS_MAX,
-	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+	CORD_FORUM_THREAD_FIND_LIMIT_MAX,
 	CORD_FORUM_THREAD_TITLE_LENGTH_MAX,
 	CordForumPostBody,
-	CordForumPostChangeListInput,
+	CordForumPostChangeFindInput,
 	CordForumPostCreateInput,
 	CordForumPostUpdateInput,
 	CordForumEventParams,
 	CordForumPostJson,
-	CordForumPostListInput,
+	CordForumPostFindInput,
 	CordForumReadSetInput,
-	CordForumThreadChangeListInput,
+	CordForumThreadChangeFindInput,
 	CordForumThreadCreateInput,
 	CordForumThreadJson,
 	CordForumThreadUpdateInput,
-	CordForumThreadListInput,
+	CordForumThreadFindInput,
 	CordForumThreadTitle,
 	CordForumThreadUnreadJson,
 	CordForumUnreadJson,
-	CordSpaceListOutput,
+	CordSpaceFindOutput,
 	ERROR_CORD_FORUM_POST_BODY_INVALID,
 	ERROR_CORD_FORUM_THREAD_TITLE_INVALID,
 	is_cord_known_space
@@ -289,7 +289,7 @@ describe('cord action specs', () => {
 	});
 
 	test('gate creating and the ops list on the admin role', () => {
-		for (const spec of [cord_create_action_spec, cord_admin_list_action_spec]) {
+		for (const spec of [cord_create_action_spec, cord_admin_find_action_spec]) {
 			assert.deepEqual(spec.auth.roles, [ROLE_ADMIN], spec.method);
 		}
 	});
@@ -363,18 +363,18 @@ describe('cord action specs', () => {
 			'cord_member_role_set',
 			'cord_member_remove',
 			'cord_member_ban',
-			'cord_ban_list',
-			'cord_former_member_list',
+			'cord_ban_find',
+			'cord_former_member_find',
 			'cord_ban_delete',
 			// approval: its switches, what waits, and deciding it
 			'cord_approval_set',
 			'cord_space_approval_set',
-			'cord_hold_list',
+			'cord_hold_find',
 			'cord_hold_approve',
 			'cord_hold_refuse',
 			'cord_hold_withdraw',
 			'cord_hold_update',
-			'cord_hold_context_list'
+			'cord_hold_context_find'
 		]);
 		for (const spec of all_cord_domain_action_specs) {
 			const session_only = session_methods.has(spec.method);
@@ -405,16 +405,16 @@ describe('cord action specs', () => {
 		// moves between cords, and the roster setting's read
 		const account_methods = new Set([
 			'cord_presence_get',
-			'cord_space_member_list',
-			'cord_chat_message_list',
-			'cord_chat_unread_list',
-			'cord_forum_thread_list',
-			'cord_forum_post_list',
-			'cord_forum_thread_change_list',
-			'cord_forum_post_change_list',
-			'cord_forum_unread_list',
-			'cord_hold_list',
-			'cord_hold_context_list',
+			'cord_space_member_find',
+			'cord_chat_message_find',
+			'cord_chat_unread_find',
+			'cord_forum_thread_find',
+			'cord_forum_post_find',
+			'cord_forum_thread_change_find',
+			'cord_forum_post_change_find',
+			'cord_forum_unread_find',
+			'cord_hold_find',
+			'cord_hold_context_find',
 			'cord_create',
 			'cord_invite_create',
 			'cord_invite_revoke',
@@ -916,7 +916,7 @@ describe('to_cord_action_specs', () => {
 			);
 		}
 		const none = to_cord_action_specs({ line: false, chat: false, forum: false });
-		assert.ok(none.some((spec) => spec.method === 'cord_space_list'));
+		assert.ok(none.some((spec) => spec.method === 'cord_space_find'));
 		// the room verbs and notifications are a line's alone, and the cords'
 		// presence sets everyone's
 		assert.ok(!none.some((spec) => spec.method.startsWith('room_')));
@@ -1199,7 +1199,7 @@ describe('the output shapes', () => {
 				kind
 			);
 		}
-		const { spaces } = parse_or_throw(CordSpaceListOutput, {
+		const { spaces } = parse_or_throw(CordSpaceFindOutput, {
 			spaces: [
 				{
 					id,
@@ -1585,8 +1585,8 @@ describe('the input contracts', () => {
 		for (const actor_ids of [[], [...longest, actor], null, ['nope']]) {
 			assert.ok(!is(CordSpaceMembersInput, { ...members, actor_ids }), JSON.stringify(actor_ids));
 		}
-		assert.ok(is(CordSpaceMemberListOutput, { restricted: false, actor_ids: [] }));
-		assert.ok(!is(CordSpaceMemberListOutput, { restricted: false }));
+		assert.ok(is(CordSpaceMemberFindOutput, { restricted: false, actor_ids: [] }));
+		assert.ok(!is(CordSpaceMemberFindOutput, { restricted: false }));
 	});
 
 	test('owe no reason for a bad space kind, which comes before the name', () => {
@@ -1747,7 +1747,7 @@ describe('the attachment rules', () => {
 	});
 });
 
-describe('CordChatMessageListInput', () => {
+describe('CordChatMessageFindInput', () => {
 	const ids = {
 		cord_id: '11111111-1111-4111-8111-111111111111',
 		space_id: '11111111-1111-4111-8111-111111111111'
@@ -1758,18 +1758,18 @@ describe('CordChatMessageListInput', () => {
 			{},
 			{ before_seq: 40 },
 			{ after_seq: 0 },
-			{ before_seq: 6, after_seq: 2, limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX }
+			{ before_seq: 6, after_seq: 2, limit: CORD_CHAT_MESSAGE_FIND_LIMIT_MAX }
 		]) {
-			assert.ok(is(CordChatMessageListInput, { ...ids, ...page }), JSON.stringify(page));
+			assert.ok(is(CordChatMessageFindInput, { ...ids, ...page }), JSON.stringify(page));
 		}
 		for (const page of [
 			{ before_seq: -1 },
 			{ after_seq: 1.5 },
 			{ after_seq: null },
 			{ limit: 0 },
-			{ limit: CORD_CHAT_MESSAGE_LIST_LIMIT_MAX + 1 }
+			{ limit: CORD_CHAT_MESSAGE_FIND_LIMIT_MAX + 1 }
 		]) {
-			assert.ok(!is(CordChatMessageListInput, { ...ids, ...page }), JSON.stringify(page));
+			assert.ok(!is(CordChatMessageFindInput, { ...ids, ...page }), JSON.stringify(page));
 		}
 	});
 });
@@ -1808,9 +1808,9 @@ describe('the forum inputs', () => {
 			{ order: 'activity' },
 			{ order: 'activity', before_pinned: true, before_activity_seq: 4 },
 			{ order: 'new' },
-			{ order: 'new', before_seq: 4, limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX }
+			{ order: 'new', before_seq: 4, limit: CORD_FORUM_THREAD_FIND_LIMIT_MAX }
 		]) {
-			assert.ok(is(CordForumThreadListInput, { ...ids, ...page }), JSON.stringify(page));
+			assert.ok(is(CordForumThreadFindInput, { ...ids, ...page }), JSON.stringify(page));
 		}
 		for (const page of [
 			{},
@@ -1823,13 +1823,13 @@ describe('the forum inputs', () => {
 			{ order: 'new', before_activity_seq: 4 },
 			{ order: 'new', before_seq: -1 },
 			{ order: 'new', limit: 0 },
-			{ order: 'new', limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX + 1 }
+			{ order: 'new', limit: CORD_FORUM_THREAD_FIND_LIMIT_MAX + 1 }
 		]) {
 			const input = { ...ids, ...page };
-			const parsed = parse(CordForumThreadListInput, input);
+			const parsed = parse(CordForumThreadFindInput, input);
 			assert.ok(!parsed.ok, JSON.stringify(page));
 			assert.strictEqual(
-				resolve_issues_invalid_reason(CordForumThreadListInput, parsed.issues, input),
+				resolve_issues_invalid_reason(CordForumThreadFindInput, parsed.issues, input),
 				undefined,
 				JSON.stringify(page)
 			);
@@ -1838,20 +1838,20 @@ describe('the forum inputs', () => {
 
 	test('a post list takes a thread, an optional cursor, and a bounded limit', () => {
 		const thread = { ...ids, thread_id: ids.cord_id };
-		assert.ok(is(CordForumPostListInput, thread));
+		assert.ok(is(CordForumPostFindInput, thread));
 		assert.ok(
-			is(CordForumPostListInput, { ...thread, after_seq: 0, limit: CORD_FORUM_POST_LIST_LIMIT_MAX })
+			is(CordForumPostFindInput, { ...thread, after_seq: 0, limit: CORD_FORUM_POST_FIND_LIMIT_MAX })
 		);
 		for (const page of [
 			{ after_seq: -1 },
 			{ after_seq: null },
 			{ limit: 0 },
-			{ limit: CORD_FORUM_POST_LIST_LIMIT_MAX + 1 },
+			{ limit: CORD_FORUM_POST_FIND_LIMIT_MAX + 1 },
 			{ before_seq: 1 }
 		]) {
-			assert.ok(!is(CordForumPostListInput, { ...thread, ...page }), JSON.stringify(page));
+			assert.ok(!is(CordForumPostFindInput, { ...thread, ...page }), JSON.stringify(page));
 		}
-		assert.ok(!is(CordForumPostListInput, ids));
+		assert.ok(!is(CordForumPostFindInput, ids));
 	});
 
 	test('an edit takes a body, and a title only as a title', () => {
@@ -1888,8 +1888,8 @@ describe('the forum inputs', () => {
 	test('a change list reads after a number it must be given', () => {
 		const thread = { ...ids, thread_id: ids.cord_id };
 		for (const [schema, base, max] of [
-			[CordForumThreadChangeListInput, ids, CORD_FORUM_THREAD_LIST_LIMIT_MAX],
-			[CordForumPostChangeListInput, thread, CORD_FORUM_POST_LIST_LIMIT_MAX]
+			[CordForumThreadChangeFindInput, ids, CORD_FORUM_THREAD_FIND_LIMIT_MAX],
+			[CordForumPostChangeFindInput, thread, CORD_FORUM_POST_FIND_LIMIT_MAX]
 		] as const) {
 			assert.ok(is(schema, { ...base, after_changed_seq: 0 }));
 			assert.ok(is(schema, { ...base, after_changed_seq: 8, limit: max }));
@@ -1924,26 +1924,26 @@ describe('the forum inputs', () => {
 	});
 });
 
-describe('CordHoldContextListInput', () => {
+describe('CordHoldContextFindInput', () => {
 	const cord_id = '11111111-1111-4111-8111-111111111111';
 	const hold = '22222222-2222-4222-8222-222222222222';
 
-	// the server's `a_context_list_names_one_to_its_bound_of_holds_once_each`
+	// the server's `a_context_find_names_one_to_its_bound_of_holds_once_each`
 	test('names one to its bound of holds, a repeat allowed, as the server keeps each once', () => {
-		assert.ok(is(CordHoldContextListInput, { cord_id, hold_ids: [hold, hold] }));
+		assert.ok(is(CordHoldContextFindInput, { cord_id, hold_ids: [hold, hold] }));
 		const longest = Array.from({ length: CORD_HOLD_CONTEXT_IDS_MAX }, () => crypto.randomUUID());
-		assert.ok(is(CordHoldContextListInput, { cord_id, hold_ids: longest }));
+		assert.ok(is(CordHoldContextFindInput, { cord_id, hold_ids: longest }));
 		for (const hold_ids of [[], [...longest, hold], null, ['nope'], hold]) {
 			const input = { cord_id, hold_ids };
-			const parsed = parse(CordHoldContextListInput, input);
+			const parsed = parse(CordHoldContextFindInput, input);
 			assert.ok(!parsed.ok, JSON.stringify(hold_ids)?.slice(0, 80));
 			// reasonless, as the server's refusals are
 			assert.strictEqual(
-				resolve_issues_invalid_reason(CordHoldContextListInput, parsed.issues, input),
+				resolve_issues_invalid_reason(CordHoldContextFindInput, parsed.issues, input),
 				undefined
 			);
 		}
-		assert.ok(!is(CordHoldContextListInput, { cord_id, hold_ids: [hold], space_id: hold }));
+		assert.ok(!is(CordHoldContextFindInput, { cord_id, hold_ids: [hold], space_id: hold }));
 	});
 
 	test("a context's parts are each present or null", () => {

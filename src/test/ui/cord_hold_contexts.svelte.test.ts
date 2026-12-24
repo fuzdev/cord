@@ -28,20 +28,20 @@ const reply_context = (
 });
 
 /** A read's input, as the stub sees it. */
-interface ContextListInput {
+interface ContextFindInput {
 	cord_id: string;
 	hold_ids: Array<string>;
 }
 
 /** Contexts answered by `answer`, every read's input kept in `asked`. */
 const create_contexts = (
-	answer: (input: ContextListInput) => Promise<{ contexts: Array<CordHoldContextJson> }>
+	answer: (input: ContextFindInput) => Promise<{ contexts: Array<CordHoldContextJson> }>
 ) => {
 	const asked: Array<Array<Uuid>> = [];
 	const contexts = new CordHoldContexts({
 		cord_id: CORD,
 		api: create_stub_api<Api>({
-			cord_hold_context_list: (input: ContextListInput) => {
+			cord_hold_context_find: (input: ContextFindInput) => {
 				asked.push([...input.hold_ids] as Array<Uuid>);
 				return answer(input);
 			}

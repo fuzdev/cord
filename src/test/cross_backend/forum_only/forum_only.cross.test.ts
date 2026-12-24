@@ -14,15 +14,15 @@ import { cord_kind_action_specs, to_cord_action_specs } from '#lib/action_specs.
 import {
 	CordForumEventParams,
 	CordForumPostCreateOutput,
-	CordHoldContextListOutput,
+	CordHoldContextFindOutput,
 	CordForumPostCreateWritten,
-	CordForumPostListOutput,
+	CordForumPostFindOutput,
 	CordForumReadSetOutput,
 	CordForumThreadCreateWritten,
-	CordForumThreadListOutput,
-	CordForumUnreadListOutput,
+	CordForumThreadFindOutput,
+	CordForumUnreadFindOutput,
 	CordSpaceKind,
-	CordSpaceListOutput,
+	CordSpaceFindOutput,
 	type CordKindMounts
 } from '#lib/cord_action_specs.ts';
 
@@ -105,23 +105,23 @@ describe('a forum-only build', () => {
 
 		const titles = async (order: string): Promise<Array<string>> =>
 			expect_output(
-				await call(fixture, fixture, 'cord_forum_thread_list', {
+				await call(fixture, fixture, 'cord_forum_thread_find', {
 					cord_id: cord.id,
 					space_id: board,
 					order
 				}),
-				CordForumThreadListOutput
+				CordForumThreadFindOutput
 			).threads.map((t) => t.title);
 		assert.deepEqual(await titles('activity'), ['the picnic', 'the rota']);
 		assert.deepEqual(await titles('new'), ['the rota', 'the picnic']);
 
 		const { posts } = expect_output(
-			await call(fixture, fixture, 'cord_forum_post_list', {
+			await call(fixture, fixture, 'cord_forum_post_find', {
 				cord_id: cord.id,
 				space_id: board,
 				thread_id: picnic.thread.id
 			}),
-			CordForumPostListOutput
+			CordForumPostFindOutput
 		);
 		assert.deepEqual(posts, [picnic.post, first, second]);
 	});
@@ -144,10 +144,10 @@ describe('a forum-only build', () => {
 		await start('before');
 		const ada = await fixture.create_account({ username: 'ada' });
 		await join_cord(fixture, cord.id, ada);
-		const unread = async (): Promise<CordForumUnreadListOutput['spaces']> =>
+		const unread = async (): Promise<CordForumUnreadFindOutput['spaces']> =>
 			expect_output(
-				await call(fixture, ada, 'cord_forum_unread_list', { cord_id: cord.id }),
-				CordForumUnreadListOutput
+				await call(fixture, ada, 'cord_forum_unread_find', { cord_id: cord.id }),
+				CordForumUnreadFindOutput
 			).spaces;
 		assert.deepEqual(await unread(), [
 			{ space_id: board, last_seq: 1, threads: [], has_more: false }
@@ -214,11 +214,11 @@ describe('a forum-only build', () => {
 		);
 		if (replied.outcome !== 'waiting') assert.fail('the reply waits');
 		const { contexts } = expect_output(
-			await call(fixture, fixture, 'cord_hold_context_list', {
+			await call(fixture, fixture, 'cord_hold_context_find', {
 				cord_id: cord.id,
 				hold_ids: [replied.hold.id]
 			}),
-			CordHoldContextListOutput
+			CordHoldContextFindOutput
 		);
 		assert.deepEqual(contexts, [
 			{
@@ -304,8 +304,8 @@ describe('a forum-only build', () => {
 		}
 		const board = await create_space(fixture, cord.id, 'forum', 'the board');
 		const { spaces } = expect_output(
-			await call(fixture, fixture, 'cord_space_list', { cord_id: cord.id }),
-			CordSpaceListOutput
+			await call(fixture, fixture, 'cord_space_find', { cord_id: cord.id }),
+			CordSpaceFindOutput
 		);
 		assert.deepEqual(
 			spaces.map((s) => [s.id, s.kind]),

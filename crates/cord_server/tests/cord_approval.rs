@@ -30,7 +30,7 @@
 //! post mentioning no one until its approval resolves its names against the
 //! cord as it then stands, and an edit that waits judged by its words alone.
 //!
-//! What a hold is about (`cord_hold_context_list`): a held chat edit's
+//! What a hold is about (`cord_hold_context_find`): a held chat edit's
 //! message, a held reply's parent and thread, a held edit of a reply and of
 //! an opening post, a new message and a held thread left out, alike for the
 //! author and the deciders; a deleted parent and an emptied thread as they
@@ -174,7 +174,7 @@ impl Porch {
     async fn listed(&self, actor: Uuid) -> Vec<Value> {
         let listed = self
             .d
-            .ok(actor, "cord_hold_list", json!({ "cord_id": self.cord }))
+            .ok(actor, "cord_hold_find", json!({ "cord_id": self.cord }))
             .await;
         listed["holds"]
             .as_array()
@@ -190,7 +190,7 @@ impl Porch {
             .d
             .ok(
                 self.owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": self.cord, "space_id": self.chat }),
             )
             .await;
@@ -257,13 +257,13 @@ async fn the_switches_are_their_owners_and_say_who_waits() {
         )
         .await;
     let as_member =
-        p.d.ok(p.member, "cord_space_list", json!({ "cord_id": p.cord }))
+        p.d.ok(p.member, "cord_space_find", json!({ "cord_id": p.cord }))
             .await;
     assert_eq!(waits(&as_member, "the table"), (json!("cord"), json!(true)));
     assert_eq!(waits(&as_member, "the den"), (json!("cord"), json!(false)));
     for exempt in [p.owner, p.steward] {
         let listed =
-            p.d.ok(exempt, "cord_space_list", json!({ "cord_id": p.cord }))
+            p.d.ok(exempt, "cord_space_find", json!({ "cord_id": p.cord }))
                 .await;
         assert_eq!(waits(&listed, "the table"), (json!("cord"), json!(false)));
     }
@@ -320,7 +320,7 @@ async fn the_switches_are_their_owners_and_say_who_waits() {
     );
     p.hold(p.member, "wait", "always").await;
     let as_member =
-        p.d.ok(p.member, "cord_space_list", json!({ "cord_id": p.cord }))
+        p.d.ok(p.member, "cord_space_find", json!({ "cord_id": p.cord }))
             .await;
     assert_eq!(
         waits(&as_member, "the table"),
@@ -376,7 +376,7 @@ async fn a_cord_made_before_approval_reads_as_on() {
             .await;
     assert_eq!(cord["cord"]["approval_required"], true);
     let listed =
-        p.d.ok(p.member, "cord_space_list", json!({ "cord_id": p.cord }))
+        p.d.ok(p.member, "cord_space_find", json!({ "cord_id": p.cord }))
             .await;
     assert_eq!(listed["spaces"][0]["approval"], "cord");
     assert_eq!(listed["spaces"][0]["posts_wait"], true);
@@ -431,7 +431,7 @@ async fn a_held_create_is_read_decided_and_written_as_its_author() {
     let scoped =
         p.d.ok(
             p.owner,
-            "cord_hold_list",
+            "cord_hold_find",
             json!({ "cord_id": p.cord, "space_id": p.chat }),
         )
         .await;
@@ -534,7 +534,7 @@ async fn a_refusal_keeps_the_words_for_its_author_and_deciders() {
     // who refused it
     for reader in [p.member, p.owner, p.steward] {
         let listed =
-            p.d.ok(reader, "cord_hold_list", json!({ "cord_id": p.cord }))
+            p.d.ok(reader, "cord_hold_find", json!({ "cord_id": p.cord }))
                 .await;
         assert_eq!(listed["holds"], json!([closed]), "{reader}");
     }
@@ -692,7 +692,7 @@ async fn a_refusal_of_words_changed_since_they_were_read_changes_nothing() {
     );
     assert!(audits(p.pool(), "cord_hold_refuse").await.is_empty());
     let listed =
-        p.d.ok(p.member, "cord_hold_list", json!({ "cord_id": p.cord }))
+        p.d.ok(p.member, "cord_hold_find", json!({ "cord_id": p.cord }))
             .await;
     assert_eq!(listed["holds"], json!([changed]));
     // at the revision they read now, it's refused
@@ -718,7 +718,7 @@ async fn a_refusal_is_sent_again_only_under_the_cap() {
     );
     // still refused, its words kept
     let listed =
-        p.d.ok(p.member, "cord_hold_list", json!({ "cord_id": p.cord }))
+        p.d.ok(p.member, "cord_hold_find", json!({ "cord_id": p.cord }))
             .await;
     assert_eq!(
         (&listed["holds"][0]["state"], &listed["holds"][0]["body"]),
@@ -940,7 +940,7 @@ async fn an_edit_waits_beside_the_message_it_would_change() {
     let listed =
         p.d.ok(
             p.member,
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             json!({ "cord_id": p.cord, "space_id": p.chat }),
         )
         .await;
@@ -1122,7 +1122,7 @@ async fn an_author_holds_no_more_than_the_cap() {
     p.hold(p.other, "mine", "other").await;
     // one decided frees a place
     let first =
-        p.d.ok(p.member, "cord_hold_list", json!({ "cord_id": p.cord }))
+        p.d.ok(p.member, "cord_hold_find", json!({ "cord_id": p.cord }))
             .await["holds"][0]
             .clone();
     p.d.ok(p.member, "cord_hold_withdraw", p.hold_params(&first))
@@ -1550,7 +1550,7 @@ impl<'a> Board<'a> {
             .d
             .ok(
                 self.p.owner,
-                "cord_forum_post_list",
+                "cord_forum_post_find",
                 self.params(json!({ "thread_id": thread })),
             )
             .await;
@@ -1574,7 +1574,7 @@ impl<'a> Board<'a> {
             .d
             .ok(
                 self.p.owner,
-                "cord_forum_thread_list",
+                "cord_forum_thread_find",
                 self.params(json!({ "order": "new" })),
             )
             .await;
@@ -1611,7 +1611,7 @@ async fn a_forum_thread_reply_and_edit_wait_for_a_member_and_are_written_as_them
     };
     for (actor, waits) in [(p.member, true), (p.owner, false), (p.steward, false)] {
         let listed =
-            p.d.ok(actor, "cord_space_list", json!({ "cord_id": p.cord }))
+            p.d.ok(actor, "cord_space_find", json!({ "cord_id": p.cord }))
                 .await;
         assert_eq!(posts_wait(&listed), json!(waits));
     }
@@ -1808,7 +1808,7 @@ async fn a_held_forum_post_mentions_whom_its_approval_finds() {
         let listed =
             p.d.ok(
                 p.owner,
-                "cord_forum_post_list",
+                "cord_forum_post_find",
                 b.params(json!({ "thread_id": thread })),
             )
             .await;
@@ -1946,7 +1946,7 @@ async fn approving_a_reply_meets_its_thread_and_parent_as_they_stand() {
         ERROR_CORD_FORUM_THREAD_NOT_FOUND,
     );
     let listed =
-        p.d.ok(p.member, "cord_hold_list", json!({ "cord_id": p.cord }))
+        p.d.ok(p.member, "cord_hold_find", json!({ "cord_id": p.cord }))
             .await;
     assert_eq!(
         (
@@ -2211,7 +2211,7 @@ async fn an_edit_back_to_the_written_words_withdraws_the_held_one() {
     let listed =
         p.d.ok(
             p.member,
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             json!({ "cord_id": p.cord, "space_id": p.chat }),
         )
         .await;
@@ -2300,7 +2300,7 @@ impl Porch {
             .d
             .ok(
                 actor,
-                "cord_hold_context_list",
+                "cord_hold_context_find",
                 json!({ "cord_id": self.cord, "hold_ids": ids }),
             )
             .await;
@@ -2576,7 +2576,7 @@ async fn the_contexts_leave_out_every_hold_the_reader_may_not_read_alike() {
     let outsider = seed_account_actor(p.pool(), "porch_outsider").await.1;
     let ids = json!({ "cord_id": p.cord, "hold_ids": [readable["id"]] });
     assert_rpc_err(
-        &p.d.call(outsider, "cord_hold_context_list", ids.clone())
+        &p.d.call(outsider, "cord_hold_context_find", ids.clone())
             .await,
         StatusCode::NOT_FOUND,
         ERROR_CORD_NOT_FOUND,
@@ -2585,7 +2585,7 @@ async fn the_contexts_leave_out_every_hold_the_reader_may_not_read_alike() {
     p.d.ok(p.other, "cord_leave", json!({ "cord_id": p.cord }))
         .await;
     assert_rpc_err(
-        &p.d.call(p.other, "cord_hold_context_list", ids).await,
+        &p.d.call(p.other, "cord_hold_context_find", ids).await,
         StatusCode::NOT_FOUND,
         ERROR_CORD_NOT_FOUND,
     );
@@ -2650,7 +2650,7 @@ async fn each_context_pairs_with_its_own_hold_oldest_first() {
     let read =
         p.d.ok(
             p.owner,
-            "cord_hold_context_list",
+            "cord_hold_context_find",
             json!({ "cord_id": p.cord, "hold_ids": ids }),
         )
         .await;

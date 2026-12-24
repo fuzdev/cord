@@ -46,7 +46,7 @@ use cord_server::cord_forum_queries::{
 use cord_server::cord_forum_read_queries::{
     CORD_FORUM_UNREAD_SEQS_MAX, CORD_FORUM_UNREAD_THREADS_MAX, query_cord_forum_read_set,
     query_cord_forum_read_through, query_cord_forum_thread_read_through,
-    query_cord_forum_unread_list,
+    query_cord_forum_unread_find,
 };
 use cord_server::cord_space_actions::ERROR_CORD_SPACE_NOT_FOUND;
 use cord_server::cord_space_write::CordSpaceWriter;
@@ -216,7 +216,7 @@ impl World {
     async fn unread_entry(&self, board: &Board, actor: Uuid) -> Option<Value> {
         self.ok(
             actor,
-            "cord_forum_unread_list",
+            "cord_forum_unread_find",
             json!({ "cord_id": board.cord }),
         )
         .await["spaces"]
@@ -246,7 +246,7 @@ impl World {
         let threads = self
             .ok(
                 actor,
-                "cord_forum_thread_list",
+                "cord_forum_thread_find",
                 board.params(json!({ "order": "activity" })),
             )
             .await;
@@ -254,7 +254,7 @@ impl World {
         let posts = self
             .ok(
                 actor,
-                "cord_forum_post_list",
+                "cord_forum_post_find",
                 board.params(json!({ "thread_id": thread.id })),
             )
             .await;
@@ -387,7 +387,7 @@ async fn scenario_a_hole_stays_unread_until_its_read(world: &World) {
     let listed = world
         .ok(
             reader,
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             board.params(json!({ "order": "activity" })),
         )
         .await;
@@ -396,7 +396,7 @@ async fn scenario_a_hole_stays_unread_until_its_read(world: &World) {
     let page = world
         .ok(
             reader,
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             board.params(json!({ "thread_id": other.id, "after_seq": 3, "limit": 2 })),
         )
         .await;
@@ -404,7 +404,7 @@ async fn scenario_a_hole_stays_unread_until_its_read(world: &World) {
     let page = world
         .ok(
             reader,
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             board.params(json!({ "thread_id": other.id, "after_seq": FAR })),
         )
         .await;
@@ -780,7 +780,7 @@ async fn scenario_the_caps_say_more(world: &World) {
         let listed = world
             .ok(
                 reader,
-                "cord_forum_thread_list",
+                "cord_forum_thread_find",
                 board.params(json!({ "order": "new" })),
             )
             .await;
@@ -868,7 +868,7 @@ async fn unread_mentions(
         let threads = world
             .ok(
                 actor,
-                "cord_forum_thread_list",
+                "cord_forum_thread_find",
                 board.params(json!({ "order": order })),
             )
             .await;
@@ -1042,7 +1042,7 @@ async fn scenario_the_masks(world: &World) {
     for space in [board.space, far.space, chat, Uuid::nil()] {
         for (method, params) in every(space, ours.id)
             .into_iter()
-            .chain([("cord_forum_unread_list", json!({ "cord_id": board.cord }))])
+            .chain([("cord_forum_unread_find", json!({ "cord_id": board.cord }))])
         {
             assert_rpc_err(
                 &world.call(far.owner, method, params).await,
@@ -1076,7 +1076,7 @@ async fn scenario_the_masks(world: &World) {
     let listed = world
         .ok(
             board.member,
-            "cord_forum_unread_list",
+            "cord_forum_unread_find",
             json!({ "cord_id": board.cord }),
         )
         .await;
@@ -1115,7 +1115,7 @@ async fn scenario_the_masks(world: &World) {
         1
     ));
     assert!(matches!(refused, Err(CordForumError::CordNotFound)));
-    let refused = in_tx!(pool, |tx| query_cord_forum_unread_list(
+    let refused = in_tx!(pool, |tx| query_cord_forum_unread_find(
         &tx,
         board.cord,
         board.member

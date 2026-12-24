@@ -32,13 +32,13 @@ type Api = ThrowingApi<FrontendActionsApi>;
 
 /** A read API whose answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists = hold_calls(['cord_chat_unread_list'], (spaces: Array<CordChatUnreadJson>) => ({
+	const finds = hold_calls(['cord_chat_unread_find'], (spaces: Array<CordChatUnreadJson>) => ({
 		spaces
 	}));
 	const sets = hold_calls(['cord_chat_read_set'], (read_seq: number) => ({ read_seq }));
 	return {
-		api: create_stub_api<Api>({ ...lists.methods, ...sets.methods }),
-		lists: lists.calls,
+		api: create_stub_api<Api>({ ...finds.methods, ...sets.methods }),
+		finds: finds.calls,
 		sets: sets.calls
 	};
 };
@@ -83,7 +83,7 @@ const loaded = async (spaces: Array<CordChatUnreadJson>) => {
 	const state = create_read_state();
 	state.inputs.subscribed = new Map([[PORCH, 1]]);
 	state.read.sync();
-	state.lists[0]!.answer(spaces);
+	state.finds[0]!.answer(spaces);
 	await wait();
 	return state;
 };
@@ -112,17 +112,17 @@ describe('CordChatReadState in the rail', () => {
 
 describe('CordChatReadState loading', () => {
 	test("loads a cord's counts once its subscription is answered", async () => {
-		const { read, lists, inputs } = create_read_state();
+		const { read, finds, inputs } = create_read_state();
 		read.sync();
-		assert.strictEqual(lists.length, 0, 'nothing before the subscription');
+		assert.strictEqual(finds.length, 0, 'nothing before the subscription');
 		inputs.subscribed = new Map([[PORCH, 1]]);
 		read.sync();
 		assert.deepEqual(
-			lists.map((l) => l.input),
+			finds.map((l) => l.input),
 			[{ cord_id: PORCH }]
 		);
 		assert.strictEqual(read.read_seq(HEARTH), null);
-		lists[0]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(TABLE, 0, 0, 0)]);
+		finds[0]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(TABLE, 0, 0, 0)]);
 		await wait();
 		assert.deepEqual(read.get(HEARTH), {
 			cord_id: PORCH,
@@ -138,50 +138,50 @@ describe('CordChatReadState loading', () => {
 	});
 
 	test('the same subscription loads nothing more; a new one (a reconnect) loads again', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		read.sync();
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		inputs.subscribed = new Map();
 		read.sync();
-		assert.strictEqual(lists.length, 1, 'the connection dropped: nothing to load yet');
+		assert.strictEqual(finds.length, 1, 'the connection dropped: nothing to load yet');
 		assert.strictEqual(read.unread(HEARTH), 3, 'the counts stay meanwhile');
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
-		assert.strictEqual(lists.length, 2);
-		lists[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
+		assert.strictEqual(finds.length, 2);
+		finds[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 7);
 	});
 
 	test('coming back into view loads every loaded cord again; going out of view loads nothing', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.visibility.visible = false;
 		read.sync();
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		inputs.visibility.visible = true;
 		read.sync();
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 		// another tab read meanwhile
-		lists[1]!.answer([unread_json(HEARTH, 5, 5, 0)]);
+		finds[1]!.answer([unread_json(HEARTH, 5, 5, 0)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 0);
 		assert.ok(!read.cord_has_unread(PORCH));
 	});
 
 	test('a load asked while one is on its way runs once after it', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		inputs.subscribed = new Map([[PORCH, 3]]);
 		read.sync();
-		assert.strictEqual(lists.length, 2, 'one at a time');
-		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
+		assert.strictEqual(finds.length, 2, 'one at a time');
+		finds[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
 		await wait();
-		assert.strictEqual(lists.length, 3, 'then once more');
-		lists[2]!.answer([unread_json(HEARTH, 7, 2, 5)]);
+		assert.strictEqual(finds.length, 3, 'then once more');
+		finds[2]!.answer([unread_json(HEARTH, 7, 2, 5)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 5);
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('a cord that leaves the rail is forgotten', async () => {
@@ -193,85 +193,85 @@ describe('CordChatReadState loading', () => {
 	});
 
 	test('a reset forgets every count and drops an answer on its way', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		inputs.subscribed = new Map();
 		read.reset();
 		assert.strictEqual(read.get(HEARTH), undefined);
-		lists[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
+		finds[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
 		await wait();
 		assert.strictEqual(read.get(HEARTH), undefined, 'the earlier account’s answer is dropped');
 	});
 
 	test('a failed load keeps the counts held', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
-		lists[1]!.fail(rpc_error('internal_error'));
+		finds[1]!.fail(rpc_error('internal_error'));
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 3);
 	});
 
 	test('a failed load is tried again on a backoff, so a count missed at a reconnect arrives', async () => {
-		const { read, lists, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
-		lists[1]!.fail(rpc_error('internal_error'));
+		finds[1]!.fail(rpc_error('internal_error'));
 		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.fail(rpc_error('internal_error'));
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.fail(rpc_error('internal_error'));
 		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-		assert.strictEqual(lists.length, 3, 'the wait doubled');
+		assert.strictEqual(finds.length, 3, 'the wait doubled');
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-		assert.strictEqual(lists.length, 4);
-		lists[3]!.answer([unread_json(HEARTH, 9, 2, 7)]);
+		assert.strictEqual(finds.length, 4);
+		finds[3]!.answer([unread_json(HEARTH, 9, 2, 7)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 7);
 		assert.strictEqual(timers.pending_count, 0);
 		// and starts over
 		read.reload(PORCH);
-		lists[4]!.fail(rpc_error('internal_error'));
+		finds[4]!.fail(rpc_error('internal_error'));
 		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-		assert.strictEqual(lists.length, 6);
+		assert.strictEqual(finds.length, 6);
 	});
 
 	test('a push waits out the backoff; a new subscription, the page coming back, and a space opening do not', async () => {
-		const { read, lists, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		const fail_last = async (): Promise<void> => {
-			lists.at(-1)!.fail(rpc_error('internal_error'));
+			finds.at(-1)!.fail(rpc_error('internal_error'));
 			await wait();
 		};
 		read.reload(PORCH);
 		// asked again by a push while it's on its way, it still waits once failed
 		push(read, message(1, LOFT));
 		await fail_last();
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 		push(read, message(1, TABLE));
 		push(read, to_deleted(message(4)));
 		read.reload(PORCH);
-		assert.strictEqual(lists.length, 2, 'nothing pushed loads');
+		assert.strictEqual(finds.length, 2, 'nothing pushed loads');
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 		// one subscribed again as a load is on its way reads at once too
 		inputs.subscribed = new Map([[PORCH, 3]]);
 		read.sync();
 		await fail_last();
-		assert.strictEqual(lists.length, 4);
+		assert.strictEqual(finds.length, 4);
 		await fail_last();
-		assert.strictEqual(lists.length, 4);
+		assert.strictEqual(finds.length, 4);
 		inputs.visibility.visible = false;
 		read.sync();
 		inputs.visibility.visible = true;
 		read.sync();
-		assert.strictEqual(lists.length, 5);
+		assert.strictEqual(finds.length, 5);
 		await fail_last();
 		read.ensure_space(PORCH, LOFT);
-		assert.strictEqual(lists.length, 6);
+		assert.strictEqual(finds.length, 6);
 		assert.strictEqual(timers.pending_count, 0, 'a load takes the retry’s place');
 	});
 
@@ -279,7 +279,7 @@ describe('CordChatReadState loading', () => {
 		const failed = async (error: unknown) => {
 			const state = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 			state.read.reload(PORCH);
-			state.lists[1]!.fail(error);
+			state.finds[1]!.fail(error);
 			await wait();
 			return state;
 		};
@@ -294,15 +294,15 @@ describe('CordChatReadState loading', () => {
 		assert.strictEqual(left.timers.pending_count, 0);
 		const out = await failed(rpc_error(ERROR_CORD_NOT_FOUND));
 		assert.strictEqual(out.timers.pending_count, 0);
-		assert.strictEqual(out.lists.length, 2);
+		assert.strictEqual(out.finds.length, 2);
 	});
 
 	test('a load that fails once its cord has left the rail starts no retry', async () => {
-		const { read, lists, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs, timers } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		read.reload(PORCH);
 		inputs.cord_ids = [];
 		read.sync();
-		lists[1]!.fail(rpc_error('internal_error'));
+		finds[1]!.fail(rpc_error('internal_error'));
 		await wait();
 		assert.strictEqual(timers.pending_count, 0);
 	});
@@ -341,29 +341,29 @@ describe('CordChatReadState pushes', () => {
 	});
 
 	test('a delete heard while a load that counted its message is on its way loads once more', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		// written while the socket was down, so only the load on its way counts it
 		push(read, to_deleted(message(6)));
-		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
+		finds[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
 		await wait();
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer([unread_json(HEARTH, 6, 2, 3)]);
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.answer([unread_json(HEARTH, 6, 2, 3)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 3);
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('a push heard while a load is on its way counts over its older answer, once', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		push(read, message(6));
 		push(read, message(7));
 		assert.strictEqual(read.unread(HEARTH), 5);
 		// the server read before 7 committed, after 6
-		lists[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
+		finds[1]!.answer([unread_json(HEARTH, 6, 2, 4)]);
 		await wait();
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [7, 5]);
 	});
@@ -378,89 +378,89 @@ describe('CordChatReadState pushes', () => {
 	});
 
 	test('a push for a chat space the counts lack, during a load, loads once more after it', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		push(read, message(1, LOFT));
 		// the server read before the space was made
-		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3)]);
+		finds[1]!.answer([unread_json(HEARTH, 5, 2, 3)]);
 		await wait();
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 1, 0, 1)]);
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 1, 0, 1)]);
 		await wait();
 		assert.strictEqual(read.unread(LOFT), 1);
 	});
 
 	test('ensure_space during a load loads once more after it', async () => {
-		const { read, lists, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds, inputs } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		read.ensure_space(PORCH, HEARTH);
-		assert.strictEqual(lists.length, 1, 'a space held loads nothing');
+		assert.strictEqual(finds.length, 1, 'a space held loads nothing');
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		read.ensure_space(PORCH, LOFT);
-		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3)]);
+		finds[1]!.answer([unread_json(HEARTH, 5, 2, 3)]);
 		await wait();
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 0, 0, 0)]);
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 0, 0, 0)]);
 		await wait();
 		assert.strictEqual(read.read_seq(LOFT), 0);
 	});
 
 	test('a push for a chat space the counts lack loads them again', async () => {
-		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		push(read, message(1, LOFT));
-		assert.strictEqual(lists.length, 2);
-		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 1, 0, 1)]);
+		assert.strictEqual(finds.length, 2);
+		finds[1]!.answer([unread_json(HEARTH, 5, 2, 3), unread_json(LOFT, 1, 0, 1)]);
 		await wait();
 		assert.strictEqual(read.unread(LOFT), 1);
 	});
 
 	test('an edit pushed as its message again counts nothing new and loads nothing', async () => {
-		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		push(read, message(6));
 		assert.strictEqual(read.unread(HEARTH), 4);
 		push(read, to_edited(message(6)));
 		push(read, to_edited(message(4)));
 		push(read, to_edited(message(1)));
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [6, 4]);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 
 	test('a delete of a message counted unread loads the counts again', async () => {
-		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		push(read, to_deleted(message(4)));
-		assert.strictEqual(lists.length, 2, 'counted by the load');
-		lists[1]!.answer([unread_json(HEARTH, 5, 2, 2)]);
+		assert.strictEqual(finds.length, 2, 'counted by the load');
+		finds[1]!.answer([unread_json(HEARTH, 5, 2, 2)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 2);
 		push(read, message(6));
 		push(read, to_deleted(message(6)));
-		assert.strictEqual(lists.length, 3, 'counted by a push');
+		assert.strictEqual(finds.length, 3, 'counted by a push');
 	});
 
 	test('a delete of a message not counted unread loads nothing', async () => {
-		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		push(read, to_deleted(message(2)));
 		push(read, to_deleted(message(1)));
-		assert.strictEqual(lists.length, 1, 'at or below the marker');
+		assert.strictEqual(finds.length, 1, 'at or below the marker');
 		push(read, to_deleted(message(5, HEARTH, ME)));
-		assert.strictEqual(lists.length, 1, "the reader's own");
+		assert.strictEqual(finds.length, 1, "the reader's own");
 		push(read, to_deleted(message(7)));
-		assert.strictEqual(lists.length, 1, 'never counted: its delete is the first heard of it');
+		assert.strictEqual(finds.length, 1, 'never counted: its delete is the first heard of it');
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [7, 3]);
 	});
 
 	test('reload loads the counts again, dropping a space closed to the reader; another cord is left alone', async () => {
-		const { read, lists } = await loaded([
+		const { read, finds } = await loaded([
 			unread_json(HEARTH, 3, 1, 2),
 			unread_json(TABLE, 4, 0, 4)
 		]);
 		read.reload(BARN);
-		assert.strictEqual(lists.length, 1, 'a cord the state doesn’t count loads nothing');
+		assert.strictEqual(finds.length, 1, 'a cord the state doesn’t count loads nothing');
 		read.reload(PORCH);
-		assert.strictEqual(lists.length, 2);
-		assert.deepEqual(lists[1]!.input, { cord_id: PORCH });
-		lists[1]!.answer([unread_json(HEARTH, 3, 1, 2)]);
+		assert.strictEqual(finds.length, 2);
+		assert.deepEqual(finds[1]!.input, { cord_id: PORCH });
+		finds[1]!.answer([unread_json(HEARTH, 3, 1, 2)]);
 		await wait();
 		assert.isUndefined(read.get(TABLE), 'closed to the reader, so gone');
 		assert.strictEqual(read.unread(HEARTH), 2);
@@ -468,23 +468,23 @@ describe('CordChatReadState pushes', () => {
 	});
 
 	test('reload during a load loads once more after it', async () => {
-		const { read, lists, inputs } = create_read_state();
+		const { read, finds, inputs } = create_read_state();
 		inputs.subscribed = new Map([[PORCH, 1]]);
 		read.sync();
 		read.reload(PORCH);
-		assert.strictEqual(lists.length, 1);
-		lists[0]!.answer([unread_json(HEARTH, 1, 0, 1)]);
+		assert.strictEqual(finds.length, 1);
+		finds[0]!.answer([unread_json(HEARTH, 1, 0, 1)]);
 		await wait();
-		assert.strictEqual(lists.length, 2, 'the load on its way may predate the change');
-		lists[1]!.answer([]);
+		assert.strictEqual(finds.length, 2, 'the load on its way may predate the change');
+		finds[1]!.answer([]);
 		await wait();
 		assert.isUndefined(read.get(HEARTH));
 	});
 
 	test('a push for a cord not in the rail is ignored', async () => {
-		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		push(read, message(1, LOFT), BARN);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		assert.strictEqual(read.get(LOFT), undefined);
 	});
 });
@@ -515,7 +515,7 @@ describe('CordChatReadState marking read', () => {
 	});
 
 	test('a mark reaching the newest leaves nothing unread', async () => {
-		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
+		const { read, sets, finds } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 9);
 		sets[0]!.answer(9);
 		await wait();
@@ -528,33 +528,33 @@ describe('CordChatReadState marking read', () => {
 			mentions: 0
 		});
 		assert.ok(!read.cord_has_unread(PORCH));
-		assert.strictEqual(lists.length, 1, 'nothing to load');
+		assert.strictEqual(finds.length, 1, 'nothing to load');
 	});
 
 	test('a mark short of the newest loads the counts again', async () => {
-		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
+		const { read, sets, finds } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 5);
 		sets[0]!.answer(5);
 		await wait();
-		assert.strictEqual(lists.length, 2);
-		lists[1]!.answer([unread_json(HEARTH, 9, 5, 4)]);
+		assert.strictEqual(finds.length, 2);
+		finds[1]!.answer([unread_json(HEARTH, 9, 5, 4)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 4);
 	});
 
 	test("a load's older answer doesn't move the marker back", async () => {
-		const { read, sets, lists, inputs } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
+		const { read, sets, finds, inputs } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		inputs.subscribed = new Map([[PORCH, 2]]);
 		read.sync();
 		read.mark_read(PORCH, HEARTH, 9);
 		sets[0]!.answer(9);
 		await wait();
 		// read before the mark landed; a load once more follows it
-		lists[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
+		finds[1]!.answer([unread_json(HEARTH, 9, 2, 7)]);
 		await wait();
 		assert.deepEqual([read.read_seq(HEARTH), read.unread(HEARTH)], [9, 0]);
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer([unread_json(HEARTH, 9, 9, 0)]);
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.answer([unread_json(HEARTH, 9, 9, 0)]);
 		await wait();
 		assert.strictEqual(read.unread(HEARTH), 0);
 	});
@@ -603,17 +603,17 @@ describe('CordChatReadState marking read', () => {
 	});
 
 	test("a push during a mark's round trip loads nothing when a mark already asked covers it", async () => {
-		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
+		const { read, sets, finds } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 9);
 		push(read, message(10));
 		read.mark_read(PORCH, HEARTH, 10);
 		sets[0]!.answer(9);
 		await wait();
-		assert.strictEqual(lists.length, 1, 'the mark through 10 answers for it');
+		assert.strictEqual(finds.length, 1, 'the mark through 10 answers for it');
 		sets[1]!.answer(10);
 		await wait();
 		assert.deepEqual([read.read_seq(HEARTH), read.unread(HEARTH)], [10, 0]);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 
 	test('a mark for a space whose cord left the rail sends nothing, and one in flight no more', async () => {
@@ -631,28 +631,28 @@ describe('CordChatReadState marking read', () => {
 	});
 
 	test('a queued mark that fails after an answer skipped its reload loads the counts', async () => {
-		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
+		const { read, sets, finds } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 5);
 		read.mark_read(PORCH, HEARTH, 9);
 		sets[0]!.answer(5);
 		await wait();
-		assert.strictEqual(lists.length, 1, 'the mark through 9 would answer for it');
+		assert.strictEqual(finds.length, 1, 'the mark through 9 would answer for it');
 		sets[1]!.fail(rpc_error('rate_limited'));
 		await wait();
-		assert.strictEqual(lists.length, 2, 'it won’t, so the counts load');
-		lists[1]!.answer([unread_json(HEARTH, 9, 5, 4)]);
+		assert.strictEqual(finds.length, 2, 'it won’t, so the counts load');
+		finds[1]!.answer([unread_json(HEARTH, 9, 5, 4)]);
 		await wait();
 		assert.deepEqual([read.read_seq(HEARTH), read.unread(HEARTH)], [5, 4]);
 	});
 
 	test('a marker the server stops short of the asked is not asked again', async () => {
-		const { read, sets, lists } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
+		const { read, sets, finds } = await loaded([unread_json(HEARTH, 9, 2, 7)]);
 		read.mark_read(PORCH, HEARTH, 12);
 		sets[0]!.answer(9);
 		await wait();
 		assert.strictEqual(sets.length, 1);
 		assert.strictEqual(read.unread(HEARTH), 0);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 });
 
@@ -673,7 +673,7 @@ describe('CordChatReadState mentions', () => {
 	});
 
 	test('a push from someone else naming the reader counts one mention, once per seq', async () => {
-		const { read, lists } = await loaded([unread_json(HEARTH, 5, 5, 0)]);
+		const { read, finds } = await loaded([unread_json(HEARTH, 5, 5, 0)]);
 		push(read, naming(message(6), ME));
 		push(read, naming(message(6), ME));
 		push(read, naming(message(7), MAL));
@@ -685,30 +685,30 @@ describe('CordChatReadState mentions', () => {
 		push(read, naming(message(4), ME));
 		assert.strictEqual(read.mentions(HEARTH), 1);
 		assert.ok(read.cord_has_mention(PORCH));
-		assert.strictEqual(lists.length, 1, 'nothing to load');
+		assert.strictEqual(finds.length, 1, 'nothing to load');
 	});
 
 	test('an edit that may change a mention loads the counts again; one that cannot, nothing', async () => {
-		const { read, lists } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
+		const { read, finds } = await loaded([unread_json(HEARTH, 5, 2, 3)]);
 		// no mention counted and none now: nothing can have changed
 		push(read, to_edited(message(4)));
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		// an edit naming the reader now
 		push(read, naming(to_edited(message(4)), ME));
-		assert.strictEqual(lists.length, 2);
-		lists[1]!.answer([unread_json(HEARTH, 5, 2, 3, 1)]);
+		assert.strictEqual(finds.length, 2);
+		finds[1]!.answer([unread_json(HEARTH, 5, 2, 3, 1)]);
 		await wait();
 		assert.strictEqual(read.mentions(HEARTH), 1);
 		// an edit dropping the name: the space counts a mention, maybe this one
 		push(read, to_edited(to_edited(message(4))));
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer([unread_json(HEARTH, 5, 2, 3, 0)]);
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.answer([unread_json(HEARTH, 5, 2, 3, 0)]);
 		await wait();
 		assert.strictEqual(read.mentions(HEARTH), 0);
 		// read already, or the reader's own: nothing
 		push(read, naming(to_edited(message(2)), ME));
 		push(read, naming(to_edited(message(5, HEARTH, ME)), ME));
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('a mark reaching the newest leaves no mention', async () => {

@@ -8,7 +8,7 @@
 //!   also needs the caller to be an instance admin (a global `admin` grant)
 //!   and carries both a use limit and an expiry, of at most
 //!   [`CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX`].
-//! - `cord_invite_list`: the owner or stewards. The cord's links with their
+//! - `cord_invite_find`: the owner or stewards. The cord's links with their
 //!   status and redemption counts, never their tokens.
 //! - `cord_invite_revoke`: the owner or stewards, over any credential, since a
 //!   revoke confers nothing (a token can clean up a leaked link). Idempotent:
@@ -186,7 +186,7 @@ use crate::invite::queries::{
     CORD_INVITE_TOKEN_LENGTH_MAX, CordInviteError, CordInviteRevoked, CordInviteRow,
     CordInviteStatus, CordInviteWithCounts, MinterAdminRead, generate_cord_invite_token,
     hash_cord_invite_token, is_cord_invite_token_in_bounds, query_cord_invite_accept,
-    query_cord_invite_by_token_hash, query_cord_invite_create, query_cord_invite_list,
+    query_cord_invite_by_token_hash, query_cord_invite_create, query_cord_invite_find,
     query_cord_invite_minter_can_mint, query_cord_invite_revoke,
 };
 use crate::invite::redemption_queries::{query_actor_holds_global_admin, query_cord_invite_redeem};
@@ -262,7 +262,7 @@ struct CordInviteCreateInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordInviteListInput {
+struct CordInviteFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(
@@ -608,15 +608,15 @@ async fn handle_cord_invite_create<C: GenericClient + ?Sized>(
     }))
 }
 
-async fn handle_cord_invite_list<C: GenericClient + ?Sized>(
+async fn handle_cord_invite_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordInviteListInput,
+    input: &CordInviteFindInput,
 ) -> Result<Value, JsonrpcError> {
     require_invite_manager(auth, input.cord_id)?;
-    let rows = query_cord_invite_list(client, input.cord_id)
+    let rows = query_cord_invite_find(client, input.cord_id)
         .await
-        .map_err(|e| internal_error_with_source("cord_invite_list", &e))?;
+        .map_err(|e| internal_error_with_source("cord_invite_find", &e))?;
     let invites: Vec<Value> = rows.iter().map(to_cord_invite_json).collect();
     Ok(json!({ "invites": invites }))
 }
@@ -875,14 +875,14 @@ pub(crate) fn cord_invite_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
         .with_id_access(&[("cord_id", IdAccess::Manage)])
         .with_rate_limit(RateLimitClass::Account),
         ActionSpec::read_only(
-            "cord_invite_list",
+            "cord_invite_find",
             AuthSpec::authenticated(CredentialGate::Any),
             InputShape::Object,
             action_handler(|params, ctx| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input: CordInviteListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_invite_list(auth, &input))
+                    let input: CordInviteFindInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_invite_find(auth, &input))
                 })
             }),
         )
@@ -1009,7 +1009,7 @@ mod tests {
         ] {
             assert!(find(method).side_effects, "{method}");
         }
-        for method in ["cord_invite_list", "cord_invite_preview"] {
+        for method in ["cord_invite_find", "cord_invite_preview"] {
             assert!(!find(method).side_effects, "{method}");
         }
         for method in ["cord_invite_create", "cord_invite_accept"] {
@@ -1019,7 +1019,7 @@ mod tests {
                 "{method} is cookie-session only"
             );
         }
-        for method in ["cord_invite_list", "cord_invite_revoke"] {
+        for method in ["cord_invite_find", "cord_invite_revoke"] {
             assert_eq!(
                 find(method).auth,
                 AuthSpec::authenticated(CredentialGate::Any),

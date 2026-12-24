@@ -95,7 +95,7 @@
 use deadpool_postgres::GenericClient;
 use fuz_auth::role_grant_live_sql;
 use fuz_cell::cell_grant_queries::{
-    query_cell_grant_create, query_cell_grant_delete, query_cell_grant_list_for_cell,
+    query_cell_grant_create, query_cell_grant_delete, query_cell_grant_find_for_cell,
 };
 use fuz_cell::cell_grant_schema::CellGrantPrincipalInput;
 use fuz_cell::cell_queries::{query_cell_create, query_cell_delete, query_cell_update};
@@ -872,7 +872,7 @@ async fn query_cord_space_member_grant_set<C: GenericClient + ?Sized>(
         }
         return Ok(());
     }
-    for (grant, _) in query_cell_grant_list_for_cell(client, space_id, None, None).await? {
+    for (grant, _) in query_cell_grant_find_for_cell(client, space_id, None, None).await? {
         if grant.role.as_deref() == Some(CORD_MEMBER) && grant.scope_id == Some(cord_id) {
             query_cell_grant_delete(client, grant.id, None).await?;
         }
@@ -1030,7 +1030,7 @@ pub async fn query_cord_space_listed<C: GenericClient + ?Sized>(
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
-/// A space's list as `cord_space_member_list` answers it.
+/// A space's list as `cord_space_member_find` answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordSpaceList {
     pub restricted: bool,

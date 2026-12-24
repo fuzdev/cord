@@ -11,7 +11,7 @@ import {
 	ERROR_CORD_FORUM_THREAD_LOCKED,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordForumPostJson,
-	type CordForumPostListOutput,
+	type CordForumPostFindOutput,
 	type CordForumThreadJson,
 	type CordHoldJson
 } from '#lib/cord_action_specs.ts';
@@ -87,8 +87,8 @@ const open = async (
 	let gone = 0;
 	const held_holds: Array<CordHoldJson> = [];
 	const api = create_stub_api<Api>({
-		cord_forum_post_list: () =>
-			Promise.resolve<CordForumPostListOutput>({
+		cord_forum_post_find: () =>
+			Promise.resolve<CordForumPostFindOutput>({
 				thread,
 				posts,
 				has_more: false,

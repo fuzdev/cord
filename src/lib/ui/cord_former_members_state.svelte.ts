@@ -29,7 +29,7 @@ export class CordFormerMembersState {
 	cord_id: Uuid | null = $state.raw(null);
 	/** The cord `former_members` came from, once a fetch has succeeded for it. */
 	loaded_cord_id: Uuid | null = $state.raw(null);
-	/** The former members, the most recent leaver first, at most `CORD_FORMER_MEMBER_LIST_MAX`. */
+	/** The former members, the most recent leaver first, at most `CORD_FORMER_MEMBER_FIND_MAX`. */
 	former_members: Array<CordFormerMemberJson> = $state.raw([]);
 
 	/** The former members being banned, through the reload after, each with its call's token. */
@@ -55,7 +55,7 @@ export class CordFormerMembersState {
 			this.cord_id = cord_id;
 		});
 		await this.list.run(async (signal) => {
-			const { former_members } = await this.#api.cord_former_member_list({ cord_id }, { signal });
+			const { former_members } = await this.#api.cord_former_member_find({ cord_id }, { signal });
 			if (signal.aborted || this.cord_id !== cord_id) return;
 			this.former_members = former_members;
 			this.loaded_cord_id = cord_id;

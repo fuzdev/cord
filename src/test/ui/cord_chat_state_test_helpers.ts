@@ -45,14 +45,14 @@ export const to_written = (m: CordChatMessageJson): CordChatSentOutput => ({
 });
 
 /**
- * Open `HEARTH` over `held`, a suite's API with its lists answered by hand,
+ * Open `HEARTH` over `held`, a suite's API with its finds answered by hand,
  * with its newest page `page`, its cord subscribed as of `since` before the
  * page was asked for (`null`: not subscribed).
  */
 export const open_chat = async <
 	T extends {
 		api: ThrowingApi<FrontendActionsApi>;
-		lists: Array<HeldCall<'cord_chat_message_list'>>;
+		finds: Array<HeldCall<'cord_chat_message_find'>>;
 	}
 >(
 	held: T,
@@ -71,7 +71,7 @@ export const open_chat = async <
 	});
 	chat.set_subscribed(since);
 	const fetched = chat.fetch();
-	held.lists[0]!.answer({ messages: page, has_more });
+	held.finds[0]!.answer({ messages: page, has_more });
 	await fetched;
 	return { ...held, chat, timers, held_holds };
 };

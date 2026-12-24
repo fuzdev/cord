@@ -39,8 +39,8 @@
 //! a statement that reads `last_change` as `N` sees every change up to `N` and
 //! none past it. Each list answers the one its page was read at, in the page's
 //! own statement, and the two change lists read on from it
-//! ([`query_cord_forum_thread_change_list`],
-//! [`query_cord_forum_post_change_list`]), so a reader who goes on from the
+//! ([`query_cord_forum_thread_change_find`],
+//! [`query_cord_forum_post_change_find`]), so a reader who goes on from the
 //! first page's misses nothing; a later page's is past changes to the pages
 //! before it. A purge stamps nothing: it nulls an author, which no list of
 //! changes tells. `last_change` and `last_seq` stay apart so that `seq` numbers
@@ -285,25 +285,25 @@ pub const CORD_FORUM_THREAD_TITLE_LENGTH_MAX: usize = 200;
 /// The TS twin is `CORD_FORUM_POST_MAX` in `cord_action_specs.ts`.
 pub const CORD_FORUM_POST_MAX: usize = 10000;
 
-/// How many threads `cord_forum_thread_list` and
-/// `cord_forum_thread_change_list` answer when the caller names no `limit`. The
-/// TS twin is `CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT`.
-pub const CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT: usize = 50;
+/// How many threads `cord_forum_thread_find` and
+/// `cord_forum_thread_change_find` answer when the caller names no `limit`. The
+/// TS twin is `CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT`.
+pub const CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT: usize = 50;
 
-/// The most threads one `cord_forum_thread_list` or
-/// `cord_forum_thread_change_list` answers. The TS twin is
-/// `CORD_FORUM_THREAD_LIST_LIMIT_MAX`.
-pub const CORD_FORUM_THREAD_LIST_LIMIT_MAX: usize = 100;
+/// The most threads one `cord_forum_thread_find` or
+/// `cord_forum_thread_change_find` answers. The TS twin is
+/// `CORD_FORUM_THREAD_FIND_LIMIT_MAX`.
+pub const CORD_FORUM_THREAD_FIND_LIMIT_MAX: usize = 100;
 
-/// How many posts `cord_forum_post_list` and `cord_forum_post_change_list`
+/// How many posts `cord_forum_post_find` and `cord_forum_post_change_find`
 /// answer when the caller names no `limit`. The TS twin is
-/// `CORD_FORUM_POST_LIST_LIMIT_DEFAULT`.
-pub const CORD_FORUM_POST_LIST_LIMIT_DEFAULT: usize = 100;
+/// `CORD_FORUM_POST_FIND_LIMIT_DEFAULT`.
+pub const CORD_FORUM_POST_FIND_LIMIT_DEFAULT: usize = 100;
 
-/// The most posts one `cord_forum_post_list` or
-/// `cord_forum_post_change_list` answers. The TS twin is
-/// `CORD_FORUM_POST_LIST_LIMIT_MAX`.
-pub const CORD_FORUM_POST_LIST_LIMIT_MAX: usize = 200;
+/// The most posts one `cord_forum_post_find` or
+/// `cord_forum_post_change_find` answers. The TS twin is
+/// `CORD_FORUM_POST_FIND_LIMIT_MAX`.
+pub const CORD_FORUM_POST_FIND_LIMIT_MAX: usize = 200;
 
 /// `cord_forum_space`'s columns.
 pub const CORD_FORUM_SPACE_COLUMNS: [&str; 3] = ["space_id", "last_seq", "last_change"];
@@ -1935,7 +1935,7 @@ pub enum CordForumThreadOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CordForumThreadPage {
     pub order: CordForumThreadOrder,
-    /// At least 1 and at most [`CORD_FORUM_THREAD_LIST_LIMIT_MAX`]; the
+    /// At least 1 and at most [`CORD_FORUM_THREAD_FIND_LIMIT_MAX`]; the
     /// caller bounds it.
     pub limit: usize,
 }
@@ -2023,7 +2023,7 @@ fn one_past(limit: usize) -> i64 {
 /// # Errors
 ///
 /// [`CordForumError`] naming the refusal, or a driver failure.
-pub async fn query_cord_forum_thread_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_forum_thread_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     space_id: Uuid,
@@ -2076,7 +2076,7 @@ pub async fn query_cord_forum_thread_list<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CordForumError`] naming the refusal, or a driver failure.
-pub async fn query_cord_forum_thread_change_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_forum_thread_change_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     space_id: Uuid,
@@ -2100,7 +2100,7 @@ pub async fn query_cord_forum_thread_change_list<C: GenericClient + ?Sized>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CordForumPostPage {
     pub after_seq: Option<i64>,
-    /// At least 1 and at most [`CORD_FORUM_POST_LIST_LIMIT_MAX`]; the caller
+    /// At least 1 and at most [`CORD_FORUM_POST_FIND_LIMIT_MAX`]; the caller
     /// bounds it.
     pub limit: usize,
 }
@@ -2131,7 +2131,7 @@ pub struct CordForumPosts {
 ///
 /// [`CordForumError::ThreadNotFound`] when the space holds no such thread,
 /// the gate's refusals, or a driver failure.
-pub async fn query_cord_forum_post_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_forum_post_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     space_id: Uuid,
@@ -2163,8 +2163,8 @@ pub async fn query_cord_forum_post_list<C: GenericClient + ?Sized>(
 ///
 /// # Errors
 ///
-/// As [`query_cord_forum_post_list`].
-pub async fn query_cord_forum_post_change_list<C: GenericClient + ?Sized>(
+/// As [`query_cord_forum_post_find`].
+pub async fn query_cord_forum_post_change_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     space_id: Uuid,

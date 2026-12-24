@@ -6,12 +6,12 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import {
 	ERROR_CORD_NOT_FOUND,
 	type CordForumPostJson,
-	type CordForumPostListOutput,
+	type CordForumPostFindOutput,
 	type CordForumReadThroughOutput,
 	type CordForumThreadJson,
 	type CordForumThreadUnreadJson,
 	type CordForumUnreadJson,
-	type CordForumUnreadListOutput
+	type CordForumUnreadFindOutput
 } from '#lib/cord_action_specs.ts';
 import { CORD_FORUM_MARK_INTERVAL } from '#lib/ui/cord_forum_mark_sender.ts';
 import { CORD_FORUM_UNREAD_LOW, CordForumReadState } from '#lib/ui/cord_forum_read_state.svelte.ts';
@@ -34,7 +34,7 @@ const [T1, T2, T3] = [thread_id(1), thread_id(2), thread_id(3)];
 
 type Api = ThrowingApi<FrontendActionsApi>;
 type Method =
-	| 'cord_forum_unread_list'
+	| 'cord_forum_unread_find'
 	| 'cord_forum_read_set'
 	| 'cord_forum_read_through'
 	| 'cord_forum_thread_read_through';
@@ -65,7 +65,7 @@ const create_read_state = () => {
 	};
 	const read = new CordForumReadState({
 		api: create_stub_api<Api>({
-			cord_forum_unread_list: hold('cord_forum_unread_list'),
+			cord_forum_unread_find: hold('cord_forum_unread_find'),
 			cord_forum_read_set: hold('cord_forum_read_set'),
 			cord_forum_read_through: hold('cord_forum_read_through'),
 			cord_forum_thread_read_through: hold('cord_forum_thread_read_through')
@@ -100,7 +100,7 @@ const loaded = async (spaces: Array<CordForumUnreadJson>) => {
 	state.inputs.subscribed = new Map([[PORCH, 1]]);
 	state.read.sync();
 	const answer = async (next: Array<CordForumUnreadJson>): Promise<void> => {
-		state.of('cord_forum_unread_list').at(-1)!.answer({ spaces: next });
+		state.of('cord_forum_unread_find').at(-1)!.answer({ spaces: next });
 		await settle();
 	};
 	await answer(spaces);
@@ -137,7 +137,7 @@ const post_page = (
 	unread: Array<number>,
 	activity_seq: number,
 	has_more = false
-): CordForumPostListOutput => ({
+): CordForumPostFindOutput => ({
 	thread: create_forum_thread(1, { id, space_id: BOARD, activity_seq }),
 	posts: seqs.map((seq) => create_forum_post(seq, 1, 1, { thread_id: id, space_id: BOARD })),
 	has_more,
@@ -272,7 +272,7 @@ describe('CordForumReadState, what is pushed', () => {
 	test('one for a forum not held loads its cord again, and counts', async () => {
 		const { read, of, answer } = await loaded([space_json(5, [])]);
 		push(read, 1, T3, {}, SHED);
-		assert.strictEqual(of('cord_forum_unread_list').length, 2);
+		assert.strictEqual(of('cord_forum_unread_find').length, 2);
 		push(read, 2, T3, {}, SHED);
 		// what was asked for after the first push holds it, and may not the second
 		await answer([space_json(5, []), space_json(1, [thread_json(T3, [1])], false, SHED)]);
@@ -285,7 +285,7 @@ describe('CordForumReadState, what is pushed', () => {
 		read.sync();
 		push(read, 6, T1);
 		assert.isNull(read.space_unread(BOARD));
-		assert.strictEqual(of('cord_forum_unread_list').length, 1);
+		assert.strictEqual(of('cord_forum_unread_find').length, 1);
 	});
 });
 
@@ -317,14 +317,14 @@ describe('CordForumReadState, loading again', () => {
 	test('being out of the cord ends the loading; a reset starts over', async () => {
 		const { read, of, timers } = await loaded([space_json(9, [thread_json(T1, [2])])]);
 		read.reload(PORCH);
-		of('cord_forum_unread_list').at(-1)!.fail(rpc_error(ERROR_CORD_NOT_FOUND));
+		of('cord_forum_unread_find').at(-1)!.fail(rpc_error(ERROR_CORD_NOT_FOUND));
 		await settle();
 		assert.strictEqual(timers.pending_count, 0);
 		read.mark_seen(BOARD, T1, [2]);
 		read.reset();
 		assert.isNull(read.space_unread(BOARD));
 		assert.strictEqual(timers.pending_count, 0, 'the marks not sent went with the account');
-		assert.strictEqual(of('cord_forum_unread_list').length, 3);
+		assert.strictEqual(of('cord_forum_unread_find').length, 3);
 	});
 
 	test('as the held ones of a capped answer run low, the rest load', async () => {
@@ -337,11 +337,11 @@ describe('CordForumReadState, loading again', () => {
 		};
 		read.mark_seen(BOARD, T1, [1]);
 		await send();
-		assert.strictEqual(of('cord_forum_unread_list').length, 1);
+		assert.strictEqual(of('cord_forum_unread_find').length, 1);
 		read.mark_seen(BOARD, T1, [2]);
-		assert.strictEqual(of('cord_forum_unread_list').length, 1, 'not before the server has it');
+		assert.strictEqual(of('cord_forum_unread_find').length, 1, 'not before the server has it');
 		await send();
-		assert.strictEqual(of('cord_forum_unread_list').length, 2);
+		assert.strictEqual(of('cord_forum_unread_find').length, 2);
 	});
 });
 
@@ -584,7 +584,7 @@ describe('CordForumReadState, marking', () => {
 		of('cord_forum_read_through')[0]!.answer({ read_seq: 5 });
 		await marked;
 		assert.isNull(read.space_unread(BOARD));
-		assert.strictEqual(of('cord_forum_unread_list').length, 2);
+		assert.strictEqual(of('cord_forum_unread_find').length, 2);
 	});
 
 	test('a thread marked read keeps what is past it, and sends no mark it covers', async () => {
@@ -621,10 +621,10 @@ describe('CordForumReadState, marking', () => {
 		);
 		const { read, of } = await loaded([space_json(500, threads, true)]);
 		const marked = read.mark_thread_read(PORCH, BOARD, T1, 1);
-		assert.strictEqual(of('cord_forum_unread_list').length, 1);
+		assert.strictEqual(of('cord_forum_unread_find').length, 1);
 		of('cord_forum_thread_read_through')[0]!.answer({ read_seq: 1 });
 		await marked;
-		assert.strictEqual(of('cord_forum_unread_list').length, 2);
+		assert.strictEqual(of('cord_forum_unread_find').length, 2);
 	});
 
 	test('a failure marks nothing, and says so in its slot', async () => {
@@ -709,7 +709,7 @@ class ModelForum {
 		);
 	}
 
-	unread_list(): CordForumUnreadListOutput {
+	unread_find(): CordForumUnreadFindOutput {
 		const all = this.threads().filter((t) => this.unread(t).length);
 		return {
 			spaces: [
@@ -733,8 +733,8 @@ class ModelForum {
 
 	answer({ method, input }: Call): unknown {
 		switch (method) {
-			case 'cord_forum_unread_list':
-				return this.unread_list();
+			case 'cord_forum_unread_find':
+				return this.unread_find();
 			case 'cord_forum_read_set':
 				for (const seq of input.seqs) this.read.add(seq);
 				return { ok: true };
@@ -978,7 +978,7 @@ describe('CordForumReadState against a model', () => {
 			assert_mentions(last ? 'after a last load' : 'once every push came');
 		}
 
-		const { threads: list, has_more } = forum.unread_list().spaces[0]!;
+		const { threads: list, has_more } = forum.unread_find().spaces[0]!;
 		const held = threads.filter((t) => read.thread(BOARD, t)?.has_unread);
 		if (!has_more) {
 			assert.sameMembers(
@@ -1022,7 +1022,7 @@ describe('CordForumReadState against a model', () => {
 
 describe('CordForumReadState, what the unread list is as of', () => {
 	/** A page of thread `T1` holding post 6, unread and mentioning the reader, as of the change 8. */
-	const page_naming_me = (): CordForumPostListOutput => {
+	const page_naming_me = (): CordForumPostFindOutput => {
 		const page = post_page(T1, [6], [6], 8);
 		page.posts[0] = { ...page.posts[0]!, mentions: [ME], changed_seq: 8 };
 		return page;

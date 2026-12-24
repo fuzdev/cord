@@ -1,5 +1,5 @@
 /**
- * Reactive state for what waits for approval in one cord (`cord_hold_list`):
+ * Reactive state for what waits for approval in one cord (`cord_hold_find`):
  * the holds the caller may read, every one for the cord's owners and
  * stewards and their own for anyone else, kept live, and the verbs on them.
  * Copies of a hold merge, drop, and give way to the written post by
@@ -240,7 +240,7 @@ export class CordHoldsState {
 		const pushed: Set<Uuid> = new Set();
 		this.#pushed_during_reads.add(pushed);
 		try {
-			const { holds } = await this.#api.cord_hold_list({ cord_id }, { signal });
+			const { holds } = await this.#api.cord_hold_find({ cord_id }, { signal });
 			if (signal.aborted || this.cord_id !== cord_id || read < this.#read_taken) return;
 			this.#read_taken = read;
 			this.#take_list(holds, pushed, read);

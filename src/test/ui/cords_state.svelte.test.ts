@@ -26,7 +26,7 @@ describe('CordsState', () => {
 	test('fetch loads the caller’s cords', async () => {
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_list: () => Promise.resolve({ cords: [cord('the porch')] })
+				cord_find: () => Promise.resolve({ cords: [cord('the porch')] })
 			})
 		});
 		await state.fetch();
@@ -39,12 +39,12 @@ describe('CordsState', () => {
 
 	test('create_cord creates, appends to the list without a reload, and returns the new cord', async () => {
 		const yard = { ...cord('the yard'), id: '22222222-2222-4222-8222-222222222222' } as CordJson;
-		let lists = 0;
+		let finds = 0;
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
 				cord_create: (input: { name: string }) => Promise.resolve({ cord: cord(input.name) }),
-				cord_list: () => {
-					lists++;
+				cord_find: () => {
+					finds++;
 					return Promise.resolve({ cords: [yard] });
 				}
 			})
@@ -56,7 +56,7 @@ describe('CordsState', () => {
 			state.cords.map((c) => c.name),
 			['the yard', 'the porch']
 		);
-		assert.strictEqual(lists, 1);
+		assert.strictEqual(finds, 1);
 	});
 
 	test('a create during an in-flight refresh refetches, so the stale answer keeps the new cord', async () => {
@@ -64,7 +64,7 @@ describe('CordsState', () => {
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
 				cord_create: (input: { name: string }) => Promise.resolve({ cord: cord(input.name) }),
-				cord_list: () => new Promise((r) => resolvers.push(r))
+				cord_find: () => new Promise((r) => resolvers.push(r))
 			})
 		});
 		const refreshing = state.fetch();
@@ -87,7 +87,7 @@ describe('CordsState', () => {
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
 				cord_create: () => new Promise((r) => (answer_create = r)),
-				cord_list: () => Promise.resolve({ cords: [listed] })
+				cord_find: () => Promise.resolve({ cords: [listed] })
 			})
 		});
 		const creating = state.create_cord('the porch');
@@ -122,7 +122,7 @@ describe('CordsState', () => {
 		const yard = { ...cord('the yard'), id: '22222222-2222-4222-8222-222222222222' } as CordJson;
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_list: () => Promise.resolve({ cords: [porch, yard] })
+				cord_find: () => Promise.resolve({ cords: [porch, yard] })
 			})
 		});
 		await state.fetch();
@@ -144,7 +144,7 @@ describe('CordsState', () => {
 		const yard = { ...cord('the yard'), id: '22222222-2222-4222-8222-222222222222' } as CordJson;
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_list: () => Promise.resolve({ cords: [porch, yard] })
+				cord_find: () => Promise.resolve({ cords: [porch, yard] })
 			})
 		});
 		await state.fetch();
@@ -161,7 +161,7 @@ describe('CordsState', () => {
 	test('reset forgets the cords', async () => {
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_list: () => Promise.resolve({ cords: [cord('the porch')] })
+				cord_find: () => Promise.resolve({ cords: [cord('the porch')] })
 			})
 		});
 		await state.fetch();
@@ -176,7 +176,7 @@ describe('CordsState', () => {
 		let retrying = false;
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_list: () => {
+				cord_find: () => {
 					if (retrying) return new Promise((r) => (resolve_retry = r));
 					return fail
 						? Promise.reject(new Error('unreachable'))
@@ -207,15 +207,15 @@ describe('CordsState', () => {
 	});
 
 	test('reset during an in-flight fetch keeps its cords out', async () => {
-		let resolve_list!: (v: { cords: Array<CordJson> }) => void;
+		let resolve_find!: (v: { cords: Array<CordJson> }) => void;
 		const state = new CordsState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_list: () => new Promise((r) => (resolve_list = r))
+				cord_find: () => new Promise((r) => (resolve_find = r))
 			})
 		});
 		const fetching = state.fetch();
 		state.reset();
-		resolve_list({ cords: [cord('the porch')] });
+		resolve_find({ cords: [cord('the porch')] });
 		await fetching;
 		assert.deepEqual(state.cords, []);
 		assert.isFalse(state.loaded);
@@ -476,9 +476,9 @@ describe('the cord read slots', () => {
 		const lost = () =>
 			Promise.reject(rpc_error(CORD_SOCKET_LOST_REASON, JSONRPC_ERROR_CODES.service_unavailable));
 		const api = create_stub_api<ThrowingApi<FrontendActionsApi>>({
-			cord_list: lost,
+			cord_find: lost,
 			cord_get: lost,
-			cord_admin_list: lost
+			cord_admin_find: lost
 		});
 		const cords = new CordsState({ api });
 		await cords.fetch();

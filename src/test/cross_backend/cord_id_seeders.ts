@@ -294,8 +294,8 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		space_id: r.chat_space_id,
 		approval: 'always'
 	})),
-	cord_hold_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
-	cord_hold_context_list: seed((r) => ({ cord_id: r.cord_id, hold_ids: [r.forum_hold_id] })),
+	cord_hold_find: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
+	cord_hold_context_find: seed((r) => ({ cord_id: r.cord_id, hold_ids: [r.forum_hold_id] })),
 	cord_hold_approve: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
@@ -328,12 +328,12 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 	})),
 	cord_leave: seed((r) => ({ cord_id: r.cord_id })),
 	cord_invite_create: managed(ERROR_CORD_INVITE_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
-	cord_invite_list: managed(ERROR_CORD_INVITE_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
+	cord_invite_find: managed(ERROR_CORD_INVITE_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
 	cord_invite_revoke: managed(ERROR_CORD_INVITE_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		invite_id: r.invite_id
 	})),
-	cord_member_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_member_find: seed((r) => ({ cord_id: r.cord_id })),
 	cord_member_role_set: owned(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		actor_id: r.member_actor_id,
@@ -347,13 +347,13 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		cord_id: r.cord_id,
 		actor_id: r.member_actor_id
 	})),
-	cord_ban_list: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
-	cord_former_member_list: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
+	cord_ban_find: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
+	cord_former_member_find: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({ cord_id: r.cord_id })),
 	cord_ban_delete: managed(ERROR_CORD_MEMBER_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		actor_id: r.banned_actor_id
 	})),
-	cord_space_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_space_find: seed((r) => ({ cord_id: r.cord_id })),
 	cord_space_create: managed(ERROR_CORD_SPACE_FORBIDDEN, (r) => ({
 		cord_id: r.cord_id,
 		kind: 'line',
@@ -380,7 +380,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		space_id: r.chat_space_id,
 		actor_ids: [r.member_actor_id]
 	})),
-	cord_space_member_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
+	cord_space_member_find: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
 	cord_chat_message_create: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
@@ -390,7 +390,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 			{ hash: r.chat_attachment_hash, name: 'a seeded file.txt', content_type: 'text/plain' }
 		]
 	})),
-	cord_chat_message_list: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
+	cord_chat_message_find: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id })),
 	cord_chat_message_update: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.chat_space_id,
@@ -415,7 +415,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		emoji: CORD_REACTION_EMOJIS[0]
 	})),
 	cord_chat_read_set: seed((r) => ({ cord_id: r.cord_id, space_id: r.chat_space_id, seq: 1 })),
-	cord_chat_unread_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_chat_unread_find: seed((r) => ({ cord_id: r.cord_id })),
 	cord_forum_thread_create: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.forum_space_id,
@@ -423,7 +423,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		body: 'another post',
 		nonce: 'a-seeded-nonce'
 	})),
-	cord_forum_thread_list: seed((r) => ({
+	cord_forum_thread_find: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.forum_space_id,
 		order: 'activity'
@@ -435,7 +435,7 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		body: 'a seeded reply',
 		nonce: 'a-seeded-nonce'
 	})),
-	cord_forum_post_list: seed((r) => ({
+	cord_forum_post_find: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.forum_space_id,
 		thread_id: r.forum_thread_id
@@ -457,12 +457,12 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		thread_id: r.forum_thread_id,
 		pinned: true
 	})),
-	cord_forum_thread_change_list: seed((r) => ({
+	cord_forum_thread_change_find: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.forum_space_id,
 		after_changed_seq: 0
 	})),
-	cord_forum_post_change_list: seed((r) => ({
+	cord_forum_post_change_find: seed((r) => ({
 		cord_id: r.cord_id,
 		space_id: r.forum_space_id,
 		thread_id: r.forum_thread_id,
@@ -485,6 +485,6 @@ export const CORD_ID_SEEDERS: Readonly<Record<string, IdSeeder>> = {
 		thread_id: r.forum_thread_id,
 		seq: 1
 	})),
-	cord_forum_unread_list: seed((r) => ({ cord_id: r.cord_id })),
+	cord_forum_unread_find: seed((r) => ({ cord_id: r.cord_id })),
 	cord_presence_set: seed((r) => ({ cords: [{ cord_id: r.cord_id, visible: true }] }))
 };

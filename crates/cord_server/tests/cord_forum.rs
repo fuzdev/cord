@@ -183,7 +183,7 @@ impl World {
         page: Value,
     ) -> (Vec<Value>, bool) {
         let params = with_params(json!({ "cord_id": cord, "space_id": space }), page);
-        let listed = assert_rpc_ok(self.call(actor, "cord_forum_thread_list", params).await);
+        let listed = assert_rpc_ok(self.call(actor, "cord_forum_thread_find", params).await);
         (
             listed["threads"].as_array().expect("a list").clone(),
             listed["has_more"].as_bool().expect("has_more"),
@@ -204,7 +204,7 @@ impl World {
             json!({ "cord_id": cord, "space_id": space, "thread_id": thread["id"] }),
             page,
         );
-        assert_rpc_ok(self.call(actor, "cord_forum_post_list", params).await)
+        assert_rpc_ok(self.call(actor, "cord_forum_post_find", params).await)
     }
 
     /// Edit `post` to `words` (`body`, and `title` when given) as `actor`.
@@ -285,8 +285,8 @@ impl World {
         limit: usize,
     ) -> (Vec<Value>, i64) {
         let (method, rows) = match thread {
-            Some(_) => ("cord_forum_post_change_list", "posts"),
-            None => ("cord_forum_thread_change_list", "threads"),
+            Some(_) => ("cord_forum_post_change_find", "posts"),
+            None => ("cord_forum_thread_change_find", "threads"),
         };
         let mut all = Vec::new();
         loop {
@@ -453,7 +453,7 @@ async fn forum_posts_and_threads_change() {
     scenario_a_thread_with_no_post_left_is_gone(&world, cord, owner, member).await;
     scenario_a_locked_thread(&world, cord, owner, member).await;
     scenario_who_pins_and_locks(&world, cord, owner, member).await;
-    scenario_the_change_lists(&world, cord, owner, member).await;
+    scenario_the_change_finds(&world, cord, owner, member).await;
     scenario_a_reply_changes_its_thread(&world, cord, owner).await;
     scenario_a_thread_read_in_pages_reads_on_from_the_first(&world, cord, owner).await;
 }
@@ -872,7 +872,7 @@ async fn scenario_a_thread_with_no_post_left_is_gone(
     }
     let unread = assert_rpc_ok(
         world
-            .call(owner, "cord_forum_unread_list", json!({ "cord_id": cord }))
+            .call(owner, "cord_forum_unread_find", json!({ "cord_id": cord }))
             .await,
     );
     let unread = unread["spaces"]
@@ -886,9 +886,9 @@ async fn scenario_a_thread_with_no_post_left_is_gone(
     let thread =
         json!({ "cord_id": cord, "space_id": board, "thread_id": started["thread"]["id"] });
     for (method, extra) in [
-        ("cord_forum_post_list", json!({})),
+        ("cord_forum_post_find", json!({})),
         (
-            "cord_forum_post_change_list",
+            "cord_forum_post_change_find",
             json!({ "after_changed_seq": 0 }),
         ),
         ("cord_forum_thread_update", json!({ "pinned": true })),
@@ -1157,7 +1157,7 @@ async fn scenario_who_pins_and_locks(world: &World, cord: Uuid, owner: Uuid, mem
 /// the change lists read on from any: what changed past it, each row once, in
 /// the order it last changed, a page at a time, with what the reader has left
 /// to read in it.
-async fn scenario_the_change_lists(world: &World, cord: Uuid, owner: Uuid, member: Uuid) {
+async fn scenario_the_change_finds(world: &World, cord: Uuid, owner: Uuid, member: Uuid) {
     let pool = &world.pool;
     let board = world.space(owner, cord, "forum", "the log").await;
     let number_of = |page: &Value| page["last_change"].as_i64().expect("last_change");
@@ -1165,7 +1165,7 @@ async fn scenario_the_change_lists(world: &World, cord: Uuid, owner: Uuid, membe
     let first_page = |order: &str| {
         world.ok(
             owner,
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             with_params(space.clone(), json!({ "order": order })),
         )
     };
@@ -1245,7 +1245,7 @@ async fn scenario_the_change_lists(world: &World, cord: Uuid, owner: Uuid, membe
         world
             .call(
                 owner,
-                "cord_forum_post_change_list",
+                "cord_forum_post_change_find",
                 with_params(
                     space.clone(),
                     json!({ "thread_id": three["thread"]["id"], "after_changed_seq": 8 }),
@@ -1262,7 +1262,7 @@ async fn scenario_the_change_lists(world: &World, cord: Uuid, owner: Uuid, membe
     let changed = world
         .ok(
             owner,
-            "cord_forum_thread_change_list",
+            "cord_forum_thread_change_find",
             with_params(space.clone(), json!({ "after_changed_seq": known })),
         )
         .await;
@@ -1285,7 +1285,7 @@ async fn scenario_the_change_lists(world: &World, cord: Uuid, owner: Uuid, membe
     let changed = world
         .ok(
             owner,
-            "cord_forum_post_change_list",
+            "cord_forum_post_change_find",
             with_params(
                 space,
                 json!({ "thread_id": one["thread"]["id"], "after_changed_seq": 0 }),
@@ -1432,7 +1432,7 @@ async fn reading_on_by_change_misses_nothing() {
         let threads = world
             .ok(
                 owner,
-                "cord_forum_thread_list",
+                "cord_forum_thread_find",
                 with_params(space.clone(), json!({ "order": "activity", "limit": 100 })),
             )
             .await;
@@ -1473,7 +1473,7 @@ async fn reading_on_by_change_misses_nothing() {
     let threads = world
         .ok(
             owner,
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             with_params(space, json!({ "order": "activity", "limit": 100 })),
         )
         .await;
@@ -2108,7 +2108,7 @@ async fn scenario_the_masks(world: &World, cord: Uuid, owner: Uuid, member: Uuid
                 json!({ "cord_id": cord, "space_id": space, "title": "t", "body": "b", "nonce": "a-mask" }),
             ),
             (
-                "cord_forum_thread_list",
+                "cord_forum_thread_find",
                 json!({ "cord_id": cord, "space_id": space, "order": "new" }),
             ),
             (
@@ -2116,7 +2116,7 @@ async fn scenario_the_masks(world: &World, cord: Uuid, owner: Uuid, member: Uuid
                 json!({ "cord_id": cord, "space_id": space, "parent_id": post["id"], "body": "b", "nonce": "a-mask" }),
             ),
             (
-                "cord_forum_post_list",
+                "cord_forum_post_find",
                 json!({ "cord_id": cord, "space_id": space, "thread_id": thread["id"] }),
             ),
             (
@@ -2132,11 +2132,11 @@ async fn scenario_the_masks(world: &World, cord: Uuid, owner: Uuid, member: Uuid
                 json!({ "cord_id": cord, "space_id": space, "thread_id": thread["id"], "locked": true }),
             ),
             (
-                "cord_forum_thread_change_list",
+                "cord_forum_thread_change_find",
                 json!({ "cord_id": cord, "space_id": space, "after_changed_seq": 0 }),
             ),
             (
-                "cord_forum_post_change_list",
+                "cord_forum_post_change_find",
                 json!({ "cord_id": cord, "space_id": space, "thread_id": thread["id"], "after_changed_seq": 0 }),
             ),
         ]
@@ -2186,7 +2186,7 @@ async fn scenario_the_masks(world: &World, cord: Uuid, owner: Uuid, member: Uuid
         &world
             .call(
                 member,
-                "cord_forum_post_list",
+                "cord_forum_post_find",
                 json!({ "cord_id": cord, "space_id": board, "thread_id": ours["post"]["id"] }),
             )
             .await,
@@ -2263,7 +2263,7 @@ async fn scenario_a_restricted_space_is_its_viewers(
             json!({ "cord_id": cord, "space_id": board, "title": "t", "body": "b", "nonce": "peek" }),
         ),
         (
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             json!({ "cord_id": cord, "space_id": board, "order": "activity" }),
         ),
         (
@@ -2271,7 +2271,7 @@ async fn scenario_a_restricted_space_is_its_viewers(
             json!({ "cord_id": cord, "space_id": board, "parent_id": thread["post"]["id"], "body": "b", "nonce": "peek" }),
         ),
         (
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             json!({ "cord_id": cord, "space_id": board, "thread_id": thread["thread"]["id"] }),
         ),
         (
@@ -2287,11 +2287,11 @@ async fn scenario_a_restricted_space_is_its_viewers(
             json!({ "cord_id": cord, "space_id": board, "thread_id": thread["thread"]["id"], "pinned": true }),
         ),
         (
-            "cord_forum_thread_change_list",
+            "cord_forum_thread_change_find",
             json!({ "cord_id": cord, "space_id": board, "after_changed_seq": 0 }),
         ),
         (
-            "cord_forum_post_change_list",
+            "cord_forum_post_change_find",
             json!({ "cord_id": cord, "space_id": board, "thread_id": thread["thread"]["id"], "after_changed_seq": 0 }),
         ),
     ] {
@@ -2460,7 +2460,7 @@ async fn scenario_post_mentions_are_stored_and_answered(
         world
             .call(
                 member,
-                "cord_forum_post_change_list",
+                "cord_forum_post_change_find",
                 json!({ "cord_id": cord, "space_id": board, "thread_id": started["thread"]["id"], "after_changed_seq": 0 }),
             )
             .await,

@@ -54,7 +54,7 @@ use fuz_actions::server::{AppBackend, StartupError};
 use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
 use fuz_auth::{CredentialType, RateLimiterMode};
 use fuz_cell::cell_access_sql::CellCaller;
-use fuz_cell::cell_queries::{CellListParams, query_cell_list};
+use fuz_cell::cell_queries::{CellFindParams, query_cell_find};
 use fuz_db::{Pool, col, iso8601_timestamp_expr, qualify_columns};
 use fuz_http::{BaseServerEnv, GatedRouter};
 use fuz_realtime::{
@@ -372,26 +372,26 @@ pub fn backend_specs(backend: &AppBackend) -> Vec<ActionSpec> {
     .expect("the specs build")
 }
 
-/// Whether the spine's visibility-filtered `cell_list` shows `cell_id` to an
+/// Whether the spine's visibility-filtered `cell_find` shows `cell_id` to an
 /// actor holding their active role grants.
-pub async fn cell_list_shows(pool: &Pool, actor_id: Uuid, cell_id: Uuid) -> bool {
+pub async fn cell_find_shows(pool: &Pool, actor_id: Uuid, cell_id: Uuid) -> bool {
     let client = pool.get().await.expect("pool.get");
     let grants = query_role_grant_find_active_for_actor(&client, &actor_id)
         .await
         .expect("grants");
     let ids = [cell_id];
-    let params = CellListParams {
+    let params = CellFindParams {
         ids: Some(&ids),
         caller: CellCaller::for_actor(
             actor_id,
             grants.iter().map(|g| (g.role.as_str(), g.scope_id)),
         ),
         limit: 10,
-        ..CellListParams::default()
+        ..CellFindParams::default()
     };
-    !query_cell_list(&client, &params)
+    !query_cell_find(&client, &params)
         .await
-        .expect("cell_list")
+        .expect("cell_find")
         .is_empty()
 }
 

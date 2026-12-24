@@ -152,7 +152,7 @@ impl World {
         let member_narrowed_token = mint_api_token(
             &db,
             member_account,
-            &narrowed_scope(&["cord_chat_message_list"]),
+            &narrowed_scope(&["cord_chat_message_find"]),
         )
         .await
         .token;
@@ -598,7 +598,7 @@ async fn a_message_carries_files_with_or_without_words() {
     let (_, listed) = w
         .rpc(
             member,
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             json!({ "cord_id": w.cord, "space_id": w.table }),
         )
         .await;
@@ -911,7 +911,7 @@ async fn the_orphan_sweep_keeps_attached_files_or_fails_loudly() {
     let (_, listed) = w
         .rpc(
             member,
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             json!({ "cord_id": w.cord, "space_id": w.table }),
         )
         .await;
@@ -1042,7 +1042,7 @@ async fn a_deleted_messages_leftover_files_reach_no_one() {
     let (_, listed) = w
         .rpc(
             member,
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             json!({ "cord_id": w.cord, "space_id": w.table }),
         )
         .await;
@@ -1778,7 +1778,7 @@ async fn a_held_posts_files_wait_with_it() {
     let (status, ..) = w.read(member, &held_path(&refused_hold), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, listed) = w
-        .rpc(member, "cord_hold_list", json!({ "cord_id": w.cord }))
+        .rpc(member, "cord_hold_find", json!({ "cord_id": w.cord }))
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
     assert_eq!(listed["result"]["holds"], json!([]));
@@ -1817,7 +1817,7 @@ async fn a_held_posts_files_wait_with_it() {
         let (status, read) = w
             .rpc(
                 who,
-                "cord_hold_context_list",
+                "cord_hold_context_find",
                 json!({ "cord_id": w.cord, "hold_ids": [edit_hold["id"]] }),
             )
             .await;
@@ -1859,7 +1859,7 @@ async fn a_held_posts_files_wait_with_it() {
     let (status, read) = w
         .rpc(
             owner,
-            "cord_hold_context_list",
+            "cord_hold_context_find",
             json!({ "cord_id": w.cord, "hold_ids": [refused_hold["id"], edit_hold["id"]] }),
         )
         .await;

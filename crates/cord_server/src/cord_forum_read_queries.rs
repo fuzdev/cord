@@ -107,16 +107,16 @@ use crate::cord_space_queries::CordSpaceKind;
 use crate::cord_space_write::{CordSpaceWriter, query_cord_space_write_gate};
 
 /// The most posts one `cord_forum_read_set` names: a full page of
-/// `cord_forum_post_list`. The TS twin is `CORD_FORUM_READ_SEQS_MAX` in
+/// `cord_forum_post_find`. The TS twin is `CORD_FORUM_READ_SEQS_MAX` in
 /// `cord_action_specs.ts`.
 pub const CORD_FORUM_READ_SEQS_MAX: usize = 200;
 
-/// The most threads `cord_forum_unread_list` answers for one forum. The TS
+/// The most threads `cord_forum_unread_find` answers for one forum. The TS
 /// twin is `CORD_FORUM_UNREAD_THREADS_MAX` in `cord_action_specs.ts`.
 pub const CORD_FORUM_UNREAD_THREADS_MAX: usize = 100;
 
-/// The most unread posts `cord_forum_unread_list` and
-/// `cord_forum_thread_list` name in one thread. The TS twin is
+/// The most unread posts `cord_forum_unread_find` and
+/// `cord_forum_thread_find` name in one thread. The TS twin is
 /// `CORD_FORUM_UNREAD_SEQS_MAX` in `cord_action_specs.ts`.
 pub const CORD_FORUM_UNREAD_SEQS_MAX: usize = 100;
 
@@ -459,7 +459,7 @@ pub(crate) async fn query_cord_forum_threads_unread<C: GenericClient + ?Sized>(
 ///
 /// [`CordForumError::CordNotFound`] when the actor isn't in the cord, or a
 /// driver failure.
-pub async fn query_cord_forum_unread_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_forum_unread_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     actor_id: Uuid,

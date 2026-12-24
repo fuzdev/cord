@@ -41,7 +41,7 @@ import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
 	CORD_CHAT_UNREAD_COUNT_MAX,
 	type CordChatEventParams,
-	type CordChatUnreadListOutput
+	type CordChatUnreadFindOutput
 } from '../cord_action_specs.ts';
 import type { CordSpaceReadState, CordSpaceUnread } from './cord_space_read_states.ts';
 import { CordUnreadLoader, type CordUnreadSources } from './cord_unread_loader.svelte.ts';
@@ -91,7 +91,7 @@ export class CordChatReadState implements CordSpaceReadState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #log: CordUnreadSources['log'];
-	readonly #loader: CordUnreadLoader<CordChatUnreadListOutput, CordChatEventParams>;
+	readonly #loader: CordUnreadLoader<CordChatUnreadFindOutput, CordChatEventParams>;
 
 	readonly #marks: Map<Uuid, CordChatReadMarks> = new Map();
 	readonly #counted: Map<Uuid, CordChatReadCounted> = new Map();
@@ -105,7 +105,7 @@ export class CordChatReadState implements CordSpaceReadState {
 		this.#loader = new CordUnreadLoader({
 			...options,
 			name: 'cord_chat_read',
-			load: (cord_id) => options.api.cord_chat_unread_list({ cord_id }),
+			load: (cord_id) => options.api.cord_chat_unread_find({ cord_id }),
 			apply: (cord_id, output, heard) => this.#apply(cord_id, output, heard),
 			on_dropped: (cord_ids) => this.#drop(cord_ids)
 		});
@@ -334,7 +334,7 @@ export class CordChatReadState implements CordSpaceReadState {
 	 */
 	#apply(
 		cord_id: Uuid,
-		output: CordChatUnreadListOutput,
+		output: CordChatUnreadFindOutput,
 		heard: ReadonlyArray<CordChatEventParams>
 	): boolean {
 		const spaces = new Map([...this.spaces].filter(([, s]) => s.cord_id !== cord_id));

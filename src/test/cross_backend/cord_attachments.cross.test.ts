@@ -17,7 +17,7 @@ import {
 	CordChatAttachmentUploadOutput,
 	CordChatMessageCreateOutput,
 	CordChatMessageDeleteOutput,
-	CordChatMessageListOutput,
+	CordChatMessageFindOutput,
 	CordSpaceCreateOutput,
 	ERROR_CORD_CHAT_ATTACHMENT_NOT_FOUND,
 	ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
@@ -126,8 +126,8 @@ describe('cord chat attachments', () => {
 			{ ordinal: 1, name: 'drawing.svg', content_type: 'image/svg+xml', size: SVG.length }
 		]);
 		const listed = expect_output(
-			await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-			CordChatMessageListOutput
+			await call(fixture, bea, 'cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+			CordChatMessageFindOutput
 		);
 		assert.deepEqual(listed.messages, [message]);
 

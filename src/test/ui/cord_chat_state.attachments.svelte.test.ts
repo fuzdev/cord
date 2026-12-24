@@ -11,7 +11,7 @@ import {
 	ERROR_CORD_CHAT_ATTACHMENT_NOT_HELD,
 	type CordChatAttachmentInput,
 	type CordChatMessageJson,
-	type CordChatMessageListOutput
+	type CordChatMessageFindOutput
 } from '#lib/cord_action_specs.ts';
 import {
 	CordAttachmentUploads,
@@ -63,21 +63,21 @@ const mine_with_file = (m: CordChatMessageJson): CordChatMessageJson => ({
 
 type Api = ThrowingApi<FrontendActionsApi>;
 
-/** A chat API whose lists answer the page set, its creates and edits answered by hand. */
+/** A chat API whose finds answer the page set, its creates and edits answered by hand. */
 const create_held_api = () => {
 	const creates = hold_calls(['cord_chat_message_create'], to_written);
 	const updates = hold_calls(['cord_chat_message_update'], to_written);
-	let page: CordChatMessageListOutput = { messages: [], has_more: false };
+	let page: CordChatMessageFindOutput = { messages: [], has_more: false };
 	const api = create_stub_api<Api>({
 		...creates.methods,
 		...updates.methods,
-		cord_chat_message_list: () => Promise.resolve(page)
+		cord_chat_message_find: () => Promise.resolve(page)
 	});
 	return {
 		api,
 		creates: creates.calls,
 		updates: updates.calls,
-		set_page: (p: CordChatMessageListOutput) => (page = p)
+		set_page: (p: CordChatMessageFindOutput) => (page = p)
 	};
 };
 

@@ -2,7 +2,7 @@
  * A forum thread's posts as a tree, pure, so the thread state
  * (`cord_forum_thread_state.svelte.ts`) and its tests share one set of rules.
  *
- * A post comes in by a page of `cord_forum_post_list` (oldest first by
+ * A post comes in by a page of `cord_forum_post_find` (oldest first by
  * `seq`), by a push, by a catch-up, or as the answer to a write. Every way
  * merges by id (`to_newer_cord_forum_post`). A post's replies are kept in
  * `seq` order whatever order they arrived in.
@@ -197,7 +197,7 @@ const to_reading_order_from = (tree: CordForumTree, from: Uuid): Array<Uuid> => 
 };
 
 /**
- * Take a page of `cord_forum_post_list` read as the thread opens, showing
+ * Take a page of `cord_forum_post_find` read as the thread opens, showing
  * every post of it and any waiting one it gives a place, and moving
  * `loaded_through_seq` to the newest `seq` it held.
  *

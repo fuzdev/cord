@@ -28,7 +28,7 @@
 )]
 
 use crate::common::{
-    CordDispatcher, DB, Remover, account_of, add_member, assert_refused, cell_list_shows,
+    CordDispatcher, DB, Remover, account_of, add_member, assert_refused, cell_find_shows,
     commit_once_waited_on, create_cord, held_tx, purge_second, with_params,
 };
 use axum::http::StatusCode;
@@ -42,7 +42,7 @@ use cord_server::cord_space_queries::{
     query_cord_spaces,
 };
 use fuz_auth::ROLE_ADMIN;
-use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
+use fuz_cell::cell_grant_queries::query_cell_grant_find_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
 use fuz_db::{ActionDb, Pool};
@@ -106,7 +106,7 @@ async fn list(pool: &Pool, cord_id: Uuid) -> Vec<CordSpaceRow> {
     // predicate admits for any reader; membership is the scenarios' own
     query_cord_spaces(&client, cord_id, Uuid::nil(), CordKindMounts::ALL)
         .await
-        .expect("list")
+        .expect("find")
 }
 
 async fn names(pool: &Pool, cord_id: Uuid) -> Vec<String> {
@@ -297,7 +297,7 @@ async fn scenario_a_space_is_a_child_cell(pool: &Pool, den: &Den) {
     );
 
     let mut stamped: Vec<(String, CellGrantLevel)> =
-        query_cell_grant_list_for_cell(&client, space.id, None, None)
+        query_cell_grant_find_for_cell(&client, space.id, None, None)
             .await
             .expect("cell grants")
             .into_iter()
@@ -323,7 +323,7 @@ async fn scenario_a_space_is_a_child_cell(pool: &Pool, den: &Den) {
         (den.stranger, false),
     ] {
         assert_eq!(
-            cell_list_shows(pool, actor, space.id).await,
+            cell_find_shows(pool, actor, space.id).await,
             sees,
             "{actor}"
         );
@@ -887,7 +887,7 @@ impl Verbs {
     /// The ids of the spaces `actor` lists in `cord`.
     async fn listed(&self, actor: Uuid, cord: Uuid) -> Vec<Uuid> {
         let listed = self
-            .ok(actor, "cord_space_list", json!({ "cord_id": cord }))
+            .ok(actor, "cord_space_find", json!({ "cord_id": cord }))
             .await;
         listed["spaces"]
             .as_array()
@@ -897,7 +897,7 @@ impl Verbs {
             .collect()
     }
 
-    /// `cord_space_member_list` of `space` as `actor`.
+    /// `cord_space_member_find` of `space` as `actor`.
     async fn members(
         &self,
         actor: Uuid,
@@ -906,7 +906,7 @@ impl Verbs {
     ) -> Result<fuz_actions::ActionOutput, fuz_http::JsonrpcError> {
         self.call(
             actor,
-            "cord_space_member_list",
+            "cord_space_member_find",
             json!({ "cord_id": cord, "space_id": space }),
         )
         .await
@@ -925,7 +925,7 @@ impl Verbs {
     /// `actor`'s unread entry for `space`, if the list names it.
     async fn unread_in(&self, actor: Uuid, cord: Uuid, space: Uuid) -> Option<(i64, i64)> {
         let listed = self
-            .ok(actor, "cord_chat_unread_list", json!({ "cord_id": cord }))
+            .ok(actor, "cord_chat_unread_find", json!({ "cord_id": cord }))
             .await;
         listed["spaces"]
             .as_array()
@@ -952,7 +952,7 @@ impl Verbs {
     /// Whether the space `space` carries its member viewer grant.
     async fn has_member_grant(&self, space: Uuid) -> bool {
         let client = self.pool.get().await.expect("pool.get");
-        query_cell_grant_list_for_cell(&client, space, None, None)
+        query_cell_grant_find_for_cell(&client, space, None, None)
             .await
             .expect("cell grants")
             .iter()
@@ -1137,7 +1137,7 @@ async fn scenario_every_read_follows_the_list(verbs: &Verbs) {
         )
         .await;
     let created = verbs
-        .ok(n.owner, "cord_space_list", json!({ "cord_id": n.cord }))
+        .ok(n.owner, "cord_space_find", json!({ "cord_id": n.cord }))
         .await;
     let flags: Vec<bool> = created["spaces"]
         .as_array()
@@ -1163,7 +1163,7 @@ async fn scenario_every_read_follows_the_list(verbs: &Verbs) {
             "cord_chat_message_create",
             json!({ "body": "let me in", "nonce": "knock" }),
         ),
-        ("cord_chat_message_list", json!({})),
+        ("cord_chat_message_find", json!({})),
         ("cord_chat_read_set", json!({ "seq": 1 })),
         (
             "cord_chat_message_update",
@@ -1177,7 +1177,7 @@ async fn scenario_every_read_follows_the_list(verbs: &Verbs) {
             "cord_chat_reaction_add",
             json!({ "message_id": message["id"], "emoji": "\u{1F44D}" }),
         ),
-        ("cord_space_member_list", json!({})),
+        ("cord_space_member_find", json!({})),
     ] {
         let mut params = params;
         params["cord_id"] = json!(n.cord);

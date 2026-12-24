@@ -3,7 +3,7 @@
 //! What only the database can show: a created cord is a private root cell with
 //! no `created_by`, its creator holds `cord_owner` scoped to it (with the
 //! paired `scope_kind`), the three role-shaped `cell_grant` rows are stamped
-//! on it, and the spine's own visibility query (`query_cell_list`) admits
+//! on it, and the spine's own visibility query (`query_cell_find`) admits
 //! exactly the cord's members through those grants.
 //!
 //! Its scenarios run in order from one test function, over a database of
@@ -13,16 +13,16 @@
 //! written in the one `data`.
 
 use crate::common::{
-    CordDispatcher, DB, account_of, cell_list_shows, commit_once_waited_on, held_tx,
+    CordDispatcher, DB, account_of, cell_find_shows, commit_once_waited_on, held_tx,
 };
 use cord_server::cord_approval::query_cord_approval_set;
 use cord_server::cord_queries::{
-    CORD_CELL_KIND, CORD_STAMPED_GRANTS, query_cord_admin_list, query_cord_create, query_cord_get,
+    CORD_CELL_KIND, CORD_STAMPED_GRANTS, query_cord_admin_find, query_cord_create, query_cord_get,
     query_cord_rename, query_cords_by_ids,
 };
 use cord_server::roles::{CORD_MEMBER, CORD_OWNER, CORD_SCOPE_KIND};
 use fuz_auth::query_create_role_grant;
-use fuz_cell::cell_grant_queries::query_cell_grant_list_for_cell;
+use fuz_cell::cell_grant_queries::query_cell_grant_find_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
 use fuz_testing::{assert_rpc_ok, execute_sql, query_scalar, seed_actor};
@@ -91,7 +91,7 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
 
     // the stamped grants: one per cord role, role-shaped, scoped to the cord
     let mut stamped: Vec<(String, CellGrantLevel)> =
-        query_cell_grant_list_for_cell(&client, cord.id, None, None)
+        query_cell_grant_find_for_cell(&client, cord.id, None, None)
             .await
             .expect("cell grants")
             .into_iter()
@@ -147,15 +147,15 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
     .await
     .expect("member grant");
     assert!(
-        cell_list_shows(&pool, owner, cord.id).await,
+        cell_find_shows(&pool, owner, cord.id).await,
         "owner sees it"
     );
     assert!(
-        cell_list_shows(&pool, member, cord.id).await,
+        cell_find_shows(&pool, member, cord.id).await,
         "member sees it"
     );
     assert!(
-        !cell_list_shows(&pool, stranger, cord.id).await,
+        !cell_find_shows(&pool, stranger, cord.id).await,
         "a stranger doesn't"
     );
 
@@ -165,13 +165,13 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
         .expect("create second cord")
         .cord;
     assert!(
-        !cell_list_shows(&pool, stranger, cord.id).await,
+        !cell_find_shows(&pool, stranger, cord.id).await,
         "owning one cord doesn't reveal another"
     );
-    assert!(cell_list_shows(&pool, stranger, other.id).await);
+    assert!(cell_find_shows(&pool, stranger, other.id).await);
 
     // the ops list: every cord, newest first, with member counts
-    let admin_rows = query_cord_admin_list(&client).await.expect("admin list");
+    let admin_rows = query_cord_admin_find(&client).await.expect("admin find");
     let summary: Vec<(Uuid, i64)> = admin_rows
         .iter()
         .map(|r| (r.cord.id, r.member_count))
@@ -191,7 +191,7 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
         rows.iter().map(|r| r.member_count).collect()
     };
     assert_eq!(
-        counts(query_cord_admin_list(&client).await.expect("admin list")),
+        counts(query_cord_admin_find(&client).await.expect("admin find")),
         vec![1, 1]
     );
     client
@@ -203,7 +203,7 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
         .await
         .expect("soft-delete the stranger's account");
     assert_eq!(
-        counts(query_cord_admin_list(&client).await.expect("admin list")),
+        counts(query_cord_admin_find(&client).await.expect("admin find")),
         vec![0, 1],
         "a cord whose only member is gone counts zero"
     );

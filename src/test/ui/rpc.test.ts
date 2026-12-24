@@ -48,7 +48,7 @@ const create_rpc = (
 	};
 };
 
-/** Answers every `fetch` as `/api/rpc` would a `cord_list` with no cords, recording each URL. */
+/** Answers every `fetch` as `/api/rpc` would a `cord_find` with no cords, recording each URL. */
 const stub_http = (): Array<string> => {
 	const urls: Array<string> = [];
 	vi.stubGlobal('fetch', (input: string) => {
@@ -79,10 +79,10 @@ describe('create_cord_rpc', () => {
 		const urls = stub_http();
 		const { rpc, client } = create_rpc();
 		client.open();
-		const listed = rpc.api.cord_list({});
+		const listed = rpc.api.cord_find({});
 		await settle();
 		assert.strictEqual(client.requests.length, 1);
-		assert.strictEqual(client.requests[0]!.method, 'cord_list');
+		assert.strictEqual(client.requests[0]!.method, 'cord_find');
 		client.requests[0]!.resolve({ cords: [] });
 		assert.deepEqual(await listed, { cords: [] });
 		assert.deepEqual(urls, []);
@@ -91,11 +91,11 @@ describe('create_cord_rpc', () => {
 	test('signed in, a request while the socket connects waits for it, never HTTP', async () => {
 		const urls = stub_http();
 		const { rpc, client } = create_rpc();
-		const listed = rpc.api.cord_list({});
+		const listed = rpc.api.cord_find({});
 		await settle();
 		assert.strictEqual(client.requests.length, 0);
 		client.open();
-		assert.strictEqual(client.requests[0]!.method, 'cord_list');
+		assert.strictEqual(client.requests[0]!.method, 'cord_find');
 		client.requests[0]!.resolve({ cords: [] });
 		assert.deepEqual(await listed, { cords: [] });
 		assert.deepEqual(urls, []);
@@ -106,7 +106,7 @@ describe('create_cord_rpc', () => {
 		const { rpc, client } = create_rpc();
 		client.open();
 		client.close(1006);
-		const listed = rpc.api.cord_list({});
+		const listed = rpc.api.cord_find({});
 		await settle();
 		assert.strictEqual(client.requests.length, 0);
 		client.open();
@@ -119,15 +119,15 @@ describe('create_cord_rpc', () => {
 		const urls = stub_http();
 		const { rpc, client } = create_rpc({ signed_out: true });
 		assert.isUndefined(client);
-		assert.deepEqual(await rpc.api.cord_list({}), { cords: [] });
+		assert.deepEqual(await rpc.api.cord_find({}), { cords: [] });
 		assert.strictEqual(urls.length, 1);
-		assert.match(urls[0]!, /^\/api\/rpc\?.*method=cord_list/);
+		assert.match(urls[0]!, /^\/api\/rpc\?.*method=cord_find/);
 	});
 
 	test('a sign-out drops a waiting request rather than sending it over HTTP', async () => {
 		const urls = stub_http();
 		const { rpc, socket, client } = create_rpc();
-		const listed = rpc.api.cord_list({}).catch((e: unknown) => e);
+		const listed = rpc.api.cord_find({}).catch((e: unknown) => e);
 		await settle();
 		socket.set_account(null);
 		const error = await listed;
@@ -140,10 +140,10 @@ describe('create_cord_rpc', () => {
 	});
 
 	test('a request that waits out the timeout says it wasn’t sent', async () => {
-		expect_logged_error('[peer] send request failed: cord_list');
+		expect_logged_error('[peer] send request failed: cord_find');
 		stub_http();
 		const { rpc, timers } = create_rpc();
-		const listed = rpc.api.cord_list({}).catch((e: unknown) => e);
+		const listed = rpc.api.cord_find({}).catch((e: unknown) => e);
 		await settle();
 		timers.advance(CORD_SOCKET_WAIT_TIMEOUT);
 		assert.match(cord_error_text(to_request_error(await listed))!, /wasn't sent/);
@@ -213,14 +213,14 @@ describe('create_cord_rpc', () => {
 		assert.strictEqual(rpc.mounts.chat, false);
 		const error = await Promise.resolve()
 			.then(() =>
-				rpc.api.cord_chat_message_list({
+				rpc.api.cord_chat_message_find({
 					cord_id: ADA,
 					space_id: GRANT
 				})
 			)
 			.catch((e: unknown) => e);
 		assert.instanceOf(error, Error);
-		assert.match(error.message, /rpc method not found: cord_chat_message_list/);
+		assert.match(error.message, /rpc method not found: cord_chat_message_find/);
 		await settle();
 		assert.strictEqual(client.requests.length, 0, 'nothing is sent');
 	});

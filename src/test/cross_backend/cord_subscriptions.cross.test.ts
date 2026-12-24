@@ -32,7 +32,7 @@ import {
 	CordForumEventParams,
 	CordForumPostCreateWritten,
 	CordForumPostDeleteOutput,
-	CordForumPostListOutput,
+	CordForumPostFindOutput,
 	CordForumPostUpdateWritten,
 	CordForumThreadCreateWritten,
 	CordForumThreadUpdateOutput,
@@ -163,16 +163,16 @@ const socket_subscriptions_rpc = (socket: WsTransportClient): PresenceRpc => {
 /** The chat verbs `CordChatState` calls, over `socket`, as the RPC client sends them. */
 const socket_chat_api = (socket: WsTransportClient): ThrowingApi<FrontendActionsApi> =>
 	({
-		cord_chat_message_list: (input: WsClientRequestParams) =>
-			socket.request('cord_chat_message_list', input, { timeout_ms: WAIT_MS }),
+		cord_chat_message_find: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_message_find', input, { timeout_ms: WAIT_MS }),
 		cord_chat_message_create: (input: WsClientRequestParams) =>
 			socket.request('cord_chat_message_create', input, { timeout_ms: WAIT_MS }),
 		cord_chat_message_update: (input: WsClientRequestParams) =>
 			socket.request('cord_chat_message_update', input, { timeout_ms: WAIT_MS }),
 		cord_chat_message_delete: (input: WsClientRequestParams) =>
 			socket.request('cord_chat_message_delete', input, { timeout_ms: WAIT_MS }),
-		cord_chat_unread_list: (input: WsClientRequestParams) =>
-			socket.request('cord_chat_unread_list', input, { timeout_ms: WAIT_MS }),
+		cord_chat_unread_find: (input: WsClientRequestParams) =>
+			socket.request('cord_chat_unread_find', input, { timeout_ms: WAIT_MS }),
 		cord_chat_read_set: (input: WsClientRequestParams) =>
 			socket.request('cord_chat_read_set', input, { timeout_ms: WAIT_MS }),
 		cord_chat_reaction_add: (input: WsClientRequestParams) =>
@@ -364,11 +364,11 @@ describe("a cord's presence set over the WebSocket", () => {
 				);
 			const { post } = await reply();
 			const { thread } = expect_output(
-				await call(fixture, ada, 'cord_forum_post_list', {
+				await call(fixture, ada, 'cord_forum_post_find', {
 					...where,
 					thread_id: started.thread.id
 				}),
-				CordForumPostListOutput
+				CordForumPostFindOutput
 			);
 			assert.strictEqual(thread.reply_count, 1);
 			// a repeated nonce answers what it wrote and pushes nothing more
@@ -727,7 +727,7 @@ describe("a cord's presence set over the WebSocket", () => {
 		const follow_connection = (): void => subscriptions.client.sync_connection();
 		const chat = new CordChatState({
 			api: {
-				cord_chat_message_list: (input: unknown) => tab.request('cord_chat_message_list', input)
+				cord_chat_message_find: (input: unknown) => tab.request('cord_chat_message_find', input)
 			} as unknown as ThrowingApi<FrontendActionsApi>,
 			cord_id: cord.id,
 			space_id: table
@@ -1008,15 +1008,15 @@ describe("a cord's presence set over the WebSocket", () => {
 		await send(fixture, fixture, cord.id, snug, 'in the snug');
 		const socket = await open_socket(bea);
 		try {
-			let list_reads = 0;
+			let find_reads = 0;
 			const api = {
 				...socket_chat_api(socket),
 				// a refusal thrown as the RPC client throws it, its `data.reason` kept
-				cord_chat_message_list: (input: unknown) => {
-					list_reads++;
-					return request_rpc(socket, 'cord_chat_message_list', input);
+				cord_chat_message_find: (input: unknown) => {
+					find_reads++;
+					return request_rpc(socket, 'cord_chat_message_find', input);
 				},
-				cord_space_list: (input: unknown) => request_rpc(socket, 'cord_space_list', input)
+				cord_space_find: (input: unknown) => request_rpc(socket, 'cord_space_find', input)
 			} as unknown as ThrowingApi<FrontendActionsApi>;
 			const spaces = new CordSpacesState({ api, mounts: CORD_KIND_MOUNTS_ALL });
 			const subscriptions = new CordSubscriptionsState({
@@ -1088,10 +1088,10 @@ describe("a cord's presence set over the WebSocket", () => {
 			chat.set_subscribed((since ?? 0) + 1);
 			await until(() => gone.count > 0, 'the catch-up to stop');
 			assert.strictEqual(gone.count, 1);
-			const before = list_reads;
+			const before = find_reads;
 			chat.set_subscribed((since ?? 0) + 2);
 			await settle(socket);
-			assert.strictEqual(list_reads, before, 'nothing more read');
+			assert.strictEqual(find_reads, before, 'nothing more read');
 		} finally {
 			await socket.close();
 		}

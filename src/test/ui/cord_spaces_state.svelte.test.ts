@@ -12,7 +12,7 @@ import {
 	ERROR_CORD_SPACE_FORBIDDEN,
 	ERROR_CORD_SPACE_NAME_INVALID,
 	ERROR_CORD_SPACE_NOT_FOUND,
-	CordSpaceListOutput,
+	CordSpaceFindOutput,
 	type CordSpaceJson
 } from '#lib/cord_action_specs.ts';
 import { CORD_CATCH_UP_RETRY_DELAY } from '#lib/ui/cord_catch_up.svelte.ts';
@@ -37,8 +37,8 @@ const create_spaces_api = (initial: Record<string, Array<CordSpaceJson>>) => {
 	const by_cord = new Map(Object.entries(initial));
 	const calls: Array<string> = [];
 	const api = create_stub_api<ThrowingApi<FrontendActionsApi>>({
-		cord_space_list: (input: { cord_id: string }) => {
-			calls.push(`list:${input.cord_id}`);
+		cord_space_find: (input: { cord_id: string }) => {
+			calls.push(`find:${input.cord_id}`);
 			return Promise.resolve({ spaces: by_cord.get(input.cord_id) ?? [] });
 		},
 		cord_space_create: (input: { cord_id: string; name: string }) => {
@@ -68,8 +68,8 @@ const create_spaces_api = (initial: Record<string, Array<CordSpaceJson>>) => {
 };
 
 /** Lists answered by hand, in call order. */
-const hold_lists = () =>
-	hold_calls(['cord_space_list'], (spaces: Array<CordSpaceJson>) => ({ spaces }));
+const hold_finds = () =>
+	hold_calls(['cord_space_find'], (spaces: Array<CordSpaceJson>) => ({ spaces }));
 
 describe('CordSpacesState', () => {
 	test('fetch loads a cord’s spaces, which answer only for that cord', async () => {
@@ -105,7 +105,7 @@ describe('CordSpacesState', () => {
 
 	test('a space of a kind the build doesn’t know parses, and reads as no space', async () => {
 		// a server newer than the build answers a kind the build has never heard of
-		const { spaces } = parse_or_throw(CordSpaceListOutput, {
+		const { spaces } = parse_or_throw(CordSpaceFindOutput, {
 			spaces: [space(HEARTH, 'hearth'), { ...space(YARD, 'gallery'), kind: 'gallery' }]
 		});
 		const { api } = create_spaces_api({ [PORCH]: spaces });
@@ -135,7 +135,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: (input: { cord_id: string }) =>
+				cord_space_find: (input: { cord_id: string }) =>
 					new Promise((resolve) => {
 						finish[input.cord_id] = () =>
 							resolve({
@@ -160,7 +160,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: (input) => api.cord_space_list(input),
+				cord_space_find: (input) => api.cord_space_find(input),
 				cord_space_update: () => Promise.reject(rpc_error(ERROR_CORD_SPACE_FORBIDDEN))
 			})
 		});
@@ -179,9 +179,9 @@ describe('CordSpacesState', () => {
 		const { api, calls } = create_spaces_api({ [PORCH]: [] });
 		const state = new CordSpacesState({ mounts: CORD_KIND_MOUNTS_ALL, api });
 		await Promise.all([state.refresh(PORCH), state.refresh(PORCH)]);
-		assert.deepEqual(calls, [`list:${PORCH}`]);
+		assert.deepEqual(calls, [`find:${PORCH}`]);
 		await state.refresh(PORCH);
-		assert.deepEqual(calls, [`list:${PORCH}`, `list:${PORCH}`], 'a settled load runs again');
+		assert.deepEqual(calls, [`find:${PORCH}`, `find:${PORCH}`], 'a settled load runs again');
 	});
 
 	test('create_space adds a line at the end of the list without a reload', async () => {
@@ -194,7 +194,7 @@ describe('CordSpacesState', () => {
 			state.spaces.map((s) => s.name),
 			['hearth', 'loft']
 		);
-		assert.deepEqual(calls, [`list:${PORCH}`, 'create:loft']);
+		assert.deepEqual(calls, [`find:${PORCH}`, 'create:loft']);
 	});
 
 	test('create_space answers undefined for a space of a kind the build doesn’t mount', async () => {
@@ -210,7 +210,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () => Promise.resolve({ spaces: [] }),
+				cord_space_find: () => Promise.resolve({ spaces: [] }),
 				cord_space_create: () => Promise.reject(rpc_error(ERROR_CORD_SPACE_NAME_INVALID))
 			})
 		});
@@ -225,7 +225,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () => Promise.resolve({ spaces: [] }),
+				cord_space_find: () => Promise.resolve({ spaces: [] }),
 				cord_space_create: () =>
 					new Promise((resolve) => {
 						finish_create = () => resolve({ space: space(LOFT, 'loft') });
@@ -241,27 +241,27 @@ describe('CordSpacesState', () => {
 	});
 
 	test('a create that lands while a load runs reloads, so the older load can’t drop the new space', async () => {
-		const lists = hold_lists();
+		const finds = hold_finds();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				...lists.methods,
+				...finds.methods,
 				cord_space_create: () => Promise.resolve({ space: space(LOFT, 'loft') })
 			})
 		});
 		const first = state.fetch(PORCH);
-		lists.calls[0]!.answer([]);
+		finds.calls[0]!.answer([]);
 		await first;
 		const stale = state.fetch(PORCH); // reads the list before the create
 		assert.ok(await state.create_space('line', 'loft'));
-		assert.strictEqual(lists.calls.length, 3, 'the create started a reload');
-		lists.calls[1]!.answer([]); // the stale answer, without the loft
+		assert.strictEqual(finds.calls.length, 3, 'the create started a reload');
+		finds.calls[1]!.answer([]); // the stale answer, without the loft
 		await stale;
 		assert.deepEqual(
 			state.loaded_spaces(PORCH)?.map((s) => s.id),
 			[LOFT]
 		);
-		lists.calls[2]!.answer([space(LOFT, 'loft')]);
+		finds.calls[2]!.answer([space(LOFT, 'loft')]);
 		await wait();
 		assert.deepEqual(
 			state.loaded_spaces(PORCH)?.map((s) => s.id),
@@ -275,16 +275,16 @@ describe('CordSpacesState', () => {
 		await state.fetch(PORCH);
 		assert.isTrue(await state.rename_space(HEARTH, 'den'));
 		assert.strictEqual(state.get_space(PORCH, HEARTH)?.name, 'den');
-		assert.deepEqual(calls, [`list:${PORCH}`, `update:${HEARTH}`], 'no load ran, so no reload');
+		assert.deepEqual(calls, [`find:${PORCH}`, `update:${HEARTH}`], 'no load ran, so no reload');
 	});
 
 	test('a rename refused for a space that’s gone reloads the list', async () => {
-		let lists = 0;
+		let finds = 0;
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () =>
-					Promise.resolve({ spaces: lists++ === 0 ? [space(HEARTH, 'hearth')] : [] }),
+				cord_space_find: () =>
+					Promise.resolve({ spaces: finds++ === 0 ? [space(HEARTH, 'hearth')] : [] }),
 				cord_space_update: () => Promise.reject(rpc_error(ERROR_CORD_SPACE_NOT_FOUND))
 			})
 		});
@@ -300,24 +300,24 @@ describe('CordSpacesState', () => {
 	});
 
 	test('a rename that lands while a load runs reloads, so the older load can’t undo it', async () => {
-		const lists = hold_lists();
+		const finds = hold_finds();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				...lists.methods,
+				...finds.methods,
 				cord_space_update: () => Promise.resolve({ space: space(HEARTH, 'den') })
 			})
 		});
 		const first = state.fetch(PORCH);
-		lists.calls[0]!.answer([space(HEARTH, 'hearth')]);
+		finds.calls[0]!.answer([space(HEARTH, 'hearth')]);
 		await first;
 		const stale = state.fetch(PORCH); // reads the list before the rename
 		assert.isTrue(await state.rename_space(HEARTH, 'den'));
-		assert.strictEqual(lists.calls.length, 3, 'the rename started a reload');
-		lists.calls[1]!.answer([space(HEARTH, 'hearth')]); // the stale answer, with the old name
+		assert.strictEqual(finds.calls.length, 3, 'the rename started a reload');
+		finds.calls[1]!.answer([space(HEARTH, 'hearth')]); // the stale answer, with the old name
 		await stale;
 		assert.strictEqual(state.get_space(PORCH, HEARTH)?.name, 'den');
-		lists.calls[2]!.answer([space(HEARTH, 'den')]);
+		finds.calls[2]!.answer([space(HEARTH, 'den')]);
 		await wait();
 		assert.strictEqual(state.get_space(PORCH, HEARTH)?.name, 'den');
 	});
@@ -333,28 +333,28 @@ describe('CordSpacesState', () => {
 			state.spaces.map((s) => s.id),
 			[LOFT]
 		);
-		assert.deepEqual(calls, [`list:${PORCH}`, `delete:${HEARTH}`], 'no load ran, so no reload');
+		assert.deepEqual(calls, [`find:${PORCH}`, `delete:${HEARTH}`], 'no load ran, so no reload');
 	});
 
 	test('a delete that lands while a load runs reloads, so the older load can’t bring it back', async () => {
-		const lists = hold_lists();
+		const finds = hold_finds();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				...lists.methods,
+				...finds.methods,
 				cord_space_delete: () => Promise.resolve({ ok: true })
 			})
 		});
 		const first = state.fetch(PORCH);
-		lists.calls[0]!.answer([space(HEARTH, 'hearth')]);
+		finds.calls[0]!.answer([space(HEARTH, 'hearth')]);
 		await first;
 		const stale = state.fetch(PORCH); // reads the list before the delete
 		assert.isTrue(await state.delete_space(HEARTH));
-		assert.strictEqual(lists.calls.length, 3, 'the delete started a reload');
-		lists.calls[1]!.answer([space(HEARTH, 'hearth')]); // the stale answer, with the hearth
+		assert.strictEqual(finds.calls.length, 3, 'the delete started a reload');
+		finds.calls[1]!.answer([space(HEARTH, 'hearth')]); // the stale answer, with the hearth
 		await stale;
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
-		lists.calls[2]!.answer([]);
+		finds.calls[2]!.answer([]);
 		await wait();
 		assert.deepEqual(state.loaded_spaces(PORCH), []);
 	});
@@ -363,7 +363,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
+				cord_space_find: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
 				cord_space_delete: () => Promise.reject(rpc_error(ERROR_CORD_SPACE_NOT_FOUND))
 			})
 		});
@@ -377,7 +377,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
+				cord_space_find: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
 				cord_space_delete: () => Promise.reject(rpc_error(ERROR_CORD_SPACE_FORBIDDEN))
 			})
 		});
@@ -395,7 +395,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () => Promise.resolve({ spaces: [] }),
+				cord_space_find: () => Promise.resolve({ spaces: [] }),
 				cord_space_create: (input: { cord_id: string; name: string; restricted?: boolean }) => {
 					inputs.push(input);
 					return Promise.resolve({
@@ -425,7 +425,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
+				cord_space_find: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
 				cord_space_update: (input: { space_id: string; restricted?: boolean }) => {
 					inputs.push(input);
 					return Promise.resolve({
@@ -451,7 +451,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: (input: { cord_id: string }) => base.cord_space_list(input),
+				cord_space_find: (input: { cord_id: string }) => base.cord_space_find(input),
 				cord_space_update: () => Promise.reject(refusal)
 			})
 		});
@@ -459,11 +459,11 @@ describe('CordSpacesState', () => {
 		assert.isFalse(await state.set_restricted(HEARTH, true));
 		assert.isFalse(state.get_space(PORCH, HEARTH)?.restricted);
 		assert.isTrue(state.restrict.failed(HEARTH));
-		assert.deepEqual(calls, [`list:${PORCH}`]);
+		assert.deepEqual(calls, [`find:${PORCH}`]);
 		refusal = rpc_error(ERROR_CORD_SPACE_NOT_FOUND);
 		assert.isFalse(await state.set_restricted(HEARTH, true));
 		await wait();
-		assert.deepEqual(calls, [`list:${PORCH}`, `list:${PORCH}`]);
+		assert.deepEqual(calls, [`find:${PORCH}`, `find:${PORCH}`]);
 	});
 
 	test('set_approval sets a space’s switch, replacing it in the list; refused, it keeps it', async () => {
@@ -472,7 +472,7 @@ describe('CordSpacesState', () => {
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_space_list: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
+				cord_space_find: () => Promise.resolve({ spaces: [space(HEARTH, 'hearth')] }),
 				cord_space_approval_set: (input: { space_id: string; approval: 'cord' | 'always' }) => {
 					inputs.push(input);
 					if (refusal) return Promise.reject(refusal);
@@ -499,7 +499,7 @@ describe('CordSpacesState', () => {
 	});
 
 	test('reload loads the cord the state holds again, superseding a load on its way, and leaves another cord alone', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>(held.methods)
@@ -524,7 +524,7 @@ describe('CordSpacesState', () => {
 	});
 
 	test('a burst of reloads loads at most twice, the second after the first', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = new CordSpacesState({
 			mounts: CORD_KIND_MOUNTS_ALL,
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>(held.methods)
@@ -551,7 +551,7 @@ describe('CordSpacesState', () => {
 	describe('recheck_space', () => {
 		/** A state holding `PORCH`'s hearth, whose next loads the test answers. */
 		const open = async () => {
-			const { calls: lists, methods } = hold_lists();
+			const { calls: finds, methods } = hold_finds();
 			const timers = new FakeTimers();
 			const state = new CordSpacesState({
 				mounts: CORD_KIND_MOUNTS_ALL,
@@ -559,11 +559,11 @@ describe('CordSpacesState', () => {
 				api: create_stub_api<ThrowingApi<FrontendActionsApi>>(methods)
 			});
 			const first = state.fetch(PORCH);
-			lists[0]!.answer([space(HEARTH, 'hearth')]);
+			finds[0]!.answer([space(HEARTH, 'hearth')]);
 			await first;
 			const closed = new AbortController();
 			const shown = state.recheck_space(PORCH, HEARTH, closed.signal);
-			return { state, lists, timers, closed, shown };
+			return { state, finds, timers, closed, shown };
 		};
 
 		/** Let the first wait's length pass, and a load it let go be asked for. */
@@ -574,55 +574,55 @@ describe('CordSpacesState', () => {
 
 		test('answers whether the space is still shown, by a load of the list', async () => {
 			const still = await open();
-			still.lists[1]!.answer([space(HEARTH, 'hearth')]);
+			still.finds[1]!.answer([space(HEARTH, 'hearth')]);
 			assert.isTrue(await still.shown);
 			const gone = await open();
-			gone.lists[1]!.answer([]);
+			gone.finds[1]!.answer([]);
 			assert.isFalse(await gone.shown);
 			const out = await open();
-			out.lists[1]!.fail(rpc_error(ERROR_CORD_NOT_FOUND));
+			out.finds[1]!.fail(rpc_error(ERROR_CORD_NOT_FOUND));
 			assert.isFalse(await out.shown, 'out of the cord');
 			assert.strictEqual(out.timers.pending_count, 0);
 		});
 
 		test('tries a failed load again on a backoff, its error staying until one succeeds', async () => {
-			const { state, lists, timers, shown } = await open();
-			lists[1]!.fail(rpc_error('internal_error'));
+			const { state, finds, timers, shown } = await open();
+			finds[1]!.fail(rpc_error('internal_error'));
 			await wait();
 			await advance(timers);
-			assert.strictEqual(lists.length, 3);
+			assert.strictEqual(finds.length, 3);
 			assert.isNotNull(state.list_error_for(PORCH));
-			lists[2]!.fail(rpc_error('internal_error'));
+			finds[2]!.fail(rpc_error('internal_error'));
 			await wait();
 			await advance(timers);
-			assert.strictEqual(lists.length, 3, 'the wait doubled');
+			assert.strictEqual(finds.length, 3, 'the wait doubled');
 			await advance(timers);
-			lists[3]!.answer([space(HEARTH, 'hearth')]);
+			finds[3]!.answer([space(HEARTH, 'hearth')]);
 			assert.isTrue(await shown);
 			assert.isNull(state.list_error_for(PORCH));
 		});
 
 		test('a load a newer one supersedes says nothing, so it asks again', async () => {
-			const { state, lists, timers, shown } = await open();
+			const { state, finds, timers, shown } = await open();
 			void state.fetch(PORCH);
-			lists[1]!.answer([space(HEARTH, 'hearth')]);
+			finds[1]!.answer([space(HEARTH, 'hearth')]);
 			await wait();
 			await advance(timers);
-			assert.strictEqual(lists.length, 4);
-			lists[3]!.answer([]);
+			assert.strictEqual(finds.length, 4);
+			finds[3]!.answer([]);
 			assert.isFalse(await shown);
 		});
 
 		test('ends as its asker closes, the account changes, or the state moves to another cord', async () => {
 			const closing = await open();
-			closing.lists[1]!.fail(rpc_error('internal_error'));
+			closing.finds[1]!.fail(rpc_error('internal_error'));
 			await wait();
 			closing.closed.abort();
 			assert.isFalse(await closing.shown);
 			assert.strictEqual(closing.timers.pending_count, 0);
 
 			const switching = await open();
-			switching.lists[1]!.fail(rpc_error('internal_error'));
+			switching.finds[1]!.fail(rpc_error('internal_error'));
 			await wait();
 			switching.state.reset();
 			// the next account opens the same cord
@@ -633,13 +633,13 @@ describe('CordSpacesState', () => {
 			const moving = await open();
 			void moving.state.fetch(YARD);
 			// the load it was waiting on, aborted by the move
-			moving.lists[1]!.fail(new Error('aborted'));
+			moving.finds[1]!.fail(new Error('aborted'));
 			assert.isFalse(await moving.shown, 'without waiting on the other cord’s load');
 		});
 
 		test('another cord’s error doesn’t stay as the state moves to it', async () => {
-			const { state, lists, closed } = await open();
-			lists[1]!.fail(rpc_error('internal_error'));
+			const { state, finds, closed } = await open();
+			finds[1]!.fail(rpc_error('internal_error'));
 			await wait();
 			closed.abort();
 			void state.fetch(YARD);

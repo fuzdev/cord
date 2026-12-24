@@ -25,7 +25,7 @@
  * **Catching up** (`CordCatchUp`): on a new subscription to the cord
  * (`set_subscribed`) and as the page comes back into view (`set_visible`),
  * the state reads the threads that changed since it last read through
- * (`cord_forum_thread_change_list`), whichever order is shown.
+ * (`cord_forum_thread_change_find`), whichever order is shown.
  *
  * Changing the order forgets the threads loaded, and an answer for the order
  * before is dropped, as is any that comes once the page has closed
@@ -65,13 +65,13 @@ import type { Result } from '@fuzdev/fuz_util/result.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
-	CORD_FORUM_THREAD_LIST_LIMIT_MAX,
+	CORD_FORUM_THREAD_FIND_LIMIT_MAX,
 	type CordForumEventParams,
 	type CordForumPostJson,
-	type CordForumThreadChangeListOutput,
+	type CordForumThreadChangeFindOutput,
+	type CordForumThreadFindInput,
+	type CordForumThreadFindOutput,
 	type CordForumThreadJson,
-	type CordForumThreadListInput,
-	type CordForumThreadListOutput,
 	type CordForumThreadOrder,
 	type CordHoldJson
 } from '../cord_action_specs.ts';
@@ -125,7 +125,7 @@ export interface CordForumThreadsStateOptions {
 	 */
 	on_space_gone?: () => void;
 	/** Called with each page loaded or caught up on, for what's unread in its threads. */
-	on_page?: (page: CordForumThreadListOutput | CordForumThreadChangeListOutput) => void;
+	on_page?: (page: CordForumThreadFindOutput | CordForumThreadChangeFindOutput) => void;
 	/** Called with the hold a start was answered with as it waits for approval; omitted, nothing is told. */
 	on_held?: (hold: CordHoldJson) => void;
 	/**
@@ -147,7 +147,7 @@ export class CordForumThreadsState {
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #on_space_gone: (() => void) | null;
 	readonly #on_page:
-		((page: CordForumThreadListOutput | CordForumThreadChangeListOutput) => void) | null;
+		((page: CordForumThreadFindOutput | CordForumThreadChangeFindOutput) => void) | null;
 	readonly #on_held: ((hold: CordHoldJson) => void) | null;
 	readonly #is_held_create: (post: CordForumPostJson) => boolean;
 	readonly #nonces: CordForumNonces;
@@ -294,7 +294,7 @@ export class CordForumThreadsState {
 			return this.#catch_up.since;
 		});
 		await this.list.run(async (signal) => {
-			const page = await this.#api.cord_forum_thread_list({ cord_id, space_id, order }, { signal });
+			const page = await this.#api.cord_forum_thread_find({ cord_id, space_id, order }, { signal });
 			if (signal.aborted) return;
 			const started_through = await this.#read_started_through(order, page, signal);
 			if (signal.aborted) return;
@@ -332,12 +332,12 @@ export class CordForumThreadsState {
 		if (!this.loaded || !this.has_more || this.more.loading) return;
 		const cursor = this.#cursor;
 		if (!cursor) return;
-		const input: CordForumThreadListInput =
+		const input: CordForumThreadFindInput =
 			order === 'activity'
 				? { cord_id, space_id, order, ...to_activity_cursor(cursor) }
 				: { cord_id, space_id, order, before_seq: cursor.seq };
 		await this.more.run(async (signal) => {
-			const page = await this.#api.cord_forum_thread_list(input, { signal });
+			const page = await this.#api.cord_forum_thread_find(input, { signal });
 			if (signal.aborted) return;
 			this.#on_page?.(page);
 			this.#learn(page.threads);
@@ -543,7 +543,7 @@ export class CordForumThreadsState {
 	 */
 	async #read_started_through(
 		order: CordForumThreadOrder,
-		page: CordForumThreadListOutput,
+		page: CordForumThreadFindOutput,
 		signal: AbortSignal
 	): Promise<number> {
 		const newest = Math.max(0, ...page.threads.map((t) => t.activity_seq));
@@ -552,7 +552,7 @@ export class CordForumThreadsState {
 		}
 		const { cord_id, space_id } = this;
 		// past every pinned thread: the unpinned ones, the most active first
-		const below = await this.#api.cord_forum_thread_list(
+		const below = await this.#api.cord_forum_thread_find(
 			{ cord_id, space_id, order, before_pinned: true, before_activity_seq: 0, limit: 1 },
 			{ signal }
 		);
@@ -564,8 +564,8 @@ export class CordForumThreadsState {
 		const { cord_id, space_id } = this;
 		let after_changed_seq = this.#last_change;
 		for (;;) {
-			const page = await this.#api.cord_forum_thread_change_list(
-				{ cord_id, space_id, after_changed_seq, limit: CORD_FORUM_THREAD_LIST_LIMIT_MAX },
+			const page = await this.#api.cord_forum_thread_change_find(
+				{ cord_id, space_id, after_changed_seq, limit: CORD_FORUM_THREAD_FIND_LIMIT_MAX },
 				{ signal }
 			);
 			if (signal.aborted) return;

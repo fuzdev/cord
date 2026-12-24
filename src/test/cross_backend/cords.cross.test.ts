@@ -14,10 +14,10 @@ import {
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
 
 import {
-	CordAdminListOutput,
+	CordAdminFindOutput,
+	CordFindOutput,
 	CordGetOutput,
 	CordInviteAcceptOutput,
-	CordListOutput,
 	CordUpdateOutput,
 	ERROR_CORD_NAME_INVALID,
 	ERROR_CORD_NOT_FOUND
@@ -85,8 +85,8 @@ describe('cord_create', () => {
 		const res = await call(fixture, member, 'cord_create', { name: 'mine' });
 		assert_refused(res, ERROR_INSUFFICIENT_PERMISSIONS, JSONRPC_ERROR_CODES.forbidden);
 
-		const admin_list = await call(fixture, fixture, 'cord_admin_list', {});
-		assert.deepEqual(expect_output(admin_list, CordAdminListOutput).cords, [], 'no cord was made');
+		const admin_found = await call(fixture, fixture, 'cord_admin_find', {});
+		assert.deepEqual(expect_output(admin_found, CordAdminFindOutput).cords, [], 'no cord was made');
 	});
 
 	test('an invalid name is refused', async () => {
@@ -119,13 +119,13 @@ describe('cord names', () => {
 });
 
 describe('reading cords', () => {
-	test('the creator sees the cord in cord_list and can read it', async () => {
+	test('the creator sees the cord in cord_find and can read it', async () => {
 		const fixture = await setup_test();
 		const first = await create_cord(fixture, 'the porch');
 		const second = await create_cord(fixture, 'the stoop');
 
-		const list = await call(fixture, fixture, 'cord_list', {});
-		assert.deepEqual(expect_output(list, CordListOutput).cords, [first, second]);
+		const list = await call(fixture, fixture, 'cord_find', {});
+		assert.deepEqual(expect_output(list, CordFindOutput).cords, [first, second]);
 
 		const get = await call(fixture, fixture, 'cord_get', { cord_id: first.id });
 		assert.deepEqual(expect_output(get, CordGetOutput).cord, first);
@@ -136,8 +136,8 @@ describe('reading cords', () => {
 		const cord = await create_cord(fixture, 'the porch');
 		const member = await fixture.create_account({ username: 'member' });
 
-		const list = await call(fixture, member, 'cord_list', {});
-		assert.deepEqual(expect_output(list, CordListOutput).cords, []);
+		const list = await call(fixture, member, 'cord_find', {});
+		assert.deepEqual(expect_output(list, CordFindOutput).cords, []);
 
 		// the cord and a random id answer the same
 		for (const cord_id of [cord.id, crypto.randomUUID()]) {
@@ -214,14 +214,14 @@ describe('cord_update', () => {
 	});
 });
 
-describe('cord_admin_list', () => {
+describe('cord_admin_find', () => {
 	test('lists every cord with its member count, for instance admins only', async () => {
 		const fixture = await setup_test();
 		const first = await create_cord(fixture, 'the porch');
 		const second = await create_cord(fixture, 'the stoop');
 
-		const res = await call(fixture, fixture, 'cord_admin_list', {});
-		const cords = expect_output(res, CordAdminListOutput).cords;
+		const res = await call(fixture, fixture, 'cord_admin_find', {});
+		const cords = expect_output(res, CordAdminFindOutput).cords;
 		assert.deepEqual(
 			cords.map((c) => [c.id, c.name, c.member_count]),
 			[
@@ -232,7 +232,7 @@ describe('cord_admin_list', () => {
 		);
 
 		const member = await fixture.create_account({ username: 'member' });
-		const refused = await call(fixture, member, 'cord_admin_list', {});
+		const refused = await call(fixture, member, 'cord_admin_find', {});
 		assert.ok(!refused.ok);
 		assert.strictEqual(refused.error?.code, JSONRPC_ERROR_CODES.forbidden);
 	});
@@ -250,8 +250,8 @@ describe('instance admins and cords', () => {
 			'the member holds a global admin grant'
 		);
 
-		const list = await call(fixture, admin, 'cord_list', {});
-		assert.deepEqual(expect_output(list, CordListOutput).cords, []);
+		const list = await call(fixture, admin, 'cord_find', {});
+		assert.deepEqual(expect_output(list, CordFindOutput).cords, []);
 		const get = await call(fixture, admin, 'cord_get', { cord_id: cord.id });
 		assert.strictEqual(error_reason(get), ERROR_CORD_NOT_FOUND);
 		const update = await call(fixture, admin, 'cord_update', {
@@ -260,9 +260,9 @@ describe('instance admins and cords', () => {
 		});
 		assert.strictEqual(error_reason(update), ERROR_CORD_NOT_FOUND);
 
-		const admin_list = await call(fixture, admin, 'cord_admin_list', {});
+		const admin_found = await call(fixture, admin, 'cord_admin_find', {});
 		assert.deepEqual(
-			expect_output(admin_list, CordAdminListOutput).cords.map((c) => c.id),
+			expect_output(admin_found, CordAdminFindOutput).cords.map((c) => c.id),
 			[cord.id]
 		);
 	});

@@ -4,7 +4,7 @@
 //! What a lines-unmounted binary shows, over the same database a binary
 //! with every kind mounted wrote: its specs are every-kind's minus the room
 //! verbs, which answer as any unknown method does; a line reads as no space
-//! (left out of `cord_space_list`, `cord_space_not_found` to rename and
+//! (left out of `cord_space_find`, `cord_space_not_found` to rename and
 //! delete, still behind the cord's mask for anyone outside it); creating a
 //! line is refused as an unknown kind is; and remove, leave, and ban still
 //! commit, with no line to evict from. With every kind mounted, the line is
@@ -94,7 +94,7 @@ impl World {
 /// The names of the spaces `dispatcher` lists to `actor`.
 async fn space_names(dispatcher: &CordDispatcher, actor: Uuid, cord: Uuid) -> Vec<String> {
     let listed = dispatcher
-        .ok(actor, "cord_space_list", json!({ "cord_id": cord }))
+        .ok(actor, "cord_space_find", json!({ "cord_id": cord }))
         .await;
     listed["spaces"]
         .as_array()
@@ -234,7 +234,7 @@ async fn an_unmounted_kind_reads_as_no_space() {
         assert_rpc_err(
             &world
                 .all
-                .call(actor, "cord_space_list", json!({ "cord_id": cord }))
+                .call(actor, "cord_space_find", json!({ "cord_id": cord }))
                 .await,
             StatusCode::NOT_FOUND,
             ERROR_CORD_NOT_FOUND,
@@ -326,7 +326,7 @@ async fn a_chat_space_stands_alone_with_lines_unmounted() {
             .unmounted
             .call(
                 owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": shelf }),
             )
             .await,
@@ -389,7 +389,7 @@ async fn an_accept_commits_with_chat_unmounted() {
     assert_eq!(markers, 0);
     // so with chat mounted again, the history they joined over reads unread
     let unread = assert_rpc_ok(
-        all.call(joiner, "cord_chat_unread_list", json!({ "cord_id": cord }))
+        all.call(joiner, "cord_chat_unread_find", json!({ "cord_id": cord }))
             .await,
     );
     assert_eq!(unread["spaces"][0]["read_seq"], json!(0));
@@ -437,11 +437,11 @@ async fn an_accept_reads_through_the_mounted_kinds_alone() {
             .ok(joiner, "cord_invite_accept", json!({ "token": token }))
             .await;
         let chats = all
-            .ok(joiner, "cord_chat_unread_list", json!({ "cord_id": cord }))
+            .ok(joiner, "cord_chat_unread_find", json!({ "cord_id": cord }))
             .await;
         assert_eq!(chats["spaces"][0]["unread"], json!(0), "{username}");
         let forums = all
-            .ok(joiner, "cord_forum_unread_list", json!({ "cord_id": cord }))
+            .ok(joiner, "cord_forum_unread_find", json!({ "cord_id": cord }))
             .await;
         assert_eq!(
             forums["spaces"][0]["threads"].as_array().map(Vec::len),

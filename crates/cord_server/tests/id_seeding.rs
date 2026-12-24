@@ -228,7 +228,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
-        "cord_invite_list",
+        "cord_invite_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
@@ -236,7 +236,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "invite_id": w.row("invite_id")})]),
     ),
     (
-        "cord_member_list",
+        "cord_member_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
@@ -254,11 +254,11 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "actor_id": w.row("member_actor_id")})]),
     ),
     (
-        "cord_ban_list",
+        "cord_ban_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
-        "cord_former_member_list",
+        "cord_former_member_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
@@ -266,7 +266,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "actor_id": w.row("banned_actor_id")})]),
     ),
     (
-        "cord_space_list",
+        "cord_space_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
@@ -306,7 +306,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_space_member_list",
+        "cord_space_member_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id")})]),
     ),
     (
@@ -324,7 +324,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_chat_message_list",
+        "cord_chat_message_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id")})]),
     ),
     (
@@ -369,7 +369,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         ]),
     ),
     (
-        "cord_chat_unread_list",
+        "cord_chat_unread_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
@@ -383,7 +383,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_forum_thread_list",
+        "cord_forum_thread_find",
         seed!(|w| vec![json!({
             "cord_id": w.row("cord_id"),
             "space_id": w.row("forum_space_id"),
@@ -401,7 +401,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_forum_post_list",
+        "cord_forum_post_find",
         seed!(|w| vec![json!({
             "cord_id": w.row("cord_id"),
             "space_id": w.row("forum_space_id"),
@@ -435,7 +435,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_forum_thread_change_list",
+        "cord_forum_thread_change_find",
         seed!(|w| vec![json!({
             "cord_id": w.row("cord_id"),
             "space_id": w.row("forum_space_id"),
@@ -443,7 +443,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_forum_post_change_list",
+        "cord_forum_post_change_find",
         seed!(|w| vec![json!({
             "cord_id": w.row("cord_id"),
             "space_id": w.row("forum_space_id"),
@@ -478,7 +478,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_forum_unread_list",
+        "cord_forum_unread_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id")})]),
     ),
     (
@@ -494,7 +494,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_hold_list",
+        "cord_hold_find",
         seed!(|w| vec![json!({"cord_id": w.row("cord_id"), "space_id": w.row("chat_space_id")})]),
     ),
     (
@@ -533,7 +533,7 @@ const CORD_ID_SEEDERS: &[(&str, IdSeeder)] = &[
         })]),
     ),
     (
-        "cord_hold_context_list",
+        "cord_hold_context_find",
         seed!(|w| vec![json!({
             "cord_id": w.row("cord_id"),
             "hold_ids": [w.row("forum_hold_id")],

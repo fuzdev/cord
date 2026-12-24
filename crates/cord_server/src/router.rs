@@ -996,7 +996,7 @@ mod tests {
     fn action_registry_compiles_with_the_spine_surface() {
         let app = lazy_app();
         let registry = build_action_registry(&app, None, None).expect("registry compiles");
-        for method in ["heartbeat", "account_verify", "admin_account_list"] {
+        for method in ["heartbeat", "account_verify", "admin_account_find"] {
             assert!(registry.get(method).is_some(), "missing action {method}");
         }
         // every cord spec, however the list grows

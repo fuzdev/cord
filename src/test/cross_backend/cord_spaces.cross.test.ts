@@ -20,8 +20,8 @@ import {
 	CORD_SPACE_NAME_LENGTH_MAX,
 	CordSpaceCreateOutput,
 	CordSpaceDeleteOutput,
-	CordSpaceListOutput,
-	CordSpaceMemberListOutput,
+	CordSpaceFindOutput,
+	CordSpaceMemberFindOutput,
 	CordSpaceUpdateOutput,
 	ERROR_CORD_MEMBER_NOT_FOUND,
 	ERROR_CORD_NOT_FOUND,
@@ -55,12 +55,12 @@ const create_space = async (
 	).space;
 
 /** The cord's spaces, read by `caller`. */
-const list_spaces = async (
+const find_spaces = async (
 	fixture: Fixture,
 	caller: Caller,
 	cord_id: string
 ): Promise<Array<CordSpaceJson>> =>
-	expect_output(await call(fixture, caller, 'cord_space_list', { cord_id }), CordSpaceListOutput)
+	expect_output(await call(fixture, caller, 'cord_space_find', { cord_id }), CordSpaceFindOutput)
 		.spaces;
 
 describe('cord spaces', () => {
@@ -68,7 +68,7 @@ describe('cord spaces', () => {
 		const fixture = await setup_test();
 		const cord = await create_cord(fixture);
 
-		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), [], 'a new cord has none');
+		assert.deepEqual(await find_spaces(fixture, fixture, cord.id), [], 'a new cord has none');
 		const space = await create_space(fixture, fixture, cord.id, '  the hearth  ');
 		assert.deepEqual(
 			{ ...space, id: '', created_at: '' },
@@ -84,7 +84,7 @@ describe('cord spaces', () => {
 			}
 		);
 		const second = await create_space(fixture, fixture, cord.id, 'the stove');
-		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), [space, second], 'oldest first');
+		assert.deepEqual(await find_spaces(fixture, fixture, cord.id), [space, second], 'oldest first');
 
 		const renamed = expect_output(
 			await call(fixture, fixture, 'cord_space_update', {
@@ -100,7 +100,7 @@ describe('cord spaces', () => {
 			await call(fixture, fixture, 'cord_space_delete', { cord_id: cord.id, space_id: second.id }),
 			CordSpaceDeleteOutput
 		);
-		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), [renamed]);
+		assert.deepEqual(await find_spaces(fixture, fixture, cord.id), [renamed]);
 
 		// a deleted space is gone from every verb
 		assert_refused(
@@ -165,7 +165,7 @@ describe('cord spaces', () => {
 		await join_cord(fixture, cord.id, member);
 
 		const space = await create_space(fixture, steward, cord.id, 'the hearth');
-		assert.deepEqual(await list_spaces(fixture, member, cord.id), [space]);
+		assert.deepEqual(await find_spaces(fixture, member, cord.id), [space]);
 
 		for (const [method, params] of [
 			['cord_space_create', { cord_id: cord.id, kind: 'line', name: 'mine' }],
@@ -191,7 +191,7 @@ describe('cord spaces', () => {
 			await call(fixture, steward, 'cord_space_delete', { cord_id: cord.id, space_id: space.id }),
 			CordSpaceDeleteOutput
 		);
-		assert.deepEqual(await list_spaces(fixture, member, cord.id), []);
+		assert.deepEqual(await find_spaces(fixture, member, cord.id), []);
 	});
 
 	test('outside the cord, every space verb answers cord_not_found, whatever the space', async () => {
@@ -205,7 +205,7 @@ describe('cord spaces', () => {
 			// the cord and a random id answer the same
 			for (const cord_id of [cord.id, crypto.randomUUID()]) {
 				for (const [method, params] of [
-					['cord_space_list', { cord_id }],
+					['cord_space_find', { cord_id }],
 					['cord_space_create', { cord_id, kind: 'line', name: 'taken over' }],
 					['cord_space_update', { cord_id, space_id: space.id, name: 'taken over' }],
 					['cord_space_update', { cord_id, space_id: crypto.randomUUID(), name: 'taken over' }],
@@ -219,7 +219,7 @@ describe('cord spaces', () => {
 				}
 			}
 		}
-		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), [space], 'nothing changed');
+		assert.deepEqual(await find_spaces(fixture, fixture, cord.id), [space], 'nothing changed');
 	});
 
 	test('a space is reached only through its own cord', async () => {
@@ -244,8 +244,8 @@ describe('cord spaces', () => {
 				ERROR_CORD_SPACE_NOT_FOUND
 			);
 		}
-		assert.deepEqual(await list_spaces(fixture, fixture, other.id), [theirs]);
-		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), []);
+		assert.deepEqual(await find_spaces(fixture, fixture, other.id), [theirs]);
+		assert.deepEqual(await find_spaces(fixture, fixture, cord.id), []);
 	});
 
 	test('a bad name carries its reason; a bad kind carries none', async () => {
@@ -281,7 +281,7 @@ describe('cord spaces', () => {
 				JSON.stringify(kind)
 			);
 		}
-		assert.deepEqual(await list_spaces(fixture, fixture, cord.id), [space]);
+		assert.deepEqual(await find_spaces(fixture, fixture, cord.id), [space]);
 	});
 
 	test("a restricted space is its list's and its managers' alone", async () => {
@@ -308,15 +308,15 @@ describe('cord spaces', () => {
 		).space;
 		assert.strictEqual(closed.restricted, true);
 		for (const viewer of [fixture, steward, listed]) {
-			assert.deepEqual(await list_spaces(fixture, viewer, cord.id), [open, closed]);
+			assert.deepEqual(await find_spaces(fixture, viewer, cord.id), [open, closed]);
 		}
-		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open]);
+		assert.deepEqual(await find_spaces(fixture, unlisted, cord.id), [open]);
 
 		// past the cord's mask, a space they can't see is no space at all
 		const named = { cord_id: cord.id, space_id: closed.id };
 		for (const [method, params] of [
-			['cord_space_member_list', named],
-			['cord_chat_message_list', named],
+			['cord_space_member_find', named],
+			['cord_chat_message_find', named],
 			['cord_chat_message_create', { ...named, body: 'knock', nonce: 'knock' }],
 			['cord_chat_read_set', { ...named, seq: 0 }]
 		] as const) {
@@ -334,8 +334,8 @@ describe('cord spaces', () => {
 
 		const list = async (caller: Caller, space_id: string) =>
 			expect_output(
-				await call(fixture, caller, 'cord_space_member_list', { cord_id: cord.id, space_id }),
-				CordSpaceMemberListOutput
+				await call(fixture, caller, 'cord_space_member_find', { cord_id: cord.id, space_id }),
+				CordSpaceMemberFindOutput
 			);
 		assert.deepEqual(await list(listed, closed.id), {
 			restricted: true,
@@ -346,10 +346,10 @@ describe('cord spaces', () => {
 				...named,
 				actor_ids: [unlisted.actor.id]
 			}),
-			CordSpaceMemberListOutput
+			CordSpaceMemberFindOutput
 		);
 		assert.deepEqual(added.actor_ids, [listed.actor.id, unlisted.actor.id].sort());
-		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open, closed]);
+		assert.deepEqual(await find_spaces(fixture, unlisted, cord.id), [open, closed]);
 		for (const actor_ids of [[stranger.actor.id], [crypto.randomUUID()]]) {
 			assert_refused(
 				await call(fixture, fixture, 'cord_space_member_add', { ...named, actor_ids }),
@@ -370,9 +370,9 @@ describe('cord spaces', () => {
 				...named,
 				actor_ids: [unlisted.actor.id]
 			}),
-			CordSpaceMemberListOutput
+			CordSpaceMemberFindOutput
 		);
-		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open]);
+		assert.deepEqual(await find_spaces(fixture, unlisted, cord.id), [open]);
 
 		// opened, it's everyone's, and its list stays the managers' draft
 		const opened = expect_output(
@@ -380,7 +380,7 @@ describe('cord spaces', () => {
 			CordSpaceUpdateOutput
 		).space;
 		assert.deepEqual(opened, { ...closed, restricted: false });
-		assert.deepEqual(await list_spaces(fixture, unlisted, cord.id), [open, opened]);
+		assert.deepEqual(await find_spaces(fixture, unlisted, cord.id), [open, opened]);
 		assert.deepEqual(await list(unlisted, closed.id), { restricted: false, actor_ids: [] });
 		assert.deepEqual(await list(steward, closed.id), {
 			restricted: false,
@@ -449,6 +449,6 @@ describe('cord spaces', () => {
 			await call(fixture, fixture, 'cord_space_create', one_more),
 			CordSpaceCreateOutput
 		);
-		assert.strictEqual((await list_spaces(fixture, fixture, cord.id)).length, CORD_SPACE_COUNT_MAX);
+		assert.strictEqual((await find_spaces(fixture, fixture, cord.id)).length, CORD_SPACE_COUNT_MAX);
 	});
 });

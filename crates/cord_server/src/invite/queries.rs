@@ -377,7 +377,7 @@ pub async fn query_cord_invite_create<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError::Db`] on a driver failure.
-pub async fn query_cord_invite_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_invite_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
 ) -> Result<Vec<CordInviteWithCounts>, CellError> {

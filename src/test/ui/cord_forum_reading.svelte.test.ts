@@ -44,7 +44,7 @@ const create = (unread: Array<number> = [1, 2, 3, 4, 5], mentioning: Array<numbe
 	const through: Array<{ input: ThroughInput; answer: () => void; fail: () => void }> = [];
 	const read_state = new CordForumReadState({
 		api: create_stub_api<Api>({
-			cord_forum_unread_list: () => new Promise(() => {}),
+			cord_forum_unread_find: () => new Promise(() => {}),
 			cord_forum_thread_read_through: (input: ThroughInput) =>
 				new Promise<{ read_seq: number }>((resolve, reject) => {
 					through.push({

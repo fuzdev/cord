@@ -34,7 +34,7 @@ use crate::common::{
     DB, Remover, account_of, add_member, assert_refused, create_cord, held_tx, mint, purge_first,
 };
 use cord_server::cord_authz::{CordRole, cord_role_in};
-use cord_server::cord_ban_queries::{query_cord_ban_list, query_cord_banned};
+use cord_server::cord_ban_queries::{query_cord_ban_find, query_cord_banned};
 use cord_server::cord_member_queries::cord_offer_check;
 use cord_server::cord_member_queries::{
     CORD_REVOKE_REASON_BAN, CORD_REVOKE_REASON_LEAVE, CORD_REVOKE_REASON_REMOVE,
@@ -278,9 +278,9 @@ async fn bans_keep_their_account_out() {
 
     // the list: newest first, each naming its actor and who banned
     let client = pool.get().await.expect("pool.get");
-    let bans: Vec<(Uuid, Option<Uuid>)> = query_cord_ban_list(&client, cord.id)
+    let bans: Vec<(Uuid, Option<Uuid>)> = query_cord_ban_find(&client, cord.id)
         .await
-        .expect("list")
+        .expect("find")
         .iter()
         .map(|b| (b.actor_id, b.created_by))
         .collect();
@@ -293,9 +293,9 @@ async fn bans_keep_their_account_out() {
         ]
     );
     // each ban records its banner's role; a steward lifts no owner's ban
-    let roles: Vec<(Uuid, CordRole)> = query_cord_ban_list(&client, cord.id)
+    let roles: Vec<(Uuid, CordRole)> = query_cord_ban_find(&client, cord.id)
         .await
-        .expect("list")
+        .expect("find")
         .iter()
         .map(|b| (b.actor_id, b.banned_as))
         .collect();

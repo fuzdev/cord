@@ -12,7 +12,7 @@
 //!   names it.
 //! - `GET /api/attachments/{cord_id}/{space_id}/{message_id}/{ordinal}`
 //!   (and an optional `acting`): any credential a member's
-//!   `cord_chat_message_list` takes, but a scope-narrowed API token. The file
+//!   `cord_chat_message_find` takes, but a scope-narrowed API token. The file
 //!   at `ordinal` of a live message of that chat space, to a live member of
 //!   the cord who may see it, read afresh on every request.
 //! - `GET /api/attachments/{cord_id}/{space_id}/holds/{hold_id}/{ordinal}`

@@ -1,6 +1,6 @@
 /**
  * Reactive state for who sees the restricted spaces in view: each space's
- * list (`cord_space_member_list`, the members listed on it), loaded as a view
+ * list (`cord_space_member_find`, the members listed on it), loaded as a view
  * asks for it, and the changes the cord's owners and stewards make to it, by
  * deltas (`cord_space_member_add`, `cord_space_member_remove`).
  *
@@ -45,7 +45,7 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordMemberJson,
 	type CordKnownSpace,
-	type CordSpaceMemberListOutput
+	type CordSpaceMemberFindOutput
 } from '../cord_action_specs.ts';
 import { rpc_error_reason } from './cord_errors.ts';
 import {
@@ -83,9 +83,9 @@ export class CordSpaceAudienceState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 
 	/** Lists loading, by space id. */
-	readonly load: KeyedAsyncSlot<Uuid, CordSpaceMemberListOutput> = new KeyedAsyncSlot();
+	readonly load: KeyedAsyncSlot<Uuid, CordSpaceMemberFindOutput> = new KeyedAsyncSlot();
 	/** Changes to a list, by `to_cord_space_change_key`. */
-	readonly change: KeyedAsyncSlot<string, CordSpaceMemberListOutput> = new KeyedAsyncSlot();
+	readonly change: KeyedAsyncSlot<string, CordSpaceMemberFindOutput> = new KeyedAsyncSlot();
 
 	/** The lists held, by space id. */
 	lists: ReadonlyMap<Uuid, CordSpaceList> = $state.raw(new Map());
@@ -199,7 +199,7 @@ export class CordSpaceAudienceState {
 			const changing = this.#changes.has(space_id);
 			const began = this.#change_counts.get(space_id) ?? 0;
 			const output = await this.load.run(space_id, (signal) =>
-				this.#api.cord_space_member_list({ cord_id, space_id }, { signal })
+				this.#api.cord_space_member_find({ cord_id, space_id }, { signal })
 			);
 			if (epoch !== this.#epoch) return;
 			if (output === undefined) {

@@ -167,12 +167,12 @@ describe('to_cord_invite_minter', () => {
 
 describe('CordInvitesState', () => {
 	test('create_invite keeps the token once and prepends the link without a reload', async () => {
-		let lists = 0;
+		let finds = 0;
 		const older = invite({ id: '44444444-4444-4444-8444-444444444444' as Uuid });
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_invite_list: () => {
-					lists++;
+				cord_invite_find: () => {
+					finds++;
 					return Promise.resolve({ invites: [older] });
 				},
 				cord_invite_create: (input: { max_uses?: number }) =>
@@ -185,7 +185,7 @@ describe('CordInvitesState', () => {
 		await state.fetch(CORD_ID);
 		assert.isTrue(await state.create_invite({ cord_id: CORD_ID, max_uses: 5 }));
 		assert.strictEqual(state.minted?.token, 'tok_secret');
-		assert.strictEqual(lists, 1);
+		assert.strictEqual(finds, 1);
 		assert.deepEqual(
 			state.invites.map((i) => i.id),
 			[INVITE_ID, older.id]
@@ -201,7 +201,7 @@ describe('CordInvitesState', () => {
 		let answer_create!: () => void;
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_invite_list: () =>
+				cord_invite_find: () =>
 					Promise.resolve({ invites: minted ? [invite({ use_count: 1 })] : [] }),
 				cord_invite_create: async () => {
 					minted = true;
@@ -238,7 +238,7 @@ describe('CordInvitesState', () => {
 	test('revoke_invite updates the link in place', async () => {
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_invite_list: () => Promise.resolve({ invites: [invite()] }),
+				cord_invite_find: () => Promise.resolve({ invites: [invite()] }),
 				cord_invite_revoke: () =>
 					Promise.resolve({
 						invite: invite({ status: 'revoked', revoked_at: '2026-01-02T00:00:00Z' })
@@ -252,24 +252,24 @@ describe('CordInvitesState', () => {
 	});
 
 	test('a list read on its way as a revoke lands is read again, not kept', async () => {
-		const lists = hold_calls(['cord_invite_list']);
+		const finds = hold_calls(['cord_invite_find']);
 		const revoked = invite({ status: 'revoked', revoked_at: '2026-01-02T00:00:00Z' });
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				...lists.methods,
+				...finds.methods,
 				cord_invite_revoke: () => Promise.resolve({ invite: revoked })
 			})
 		});
 		const loading = state.fetch(CORD_ID);
-		lists.calls[0]!.answer({ invites: [invite()] });
+		finds.calls[0]!.answer({ invites: [invite()] });
 		await loading;
 		void state.fetch(CORD_ID);
 		assert.isTrue(await state.revoke_invite(INVITE_ID));
-		lists.calls[1]!.answer({ invites: [invite()] }); // read before the revoke
+		finds.calls[1]!.answer({ invites: [invite()] }); // read before the revoke
 		await wait();
 		assert.strictEqual(state.invites[0]?.status, 'revoked');
-		assert.strictEqual(lists.calls.length, 3, 'read again');
-		lists.calls[2]!.answer({ invites: [revoked] });
+		assert.strictEqual(finds.calls.length, 3, 'read again');
+		finds.calls[2]!.answer({ invites: [revoked] });
 		await wait();
 		assert.isTrue(state.list.succeeded);
 		assert.strictEqual(state.invites[0]?.status, 'revoked');
@@ -278,7 +278,7 @@ describe('CordInvitesState', () => {
 	test('fetching another cord forgets the minted link', async () => {
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_invite_list: () => Promise.resolve({ invites: [] }),
+				cord_invite_find: () => Promise.resolve({ invites: [] }),
 				cord_invite_create: () => Promise.resolve({ invite: invite(), token: 'tok' })
 			})
 		});
@@ -290,12 +290,12 @@ describe('CordInvitesState', () => {
 	});
 
 	test('a revoke of a link the server no longer has says so, to a manager, and reloads', async () => {
-		let lists = 0;
+		let finds = 0;
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_invite_list: () => {
-					lists++;
-					return Promise.resolve({ invites: lists === 1 ? [invite()] : [] });
+				cord_invite_find: () => {
+					finds++;
+					return Promise.resolve({ invites: finds === 1 ? [invite()] : [] });
 				},
 				cord_invite_revoke: () => Promise.reject(rpc_error(ERROR_CORD_INVITE_NOT_FOUND))
 			})
@@ -306,21 +306,21 @@ describe('CordInvitesState', () => {
 			cord_error_text(state.revoke.error(INVITE_ID), CORD_INVITE_REVOKE_REQUEST_ERROR_REASONS),
 			"That link's already gone."
 		);
-		assert.strictEqual(lists, 2);
+		assert.strictEqual(finds, 2);
 		assert.deepEqual(state.invites, []);
 	});
 
 	test('drops a late response, or a mint, for a cord the state has moved off', async () => {
 		const OTHER_CORD_ID = '22222222-2222-4222-8222-222222222222' as Uuid;
-		let release_list!: () => void;
+		let release_find!: () => void;
 		let release_create!: () => void;
-		const lists: Array<string> = [];
+		const finds: Array<string> = [];
 		const state = new CordInvitesState({
 			api: create_stub_api<ThrowingApi<FrontendActionsApi>>({
-				cord_invite_list: async (input: { cord_id: string }) => {
-					lists.push(input.cord_id);
-					if (input.cord_id === CORD_ID && lists.length === 1) {
-						await new Promise<void>((r) => (release_list = r));
+				cord_invite_find: async (input: { cord_id: string }) => {
+					finds.push(input.cord_id);
+					if (input.cord_id === CORD_ID && finds.length === 1) {
+						await new Promise<void>((r) => (release_find = r));
 						return { invites: [invite()] };
 					}
 					return { invites: [] };
@@ -334,12 +334,12 @@ describe('CordInvitesState', () => {
 		const first = state.fetch(CORD_ID);
 		const creating = state.create_invite({ cord_id: CORD_ID });
 		await state.fetch(OTHER_CORD_ID);
-		release_list();
+		release_find();
 		await first;
 		assert.deepEqual(state.invites, [], 'the first cord’s links stay out');
 		release_create();
 		assert.isFalse(await creating, 'moving to another cord drops the mint in flight');
 		assert.isNull(state.minted, 'the first cord’s new link isn’t shown on the other');
-		assert.deepEqual(lists, [CORD_ID, OTHER_CORD_ID]);
+		assert.deepEqual(finds, [CORD_ID, OTHER_CORD_ID]);
 	});
 });

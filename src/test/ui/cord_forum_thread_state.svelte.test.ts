@@ -6,7 +6,7 @@ import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 import { wait } from '@fuzdev/fuz_util/async.ts';
 
 import {
-	CORD_FORUM_POST_LIST_LIMIT_MAX,
+	CORD_FORUM_POST_FIND_LIMIT_MAX,
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordForumPostCreateOutput,
@@ -83,13 +83,13 @@ const to_written = (post: CordForumPostJson): CordForumPostCreateOutput => ({
 
 /**
  * An API whose answers the test gives by hand, in call order: the reads, a
- * page's (`cord_forum_post_list`) and a catch-up's
- * (`cord_forum_post_change_list`) in one list, each answering
+ * page's (`cord_forum_post_find`) and a catch-up's
+ * (`cord_forum_post_change_find`) in one list, each answering
  * `last_change` as its thread's `changed_seq`, and the creates.
  */
 const create_held_api = () => {
-	const lists = hold_calls(
-		['cord_forum_post_list', 'cord_forum_post_change_list'],
+	const finds = hold_calls(
+		['cord_forum_post_find', 'cord_forum_post_change_find'],
 		(posts: Array<CordForumPostJson>, has_more: boolean, thread = THREAD_JSON) => ({
 			thread,
 			posts,
@@ -100,8 +100,8 @@ const create_held_api = () => {
 	);
 	const creates = hold_calls(['cord_forum_post_create']);
 	return {
-		api: create_stub_api<Api>({ ...lists.methods, ...creates.methods }),
-		lists: lists.calls,
+		api: create_stub_api<Api>({ ...finds.methods, ...creates.methods }),
+		finds: finds.calls,
 		creates: creates.calls
 	};
 };
@@ -129,45 +129,45 @@ const open = async (posts: Array<CordForumPostJson>) => {
 		on_held: (hold) => held_holds.push(hold)
 	});
 	const fetched = state.fetch();
-	held.lists[0]!.answer(posts, false);
+	held.finds[0]!.answer(posts, false);
 	await fetched;
 	return { ...held, state, gone, held_holds };
 };
 
 describe('CordForumThreadState loading', () => {
 	test('reads every page before showing any', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS, page_size: 2 });
 		const fetched = state.fetch();
-		assert.deepEqual(lists[0]!.input, {
+		assert.deepEqual(finds[0]!.input, {
 			cord_id: PORCH,
 			space_id: GARDEN,
 			thread_id: THREAD,
 			after_seq: 0,
 			limit: 2
 		});
-		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], true);
+		finds[0]!.answer([post(1, null, 0), post(2, 1, 1)], true);
 		await wait();
 		// one page in, nothing shows
 		assert.isFalse(state.loaded);
 		assert.strictEqual(state.tree.posts.size, 0);
 		assert.strictEqual(state.opening, null);
-		assert.include(lists[1]!.input, { after_seq: 2 });
-		lists[1]!.answer([post(3, 2, 2), post(4, 3, 3)], true);
+		assert.include(finds[1]!.input, { after_seq: 2 });
+		finds[1]!.answer([post(3, 2, 2), post(4, 3, 3)], true);
 		await wait();
 		assert.isFalse(state.loaded);
-		assert.include(lists[2]!.input, { after_seq: 4 });
-		lists[2]!.answer([post(5, 4, 4)], false);
+		assert.include(finds[2]!.input, { after_seq: 4 });
+		finds[2]!.answer([post(5, 4, 4)], false);
 		await fetched;
 		assert.isTrue(state.loaded);
 		assert.strictEqual(state.opening?.seq, 1);
 		assert.deepEqual(state.thread, THREAD_JSON);
 		assert.strictEqual(state.tree.loaded_through_seq, 5);
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('each page is told of, with what it was read after, before any of it shows', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const pages: Array<[after_seq: number, seqs: Array<number>, shown: number]> = [];
 		const changes: Array<[seqs: Array<number>, shown: number]> = [];
 		const state = new CordForumThreadState({
@@ -179,16 +179,16 @@ describe('CordForumThreadState loading', () => {
 			on_changes: (page) => changes.push([page.posts.map((p) => p.seq), state.tree.posts.size])
 		});
 		const fetched = state.fetch();
-		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], true);
+		finds[0]!.answer([post(1, null, 0), post(2, 1, 1)], true);
 		await wait();
-		lists[1]!.answer([post(3, 1, 1)], false);
+		finds[1]!.answer([post(3, 1, 1)], false);
 		await fetched;
 		assert.deepEqual(pages, [
 			[0, [1, 2], 0],
 			[2, [3], 0]
 		]);
 		const caught = state.catch_up();
-		lists[2]!.answer([post(5, 1, 1)], false);
+		finds[2]!.answer([post(5, 1, 1)], false);
 		await caught;
 		// a catch-up's changes are told apart
 		assert.strictEqual(pages.length, 2);
@@ -197,15 +197,15 @@ describe('CordForumThreadState loading', () => {
 	});
 
 	test('a page saying more with nothing in it ends the read', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS });
 		const fetched = state.fetch();
-		lists[0]!.answer([post(1, null, 0)], true);
+		finds[0]!.answer([post(1, null, 0)], true);
 		await wait();
-		lists[1]!.answer([], true);
+		finds[1]!.answer([], true);
 		await fetched;
 		assert.isTrue(state.loaded);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 	});
 
 	test('holds replies at any depth, nested by what they answer', async () => {
@@ -253,11 +253,11 @@ describe('CordForumThreadState loading', () => {
 	});
 
 	test('a thread the space doesn’t hold is not found', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const gone = { count: 0 };
 		const state = new CordForumThreadState({ api, ...IDS, on_space_gone: () => gone.count++ });
 		const fetched = state.fetch();
-		lists[0]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
+		finds[0]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
 		await fetched;
 		assert.isTrue(state.not_found);
 		assert.isFalse(state.loaded);
@@ -265,7 +265,7 @@ describe('CordForumThreadState loading', () => {
 	});
 
 	test('a space gone is told once, and isn’t a missing thread', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const gone = { count: 0 };
 		const state = new CordForumThreadState({
 			api,
@@ -273,7 +273,7 @@ describe('CordForumThreadState loading', () => {
 			on_space_gone: () => gone.count++
 		});
 		const fetched = state.fetch();
-		lists[0]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		finds[0]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
 		await fetched;
 		assert.isFalse(state.not_found);
 		assert.strictEqual(gone.count, 1);
@@ -282,74 +282,74 @@ describe('CordForumThreadState loading', () => {
 			"That space is gone, or isn't open to you."
 		);
 		const again = state.fetch();
-		lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		finds[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
 		await again;
 		assert.strictEqual(gone.count, 1);
 	});
 
 	test('closing aborts the read, and its late answer changes nothing', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS });
 		const fetched = state.fetch();
 		state.dispose();
-		assert.isTrue(lists[0]!.signal?.aborted);
-		lists[0]!.answer([post(1, null, 0)], true);
+		assert.isTrue(finds[0]!.signal?.aborted);
+		finds[0]!.answer([post(1, null, 0)], true);
 		await fetched;
 		assert.isFalse(state.loaded);
 		assert.strictEqual(state.tree.posts.size, 0);
-		assert.strictEqual(lists.length, 1, 'no next page');
+		assert.strictEqual(finds.length, 1, 'no next page');
 	});
 });
 
 describe('CordForumThreadState catching up', () => {
 	test('reads every change past the first page’s, a page at a time, then past the last read', async () => {
-		const { state, lists } = await open([post(1, null, 0), post(2, 1, 1)]);
+		const { state, finds } = await open([post(1, null, 0), post(2, 1, 1)]);
 		const caught = state.catch_up();
-		assert.strictEqual(lists[1]!.method, 'cord_forum_post_change_list');
-		assert.deepEqual(lists[1]!.input, {
+		assert.strictEqual(finds[1]!.method, 'cord_forum_post_change_find');
+		assert.deepEqual(finds[1]!.input, {
 			cord_id: PORCH,
 			space_id: GARDEN,
 			thread_id: THREAD,
 			after_changed_seq: THREAD_JSON.changed_seq,
-			limit: CORD_FORUM_POST_LIST_LIMIT_MAX
+			limit: CORD_FORUM_POST_FIND_LIMIT_MAX
 		});
-		lists[1]!.answer([post(3, 1, 1)], true, thread_at(3, 4, { changed_seq: 6 }));
+		finds[1]!.answer([post(3, 1, 1)], true, thread_at(3, 4, { changed_seq: 6 }));
 		await wait();
 		// taken in as it arrives, waiting
 		assert.isFalse(state.tree.posts.has(id(3)));
 		assert.strictEqual(state.waiting_count, 1);
 		// on from the last change answered, not the page's newest
-		assert.include(lists[2]!.input, { after_changed_seq: 3 });
-		lists[2]!.answer([post(4, 3, 2)], false, thread_at(3, 4, { changed_seq: 6 }));
+		assert.include(finds[2]!.input, { after_changed_seq: 3 });
+		finds[2]!.answer([post(4, 3, 2)], false, thread_at(3, 4, { changed_seq: 6 }));
 		await caught;
 		// a change list moves no page cursor
 		assert.strictEqual(state.tree.loaded_through_seq, 2);
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 		assert.strictEqual(state.waiting_count, 2);
 		assert.deepEqual(state.show_waiting(), [id(3), id(4)]);
 		assert.strictEqual(state.waiting_count, 0);
 		// the next reads past what the whole read was caught up to
 		void state.catch_up();
-		assert.include(lists[3]!.input, { after_changed_seq: 6 });
+		assert.include(finds[3]!.input, { after_changed_seq: 6 });
 	});
 
 	test('the first page’s change number is the one read on from, a later page’s past changes to it', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS, page_size: 1 });
 		const fetched = state.fetch();
-		lists[0]!.answer([post(1, null, 0)], true, thread_at(1, 2, { changed_seq: 5 }));
+		finds[0]!.answer([post(1, null, 0)], true, thread_at(1, 2, { changed_seq: 5 }));
 		await wait();
-		lists[1]!.answer([post(2, 1, 1)], false, thread_at(1, 2, { changed_seq: 7 }));
+		finds[1]!.answer([post(2, 1, 1)], false, thread_at(1, 2, { changed_seq: 7 }));
 		await fetched;
 		void state.catch_up();
-		assert.include(lists[2]!.input, { after_changed_seq: 5 });
+		assert.include(finds[2]!.input, { after_changed_seq: 5 });
 	});
 
 	test('a missed edit, delete, and lock land in place by a catch-up, with nothing waiting', async () => {
-		const { state, lists } = await open([post(1, null, 0), post(2, 1, 1), post(3, 1, 1)]);
+		const { state, finds } = await open([post(1, null, 0), post(2, 1, 1), post(3, 1, 1)]);
 		const caught = state.catch_up();
 		const deleted = { body: '', deleted_at: '2026-01-01T00:00:03Z', deleted_by_author: false };
-		lists[1]!.answer(
+		finds[1]!.answer(
 			[
 				post(2, 1, 1, { body: 'better', revision: 1, changed_seq: 4 }),
 				post(3, 1, 1, { ...deleted, revision: 1, changed_seq: 5 })
@@ -365,14 +365,14 @@ describe('CordForumThreadState catching up', () => {
 	});
 
 	test('an own reply doesn’t move the tail, so what others wrote before it loads', async () => {
-		const { state, lists, creates } = await open([post(1, null, 0), post(2, 1, 1)]);
+		const { state, finds, creates } = await open([post(1, null, 0), post(2, 1, 1)]);
 		const sent = state.reply(id(1), 'mine');
 		creates[0]!.answer(to_written(post(5, 1, 1)));
 		if (sent.ok) await sent.settled;
 		assert.strictEqual(state.tree.loaded_through_seq, 2);
 		const caught = state.catch_up();
-		assert.include(lists[1]!.input, { after_changed_seq: THREAD_JSON.changed_seq });
-		lists[1]!.answer([post(3, 2, 2), post(4, 1, 1), post(5, 1, 1)], false);
+		assert.include(finds[1]!.input, { after_changed_seq: THREAD_JSON.changed_seq });
+		finds[1]!.answer([post(3, 2, 2), post(4, 1, 1), post(5, 1, 1)], false);
 		await caught;
 		assert.deepEqual(seqs(state.tree.replies.get(id(1))), [2, 5]);
 		state.show_waiting();
@@ -381,36 +381,36 @@ describe('CordForumThreadState catching up', () => {
 	});
 
 	test('coming back into view catches up; staying in view or first showing doesn’t', async () => {
-		const { state, lists } = await open([post(1, null, 0)]);
+		const { state, finds } = await open([post(1, null, 0)]);
 		state.set_visible(true);
 		state.set_visible(true);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		state.set_visible(false);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		state.set_visible(true);
-		assert.strictEqual(lists.length, 2);
-		assert.include(lists[1]!.input, { after_changed_seq: 1 });
+		assert.strictEqual(finds.length, 2);
+		assert.include(finds[1]!.input, { after_changed_seq: 1 });
 	});
 
 	test('reads nothing before the thread has loaded, or while a read is on its way', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS });
 		await state.catch_up();
-		assert.strictEqual(lists.length, 0);
+		assert.strictEqual(finds.length, 0);
 		const fetched = state.fetch();
 		await state.catch_up();
-		assert.strictEqual(lists.length, 1);
-		lists[0]!.answer([post(1, null, 0)], false);
+		assert.strictEqual(finds.length, 1);
+		finds[0]!.answer([post(1, null, 0)], false);
 		await fetched;
 		void state.catch_up();
 		void state.catch_up();
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 	});
 
 	test('a catch-up finding the thread gone turns it not found', async () => {
-		const { state, lists } = await open([post(1, null, 0)]);
+		const { state, finds } = await open([post(1, null, 0)]);
 		const caught = state.catch_up();
-		lists[1]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
+		finds[1]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
 		await caught;
 		assert.isTrue(state.not_found);
 	});
@@ -538,7 +538,7 @@ const open_live = async (
 		is_held_create: (p) => held_nonces.has(p.nonce)
 	});
 	const fetched = state.fetch();
-	held.lists[0]!.answer(posts, false, thread);
+	held.finds[0]!.answer(posts, false, thread);
 	await fetched;
 	const push = (p: CordForumPostJson, t: CordForumThreadJson): void =>
 		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: t, post: p });
@@ -589,7 +589,7 @@ describe('CordForumThreadState holding what others write', () => {
 	});
 
 	test('a reply pushed before its parent isn’t counted until the parent comes', async () => {
-		const { state, push, timers, lists } = await open_live([post(1, null, 0)]);
+		const { state, push, timers, finds } = await open_live([post(1, null, 0)]);
 		push(post(3, 2, 2, by_bea), thread_at(2, 3));
 		assert.strictEqual(state.waiting_count, 0);
 		assert.deepEqual(state.show_waiting(), []);
@@ -600,7 +600,7 @@ describe('CordForumThreadState holding what others write', () => {
 		assert.deepEqual(seqs(state.show_waiting()), [2, 3]);
 		// whole again within the grace, so nothing is read
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 4);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 
 	test('a push for another thread, space, or cord changes nothing', async () => {
@@ -620,7 +620,7 @@ describe('CordForumThreadState holding what others write', () => {
 	});
 
 	test('a push while the thread loads joins it as it’s first shown', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS, timers: new FakeTimers() });
 		const fetched = state.fetch();
 		const push = (p: CordForumPostJson, t: CordForumThreadJson): void =>
@@ -630,7 +630,7 @@ describe('CordForumThreadState holding what others write', () => {
 		assert.isFalse(state.loaded);
 		assert.strictEqual(state.waiting_count, 0);
 		// the page was read before either
-		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], false, thread_at(1, 2));
+		finds[0]!.answer([post(1, null, 0), post(2, 1, 1)], false, thread_at(1, 2));
 		await fetched;
 		assert.strictEqual(state.waiting_count, 0);
 		assert.deepEqual(shape(to_cord_forum_nodes(state.tree, 5)), [
@@ -659,7 +659,7 @@ describe('CordForumThreadState taking what changes', () => {
 	const gone = thread_at(1, 2, { title: '', live_count: 0, changed_seq: 9 });
 
 	test('an edit and a delete land in place, and nothing waits or is read', async () => {
-		const { state, push, timers, lists } = await open_live([
+		const { state, push, timers, finds } = await open_live([
 			post(1, null, 0),
 			post(2, 1, 1, by_bea),
 			post(3, 2, 2)
@@ -680,7 +680,7 @@ describe('CordForumThreadState taking what changes', () => {
 		assert.strictEqual(state.waiting_count, 0);
 		assert.deepEqual(shape(to_cord_forum_nodes(state.tree, 5)), [[2, false, [[3, false, []]]]]);
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 4);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 
 	test('a lock or a pin has no post, and changes the thread alone', async () => {
@@ -701,7 +701,7 @@ describe('CordForumThreadState taking what changes', () => {
 	});
 
 	test('its last post deleted, an open thread is not found, and stays so', async () => {
-		const { state, timers, lists } = await open_live([post(1, null, 0), post(2, 1, 1)]);
+		const { state, timers, finds } = await open_live([post(1, null, 0), post(2, 1, 1)]);
 		state.set_subscribed(1);
 		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: gone, post: null });
 		assert.isTrue(state.not_found);
@@ -713,22 +713,22 @@ describe('CordForumThreadState taking what changes', () => {
 			post: null
 		});
 		assert.isTrue(state.not_found);
-		const read = lists.length;
+		const read = finds.length;
 		state.set_subscribed(2);
 		timers.advance(60_000);
-		assert.strictEqual(lists.length, read);
+		assert.strictEqual(finds.length, read);
 	});
 
 	test('one whose last post is deleted as it loads opens as not found', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS, timers: new FakeTimers() });
 		const fetched = state.fetch();
 		state.receive({ cord_id: PORCH, space_id: GARDEN, thread: gone, post: null });
-		lists[0]!.answer([post(1, null, 0), post(2, 1, 1)], false, thread_at(1, 2));
+		finds[0]!.answer([post(1, null, 0), post(2, 1, 1)], false, thread_at(1, 2));
 		await fetched;
 		assert.isTrue(state.not_found);
 		// its count short of what's held or not, nothing is read again
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 });
 
@@ -782,13 +782,13 @@ describe('CordForumThreadState showing this tab’s own', () => {
 	});
 
 	test('one whose outcome was unknown, found by a catch-up, shows and is told with its text', async () => {
-		const { state, lists, creates, landed } = await open_live([post(1, null, 0)]);
+		const { state, finds, creates, landed } = await open_live([post(1, null, 0)]);
 		const sent = state.reply(id(1), 'hello');
 		creates[0]!.fail(lost());
 		const settled = sent.ok ? await sent.settled : null;
 		assert.isFalse(settled?.ok);
 		const caught = state.catch_up();
-		lists[1]!.answer(
+		finds[1]!.answer(
 			[post(2, 1, 1, by_bea), post(3, 1, 1, { nonce: 'nonce1' })],
 			false,
 			thread_at(2, 3)
@@ -816,7 +816,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 	});
 
 	test('with no actor known a push settles nothing, and the answer shows the reply', async () => {
-		const { api, lists, creates } = create_held_api();
+		const { api, finds, creates } = create_held_api();
 		const state = new CordForumThreadState({
 			api,
 			...IDS,
@@ -824,7 +824,7 @@ describe('CordForumThreadState showing this tab’s own', () => {
 			create_nonce: () => 'nonce1'
 		});
 		const fetched = state.fetch();
-		lists[0]!.answer([post(1, null, 0)], false);
+		finds[0]!.answer([post(1, null, 0)], false);
 		await fetched;
 		const sent = state.reply(id(1), 'hello');
 		const mine = post(2, 1, 1, { nonce: 'nonce1' });
@@ -839,77 +839,77 @@ describe('CordForumThreadState showing this tab’s own', () => {
 
 describe('CordForumThreadState following the subscription', () => {
 	test('a new subscription catches up, one the load was read under doesn’t', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS, timers: new FakeTimers() });
 		state.set_subscribed(1);
 		const fetched = state.fetch();
-		lists[0]!.answer([post(1, null, 0)], false);
+		finds[0]!.answer([post(1, null, 0)], false);
 		await fetched;
 		state.set_subscribed(1);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		state.set_subscribed(null);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		state.set_subscribed(2);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 		state.set_subscribed(2);
-		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(1, 2));
+		finds[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(1, 2));
 		await wait();
-		assert.strictEqual(lists.length, 2, 'asked for once');
+		assert.strictEqual(finds.length, 2, 'asked for once');
 		assert.strictEqual(state.waiting_count, 1);
 	});
 
 	test('a subscription answered while the thread loads is read for after it', async () => {
-		const { api, lists } = create_held_api();
+		const { api, finds } = create_held_api();
 		const state = new CordForumThreadState({ api, ...IDS, timers: new FakeTimers() });
 		const fetched = state.fetch();
 		state.set_subscribed(1);
-		assert.strictEqual(lists.length, 1);
-		lists[0]!.answer([post(1, null, 0)], false);
+		assert.strictEqual(finds.length, 1);
+		finds[0]!.answer([post(1, null, 0)], false);
 		await fetched;
-		assert.strictEqual(lists.length, 2);
-		assert.strictEqual(lists[1]!.method, 'cord_forum_post_change_list');
+		assert.strictEqual(finds.length, 2);
+		assert.strictEqual(finds[1]!.method, 'cord_forum_post_change_find');
 	});
 
 	test('a newer subscription during a catch-up reads again after it', async () => {
-		const { state, lists } = await open_live([post(1, null, 0)]);
+		const { state, finds } = await open_live([post(1, null, 0)]);
 		state.set_subscribed(1);
 		state.set_subscribed(2);
-		assert.strictEqual(lists.length, 2);
-		lists[1]!.answer([], false);
+		assert.strictEqual(finds.length, 2);
+		finds[1]!.answer([], false);
 		await wait();
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer([], false);
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.answer([], false);
 		await wait();
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('a failed catch-up is tried again on a backoff, its words staying until one succeeds', async () => {
-		const { state, lists, timers } = await open_live([post(1, null, 0)]);
+		const { state, finds, timers } = await open_live([post(1, null, 0)]);
 		state.set_subscribed(1);
 		let delay = CORD_CATCH_UP_RETRY_DELAY;
 		for (let tries = 2; tries < 10; tries++) {
-			assert.strictEqual(lists.length, tries);
-			lists[tries - 1]!.fail(lost());
+			assert.strictEqual(finds.length, tries);
+			finds[tries - 1]!.fail(lost());
 			await wait();
 			assert.ok(state.catching_up.error);
 			timers.advance(delay - 1);
-			assert.strictEqual(lists.length, tries, 'not before its delay');
+			assert.strictEqual(finds.length, tries, 'not before its delay');
 			timers.advance(1);
 			assert.ok(state.catching_up.error, 'still said while it’s tried again');
 			delay = Math.min(delay * 2, CORD_CATCH_UP_RETRY_DELAY_MAX);
 		}
-		lists.at(-1)!.answer([], false);
+		finds.at(-1)!.answer([], false);
 		await wait();
 		assert.isNull(state.catching_up.error);
-		const { length } = lists;
+		const { length } = finds;
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX * 2);
-		assert.strictEqual(lists.length, length);
+		assert.strictEqual(finds.length, length);
 	});
 
 	test('a space gone ends the reads and is told once; resume reads again', async () => {
-		const { state, lists, timers, gone, push } = await open_live([post(1, null, 0)]);
+		const { state, finds, timers, gone, push } = await open_live([post(1, null, 0)]);
 		state.set_subscribed(1);
-		lists[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		finds[1]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
 		await wait();
 		assert.strictEqual(gone.count, 1);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX * 2);
@@ -918,13 +918,13 @@ describe('CordForumThreadState following the subscription', () => {
 		state.set_visible(true);
 		push(post(3, 1, 1, by_bea), thread_at(2, 3));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 		state.resume();
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('a reply refused because the space is gone ends the reads as well', async () => {
-		const { state, lists, creates, timers, gone, push } = await open_live([post(1, null, 0)]);
+		const { state, finds, creates, timers, gone, push } = await open_live([post(1, null, 0)]);
 		push(post(3, 1, 1, by_bea), thread_at(2, 3));
 		const sent = state.reply(id(1), 'hello');
 		creates[0]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
@@ -932,37 +932,37 @@ describe('CordForumThreadState following the subscription', () => {
 		assert.strictEqual(gone.count, 1);
 		assert.strictEqual(timers.pending_count, 0);
 		state.set_subscribed(1);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 
 	test('a thread gone ends the reads too', async () => {
-		const { state, lists, timers } = await open_live([post(1, null, 0)]);
+		const { state, finds, timers } = await open_live([post(1, null, 0)]);
 		state.set_subscribed(1);
-		lists[1]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
+		finds[1]!.fail(rpc_error(ERROR_CORD_FORUM_THREAD_NOT_FOUND));
 		await wait();
 		assert.isTrue(state.not_found);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
 		state.set_subscribed(2);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 	});
 
 	test('closing mid-read drops its answer, and leaves nothing waiting on a timer', async () => {
-		const { state, lists, timers, push } = await open_live([post(1, null, 0)]);
+		const { state, finds, timers, push } = await open_live([post(1, null, 0)]);
 		push(post(3, 1, 1, by_bea), thread_at(2, 3));
 		assert.strictEqual(timers.pending_count, 1);
 		state.set_subscribed(1);
 		state.dispose();
 		assert.strictEqual(timers.pending_count, 0);
-		assert.isTrue(lists[1]!.signal?.aborted);
+		assert.isTrue(finds[1]!.signal?.aborted);
 		const { thread, tree } = state;
-		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(2, 3));
+		finds[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(2, 3));
 		await wait();
 		push(post(4, 1, 1, by_bea), thread_at(3, 4));
 		state.set_subscribed(2);
 		assert.strictEqual(state.thread, thread);
 		assert.strictEqual(state.tree, tree);
 		assert.strictEqual(timers.pending_count, 0);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 	});
 
 	test('a reply unknown as the page closes is let go from no form', async () => {
@@ -978,49 +978,49 @@ describe('CordForumThreadState following the subscription', () => {
 
 describe('CordForumThreadState holding fewer posts than it counts', () => {
 	test('a push that missed an earlier one reads for it after the grace, past the hole', async () => {
-		const { state, push, lists, timers } = await open_live([post(1, null, 0), post(2, 1, 1)]);
+		const { state, push, finds, timers } = await open_live([post(1, null, 0), post(2, 1, 1)]);
 		push(post(5, 1, 1, by_bea), thread_at(3, 5));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE - 1);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 		timers.advance(1);
-		assert.strictEqual(lists.length, 2);
-		assert.strictEqual(lists[1]!.method, 'cord_forum_post_change_list');
-		lists[1]!.answer([post(4, 1, 1, by_bea), post(5, 1, 1, by_bea)], false, thread_at(3, 5));
+		assert.strictEqual(finds.length, 2);
+		assert.strictEqual(finds[1]!.method, 'cord_forum_post_change_find');
+		finds[1]!.answer([post(4, 1, 1, by_bea), post(5, 1, 1, by_bea)], false, thread_at(3, 5));
 		await wait();
 		assert.strictEqual(state.waiting_count, 2);
 		assert.deepEqual(seqs(state.show_waiting()), [4, 5]);
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 4);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 	});
 
 	test('a late push within the grace needs no read', async () => {
-		const { state, push, lists, timers } = await open_live([post(1, null, 0)]);
+		const { state, push, finds, timers } = await open_live([post(1, null, 0)]);
 		push(post(3, 1, 1, by_bea), thread_at(2, 3));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE / 2);
 		push(post(2, 1, 1, by_bea), thread_at(1, 2));
 		assert.strictEqual(timers.pending_count, 0);
 		assert.strictEqual(state.waiting_count, 2);
-		assert.strictEqual(lists.length, 1);
+		assert.strictEqual(finds.length, 1);
 	});
 
 	test('a count that can’t be met is read for once for each copy of the thread', async () => {
-		const { push, lists, timers } = await open_live([post(1, null, 0)]);
+		const { push, finds, timers } = await open_live([post(1, null, 0)]);
 		push(post(2, 1, 1, by_bea), thread_at(9, 2));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
-		assert.strictEqual(lists.length, 2);
-		lists[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(9, 2));
+		assert.strictEqual(finds.length, 2);
+		finds[1]!.answer([post(2, 1, 1, by_bea)], false, thread_at(9, 2));
 		await wait();
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
 		push(post(2, 1, 1, by_bea), thread_at(9, 2));
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY_MAX);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 		push(post(3, 1, 1, by_bea), thread_at(10, 3));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('a reply held without its parent is read for, though an own reply not yet counted makes up the number', async () => {
-		const { state, push, lists, creates, timers } = await open_live([post(1, null, 0)]);
+		const { state, push, finds, creates, timers } = await open_live([post(1, null, 0)]);
 		const sent = state.reply(id(1), 'hello');
 		creates[0]!.answer(to_written(post(4, 1, 1, { nonce: 'nonce1' })));
 		if (sent.ok) await sent.settled;
@@ -1029,27 +1029,27 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 		assert.strictEqual(state.tree.posts.size + state.tree.waiting.size, 3);
 		assert.strictEqual(state.waiting_count, 0);
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
-		assert.strictEqual(lists.length, 2);
-		lists[1]!.answer([post(2, 1, 1, by_bea), post(3, 2, 2, by_bea)], false, thread_at(2, 3));
+		assert.strictEqual(finds.length, 2);
+		finds[1]!.answer([post(2, 1, 1, by_bea), post(3, 2, 2, by_bea)], false, thread_at(2, 3));
 		await wait();
 		assert.strictEqual(state.waiting_count, 2);
 	});
 
 	test('a failed read for a short thread waits out its backoff, whatever is pushed', async () => {
-		const { state, push, lists, timers } = await open_live([post(1, null, 0)]);
+		const { state, push, finds, timers } = await open_live([post(1, null, 0)]);
 		// 2 was lost
 		push(post(3, 1, 1, by_bea), thread_at(2, 3));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
-		lists[1]!.fail(lost());
+		finds[1]!.fail(lost());
 		await wait();
 		push(post(4, 1, 1, by_bea), thread_at(3, 4));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
 		push(post(5, 1, 1, by_bea), thread_at(4, 5));
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY - CORD_FORUM_THREAD_SHORT_GRACE * 2);
-		assert.strictEqual(lists.length, 3);
-		lists[2]!.answer(
+		assert.strictEqual(finds.length, 3);
+		finds[2]!.answer(
 			[2, 3, 4, 5].map((seq) => post(seq, 1, 1, by_bea)),
 			false,
 			thread_at(4, 5)
@@ -1060,16 +1060,16 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 	});
 
 	test('a grace that ends while a read runs asks for no other, whose end checks again', async () => {
-		const { state, push, lists, timers } = await open_live([post(1, null, 0)]);
+		const { state, push, finds, timers } = await open_live([post(1, null, 0)]);
 		// 2 was lost
 		push(post(3, 1, 1, by_bea), thread_at(2, 3));
 		const caught = state.catch_up();
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE);
-		lists[1]!.fail(lost());
+		finds[1]!.fail(lost());
 		await caught;
-		assert.strictEqual(lists.length, 2, 'the failure waits out its backoff');
+		assert.strictEqual(finds.length, 2, 'the failure waits out its backoff');
 		timers.advance(CORD_CATCH_UP_RETRY_DELAY);
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 	});
 
 	test('its authors are named, the waiting ones among them, and whom they mention', async () => {
@@ -1080,14 +1080,14 @@ describe('CordForumThreadState holding fewer posts than it counts', () => {
 	});
 
 	test('a catch-up of several pages isn’t taken for short between them', async () => {
-		const { state, lists, timers } = await open_live([post(1, null, 0)]);
+		const { state, finds, timers } = await open_live([post(1, null, 0)]);
 		const caught = state.catch_up();
-		lists[1]!.answer([post(2, 1, 1, by_bea)], true, thread_at(2, 3));
+		finds[1]!.answer([post(2, 1, 1, by_bea)], true, thread_at(2, 3));
 		await wait();
 		timers.advance(CORD_FORUM_THREAD_SHORT_GRACE * 2);
-		lists[2]!.answer([post(3, 1, 1, by_bea)], false, thread_at(2, 3));
+		finds[2]!.answer([post(3, 1, 1, by_bea)], false, thread_at(2, 3));
 		await caught;
-		assert.strictEqual(lists.length, 3);
+		assert.strictEqual(finds.length, 3);
 		assert.strictEqual(state.waiting_count, 2);
 	});
 });

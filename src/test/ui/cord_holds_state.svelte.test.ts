@@ -50,8 +50,8 @@ const refuse = (hold: CordHoldJson): CordHoldJson => ({
 const push = (hold: CordHoldJson) => ({ cord_id: hold.cord_id, space_id: hold.space_id, hold });
 
 /** Lists answered by hand, in call order. */
-const hold_lists = () =>
-	hold_calls(['cord_hold_list'], (holds: Array<CordHoldJson>) => ({ holds }));
+const hold_finds = () =>
+	hold_calls(['cord_hold_find'], (holds: Array<CordHoldJson>) => ({ holds }));
 
 const create_state = (api: Partial<Api>, timers = new FakeTimers()) =>
 	new CordHoldsState({ api: create_stub_api<Api>(api), timers });
@@ -59,7 +59,7 @@ const create_state = (api: Partial<Api>, timers = new FakeTimers()) =>
 describe('CordHoldsState', () => {
 	test('fetch loads the holds, and another cord forgets them', async () => {
 		const state = create_state({
-			cord_hold_list: (input: { cord_id: string }) =>
+			cord_hold_find: (input: { cord_id: string }) =>
 				Promise.resolve({ holds: input.cord_id === CORD ? [create_chat_hold(1)] : [] })
 		});
 		await state.fetch(CORD);
@@ -80,7 +80,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('pushes merge in any order', async () => {
-		const state = create_state({ cord_hold_list: () => Promise.resolve({ holds: [] }) });
+		const state = create_state({ cord_hold_find: () => Promise.resolve({ holds: [] }) });
 		await state.fetch(CORD);
 		const waiting = create_chat_hold(1);
 		const refused = refuse(waiting);
@@ -98,7 +98,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a send’s hold shows at once, and gives way to its written message, approval first', async () => {
-		const state = create_state({ cord_hold_list: () => Promise.resolve({ holds: [] }) });
+		const state = create_state({ cord_hold_find: () => Promise.resolve({ holds: [] }) });
 		await state.fetch(CORD);
 		const hold = create_chat_hold(1);
 		state.held(hold);
@@ -121,7 +121,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('the written message first hides the hold, and the approval after changes nothing', async () => {
-		const state = create_state({ cord_hold_list: () => Promise.resolve({ holds: [] }) });
+		const state = create_state({ cord_hold_find: () => Promise.resolve({ holds: [] }) });
 		await state.fetch(CORD);
 		const hold = create_chat_hold(1);
 		state.held(hold);
@@ -133,7 +133,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a new subscription reads again, dropping what it lacks unless pushed meanwhile', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const timers = new FakeTimers();
 		const state = create_state(held.methods, timers);
 		const first = create_chat_hold(1);
@@ -161,7 +161,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a read drops an approved hold still awaiting its message', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
@@ -176,7 +176,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('overlapping reads each keep what was pushed while they were on their way', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state(held.methods);
 		const fetched = state.fetch(CORD);
 		held.calls[0]!.answer([]);
@@ -199,7 +199,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a read answered after one begun later is too old to take', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
@@ -219,7 +219,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a hold a read dropped comes back when a later read lists it, never from a push', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const timers = new FakeTimers();
 		const state = create_state(held.methods, timers);
 		const hold = create_chat_hold(1);
@@ -244,7 +244,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a withdrawal pushed while a read that lists the hold again is on its way stays', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
@@ -263,7 +263,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a refusal pushed while a read that lists the hold again is on its way shows refused', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state(held.methods);
 		const hold = create_chat_hold(1);
 		const fetched = state.fetch(CORD);
@@ -284,7 +284,7 @@ describe('CordHoldsState', () => {
 
 	test('a hold a verb found gone shows again when a later read lists it', async () => {
 		const hold = create_chat_hold(1, { author_id: OTHER_AUTHOR });
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state({
 			...held.methods,
 			cord_hold_approve: () => Promise.reject(rpc_error(ERROR_CORD_HOLD_NOT_FOUND))
@@ -309,7 +309,7 @@ describe('CordHoldsState', () => {
 
 	test('a hold a verb found gone stays hidden from every read begun before, even as one lacks it', async () => {
 		const hold = create_chat_hold(1, { author_id: OTHER_AUTHOR });
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state({
 			...held.methods,
 			cord_hold_approve: () => Promise.reject(rpc_error(ERROR_CORD_HOLD_NOT_FOUND))
@@ -330,7 +330,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('a read as a decider lists others’ holds, and again after a read as a member', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state(held.methods);
 		const own = create_chat_hold(1);
 		const others = create_chat_hold(2, { author_id: OTHER_AUTHOR });
@@ -370,7 +370,7 @@ describe('CordHoldsState', () => {
 		const newer = create_chat_hold(1, { created_at: '2026-01-01T00:00:02Z' });
 		const newest = create_chat_hold(3, { created_at: '2026-01-01T00:00:03Z' });
 		const state = create_state({
-			cord_hold_list: () => Promise.resolve({ holds: [newest, newer, older] })
+			cord_hold_find: () => Promise.resolve({ holds: [newest, newer, older] })
 		});
 		await state.fetch(CORD);
 		assert.deepEqual(
@@ -384,7 +384,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('an approved edit gives way to its post past the revision it was held over', async () => {
-		const state = create_state({ cord_hold_list: () => Promise.resolve({ holds: [] }) });
+		const state = create_state({ cord_hold_find: () => Promise.resolve({ holds: [] }) });
 		await state.fetch(CORD);
 		const message = create_chat_message(5, { author_id: AUTHOR, revision: 1 });
 		const edit = create_chat_hold(1, {
@@ -406,7 +406,7 @@ describe('CordHoldsState', () => {
 		const first = create_chat_hold(1);
 		const second = create_chat_hold(2);
 		const state = create_state({
-			cord_hold_list: () => Promise.resolve({ holds: [first, second] }),
+			cord_hold_find: () => Promise.resolve({ holds: [first, second] }),
 			cord_hold_withdraw: (input: { hold_id: string }) =>
 				input.hold_id === first.id
 					? Promise.resolve({ hold: gone(first, 'withdrawn') })
@@ -425,7 +425,7 @@ describe('CordHoldsState', () => {
 		const expired = create_chat_hold(3);
 		const sent: Array<{ hold_id: string; body: string; title?: string }> = [];
 		const state = create_state({
-			cord_hold_list: () => Promise.resolve({ holds: [waiting, refused, expired] }),
+			cord_hold_find: () => Promise.resolve({ holds: [waiting, refused, expired] }),
 			cord_hold_update: (input: { hold_id: string; body: string; title?: string }) => {
 				sent.push(input);
 				if (input.hold_id === expired.id) {
@@ -479,7 +479,7 @@ describe('CordHoldsState', () => {
 			body: 'changed'
 		});
 		const state = create_state({
-			cord_hold_list: () => Promise.resolve({ holds: [edit] }),
+			cord_hold_find: () => Promise.resolve({ holds: [edit] }),
 			cord_hold_update: () => Promise.resolve({ hold: gone(edit, 'withdrawn') })
 		});
 		await state.fetch(CORD);
@@ -493,10 +493,10 @@ describe('CordHoldsState', () => {
 	test('approve sends the revision held; refused as changed, it reads again', async () => {
 		let hold = create_chat_hold(1);
 		const approved: Array<number> = [];
-		let lists = 0;
+		let finds = 0;
 		const state = create_state({
-			cord_hold_list: () => {
-				lists++;
+			cord_hold_find: () => {
+				finds++;
 				return Promise.resolve({ holds: [hold] });
 			},
 			cord_hold_approve: (input: { revision: number }) => {
@@ -516,7 +516,7 @@ describe('CordHoldsState', () => {
 			'It changed since you read it. It shows as it is now, to look over again.'
 		);
 		await wait();
-		assert.strictEqual(lists, 2);
+		assert.strictEqual(finds, 2);
 		assert.strictEqual(state.get(hold.id)?.body, 'changed');
 		assert.isTrue(await state.approve(state.get(hold.id)!));
 		assert.deepEqual(approved, [0, 1]);
@@ -529,7 +529,7 @@ describe('CordHoldsState', () => {
 		const hold = create_chat_hold(1, { revision: 2 });
 		const refused: Array<number> = [];
 		const state = create_state({
-			cord_hold_list: () => Promise.resolve({ holds: [hold] }),
+			cord_hold_find: () => Promise.resolve({ holds: [hold] }),
 			cord_hold_refuse: (input: { revision: number }) => {
 				refused.push(input.revision);
 				return Promise.resolve({ hold: refuse(hold) });
@@ -546,10 +546,10 @@ describe('CordHoldsState', () => {
 
 	test('refused as changed, a refusal reads again and shows it as it is now', async () => {
 		let hold = create_chat_hold(1);
-		let lists = 0;
+		let finds = 0;
 		const state = create_state({
-			cord_hold_list: () => {
-				lists++;
+			cord_hold_find: () => {
+				finds++;
 				return Promise.resolve({ holds: [hold] });
 			},
 			cord_hold_refuse: (input: { revision: number }) =>
@@ -567,7 +567,7 @@ describe('CordHoldsState', () => {
 			'It changed since you read it. It shows as it is now, to look over again.'
 		);
 		await wait();
-		assert.strictEqual(lists, 2);
+		assert.strictEqual(finds, 2);
 		assert.deepEqual(
 			state.open.map((h) => [h.state, h.revision]),
 			[['refused', 1]]
@@ -575,7 +575,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('reset forgets the cord and its holds, and a read on its way lands nowhere', async () => {
-		const held = hold_lists();
+		const held = hold_finds();
 		const state = create_state(held.methods);
 		const first = state.fetch(CORD);
 		held.calls[0]!.answer([create_chat_hold(1)]);
@@ -592,7 +592,7 @@ describe('CordHoldsState', () => {
 	});
 
 	test('held_create knows a new post held here, whatever its state, by author and nonce', async () => {
-		const state = create_state({ cord_hold_list: () => Promise.resolve({ holds: [] }) });
+		const state = create_state({ cord_hold_find: () => Promise.resolve({ holds: [] }) });
 		await state.fetch(CORD);
 		const hold = create_chat_hold(1);
 		state.held(hold);

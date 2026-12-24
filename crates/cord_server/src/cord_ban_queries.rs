@@ -177,7 +177,7 @@ pub async fn query_cord_ban_get_by_actor<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CellError`] on a driver or decode failure.
-pub async fn query_cord_ban_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_ban_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
 ) -> Result<Vec<CordBan>, CellError> {

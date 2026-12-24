@@ -285,7 +285,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             json!({ "name": "" }),
             Some(ERROR_CORD_NAME_INVALID),
         ),
-        ("cord_list", Admits::Actors, json!({ "extra": 1 }), None),
+        ("cord_find", Admits::Actors, json!({ "extra": 1 }), None),
         (
             "cord_get",
             Admits::Actors,
@@ -299,13 +299,13 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Some(ERROR_CORD_NAME_INVALID),
         ),
         (
-            "cord_admin_list",
+            "cord_admin_find",
             Admits::Actors,
             json!({ "extra": 1 }),
             None,
         ),
         // members (`cord_member_actions.rs`)
-        ("cord_member_list", Admits::Actors, json!({}), None),
+        ("cord_member_find", Admits::Actors, json!({}), None),
         (
             "cord_member_role_set",
             Admits::Actors,
@@ -326,13 +326,13 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
-            "cord_ban_list",
+            "cord_ban_find",
             Admits::Actors,
             json!({ "cord_id": id, "extra": 1 }),
             None,
         ),
         (
-            "cord_former_member_list",
+            "cord_former_member_find",
             Admits::Actors,
             json!({ "cord_id": id, "extra": 1 }),
             None,
@@ -351,7 +351,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
-            "cord_invite_list",
+            "cord_invite_find",
             Admits::Actors,
             json!({ "cord_id": id, "extra": 1 }),
             None,
@@ -382,7 +382,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         // spaces (`cord_space_actions.rs`)
         (
-            "cord_space_list",
+            "cord_space_find",
             Admits::Actors,
             json!({ "cord_id": id, "extra": 1 }),
             None,
@@ -418,7 +418,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
-            "cord_space_member_list",
+            "cord_space_member_find",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": chat, "extra": 1 }),
             None,
@@ -443,7 +443,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Some(ERROR_CORD_CHAT_ATTACHMENT_INVALID),
         ),
         (
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": chat, "limit": 0 }),
             None,
@@ -479,7 +479,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
-            "cord_chat_unread_list",
+            "cord_chat_unread_find",
             Admits::Actors,
             json!({ "cord_id": "not-a-uuid" }),
             None,
@@ -498,7 +498,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Some(ERROR_CORD_FORUM_POST_BODY_INVALID),
         ),
         (
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": forum, "order": "top" }),
             None,
@@ -510,7 +510,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Some(ERROR_CORD_FORUM_POST_BODY_INVALID),
         ),
         (
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "limit": 0 }),
             None,
@@ -540,13 +540,13 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
-            "cord_forum_thread_change_list",
+            "cord_forum_thread_change_find",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": forum }),
             None,
         ),
         (
-            "cord_forum_post_change_list",
+            "cord_forum_post_change_find",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "after_changed_seq": -1 }),
             None,
@@ -577,7 +577,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
-            "cord_forum_unread_list",
+            "cord_forum_unread_find",
             Admits::Actors,
             json!({ "cord_id": "not-a-uuid" }),
             None,
@@ -597,7 +597,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         // what waits for approval (`cord_hold_actions.rs`)
         (
-            "cord_hold_list",
+            "cord_hold_find",
             Admits::Actors,
             json!({ "cord_id": id, "space_id": "not-a-uuid" }),
             None,
@@ -627,7 +627,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             None,
         ),
         (
-            "cord_hold_context_list",
+            "cord_hold_context_find",
             Admits::Actors,
             json!({ "cord_id": id, "hold_ids": [] }),
             None,
@@ -721,19 +721,19 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             not_an_instance_admin(),
         ),
         (
-            "cord_admin_list",
+            "cord_admin_find",
             Caller::Admin,
             json!({}),
             Expect::Ok(&["cords"]),
         ),
         (
-            "cord_admin_list",
+            "cord_admin_find",
             Caller::Outsider,
             json!({}),
             not_an_instance_admin(),
         ),
         (
-            "cord_list",
+            "cord_find",
             Caller::Outsider,
             json!({}),
             Expect::Ok(&["cords"]),
@@ -752,7 +752,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         // members
         (
-            "cord_member_list",
+            "cord_member_find",
             Caller::Admin,
             json!({ "cord_id": id }),
             Expect::Ok(&["members"]),
@@ -773,25 +773,25 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         // bans: managers, over a cookie session only, and masked outside
         (
-            "cord_ban_list",
+            "cord_ban_find",
             Caller::Admin,
             json!({ "cord_id": id }),
             Expect::Ok(&["bans"]),
         ),
         (
-            "cord_ban_list",
+            "cord_ban_find",
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
         ),
         (
-            "cord_former_member_list",
+            "cord_former_member_find",
             Caller::Admin,
             json!({ "cord_id": id }),
             Expect::Ok(&["former_members"]),
         ),
         (
-            "cord_former_member_list",
+            "cord_former_member_find",
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
@@ -815,13 +815,13 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             session_required(),
         ),
         (
-            "cord_ban_list",
+            "cord_ban_find",
             Caller::AdminToken,
             json!({}),
             session_required(),
         ),
         (
-            "cord_former_member_list",
+            "cord_former_member_find",
             Caller::AdminToken,
             json!({}),
             session_required(),
@@ -833,7 +833,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             session_required(),
         ),
         (
-            "cord_member_list",
+            "cord_member_find",
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
@@ -884,25 +884,25 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Expect::Ok(&["space"]),
         ),
         (
-            "cord_space_list",
+            "cord_space_find",
             Caller::AdminToken,
             json!({ "cord_id": id }),
             Expect::Ok(&["spaces"]),
         ),
         (
-            "cord_space_list",
+            "cord_space_find",
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
         ),
         (
-            "cord_space_member_list",
+            "cord_space_member_find",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": chat }),
             Expect::Ok(&["actor_ids", "restricted"]),
         ),
         (
-            "cord_space_member_list",
+            "cord_space_member_find",
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": chat }),
             cord_not_found(),
@@ -966,7 +966,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Expect::Ok(&["message", "outcome"]),
         ),
         (
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": chat }),
             Expect::Ok(&["has_more", "messages"]),
@@ -984,7 +984,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": chat }),
             cord_not_found(),
@@ -1088,7 +1088,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         ),
         // a member naming a space that isn't a chat space of the cord
         (
-            "cord_chat_message_list",
+            "cord_chat_message_find",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": other }),
             Expect::Refused(
@@ -1105,7 +1105,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Expect::Ok(&["read_seq"]),
         ),
         (
-            "cord_chat_unread_list",
+            "cord_chat_unread_find",
             Caller::AdminToken,
             json!({ "cord_id": id }),
             Expect::Ok(&["spaces"]),
@@ -1117,7 +1117,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
-            "cord_chat_unread_list",
+            "cord_chat_unread_find",
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
@@ -1141,7 +1141,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Expect::Ok(&["outcome", "post", "thread"]),
         ),
         (
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": forum, "order": "activity" }),
             Expect::Ok(&["has_more", "last_change", "threads", "unread"]),
@@ -1153,19 +1153,19 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Expect::Ok(&["outcome", "post"]),
         ),
         (
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id }),
             Expect::Ok(&["has_more", "last_change", "posts", "thread", "unread"]),
         ),
         (
-            "cord_forum_thread_change_list",
+            "cord_forum_thread_change_find",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": forum, "after_changed_seq": 0 }),
             Expect::Ok(&["has_more", "last_change", "threads", "unread"]),
         ),
         (
-            "cord_forum_post_change_list",
+            "cord_forum_post_change_find",
             Caller::AdminToken,
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "after_changed_seq": 0 }),
             Expect::Ok(&["has_more", "last_change", "posts", "thread", "unread"]),
@@ -1225,13 +1225,13 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
-            "cord_forum_thread_change_list",
+            "cord_forum_thread_change_find",
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": forum, "after_changed_seq": 0 }),
             cord_not_found(),
         ),
         (
-            "cord_forum_post_change_list",
+            "cord_forum_post_change_find",
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id, "after_changed_seq": 0 }),
             cord_not_found(),
@@ -1256,7 +1256,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             Expect::Ok(&["read_seq"]),
         ),
         (
-            "cord_forum_unread_list",
+            "cord_forum_unread_find",
             Caller::AdminToken,
             json!({ "cord_id": id }),
             Expect::Ok(&["spaces"]),
@@ -1280,7 +1280,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
-            "cord_forum_unread_list",
+            "cord_forum_unread_find",
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
@@ -1304,7 +1304,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": forum, "order": "new" }),
             cord_not_found(),
@@ -1316,7 +1316,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             cord_not_found(),
         ),
         (
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             Caller::Outsider,
             json!({ "cord_id": id, "space_id": forum, "thread_id": thread_id }),
             cord_not_found(),
@@ -1324,7 +1324,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         // a space that isn't a forum space of the cord, and a thread or post
         // the space doesn't hold
         (
-            "cord_forum_thread_list",
+            "cord_forum_thread_find",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": chat, "order": "new" }),
             Expect::Refused(
@@ -1334,7 +1334,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             ),
         ),
         (
-            "cord_forum_post_list",
+            "cord_forum_post_find",
             Caller::Admin,
             json!({ "cord_id": id, "space_id": forum, "thread_id": other }),
             Expect::Refused(
@@ -1392,7 +1392,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             session_required(),
         ),
         (
-            "cord_hold_list",
+            "cord_hold_find",
             Caller::AdminToken,
             json!({}),
             session_required(),
@@ -1422,7 +1422,7 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
             session_required(),
         ),
         (
-            "cord_hold_context_list",
+            "cord_hold_context_find",
             Caller::AdminToken,
             json!({}),
             session_required(),
@@ -1430,25 +1430,25 @@ async fn every_verb_answers_its_auth_spec_and_params_through_the_router() {
         // what waits: listed for a member, masked outside; a hold the space
         // doesn't hold is no hold
         (
-            "cord_hold_list",
+            "cord_hold_find",
             Caller::Admin,
             json!({ "cord_id": id }),
             Expect::Ok(&["holds"]),
         ),
         (
-            "cord_hold_list",
+            "cord_hold_find",
             Caller::Outsider,
             json!({ "cord_id": id }),
             cord_not_found(),
         ),
         (
-            "cord_hold_context_list",
+            "cord_hold_context_find",
             Caller::Admin,
             json!({ "cord_id": id, "hold_ids": [other] }),
             Expect::Ok(&["contexts"]),
         ),
         (
-            "cord_hold_context_list",
+            "cord_hold_context_find",
             Caller::Outsider,
             json!({ "cord_id": id, "hold_ids": [other] }),
             cord_not_found(),

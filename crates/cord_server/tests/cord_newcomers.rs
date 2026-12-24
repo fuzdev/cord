@@ -55,7 +55,7 @@ use cord_server::cord_queries::CordRow;
 use cord_server::cord_queries::query_cord_rename;
 use cord_server::invite::queries::{
     CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS, CordInviteError, CordInviteStatus,
-    query_cord_invite_list, query_cord_invite_revoke,
+    query_cord_invite_find, query_cord_invite_revoke,
 };
 use cord_server::invite::redemption_queries::{
     CORD_INVITE_REDEMPTION_HOLD_SECONDS, CordInviteRedeemed, query_actor_holds_global_admin,
@@ -177,9 +177,9 @@ async fn claimed_by(pool: &Pool, invite_id: Uuid) -> Option<Uuid> {
 /// them: (redeemed, accepted).
 async fn redemption_counts(pool: &Pool, cord_id: Uuid, invite_id: Uuid) -> (i64, i64) {
     let client = pool.get().await.expect("pool.get");
-    let listed = query_cord_invite_list(&client, cord_id)
+    let listed = query_cord_invite_find(&client, cord_id)
         .await
-        .expect("list")
+        .expect("find")
         .into_iter()
         .find(|l| l.invite.id == invite_id)
         .expect("listed");

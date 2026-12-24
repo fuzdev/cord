@@ -30,7 +30,7 @@
 //! private to them. Setting it ([`query_cord_chat_read_set`]) only moves it
 //! forward, and never past the space's newest message, so a client can't
 //! mark unwritten messages read. What's unread
-//! ([`query_cord_chat_unread_list`]) is the messages past the marker that
+//! ([`query_cord_chat_unread_find`]) is the messages past the marker that
 //! someone else wrote and nobody deleted, counted up to
 //! [`CORD_CHAT_UNREAD_COUNT_MAX`]. "Someone else" is another actor than the
 //! reader's, as the marker is the reader actor's. A deleted space keeps its
@@ -286,15 +286,15 @@ use crate::cord_text::{CordTextBodyError, validate_cord_text_body};
 /// `cord_action_specs.ts`.
 pub const CORD_CHAT_MESSAGE_MAX: usize = 4000;
 
-/// How many messages `cord_chat_message_list` answers when the caller names
-/// no `limit`. The TS twin is `CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT`.
-pub const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT: usize = 50;
+/// How many messages `cord_chat_message_find` answers when the caller names
+/// no `limit`. The TS twin is `CORD_CHAT_MESSAGE_FIND_LIMIT_DEFAULT`.
+pub const CORD_CHAT_MESSAGE_FIND_LIMIT_DEFAULT: usize = 50;
 
-/// The most messages one `cord_chat_message_list` answers. The TS twin is
-/// `CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`.
-pub const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX: usize = 200;
+/// The most messages one `cord_chat_message_find` answers. The TS twin is
+/// `CORD_CHAT_MESSAGE_FIND_LIMIT_MAX`.
+pub const CORD_CHAT_MESSAGE_FIND_LIMIT_MAX: usize = 200;
 
-/// The most unread messages `cord_chat_unread_list` counts in one space;
+/// The most unread messages `cord_chat_unread_find` counts in one space;
 /// past it, a count reads as this many. The TS twin is
 /// `CORD_CHAT_UNREAD_COUNT_MAX` in `cord_action_specs.ts`.
 pub const CORD_CHAT_UNREAD_COUNT_MAX: usize = 100;
@@ -496,7 +496,7 @@ impl From<fuz_db::tokio_postgres::Error> for CordChatError {
 pub struct CordChatMessagePage {
     pub before_seq: Option<i64>,
     pub after_seq: Option<i64>,
-    /// At least 1 and at most [`CORD_CHAT_MESSAGE_LIST_LIMIT_MAX`]; the
+    /// At least 1 and at most [`CORD_CHAT_MESSAGE_FIND_LIMIT_MAX`]; the
     /// caller bounds it.
     pub limit: usize,
 }
@@ -1394,7 +1394,7 @@ pub async fn query_cord_chat_reaction_set<C: GenericClient + ?Sized>(
 /// # Errors
 ///
 /// [`CordChatError`] naming the refusal, or a driver failure.
-pub async fn query_cord_chat_message_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_chat_message_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     space_id: Uuid,
@@ -1493,7 +1493,7 @@ pub async fn query_cord_chat_read_set<C: GenericClient + ?Sized>(
 ///
 /// [`CordChatError::CordNotFound`] when the actor isn't in the cord, or a
 /// driver failure.
-pub async fn query_cord_chat_unread_list<C: GenericClient + ?Sized>(
+pub async fn query_cord_chat_unread_find<C: GenericClient + ?Sized>(
     client: &C,
     cord_id: Uuid,
     actor_id: Uuid,

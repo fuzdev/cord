@@ -5,7 +5,7 @@
 //! forum ([`crate::cord_kinds::CordKinds::action_specs`]), and reach the kind
 //! through its hooks to check words and to write what's approved.
 //!
-//! - `cord_hold_list`: any member. The holds of a cord, or of one of its
+//! - `cord_hold_find`: any member. The holds of a cord, or of one of its
 //!   spaces (`space_id`), that keep their words, waiting or refused, each
 //!   marked by its `state`, oldest first: an owner or steward reads every
 //!   one in the spaces they see, which is all of them, and anyone else their
@@ -43,7 +43,7 @@
 //!   post's own words, title included, is withdrawn instead, waiting or
 //!   refused, since nothing is left to approve: it answers the hold
 //!   withdrawn and pushes it (`CordKinds::hold_edit_is_written`).
-//! - `cord_hold_context_list`: any member, of holds they may read, by the
+//! - `cord_hold_context_find`: any member, of holds they may read, by the
 //!   list's rule. What a decision on each of `hold_ids`, one to
 //!   [`CORD_HOLD_CONTEXT_IDS_MAX`] of the cord's holds, each kept once, needs
 //!   from the written posts ([`crate::cord_hold_queries`] §What a hold is
@@ -146,7 +146,7 @@ pub const ERROR_CORD_HOLD_LIMIT_REACHED: &str = "cord_hold_limit_reached";
 /// refused, or withdrawn by its author.
 pub const ERROR_CORD_POST_NOT_APPROVED: &str = "cord_post_not_approved";
 
-/// The most holds one `cord_hold_context_list` names.
+/// The most holds one `cord_hold_context_find` names.
 ///
 /// Enough for a page of what waits, with room for a cap's worth of one
 /// author's; a reader with more asks in batches. The TS twin is
@@ -174,7 +174,7 @@ pub const CORD_HOLD_REFUSE_AUDIT_EVENT: &str = "cord_hold_refuse";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordHoldListInput {
+struct CordHoldFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(default, deserialize_with = "fuz_http::deserialize_optional_wire_uuid")]
@@ -187,11 +187,11 @@ struct CordHoldListInput {
     _acting: Option<Uuid>,
 }
 
-/// The input of `cord_hold_context_list`; `hold_ids` is bounded and kept
-/// once each by [`parse_cord_hold_context_list_params`].
+/// The input of `cord_hold_context_find`; `hold_ids` is bounded and kept
+/// once each by [`parse_cord_hold_context_find_params`].
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CordHoldContextListInput {
+struct CordHoldContextFindInput {
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid")]
     cord_id: Uuid,
     #[serde(deserialize_with = "fuz_http::deserialize_wire_uuid_vec")]
@@ -204,13 +204,13 @@ struct CordHoldContextListInput {
     _acting: Option<Uuid>,
 }
 
-/// Decode `cord_hold_context_list`'s params: one to
+/// Decode `cord_hold_context_find`'s params: one to
 /// [`CORD_HOLD_CONTEXT_IDS_MAX`] holds, each kept once, in the order first
 /// named.
-fn parse_cord_hold_context_list_params(
+fn parse_cord_hold_context_find_params(
     params: Value,
-) -> Result<CordHoldContextListInput, JsonrpcError> {
-    let mut input: CordHoldContextListInput = parse_strict_params(params)?;
+) -> Result<CordHoldContextFindInput, JsonrpcError> {
+    let mut input: CordHoldContextFindInput = parse_strict_params(params)?;
     if !(1..=CORD_HOLD_CONTEXT_IDS_MAX).contains(&input.hold_ids.len()) {
         return Err(invalid_input_params(
             &format!("'hold_ids' names 1 to {CORD_HOLD_CONTEXT_IDS_MAX} holds"),
@@ -383,7 +383,7 @@ pub fn to_cord_hold_json(hold: &CordHoldRow) -> Value {
     })
 }
 
-/// What a hold is about, as `cord_hold_context_list` answers it:
+/// What a hold is about, as `cord_hold_context_find` answers it:
 /// `CordHoldContextJson` in `cord_action_specs.ts`.
 #[must_use]
 pub fn to_cord_hold_context_json(context: &CordHoldContext) -> Value {
@@ -572,13 +572,13 @@ async fn lock_caller<C: GenericClient + ?Sized>(
 
 // -- Handlers -----------------------------------------------------------------
 
-async fn handle_cord_hold_list<C: GenericClient + ?Sized>(
+async fn handle_cord_hold_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordHoldListInput,
+    input: &CordHoldFindInput,
     kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
-    const METHOD: &str = "cord_hold_list";
+    const METHOD: &str = "cord_hold_find";
     require_member(auth, input.cord_id)?;
     let role = match input.space_id {
         Some(space_id) => {
@@ -606,13 +606,13 @@ async fn handle_cord_hold_list<C: GenericClient + ?Sized>(
     Ok(json!({ "holds": holds }))
 }
 
-async fn handle_cord_hold_context_list<C: GenericClient + ?Sized>(
+async fn handle_cord_hold_context_find<C: GenericClient + ?Sized>(
     client: &C,
     auth: &RequestActorContext,
-    input: &CordHoldContextListInput,
+    input: &CordHoldContextFindInput,
     kinds: &CordKinds,
 ) -> Result<Value, JsonrpcError> {
-    const METHOD: &str = "cord_hold_context_list";
+    const METHOD: &str = "cord_hold_context_find";
     require_member(auth, input.cord_id)?;
     let role = query_cord_member_role(client, input.cord_id, auth.actor.id)
         .await
@@ -885,14 +885,14 @@ pub(crate) fn cord_hold_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<
     ];
     vec![
         ActionSpec::read_only(
-            "cord_hold_list",
+            "cord_hold_find",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             hold_handler(kinds, sets, |params, ctx, kinds, _| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input: CordHoldListInput = parse_strict_params(params)?;
-                    fuz_db::action_db_call!(ctx, handle_cord_hold_list(auth, &input, &kinds))
+                    let input: CordHoldFindInput = parse_strict_params(params)?;
+                    fuz_db::action_db_call!(ctx, handle_cord_hold_find(auth, &input, &kinds))
                 })
             }),
         )
@@ -982,16 +982,16 @@ pub(crate) fn cord_hold_action_specs(kinds: &CordKinds, sets: &CordSets) -> Vec<
         .with_id_access(hold_access)
         .with_rate_limit(RateLimitClass::Mutation),
         ActionSpec::read_only(
-            "cord_hold_context_list",
+            "cord_hold_context_find",
             AuthSpec::authenticated(CredentialGate::SESSION_ONLY),
             InputShape::Object,
             hold_handler(kinds, sets, |params, ctx, kinds, _| {
                 Box::pin(async move {
                     let auth = ctx.auth.require_actor()?;
-                    let input = parse_cord_hold_context_list_params(params)?;
+                    let input = parse_cord_hold_context_find_params(params)?;
                     fuz_db::action_db_call!(
                         ctx,
-                        handle_cord_hold_context_list(auth, &input, &kinds)
+                        handle_cord_hold_context_find(auth, &input, &kinds)
                     )
                 })
             }),
@@ -1095,11 +1095,11 @@ mod tests {
     }
 
     #[test]
-    fn a_context_list_names_one_to_its_bound_of_holds_once_each() {
+    fn a_context_find_names_one_to_its_bound_of_holds_once_each() {
         const CORD: &str = "11111111-1111-4111-8111-111111111111";
         // the wire's UUIDs are version 4, as the twin's schema reads them
         let id = |n: usize| format!("22222222-2222-4222-8222-{n:012}");
-        let parsed = parse_cord_hold_context_list_params(
+        let parsed = parse_cord_hold_context_find_params(
             json!({ "cord_id": CORD, "hold_ids": [id(1), id(2), id(1)] }),
         )
         .expect("parses");
@@ -1112,7 +1112,7 @@ mod tests {
         );
         let longest: Vec<String> = (0..CORD_HOLD_CONTEXT_IDS_MAX).map(id).collect();
         assert!(
-            parse_cord_hold_context_list_params(json!({ "cord_id": CORD, "hold_ids": longest }))
+            parse_cord_hold_context_find_params(json!({ "cord_id": CORD, "hold_ids": longest }))
                 .is_ok()
         );
         let too_many: Vec<String> = (0..=CORD_HOLD_CONTEXT_IDS_MAX).map(id).collect();
@@ -1124,7 +1124,7 @@ mod tests {
             json!({ "cord_id": CORD }),
             json!({ "cord_id": CORD, "hold_ids": [id(1)], "space_id": CORD }),
         ] {
-            let err = parse_cord_hold_context_list_params(params.clone()).expect_err("refused");
+            let err = parse_cord_hold_context_find_params(params.clone()).expect_err("refused");
             assert_eq!(err.code, JsonrpcErrorCode::InvalidParams, "{params}");
             assert_eq!(err.data, None, "{params}");
         }

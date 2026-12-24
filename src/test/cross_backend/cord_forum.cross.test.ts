@@ -29,20 +29,20 @@ import {
 	type Fixture
 } from './cord_cross_helpers.ts';
 import {
-	CordForumPostChangeListOutput,
+	CordForumPostChangeFindOutput,
 	CordForumPostCreateWritten,
 	CordForumPostDeleteOutput,
-	CordForumPostListOutput,
+	CordForumPostFindOutput,
 	CordForumPostUpdateWritten,
 	CordForumReadThroughOutput,
 	CordForumReadSetOutput,
-	CordForumThreadChangeListOutput,
+	CordForumThreadChangeFindOutput,
 	CordForumThreadCreateWritten,
-	CordForumThreadListOutput,
+	CordForumThreadFindOutput,
 	CordForumThreadReadThroughOutput,
 	CordForumThreadUpdateOutput,
-	CordForumUnreadListOutput,
-	CordSpaceListOutput,
+	CordForumUnreadFindOutput,
+	CordSpaceFindOutput,
 	CordSpaceUpdateOutput,
 	ERROR_CORD_FORUM_POST_BODY_INVALID,
 	ERROR_CORD_FORUM_POST_FORBIDDEN,
@@ -172,12 +172,12 @@ describe('cord forum', () => {
 		assert.strictEqual(second.parent_id, first.id);
 
 		const listed = expect_output(
-			await call(fixture, fixture, 'cord_forum_post_list', {
+			await call(fixture, fixture, 'cord_forum_post_find', {
 				cord_id: cord.id,
 				space_id: board,
 				thread_id: thread.id
 			}),
-			CordForumPostListOutput
+			CordForumPostFindOutput
 		);
 		assert.deepEqual(listed.posts, [post, first, second]);
 		assert.isFalse(listed.has_more);
@@ -186,22 +186,22 @@ describe('cord forum', () => {
 
 		// a page after a cursor
 		const page = expect_output(
-			await call(fixture, ada, 'cord_forum_post_list', {
+			await call(fixture, ada, 'cord_forum_post_find', {
 				cord_id: cord.id,
 				space_id: board,
 				thread_id: thread.id,
 				after_seq: post.seq,
 				limit: 1
 			}),
-			CordForumPostListOutput
+			CordForumPostFindOutput
 		);
 		assert.deepEqual(page.posts, [first]);
 		assert.isTrue(page.has_more);
 
 		// the forum space lists among the cord's spaces
 		const { spaces } = expect_output(
-			await call(fixture, ada, 'cord_space_list', { cord_id: cord.id }),
-			CordSpaceListOutput
+			await call(fixture, ada, 'cord_space_find', { cord_id: cord.id }),
+			CordSpaceFindOutput
 		);
 		assert.deepEqual(
 			spaces.map((s) => [s.id, s.kind]),
@@ -234,18 +234,18 @@ describe('cord forum', () => {
 		const plain = await reply(fixture, ada, cord.id, board, post.id);
 		assert.deepEqual(plain.mentions, []);
 		const listed = expect_output(
-			await call(fixture, bea, 'cord_forum_post_list', { ...where, thread_id: thread.id }),
-			CordForumPostListOutput
+			await call(fixture, bea, 'cord_forum_post_find', { ...where, thread_id: thread.id }),
+			CordForumPostFindOutput
 		);
 		assert.deepEqual(listed.posts, [post, plain]);
 		const unread = async (caller: Caller) => {
 			const { spaces } = expect_output(
-				await call(fixture, caller, 'cord_forum_unread_list', { cord_id: cord.id }),
-				CordForumUnreadListOutput
+				await call(fixture, caller, 'cord_forum_unread_find', { cord_id: cord.id }),
+				CordForumUnreadFindOutput
 			);
 			const { unread: in_list } = expect_output(
-				await call(fixture, caller, 'cord_forum_thread_list', { ...where, order: 'activity' }),
-				CordForumThreadListOutput
+				await call(fixture, caller, 'cord_forum_thread_find', { ...where, order: 'activity' }),
+				CordForumThreadFindOutput
 			);
 			assert.deepEqual(in_list, spaces[0]!.threads);
 			return in_list;
@@ -287,25 +287,25 @@ describe('cord forum', () => {
 		await reply(fixture, fixture, cord.id, board, threads[0]!.post.id);
 		const list = async (params: Record<string, unknown>): Promise<[Array<string>, boolean]> => {
 			const listed = expect_output(
-				await call(fixture, fixture, 'cord_forum_thread_list', {
+				await call(fixture, fixture, 'cord_forum_thread_find', {
 					cord_id: cord.id,
 					space_id: board,
 					...params
 				}),
-				CordForumThreadListOutput
+				CordForumThreadFindOutput
 			);
 			return [listed.threads.map((t) => t.title), listed.has_more];
 		};
 		assert.deepEqual(await list({ order: 'activity' }), [['a', 'c', 'b'], false]);
 		assert.deepEqual(await list({ order: 'activity', limit: 2 }), [['a', 'c'], true]);
 		const [, c] = expect_output(
-			await call(fixture, fixture, 'cord_forum_thread_list', {
+			await call(fixture, fixture, 'cord_forum_thread_find', {
 				cord_id: cord.id,
 				space_id: board,
 				order: 'activity',
 				limit: 2
 			}),
-			CordForumThreadListOutput
+			CordForumThreadFindOutput
 		).threads;
 		assert.deepEqual(
 			await list({
@@ -322,7 +322,7 @@ describe('cord forum', () => {
 		]);
 		// each order takes its own cursor
 		assert_invalid_params(
-			await call(fixture, fixture, 'cord_forum_thread_list', {
+			await call(fixture, fixture, 'cord_forum_thread_find', {
 				cord_id: cord.id,
 				space_id: board,
 				order: 'new',
@@ -372,8 +372,8 @@ describe('cord forum', () => {
 				})
 			);
 			const listed = parse_or_throw(
-				CordForumThreadListOutput,
-				await socket.request('cord_forum_thread_list', {
+				CordForumThreadFindOutput,
+				await socket.request('cord_forum_thread_find', {
 					cord_id: cord.id,
 					space_id: board,
 					order: 'new'
@@ -384,8 +384,8 @@ describe('cord forum', () => {
 				[[thread.id, 1]]
 			);
 			const posts = parse_or_throw(
-				CordForumPostListOutput,
-				await socket.request('cord_forum_post_list', {
+				CordForumPostFindOutput,
+				await socket.request('cord_forum_post_find', {
 					cord_id: cord.id,
 					space_id: board,
 					thread_id: thread.id
@@ -486,10 +486,10 @@ describe('cord forum', () => {
 		try {
 			const unread = async (
 				socket: WsTransportClient
-			): Promise<CordForumUnreadListOutput['spaces']> =>
+			): Promise<CordForumUnreadFindOutput['spaces']> =>
 				parse_or_throw(
-					CordForumUnreadListOutput,
-					await socket.request('cord_forum_unread_list', { cord_id: cord.id })
+					CordForumUnreadFindOutput,
+					await socket.request('cord_forum_unread_find', { cord_id: cord.id })
 				).spaces;
 			// what was written before they joined is read
 			assert.deepEqual(await unread(tab), [
@@ -528,13 +528,13 @@ describe('cord forum', () => {
 			);
 			assert.deepEqual((await unread(other))[0]!.threads, [entry([first.seq])]);
 			const threads = parse_or_throw(
-				CordForumThreadListOutput,
-				await other.request('cord_forum_thread_list', { ...where, order: 'activity' })
+				CordForumThreadFindOutput,
+				await other.request('cord_forum_thread_find', { ...where, order: 'activity' })
 			);
 			assert.deepEqual(threads.unread, [entry([first.seq])]);
 			const posts = parse_or_throw(
-				CordForumPostListOutput,
-				await other.request('cord_forum_post_list', { ...where, thread_id: thread.id })
+				CordForumPostFindOutput,
+				await other.request('cord_forum_post_find', { ...where, thread_id: thread.id })
 			);
 			assert.deepEqual(posts.unread, [first.seq]);
 
@@ -561,8 +561,8 @@ describe('cord forum', () => {
 
 			// ada's reading is ada's
 			const keeper = expect_output(
-				await call(fixture, fixture, 'cord_forum_unread_list', { cord_id: cord.id }),
-				CordForumUnreadListOutput
+				await call(fixture, fixture, 'cord_forum_unread_find', { cord_id: cord.id }),
+				CordForumUnreadFindOutput
 			);
 			assert.deepEqual(keeper.spaces[0]!.threads, [entry([own.seq])]);
 		} finally {
@@ -618,41 +618,41 @@ describe('cord forum', () => {
 		}
 		assert.deepEqual(
 			expect_output(
-				await bearer('cord_forum_thread_change_list', { ...in_board, after_changed_seq: 0 }),
-				CordForumThreadChangeListOutput
+				await bearer('cord_forum_thread_change_find', { ...in_board, after_changed_seq: 0 }),
+				CordForumThreadChangeFindOutput
 			).threads,
 			[thread]
 		);
 		assert.deepEqual(
 			expect_output(
-				await bearer('cord_forum_post_change_list', {
+				await bearer('cord_forum_post_change_find', {
 					...in_board,
 					thread_id: thread.id,
 					after_changed_seq: 0
 				}),
-				CordForumPostChangeListOutput
+				CordForumPostChangeFindOutput
 			).posts,
 			[post]
 		);
 		const threads = expect_output(
-			await bearer('cord_forum_thread_list', {
+			await bearer('cord_forum_thread_find', {
 				cord_id: cord.id,
 				space_id: board,
 				order: 'activity'
 			}),
-			CordForumThreadListOutput
+			CordForumThreadFindOutput
 		);
 		assert.deepEqual(
 			threads.threads.map((t) => t.id),
 			[thread.id]
 		);
 		const posts = expect_output(
-			await bearer('cord_forum_post_list', {
+			await bearer('cord_forum_post_find', {
 				cord_id: cord.id,
 				space_id: board,
 				thread_id: thread.id
 			}),
-			CordForumPostListOutput
+			CordForumPostFindOutput
 		);
 		assert.deepEqual(posts.posts, [post], 'nothing was written');
 		const where = { cord_id: cord.id, space_id: board };
@@ -662,8 +662,8 @@ describe('cord forum', () => {
 			CordForumReadSetOutput
 		);
 		const { spaces } = expect_output(
-			await bearer('cord_forum_unread_list', { cord_id: cord.id }),
-			CordForumUnreadListOutput
+			await bearer('cord_forum_unread_find', { cord_id: cord.id }),
+			CordForumUnreadFindOutput
 		);
 		assert.deepEqual(spaces[0]!.threads, []);
 		expect_output(
@@ -693,18 +693,18 @@ describe('cord forum', () => {
 					'cord_forum_thread_create',
 					{ cord_id: cord.id, space_id, title: 't', body: 'b', nonce: crypto.randomUUID() }
 				],
-				['cord_forum_thread_list', { cord_id: cord.id, space_id, order: 'new' }],
+				['cord_forum_thread_find', { cord_id: cord.id, space_id, order: 'new' }],
 				[
 					'cord_forum_post_create',
 					{ cord_id: cord.id, space_id, parent_id, body: 'b', nonce: crypto.randomUUID() }
 				],
-				['cord_forum_post_list', { cord_id: cord.id, space_id, thread_id }],
+				['cord_forum_post_find', { cord_id: cord.id, space_id, thread_id }],
 				['cord_forum_post_update', { cord_id: cord.id, space_id, post_id: parent_id, body: 'b' }],
 				['cord_forum_post_delete', { cord_id: cord.id, space_id, post_id: parent_id }],
 				['cord_forum_thread_update', { cord_id: cord.id, space_id, thread_id, locked: true }],
-				['cord_forum_thread_change_list', { cord_id: cord.id, space_id, after_changed_seq: 0 }],
+				['cord_forum_thread_change_find', { cord_id: cord.id, space_id, after_changed_seq: 0 }],
 				[
-					'cord_forum_post_change_list',
+					'cord_forum_post_change_find',
 					{ cord_id: cord.id, space_id, thread_id, after_changed_seq: 0 }
 				],
 				['cord_forum_read_set', { cord_id: cord.id, space_id, thread_id, seqs: [1] }],
@@ -715,7 +715,7 @@ describe('cord forum', () => {
 			assert_refused(await call(fixture, outsider, method, params), ERROR_CORD_NOT_FOUND);
 		}
 		assert_refused(
-			await call(fixture, outsider, 'cord_forum_unread_list', { cord_id: cord.id }),
+			await call(fixture, outsider, 'cord_forum_unread_find', { cord_id: cord.id }),
 			ERROR_CORD_NOT_FOUND
 		);
 		for (const space of [table, crypto.randomUUID()]) {
@@ -781,8 +781,8 @@ describe('cord forum', () => {
 		assert.deepEqual([own.thread.title, own.thread.live_count], ['', 1]);
 		assert_refused(await edit(ada, post.id, { body: 'x' }), ERROR_CORD_FORUM_POST_NOT_FOUND);
 		const listed = expect_output(
-			await call(fixture, bea, 'cord_forum_post_list', { ...where, thread_id: thread.id }),
-			CordForumPostListOutput
+			await call(fixture, bea, 'cord_forum_post_find', { ...where, thread_id: thread.id }),
+			CordForumPostFindOutput
 		);
 		assert.deepEqual(listed.posts, [own.post, answer], 'the reply stays below it');
 
@@ -791,14 +791,14 @@ describe('cord forum', () => {
 		assert.strictEqual(last.post.deleted_by_author, false);
 		assert.strictEqual(last.thread.live_count, 0);
 		const threads = expect_output(
-			await call(fixture, bea, 'cord_forum_thread_list', { ...where, order: 'activity' }),
-			CordForumThreadListOutput
+			await call(fixture, bea, 'cord_forum_thread_find', { ...where, order: 'activity' }),
+			CordForumThreadFindOutput
 		);
 		assert.deepEqual(threads.threads, []);
 		assert.strictEqual(threads.last_change, last.thread.changed_seq);
 		for (const [method, params] of [
-			['cord_forum_post_list', { thread_id: thread.id }],
-			['cord_forum_post_change_list', { thread_id: thread.id, after_changed_seq: 0 }],
+			['cord_forum_post_find', { thread_id: thread.id }],
+			['cord_forum_post_change_find', { thread_id: thread.id, after_changed_seq: 0 }],
 			['cord_forum_thread_update', { thread_id: thread.id, pinned: true }],
 			['cord_forum_post_create', { parent_id: answer.id, body: 'late', nonce: crypto.randomUUID() }]
 		] as const) {
@@ -808,11 +808,11 @@ describe('cord forum', () => {
 			);
 		}
 		const changed = expect_output(
-			await call(fixture, bea, 'cord_forum_thread_change_list', {
+			await call(fixture, bea, 'cord_forum_thread_change_find', {
 				...where,
 				after_changed_seq: edited.thread.changed_seq
 			}),
-			CordForumThreadChangeListOutput
+			CordForumThreadChangeFindOutput
 		);
 		assert.deepEqual(changed.threads, [last.thread]);
 
@@ -855,8 +855,8 @@ describe('cord forum', () => {
 		assert.deepEqual([flagged.pinned, flagged.locked], [true, true]);
 		// pinned, it lists first; asked again, nothing changes
 		const { threads, last_change } = expect_output(
-			await call(fixture, ada, 'cord_forum_thread_list', { ...where, order: 'activity' }),
-			CordForumThreadListOutput
+			await call(fixture, ada, 'cord_forum_thread_find', { ...where, order: 'activity' }),
+			CordForumThreadFindOutput
 		);
 		assert.deepEqual(threads[0], flagged);
 		expect_output(await flag(fixture, { pinned: true }), CordForumThreadUpdateOutput);
@@ -877,12 +877,12 @@ describe('cord forum', () => {
 		);
 		// one read on from the list holds it all, in the order it happened
 		const changes = expect_output(
-			await call(fixture, ada, 'cord_forum_post_change_list', {
+			await call(fixture, ada, 'cord_forum_post_change_find', {
 				...where,
 				thread_id: thread.id,
 				after_changed_seq: last_change
 			}),
-			CordForumPostChangeListOutput
+			CordForumPostChangeFindOutput
 		);
 		assert.deepEqual(
 			changes.posts.map((p) => p.id),
@@ -925,22 +925,22 @@ const taken = <T>(sent: { ok: true; settled: Promise<T> } | { ok: false; message
 
 /** What the forum states call, over `socket`, refusals thrown as the RPC client throws them. */
 interface ForumSocketApi {
-	cord_forum_thread_list: (input: unknown) => Promise<unknown>;
+	cord_forum_thread_find: (input: unknown) => Promise<unknown>;
 	cord_forum_thread_create: (input: unknown) => Promise<unknown>;
-	cord_forum_post_list: (input: unknown) => Promise<unknown>;
+	cord_forum_post_find: (input: unknown) => Promise<unknown>;
 	cord_forum_post_create: (input: unknown) => Promise<unknown>;
-	cord_forum_thread_change_list: (input: unknown) => Promise<unknown>;
-	cord_forum_post_change_list: (input: unknown) => Promise<unknown>;
+	cord_forum_thread_change_find: (input: unknown) => Promise<unknown>;
+	cord_forum_post_change_find: (input: unknown) => Promise<unknown>;
 }
 
 const socket_forum_api = (socket: WsTransportClient): ForumSocketApi => ({
-	cord_forum_thread_list: (input) => request_rpc(socket, 'cord_forum_thread_list', input),
+	cord_forum_thread_find: (input) => request_rpc(socket, 'cord_forum_thread_find', input),
 	cord_forum_thread_create: (input) => request_rpc(socket, 'cord_forum_thread_create', input),
-	cord_forum_post_list: (input) => request_rpc(socket, 'cord_forum_post_list', input),
+	cord_forum_post_find: (input) => request_rpc(socket, 'cord_forum_post_find', input),
 	cord_forum_post_create: (input) => request_rpc(socket, 'cord_forum_post_create', input),
-	cord_forum_thread_change_list: (input) =>
-		request_rpc(socket, 'cord_forum_thread_change_list', input),
-	cord_forum_post_change_list: (input) => request_rpc(socket, 'cord_forum_post_change_list', input)
+	cord_forum_thread_change_find: (input) =>
+		request_rpc(socket, 'cord_forum_thread_change_find', input),
+	cord_forum_post_change_find: (input) => request_rpc(socket, 'cord_forum_post_change_find', input)
 });
 
 const as_api = (api: ForumSocketApi): ThrowingApi<FrontendActionsApi> =>
@@ -975,8 +975,8 @@ describe("the forum's client states over a socket", () => {
 			const threads = new CordForumThreadsState({
 				api: as_api({
 					...api,
-					cord_forum_thread_list: (input) =>
-						api.cord_forum_thread_list({ ...(input as object), limit: 2 })
+					cord_forum_thread_find: (input) =>
+						api.cord_forum_thread_find({ ...(input as object), limit: 2 })
 				}),
 				cord_id: cord.id,
 				space_id: board
@@ -1029,13 +1029,13 @@ describe("the forum's client states over a socket", () => {
 			const state = new CordForumThreadState({
 				api: as_api({
 					...api,
-					cord_forum_post_list: (input) => {
+					cord_forum_post_find: (input) => {
 						pages.push((input as { after_seq: number }).after_seq);
-						return api.cord_forum_post_list(input);
+						return api.cord_forum_post_find(input);
 					},
-					cord_forum_post_change_list: (input) => {
+					cord_forum_post_change_find: (input) => {
 						changes.push((input as { after_changed_seq: number }).after_changed_seq);
-						return api.cord_forum_post_change_list(input);
+						return api.cord_forum_post_change_find(input);
 					}
 				}),
 				cord_id: cord.id,
@@ -1126,12 +1126,12 @@ describe("the forum's client states over a socket", () => {
 			const again = await settled_soon(taken(threads.start_thread('t', 'b')), 'the retry');
 			assert.ok(again.ok && again.thread, 'written');
 			const listed = expect_output(
-				await call(fixture, fixture, 'cord_forum_thread_list', {
+				await call(fixture, fixture, 'cord_forum_thread_find', {
 					cord_id: cord.id,
 					space_id: board,
 					order: 'new'
 				}),
-				CordForumThreadListOutput
+				CordForumThreadFindOutput
 			);
 			assert.deepEqual(
 				listed.threads.map((t) => t.id),
@@ -1156,12 +1156,12 @@ describe("the forum's client states over a socket", () => {
 			const reply_again = await settled_soon(taken(state.reply(opening.id, 'hi')), 'the retry');
 			assert.ok(reply_again.ok && reply_again.post, 'written');
 			const posts = expect_output(
-				await call(fixture, fixture, 'cord_forum_post_list', {
+				await call(fixture, fixture, 'cord_forum_post_find', {
 					cord_id: cord.id,
 					space_id: board,
 					thread_id: again.thread.id
 				}),
-				CordForumPostListOutput
+				CordForumPostFindOutput
 			).posts;
 			assert.deepEqual(
 				posts.map((p) => p.id),
@@ -1270,14 +1270,14 @@ describe("the forum's client states over a socket", () => {
 		});
 		handlers = create_cord_subscription_handlers(subscriptions) as typeof handlers;
 		const api = {
-			cord_forum_thread_list: (input: unknown) => tab.request('cord_forum_thread_list', input),
+			cord_forum_thread_find: (input: unknown) => tab.request('cord_forum_thread_find', input),
 			cord_forum_thread_create: (input: unknown) => tab.request('cord_forum_thread_create', input),
-			cord_forum_post_list: (input: unknown) => tab.request('cord_forum_post_list', input),
+			cord_forum_post_find: (input: unknown) => tab.request('cord_forum_post_find', input),
 			cord_forum_post_create: (input: unknown) => tab.request('cord_forum_post_create', input),
-			cord_forum_thread_change_list: (input: unknown) =>
-				tab.request('cord_forum_thread_change_list', input),
-			cord_forum_post_change_list: (input: unknown) =>
-				tab.request('cord_forum_post_change_list', input)
+			cord_forum_thread_change_find: (input: unknown) =>
+				tab.request('cord_forum_thread_change_find', input),
+			cord_forum_post_change_find: (input: unknown) =>
+				tab.request('cord_forum_post_change_find', input)
 		} as unknown as ThrowingApi<FrontendActionsApi>;
 		const get_self_actor_id = (): Uuid => ada.actor.id;
 		const options = { api, cord_id: cord.id, space_id: board, get_self_actor_id };
@@ -1418,7 +1418,7 @@ describe("the forum's client states over a socket", () => {
 		const answered: Array<string> = [];
 		const api = Object.fromEntries(
 			[
-				'cord_forum_unread_list',
+				'cord_forum_unread_find',
 				'cord_forum_read_set',
 				'cord_forum_read_through',
 				'cord_forum_thread_read_through'
@@ -1522,7 +1522,7 @@ describe("the forum's client states over a socket", () => {
 		handlers = create_cord_subscription_handlers(subscriptions) as typeof handlers;
 		const api = Object.fromEntries(
 			[
-				'cord_forum_unread_list',
+				'cord_forum_unread_find',
 				'cord_forum_read_set',
 				'cord_forum_read_through',
 				'cord_forum_thread_read_through'

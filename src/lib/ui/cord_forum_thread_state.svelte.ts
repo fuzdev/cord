@@ -31,7 +31,7 @@
  * go.
  *
  * **Catching up** (`CordCatchUp`) reads the thread again, with every post that
- * changed since it was last read through (`cord_forum_post_change_list`): on a
+ * changed since it was last read through (`cord_forum_post_change_find`): on a
  * new subscription to the cord (`set_subscribed`), as the page comes back into
  * view (`set_visible`), and when the thread is short, holding fewer posts than
  * its newest copy counts, or one without its parent. A short thread first waits
@@ -66,14 +66,14 @@ import type { Result } from '@fuzdev/fuz_util/result.ts';
 
 import type { FrontendActionsApi } from '../action_metatypes.ts';
 import {
-	CORD_FORUM_POST_LIST_LIMIT_MAX,
+	CORD_FORUM_POST_FIND_LIMIT_MAX,
 	CORD_FORUM_POST_MAX,
 	ERROR_CORD_FORUM_THREAD_NOT_FOUND,
 	type CordForumEventParams,
-	type CordForumPostChangeListOutput,
+	type CordForumPostChangeFindOutput,
 	type CordForumPostDeleteOutput,
 	type CordForumPostJson,
-	type CordForumPostListOutput,
+	type CordForumPostFindOutput,
 	type CordForumThreadJson,
 	type CordForumThreadUpdateOutput,
 	type CordHoldJson
@@ -156,9 +156,9 @@ export interface CordForumThreadStateOptions {
 	 * Called with each page read, and the `seq` it was read after, before any of
 	 * it shows, for which of its posts are unread.
 	 */
-	on_page?: (page: CordForumPostListOutput, after_seq: number) => void;
+	on_page?: (page: CordForumPostFindOutput, after_seq: number) => void;
 	/** Called with each page of changes a catch-up reads, before any of it shows. */
-	on_changes?: (page: CordForumPostChangeListOutput) => void;
+	on_changes?: (page: CordForumPostChangeFindOutput) => void;
 	/**
 	 * Called when a reply that had settled as failed or unknown turns out to
 	 * have landed, with the text it carried, so a form still holding it lets it
@@ -173,7 +173,7 @@ export interface CordForumThreadStateOptions {
 	 * tab's own does; omitted, none is.
 	 */
 	is_held_create?: (post: CordForumPostJson) => boolean;
-	/** The most posts a page asks for; `CORD_FORUM_POST_LIST_LIMIT_MAX` by default. */
+	/** The most posts a page asks for; `CORD_FORUM_POST_FIND_LIMIT_MAX` by default. */
 	page_size?: number;
 	/** What the grace and a failed catch-up's retry wait on; the global timers by default. */
 	timers?: CordCatchUpTimers;
@@ -184,8 +184,8 @@ export class CordForumThreadState {
 	readonly #api: ThrowingApi<FrontendActionsApi>;
 	readonly #get_self_actor_id: () => Uuid | null;
 	readonly #on_space_gone: (() => void) | null;
-	readonly #on_page: ((page: CordForumPostListOutput, after_seq: number) => void) | null;
-	readonly #on_changes: ((page: CordForumPostChangeListOutput) => void) | null;
+	readonly #on_page: ((page: CordForumPostFindOutput, after_seq: number) => void) | null;
+	readonly #on_changes: ((page: CordForumPostChangeFindOutput) => void) | null;
 	readonly #on_own_landed: ((post: CordForumPostJson, text: string) => void) | null;
 	readonly #on_held: ((hold: CordHoldJson) => void) | null;
 	readonly #is_held_create: (post: CordForumPostJson) => boolean;
@@ -265,7 +265,7 @@ export class CordForumThreadState {
 		this.#on_held = options.on_held ?? null;
 		this.#is_held_create = options.is_held_create ?? (() => false);
 		this.#nonces = new CordForumNonces(options.create_nonce);
-		this.#page_size = options.page_size ?? CORD_FORUM_POST_LIST_LIMIT_MAX;
+		this.#page_size = options.page_size ?? CORD_FORUM_POST_FIND_LIMIT_MAX;
 		this.#timers = options.timers ?? default_cord_catch_up_timers;
 		this.#catch_up = new CordCatchUp({
 			read: (signal) => this.#read_new(signal),
@@ -298,7 +298,7 @@ export class CordForumThreadState {
 			let last_change: number | null = null;
 			do {
 				const after_seq = tree.loaded_through_seq;
-				const page = await this.#api.cord_forum_post_list(
+				const page = await this.#api.cord_forum_post_find(
 					{
 						cord_id,
 						space_id,
@@ -648,7 +648,7 @@ export class CordForumThreadState {
 		this.#reading = true;
 		try {
 			for (;;) {
-				const page = await this.#api.cord_forum_post_change_list(
+				const page = await this.#api.cord_forum_post_change_find(
 					{ cord_id, space_id, thread_id, after_changed_seq, limit: this.#page_size },
 					{ signal }
 				);

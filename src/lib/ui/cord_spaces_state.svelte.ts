@@ -123,7 +123,7 @@ export class CordSpacesState {
 			this.cord_id = cord_id;
 		});
 		await this.list.run(async (signal) => {
-			const { spaces } = await this.#api.cord_space_list({ cord_id }, { signal });
+			const { spaces } = await this.#api.cord_space_find({ cord_id }, { signal });
 			// a superseded fetch (another cord's, or an older one) keeps out
 			if (signal.aborted || this.cord_id !== cord_id) return;
 			this.spaces = spaces.filter((space) => is_cord_known_space(space, this.#mounts));

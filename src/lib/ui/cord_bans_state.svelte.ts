@@ -55,7 +55,7 @@ export class CordBansState {
 			this.cord_id = cord_id;
 		});
 		await this.list.run(async (signal) => {
-			const { bans } = await this.#api.cord_ban_list({ cord_id }, { signal });
+			const { bans } = await this.#api.cord_ban_find({ cord_id }, { signal });
 			if (signal.aborted || this.cord_id !== cord_id) return;
 			this.bans = bans;
 			this.loaded_cord_id = cord_id;

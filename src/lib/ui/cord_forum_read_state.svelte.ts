@@ -10,7 +10,7 @@
  * mounts the forum, beside `CordSubscriptionsState`, and the rail reads it as
  * one of the mounted kinds' (`CordSpaceReadState`). What's unread comes from:
  *
- * - **The unread list** (`cord_forum_unread_list`), a cord's forums at once,
+ * - **The unread list** (`cord_forum_unread_find`), a cord's forums at once,
  *   loaded when `CordUnreadLoader` says. It names at most
  *   `CORD_FORUM_UNREAD_THREADS_MAX` of a forum's threads, the most recently
  *   active, and at most `CORD_FORUM_UNREAD_SEQS_MAX` of each one's posts, and
@@ -67,13 +67,13 @@ import type { FrontendActionsApi } from '../action_metatypes.ts';
 import type {
 	CordForumEventParams,
 	CordForumPostJson,
-	CordForumPostChangeListOutput,
-	CordForumPostListOutput,
-	CordForumThreadChangeListOutput,
-	CordForumThreadListOutput,
+	CordForumPostChangeFindOutput,
+	CordForumPostFindOutput,
+	CordForumThreadChangeFindOutput,
+	CordForumThreadFindOutput,
 	CordForumThreadUnreadJson,
 	CordForumUnreadJson,
-	CordForumUnreadListOutput
+	CordForumUnreadFindOutput
 } from '../cord_action_specs.ts';
 import { CordForumMarkSender, type CordForumThreadPath } from './cord_forum_mark_sender.ts';
 import { CordForumThreadUnread, format_cord_forum_unread } from './cord_forum_unread.svelte.ts';
@@ -82,7 +82,7 @@ import { CordUnreadLoader, type CordUnreadSources } from './cord_unread_loader.s
 
 /** An unread list's answer, and the newest change heard in each forum before it was asked. */
 interface CordForumUnreadLoad {
-	output: CordForumUnreadListOutput;
+	output: CordForumUnreadFindOutput;
 	heard: ReadonlyMap<Uuid, number>;
 }
 
@@ -333,13 +333,13 @@ export class CordForumReadState implements CordSpaceReadState {
 	}
 
 	/**
-	 * Learn what's unread in the threads of a page of `cord_forum_thread_list`
-	 * or `cord_forum_thread_change_list`, which answer it alike. Untracked.
+	 * Learn what's unread in the threads of a page of `cord_forum_thread_find`
+	 * or `cord_forum_thread_change_find`, which answer it alike. Untracked.
 	 */
 	learn_threads(
 		cord_id: Uuid,
 		space_id: Uuid,
-		page: CordForumThreadListOutput | CordForumThreadChangeListOutput
+		page: CordForumThreadFindOutput | CordForumThreadChangeFindOutput
 	): void {
 		untrack(() => {
 			const space = this.#space(cord_id, space_id);
@@ -357,7 +357,7 @@ export class CordForumReadState implements CordSpaceReadState {
 	}
 
 	/**
-	 * Learn which posts of a page of `cord_forum_post_list` are unread.
+	 * Learn which posts of a page of `cord_forum_post_find` are unread.
 	 * Untracked.
 	 *
 	 * @param after_seq - what the page was read after
@@ -366,7 +366,7 @@ export class CordForumReadState implements CordSpaceReadState {
 		cord_id: Uuid,
 		space_id: Uuid,
 		after_seq: number,
-		{ thread, posts, has_more, unread, last_change }: CordForumPostListOutput
+		{ thread, posts, has_more, unread, last_change }: CordForumPostFindOutput
 	): void {
 		untrack(() => {
 			// the page and the thread's activity are of one moment, so the last
@@ -381,14 +381,14 @@ export class CordForumReadState implements CordSpaceReadState {
 	}
 
 	/**
-	 * Learn which posts of a page of `cord_forum_post_change_list` are unread:
+	 * Learn which posts of a page of `cord_forum_post_change_find` are unread:
 	 * it names each of its own posts, read or not, and says nothing of the
 	 * stretches between them. Untracked.
 	 */
 	learn_changed_posts(
 		cord_id: Uuid,
 		space_id: Uuid,
-		{ thread, posts, unread, last_change }: CordForumPostChangeListOutput
+		{ thread, posts, unread, last_change }: CordForumPostChangeFindOutput
 	): void {
 		untrack(() => {
 			const named = new Set(unread);
@@ -483,7 +483,7 @@ export class CordForumReadState implements CordSpaceReadState {
 		for (const space of this.#spaces.values()) {
 			if (space.cord_id === cord_id) heard.set(space.space_id, space.change_heard);
 		}
-		const output = await this.#api.cord_forum_unread_list({ cord_id });
+		const output = await this.#api.cord_forum_unread_find({ cord_id });
 		return { output, heard };
 	}
 

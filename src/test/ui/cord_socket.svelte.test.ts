@@ -586,14 +586,14 @@ describe('CordSocket superseded', () => {
 		const client = clients[0]!;
 		client.open();
 		client.close(4004);
-		const listed = socket.request('cord_list', {});
+		const listed = socket.request('cord_find', {});
 		await flush();
 		assert.strictEqual(client.connect_count, 2);
 		assert.isFalse(socket.superseded);
 		assert.strictEqual(socket.status, 'connecting');
 		assert.strictEqual(clients.length, 1, 'the same client, not a fresh one');
 		client.open();
-		assert.strictEqual(client.requests.at(-1)!.method, 'cord_list');
+		assert.strictEqual(client.requests.at(-1)!.method, 'cord_find');
 		client.requests.at(-1)!.resolve({ cords: [] });
 		assert.deepEqual(await listed, { cords: [] });
 	});
@@ -635,7 +635,7 @@ describe('CordSocket reopen', () => {
 describe('CordSocket requests', () => {
 	test('signed out, a request fails at once as unauthenticated', async () => {
 		const { socket } = create_socket();
-		const { error } = await settled(socket.request('cord_list', {}));
+		const { error } = await settled(socket.request('cord_find', {}));
 		assert.deepEqual(to_code_and_reason(error), [JSONRPC_ERROR_CODES.unauthenticated, undefined]);
 	});
 
@@ -643,7 +643,7 @@ describe('CordSocket requests', () => {
 		const { socket, auth, clients } = create_socket();
 		auth.account_id = ADA;
 		assert.isTrue(socket.will_reconnect);
-		const listed = socket.request('cord_list', {});
+		const listed = socket.request('cord_find', {});
 		assert.strictEqual(clients.length, 1);
 		clients[0]!.open();
 		clients[0]!.requests[0]!.resolve({ cords: [] });
@@ -653,12 +653,12 @@ describe('CordSocket requests', () => {
 	test('a request while the socket connects waits, then goes over it', async () => {
 		const { socket, sign_in, clients } = create_socket();
 		sign_in(ADA);
-		const listed = socket.request('cord_list', {});
+		const listed = socket.request('cord_find', {});
 		await flush();
 		const client = clients[0]!;
 		assert.strictEqual(client.requests.length, 0);
 		client.open();
-		assert.strictEqual(client.requests[0]!.method, 'cord_list');
+		assert.strictEqual(client.requests[0]!.method, 'cord_find');
 		client.requests[0]!.resolve({ cords: [] });
 		assert.deepEqual(await listed, { cords: [] });
 	});
@@ -669,7 +669,7 @@ describe('CordSocket requests', () => {
 		const client = clients[0]!;
 		client.open();
 		client.close(1006);
-		const listed = socket.request('cord_list', {});
+		const listed = socket.request('cord_find', {});
 		await flush();
 		assert.strictEqual(client.requests.length, 0);
 		client.open();
@@ -682,12 +682,12 @@ describe('CordSocket requests', () => {
 		const { socket, sign_in, clients } = create_socket();
 		sign_in(ADA);
 		const client = clients[0]!;
-		void settled(socket.request('cord_list', {}));
+		void settled(socket.request('cord_find', {}));
 		await flush();
 		assert.strictEqual(client.connect_count, 1, 'a connect under way is left alone');
 		client.open();
 		client.close(1006);
-		void settled(socket.request('cord_list', {}));
+		void settled(socket.request('cord_find', {}));
 		await flush();
 		assert.strictEqual(client.connect_count, 1, 'the reconnect stays on its backoff');
 	});
@@ -696,7 +696,7 @@ describe('CordSocket requests', () => {
 		const { socket, sign_in, clients, timers } = create_socket();
 		sign_in(ADA);
 		const client = clients[0]!;
-		const listed = settled(socket.request('cord_list', {}));
+		const listed = settled(socket.request('cord_find', {}));
 		let done = false;
 		void listed.then(() => {
 			done = true;
@@ -720,7 +720,7 @@ describe('CordSocket requests', () => {
 		const { socket, sign_in, clients, timers } = create_socket();
 		sign_in(ADA);
 		const client = clients[0]!;
-		const listed = socket.request('cord_list', {});
+		const listed = socket.request('cord_find', {});
 		await flush();
 		client.open();
 		timers.advance(CORD_SOCKET_WAIT_TIMEOUT);
@@ -734,7 +734,7 @@ describe('CordSocket requests', () => {
 		sign_in(ADA);
 		const client = clients[0]!;
 		const controller = new AbortController();
-		const listed = settled(socket.request('cord_list', {}, { signal: controller.signal }));
+		const listed = settled(socket.request('cord_find', {}, { signal: controller.signal }));
 		await flush();
 		controller.abort();
 		const { error } = await listed;
@@ -748,7 +748,7 @@ describe('CordSocket requests', () => {
 		const { socket, sign_in, clients, timers } = create_socket();
 		sign_in(ADA);
 		const client = clients[0]!;
-		const listed = settled(socket.request('cord_list', {}));
+		const listed = settled(socket.request('cord_find', {}));
 		await flush();
 		sign_in(null);
 		const { error } = await listed;
@@ -761,7 +761,7 @@ describe('CordSocket requests', () => {
 	test('an account change rejects the waiting requests, and the next account never sends them', async () => {
 		const { socket, sign_in, clients } = create_socket();
 		sign_in(ADA);
-		const listed = settled(socket.request('cord_list', {}));
+		const listed = settled(socket.request('cord_find', {}));
 		await flush();
 		sign_in(BEA);
 		const { error } = await listed;
@@ -851,7 +851,7 @@ describe('CordSocket requests', () => {
 		sign_in(ADA);
 		const client = clients[0]!;
 		client.open();
-		const listed = settled(socket.request('cord_list', {}));
+		const listed = settled(socket.request('cord_find', {}));
 		await flush();
 		client.requests[0]!.reject({
 			code: JSONRPC_ERROR_CODES.service_unavailable,
@@ -876,13 +876,13 @@ describe('CordSocket requests', () => {
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		socket.recheck_session_if_in_doubt();
-		const listed = socket.request('cord_list', {});
+		const listed = socket.request('cord_find', {});
 		await flush();
 		answer('valid');
 		await flush();
 		const fresh = clients[1]!;
 		fresh.open();
-		assert.strictEqual(fresh.requests[0]!.method, 'cord_list');
+		assert.strictEqual(fresh.requests[0]!.method, 'cord_find');
 		fresh.requests[0]!.resolve({ cords: [] });
 		assert.deepEqual(await listed, { cords: [] });
 	});
@@ -893,7 +893,7 @@ describe('CordSocket requests', () => {
 		clients[0]!.open();
 		clients[0]!.close(4001);
 		const controller = new AbortController();
-		const listed = settled(socket.request('cord_list', {}, { signal: controller.signal }));
+		const listed = settled(socket.request('cord_find', {}, { signal: controller.signal }));
 		await flush();
 		controller.abort();
 		const { error } = await listed;
@@ -910,7 +910,7 @@ describe('CordSocket requests', () => {
 		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
-		const { error } = await settled(socket.request('cord_list', {}));
+		const { error } = await settled(socket.request('cord_find', {}));
 		assert.deepEqual(to_code_and_reason(error), [JSONRPC_ERROR_CODES.unauthenticated, undefined]);
 		assert.strictEqual(clients.length, 1);
 	});
@@ -926,7 +926,7 @@ describe('CordSocket requests', () => {
 		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
-		const listed = settled(socket.request('cord_list', {}));
+		const listed = settled(socket.request('cord_find', {}));
 		await flush();
 		sign_in(BEA);
 		answer('valid');
@@ -975,14 +975,14 @@ describe('CordSocket requests', () => {
 		sign_in(ADA);
 		clients[0]!.open();
 		clients[0]!.close(4001);
-		const listed = socket.request('cord_list', {});
+		const listed = socket.request('cord_find', {});
 		await flush();
 		sign_in(ADA);
 		answer('valid');
 		await flush();
 		const fresh = clients[1]!;
 		fresh.open();
-		assert.strictEqual(fresh.requests[0]!.method, 'cord_list');
+		assert.strictEqual(fresh.requests[0]!.method, 'cord_find');
 		fresh.requests[0]!.resolve({ cords: [] });
 		assert.deepEqual(await listed, { cords: [] });
 	});

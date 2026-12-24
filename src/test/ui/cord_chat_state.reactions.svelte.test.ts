@@ -59,15 +59,15 @@ type Api = ThrowingApi<FrontendActionsApi>;
 
 /** A chat API whose answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists = hold_calls(['cord_chat_message_list']);
+	const finds = hold_calls(['cord_chat_message_find']);
 	const reactions = hold_calls(['cord_chat_reaction_add', 'cord_chat_reaction_remove']);
 	const api = create_stub_api<Api>({
-		...lists.methods,
+		...finds.methods,
 		...reactions.methods,
 		// a send stays on its way
 		cord_chat_message_create: () => new Promise(() => {})
 	});
-	return { api, lists: lists.calls, reactions: reactions.calls };
+	return { api, finds: finds.calls, reactions: reactions.calls };
 };
 
 const create_chat = (api: Api) =>
@@ -180,7 +180,7 @@ describe('CordChatState reaction holds', () => {
 		const fetched = chat.fetch();
 		push_reactions(chat, snapshot(5, 3, TWO));
 		// the page was read before the reaction committed
-		held.lists[0]!.answer({ messages: [reacted(message(5), 2, ONE)], has_more: false });
+		held.finds[0]!.answer({ messages: [reacted(message(5), 2, ONE)], has_more: false });
 		await fetched;
 		assert.deepEqual(entry_of(chat, 5).message.reactions, TWO);
 	});
@@ -190,28 +190,28 @@ describe('CordChatState reaction holds', () => {
 		const chat = create_chat(held.api);
 		const fetched = chat.fetch();
 		push_reactions(chat, snapshot(3, 3, TWO));
-		held.lists[0]!.answer({ messages: [message(6), message(5)], has_more: true });
+		held.finds[0]!.answer({ messages: [message(6), message(5)], has_more: true });
 		await fetched;
 		const earlier = chat.load_earlier();
-		held.lists[1]!.answer({ messages: [message(4), message(3)], has_more: false });
+		held.finds[1]!.answer({ messages: [message(4), message(3)], has_more: false });
 		await earlier;
 		assert.deepEqual(entry_of(chat, 3).message.reactions, [], 'the page brings its own copy');
 	});
 
 	test('a reaction push below the window while earlier ones are to load is dropped', async () => {
-		const { chat, lists } = await open([message(6), message(5)], true);
+		const { chat, finds } = await open([message(6), message(5)], true);
 		push_reactions(chat, snapshot(3, 3, TWO));
 		const earlier = chat.load_earlier();
-		lists[1]!.answer({ messages: [message(4), message(3)], has_more: false });
+		finds[1]!.answer({ messages: [message(4), message(3)], has_more: false });
 		await earlier;
 		assert.deepEqual(entry_of(chat, 3).message.reactions, []);
 	});
 
 	test('a reaction push waits for an earlier page on its way, then outlasts its older copy', async () => {
-		const { chat, lists } = await open([message(6), message(5)], true);
+		const { chat, finds } = await open([message(6), message(5)], true);
 		const earlier = chat.load_earlier();
 		push_reactions(chat, snapshot(4, 2, TWO));
-		lists[1]!.answer({ messages: [reacted(message(4), 1, ONE), message(3)], has_more: false });
+		finds[1]!.answer({ messages: [reacted(message(4), 1, ONE), message(3)], has_more: false });
 		await earlier;
 		assert.deepEqual(entry_of(chat, 4).message.reactions, TWO);
 	});
@@ -258,7 +258,7 @@ describe('CordChatState reaction holds', () => {
 		const fetched = chat.fetch();
 		push_reactions(chat, snapshot(1, 1, ONE));
 		for (let seq = 2; seq <= CORD_CHAT_HELD_PUSHES_MAX + 1; seq++) push(chat, message(seq));
-		held.lists[0]!.answer({ messages: [message(1)], has_more: false });
+		held.finds[0]!.answer({ messages: [message(1)], has_more: false });
 		await fetched;
 		assert.deepEqual(entry_of(chat, 1).message.reactions, [], 'the oldest dropped');
 	});

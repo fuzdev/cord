@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * A cord's former members, leaving out anyone banned
-	 * (`cord_former_member_list`), for its owners and stewards: each one's name,
+	 * (`cord_former_member_find`), for its owners and stewards: each one's name,
 	 * the role they last held and when it ended, and banning them, with a confirm
 	 * step, where the viewer's role can remove that role (a steward bans only
 	 * former plain members). The server judges each ban again. After a ban, focus

@@ -21,16 +21,16 @@ import {
 	CORD_INVITE_TOKEN_LENGTH_MAX,
 	CordGetOutput,
 	CordInviteAcceptOutput,
-	CordInviteListOutput,
+	CordInviteFindOutput,
 	CordInvitePreviewOutput,
 	CordInviteRevokeOutput,
 	CordLeaveOutput,
-	CordListOutput,
+	CordFindOutput,
 	CordBanDeleteOutput,
-	CordBanListOutput,
-	CordFormerMemberListOutput,
+	CordBanFindOutput,
+	CordFormerMemberFindOutput,
 	CordMemberBanOutput,
-	CordMemberListOutput,
+	CordMemberFindOutput,
 	CordMemberRemoveOutput,
 	CordMemberRoleSetOutput,
 	ERROR_CORD_BANNED,
@@ -70,8 +70,8 @@ const roster = async (
 	cord_id: string
 ): Promise<Array<[string, CordRole]>> =>
 	expect_output(
-		await call(fixture, caller, 'cord_member_list', { cord_id }),
-		CordMemberListOutput
+		await call(fixture, caller, 'cord_member_find', { cord_id }),
+		CordMemberFindOutput
 	).members.map((m) => [m.actor_id, m.role]);
 
 describe('invite links', () => {
@@ -130,8 +130,8 @@ describe('invite links', () => {
 
 		// the member list, as the new member sees it
 		const members = expect_output(
-			await call(fixture, guest, 'cord_member_list', { cord_id: cord.id }),
-			CordMemberListOutput
+			await call(fixture, guest, 'cord_member_find', { cord_id: cord.id }),
+			CordMemberFindOutput
 		).members;
 		assert.deepEqual(
 			members.map((m) => [m.actor_id, m.username, m.role]),
@@ -148,8 +148,8 @@ describe('invite links', () => {
 		);
 		assert.deepEqual(again, { cord: { ...cord, role: CORD_MEMBER }, joined: false });
 		const invites = expect_output(
-			await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
-			CordInviteListOutput
+			await call(fixture, fixture, 'cord_invite_find', { cord_id: cord.id }),
+			CordInviteFindOutput
 		).invites;
 		assert.deepEqual(
 			invites.map((i) => [i.id, i.use_count, i.status]),
@@ -202,8 +202,8 @@ describe('invite links', () => {
 			guest.create_bearer_headers()
 		);
 		assert_refused(bearer, ERROR_CREDENTIAL_TYPE_REQUIRED);
-		const list = await call(fixture, guest, 'cord_list', {});
-		assert.deepEqual(expect_output(list, CordListOutput).cords, [], 'nothing was granted');
+		const list = await call(fixture, guest, 'cord_find', {});
+		assert.deepEqual(expect_output(list, CordFindOutput).cords, [], 'nothing was granted');
 
 		// the daemon token acts as the keeper; the gate refuses it before the
 		// handler runs, so no use is spent either
@@ -216,8 +216,8 @@ describe('invite links', () => {
 		);
 		assert_refused(daemon, ERROR_CREDENTIAL_TYPE_REQUIRED);
 		const invites = expect_output(
-			await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
-			CordInviteListOutput
+			await call(fixture, fixture, 'cord_invite_find', { cord_id: cord.id }),
+			CordInviteFindOutput
 		).invites;
 		assert.deepEqual(
 			invites.map((i) => i.use_count),
@@ -265,13 +265,13 @@ describe('invite links', () => {
 
 		// nothing changed: one link, and the guest still a plain member
 		const invites = expect_output(
-			await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
-			CordInviteListOutput
+			await call(fixture, fixture, 'cord_invite_find', { cord_id: cord.id }),
+			CordInviteFindOutput
 		).invites;
 		assert.strictEqual(invites.length, 1);
 		const members = expect_output(
-			await call(fixture, fixture, 'cord_member_list', { cord_id: cord.id }),
-			CordMemberListOutput
+			await call(fixture, fixture, 'cord_member_find', { cord_id: cord.id }),
+			CordMemberFindOutput
 		).members;
 		assert.strictEqual(members.find((m) => m.actor_id === guest.actor.id)?.role, CORD_MEMBER);
 	});
@@ -376,8 +376,8 @@ describe('invite links', () => {
 			'no dead link let anyone in'
 		);
 		const statuses = expect_output(
-			await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
-			CordInviteListOutput
+			await call(fixture, fixture, 'cord_invite_find', { cord_id: cord.id }),
+			CordInviteFindOutput
 		).invites.map((i) => i.status);
 		assert.deepEqual(statuses, ['expired', 'revoked', 'exhausted']);
 	});
@@ -419,13 +419,13 @@ describe('invite links', () => {
 		const by_steward = await mint(fixture, steward, cord.id);
 		assert.strictEqual(by_steward.invite.created_by, steward.actor.id);
 		expect_output(
-			await call(fixture, steward, 'cord_invite_list', { cord_id: cord.id }),
-			CordInviteListOutput
+			await call(fixture, steward, 'cord_invite_find', { cord_id: cord.id }),
+			CordInviteFindOutput
 		);
 
 		for (const [method, params] of [
 			['cord_invite_create', { cord_id: cord.id }],
-			['cord_invite_list', { cord_id: cord.id }],
+			['cord_invite_find', { cord_id: cord.id }],
 			['cord_invite_revoke', { cord_id: cord.id, invite_id: by_steward.invite.id }]
 		] as const) {
 			assert_refused(
@@ -450,8 +450,8 @@ describe('invite links', () => {
 		const minted_before = await mint(fixture, fixture, cord.id);
 		const links = async () =>
 			expect_output(
-				await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
-				CordInviteListOutput
+				await call(fixture, fixture, 'cord_invite_find', { cord_id: cord.id }),
+				CordInviteFindOutput
 			).invites.map((i) => [i.id, i.status]);
 		const links_before = await links();
 		const manage = (caller: Caller) =>
@@ -508,8 +508,8 @@ describe('invite links', () => {
 		);
 		const statuses = new Map(
 			expect_output(
-				await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
-				CordInviteListOutput
+				await call(fixture, fixture, 'cord_invite_find', { cord_id: cord.id }),
+				CordInviteFindOutput
 			).invites.map((i) => [i.id, i.status])
 		);
 		assert.strictEqual(statuses.get(by_steward.invite.id), 'revoked');
@@ -768,8 +768,8 @@ describe('members', () => {
 			await call(fixture, member, 'cord_get', { cord_id: cord.id }),
 			ERROR_CORD_NOT_FOUND
 		);
-		const list = await call(fixture, member, 'cord_list', {});
-		assert.deepEqual(expect_output(list, CordListOutput).cords, []);
+		const list = await call(fixture, member, 'cord_find', {});
+		assert.deepEqual(expect_output(list, CordFindOutput).cords, []);
 		// and a fresh link brings them back
 		await join_cord(fixture, cord.id, member);
 		assert.strictEqual(
@@ -841,8 +841,8 @@ describe('bans', () => {
 			JSONRPC_ERROR_CODES.forbidden
 		);
 		const listed = expect_output(
-			await call(fixture, fixture, 'cord_ban_list', { cord_id: cord.id }),
-			CordBanListOutput
+			await call(fixture, fixture, 'cord_ban_find', { cord_id: cord.id }),
+			CordBanFindOutput
 		).bans;
 		assert.deepEqual(
 			listed.map((b) => [b.actor_id, b.username]),
@@ -921,8 +921,8 @@ describe('bans', () => {
 		);
 		const former_members = async (caller: Caller) =>
 			expect_output(
-				await call(fixture, caller, 'cord_former_member_list', { cord_id: cord.id }),
-				CordFormerMemberListOutput
+				await call(fixture, caller, 'cord_former_member_find', { cord_id: cord.id }),
+				CordFormerMemberFindOutput
 			).former_members;
 
 		// the removal came last, so it leads
@@ -957,7 +957,7 @@ describe('bans', () => {
 		);
 		// a plain member lists none
 		assert_refused(
-			await call(fixture, stays, 'cord_former_member_list', { cord_id: cord.id }),
+			await call(fixture, stays, 'cord_former_member_find', { cord_id: cord.id }),
 			ERROR_CORD_MEMBER_FORBIDDEN,
 			JSONRPC_ERROR_CODES.forbidden
 		);
@@ -979,7 +979,7 @@ describe('bans', () => {
 			JSONRPC_ERROR_CODES.forbidden
 		);
 		assert_refused(
-			await call(fixture, member, 'cord_ban_list', { cord_id: cord.id }),
+			await call(fixture, member, 'cord_ban_find', { cord_id: cord.id }),
 			ERROR_CORD_MEMBER_FORBIDDEN,
 			JSONRPC_ERROR_CODES.forbidden
 		);
@@ -1010,9 +1010,9 @@ describe('the IDOR mask', () => {
 			for (const cord_id of [cord.id, crypto.randomUUID()]) {
 				for (const [method, params] of [
 					['cord_invite_create', { cord_id }],
-					['cord_invite_list', { cord_id }],
+					['cord_invite_find', { cord_id }],
 					['cord_invite_revoke', { cord_id, invite_id: invite.id }],
-					['cord_member_list', { cord_id }],
+					['cord_member_find', { cord_id }],
 					['cord_member_role_set', { cord_id, actor_id: member.actor.id, role: CORD_OWNER }],
 					['cord_member_remove', { cord_id, actor_id: member.actor.id }],
 					['cord_leave', { cord_id }]
@@ -1031,8 +1031,8 @@ describe('the IDOR mask', () => {
 			[member.actor.id, CORD_MEMBER]
 		]);
 		const listed = expect_output(
-			await call(fixture, fixture, 'cord_invite_list', { cord_id: cord.id }),
-			CordInviteListOutput
+			await call(fixture, fixture, 'cord_invite_find', { cord_id: cord.id }),
+			CordInviteFindOutput
 		).invites;
 		assert.ok(listed.every((i) => i.revoked_at === null));
 	});

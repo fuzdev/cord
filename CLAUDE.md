@@ -136,7 +136,7 @@ The rules someone editing elsewhere would break.
   reads for a member, leaves, revokes a link, changes what the caller alone
   sees, or acts on a seat, watch, or hold its own connection already has
   (`room_send` included) takes any credential. `cord_create` and
-  `cord_admin_list` do too, gated on the global `admin` grant. An invite
+  `cord_admin_find` do too, gated on the global `admin` grant. An invite
   link's preview and redeem take callers with no account. Of the attachment
   routes, which aren't verbs, the upload and a held post's file take a
   session. Each `*_actions.rs` module doc says which and why, and the tests

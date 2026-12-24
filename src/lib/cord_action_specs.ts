@@ -337,7 +337,7 @@ export const to_cord_held_attachment_path = (
  */
 export const CORD_HOLD_PER_AUTHOR_MAX = 20;
 
-/** The most holds one `cord_hold_context_list` names. A reader with more asks in batches. */
+/** The most holds one `cord_hold_context_find` names. A reader with more asks in batches. */
 export const CORD_HOLD_CONTEXT_IDS_MAX = 50;
 
 /**
@@ -346,11 +346,11 @@ export const CORD_HOLD_CONTEXT_IDS_MAX = 50;
  */
 export const CORD_HOLD_REFUSED_KEEP_SECONDS = 30 * 24 * 60 * 60;
 
-/** How many messages `cord_chat_message_list` answers by default. */
-export const CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT = 50;
+/** How many messages `cord_chat_message_find` answers by default. */
+export const CORD_CHAT_MESSAGE_FIND_LIMIT_DEFAULT = 50;
 
-/** The most messages one `cord_chat_message_list` answers. */
-export const CORD_CHAT_MESSAGE_LIST_LIMIT_MAX = 200;
+/** The most messages one `cord_chat_message_find` answers. */
+export const CORD_CHAT_MESSAGE_FIND_LIMIT_MAX = 200;
 
 /**
  * The most actors one chat message or forum post mentions; past it, the names
@@ -362,7 +362,7 @@ export const CORD_MENTION_MAX = 20;
 export const CORD_NONCE_LENGTH_MAX = 64;
 
 /**
- * The most unread messages `cord_chat_unread_list` counts in one chat space;
+ * The most unread messages `cord_chat_unread_find` counts in one chat space;
  * past it, a count reads as this many.
  */
 export const CORD_CHAT_UNREAD_COUNT_MAX = 100;
@@ -374,29 +374,29 @@ export const CORD_FORUM_THREAD_TITLE_LENGTH_MAX = 200;
 export const CORD_FORUM_POST_MAX = 10000;
 
 /**
- * How many threads `cord_forum_thread_list` and `cord_forum_thread_change_list`
+ * How many threads `cord_forum_thread_find` and `cord_forum_thread_change_find`
  * answer by default.
  */
-export const CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT = 50;
+export const CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT = 50;
 
-/** The most threads one `cord_forum_thread_list` or `cord_forum_thread_change_list` answers. */
-export const CORD_FORUM_THREAD_LIST_LIMIT_MAX = 100;
+/** The most threads one `cord_forum_thread_find` or `cord_forum_thread_change_find` answers. */
+export const CORD_FORUM_THREAD_FIND_LIMIT_MAX = 100;
 
-/** How many posts `cord_forum_post_list` and `cord_forum_post_change_list` answer by default. */
-export const CORD_FORUM_POST_LIST_LIMIT_DEFAULT = 100;
+/** How many posts `cord_forum_post_find` and `cord_forum_post_change_find` answer by default. */
+export const CORD_FORUM_POST_FIND_LIMIT_DEFAULT = 100;
 
-/** The most posts one `cord_forum_post_list` or `cord_forum_post_change_list` answers. */
-export const CORD_FORUM_POST_LIST_LIMIT_MAX = 200;
+/** The most posts one `cord_forum_post_find` or `cord_forum_post_change_find` answers. */
+export const CORD_FORUM_POST_FIND_LIMIT_MAX = 200;
 
 /** The most posts one `cord_forum_read_set` names. */
 export const CORD_FORUM_READ_SEQS_MAX = 200;
 
-/** The most threads `cord_forum_unread_list` answers for one forum. */
+/** The most threads `cord_forum_unread_find` answers for one forum. */
 export const CORD_FORUM_UNREAD_THREADS_MAX = 100;
 
 /**
- * The most unread posts `cord_forum_unread_list`, `cord_forum_thread_list`, and
- * `cord_forum_thread_change_list` name in one thread.
+ * The most unread posts `cord_forum_unread_find`, `cord_forum_thread_find`, and
+ * `cord_forum_thread_change_find` name in one thread.
  */
 export const CORD_FORUM_UNREAD_SEQS_MAX = 100;
 
@@ -423,8 +423,8 @@ export const CORD_PRESENCE_CORDS_MAX = 256;
  */
 export const CORD_LINE_MEMBER_MAX = 8;
 
-/** The most former members `cord_former_member_list` answers, the most recent leavers. */
-export const CORD_FORMER_MEMBER_LIST_MAX = 200;
+/** The most former members `cord_former_member_find` answers, the most recent leavers. */
+export const CORD_FORMER_MEMBER_FIND_MAX = 200;
 
 /**
  * Characters refused anywhere in a cord name beside the control characters, as
@@ -619,7 +619,7 @@ export type CordAdminJson = Infer<typeof CordAdminJson>;
  * even once expired, and an expired one `expired` even once used up.
  *
  * A link ends once its minter can no longer make it. If they lost that outside
- * the cord, as when their account was deleted, `cord_invite_list` can still
+ * the cord, as when their account was deleted, `cord_invite_find` can still
  * answer `active` until the server's sweep reaches it, while
  * `cord_invite_preview` answers `revoked`.
  */
@@ -740,7 +740,7 @@ export const CordSpaceJson = object({
 	kind: string,
 	name: string,
 	/**
-	 * Whether only the members listed on it (`cord_space_member_list`) and the
+	 * Whether only the members listed on it (`cord_space_member_find`) and the
 	 * cord's owners and stewards see it. Anyone else is never answered it.
 	 */
 	restricted: boolean,
@@ -1048,17 +1048,17 @@ export type CordCreateInput = Infer<typeof CordCreateInput>;
 export const CordCreateOutput = object({ cord: CordJson });
 export type CordCreateOutput = Infer<typeof CordCreateOutput>;
 
-export const CordListInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
-export type CordListInput = Infer<typeof CordListInput>;
+export const CordFindInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
+export type CordFindInput = Infer<typeof CordFindInput>;
 
-export const CordListOutput = object({
+export const CordFindOutput = object({
 	/**
 	 * By when the caller got the role they have in each, the oldest first, so a
 	 * change of role moves a cord to the end.
 	 */
 	cords: array(CordJson)
 });
-export type CordListOutput = Infer<typeof CordListOutput>;
+export type CordFindOutput = Infer<typeof CordFindOutput>;
 
 export const CordGetInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord to read.' }),
@@ -1082,14 +1082,14 @@ export type CordUpdateInput = Infer<typeof CordUpdateInput>;
 export const CordUpdateOutput = object({ cord: CordJson });
 export type CordUpdateOutput = Infer<typeof CordUpdateOutput>;
 
-export const CordAdminListInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
-export type CordAdminListInput = Infer<typeof CordAdminListInput>;
+export const CordAdminFindInput = with_default_fn(object({ acting: ActingActor }), () => ({}));
+export type CordAdminFindInput = Infer<typeof CordAdminFindInput>;
 
-export const CordAdminListOutput = object({
+export const CordAdminFindOutput = object({
 	/** Every cord on the instance, the newest first. */
 	cords: array(CordAdminJson)
 });
-export type CordAdminListOutput = Infer<typeof CordAdminListOutput>;
+export type CordAdminFindOutput = Infer<typeof CordAdminFindOutput>;
 
 export const CordInviteCreateInput = object({
 	cord_id: meta(Uuid, {
@@ -1128,17 +1128,17 @@ export const CordInviteCreateOutput = object({
 });
 export type CordInviteCreateOutput = Infer<typeof CordInviteCreateOutput>;
 
-export const CordInviteListInput = object({
+export const CordInviteFindInput = object({
 	cord_id: meta(Uuid, {
 		id_access: { kind: 'manage' },
 		description: 'The cord whose links to list.'
 	}),
 	acting: ActingActor
 });
-export type CordInviteListInput = Infer<typeof CordInviteListInput>;
+export type CordInviteFindInput = Infer<typeof CordInviteFindInput>;
 
-export const CordInviteListOutput = object({ invites: array(CordInviteJson) });
-export type CordInviteListOutput = Infer<typeof CordInviteListOutput>;
+export const CordInviteFindOutput = object({ invites: array(CordInviteJson) });
+export type CordInviteFindOutput = Infer<typeof CordInviteFindOutput>;
 
 export const CordInviteRevokeInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: "The link's cord." }),
@@ -1217,17 +1217,17 @@ export const CordInviteAcceptOutput = object({
 });
 export type CordInviteAcceptOutput = Infer<typeof CordInviteAcceptOutput>;
 
-export const CordMemberListInput = object({
+export const CordMemberFindInput = object({
 	cord_id: meta(Uuid, {
 		id_access: { kind: 'member' },
 		description: 'The cord whose members to list.'
 	}),
 	acting: ActingActor
 });
-export type CordMemberListInput = Infer<typeof CordMemberListInput>;
+export type CordMemberFindInput = Infer<typeof CordMemberFindInput>;
 
-export const CordMemberListOutput = object({ members: array(CordMemberJson) });
-export type CordMemberListOutput = Infer<typeof CordMemberListOutput>;
+export const CordMemberFindOutput = object({ members: array(CordMemberJson) });
+export type CordMemberFindOutput = Infer<typeof CordMemberFindOutput>;
 
 export const CordMemberRoleSetInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord.' }),
@@ -1269,29 +1269,29 @@ export type CordMemberBanInput = Infer<typeof CordMemberBanInput>;
 export const CordMemberBanOutput = object({ ban: CordBanJson });
 export type CordMemberBanOutput = Infer<typeof CordMemberBanOutput>;
 
-export const CordBanListInput = object({
+export const CordBanFindInput = object({
 	cord_id: meta(Uuid, {
 		id_access: { kind: 'manage' },
 		description: 'The cord whose bans to list.'
 	}),
 	acting: ActingActor
 });
-export type CordBanListInput = Infer<typeof CordBanListInput>;
+export type CordBanFindInput = Infer<typeof CordBanFindInput>;
 
-export const CordBanListOutput = object({ bans: array(CordBanJson) });
-export type CordBanListOutput = Infer<typeof CordBanListOutput>;
+export const CordBanFindOutput = object({ bans: array(CordBanJson) });
+export type CordBanFindOutput = Infer<typeof CordBanFindOutput>;
 
-export const CordFormerMemberListInput = object({
+export const CordFormerMemberFindInput = object({
 	cord_id: meta(Uuid, {
 		id_access: { kind: 'manage' },
 		description: 'The cord whose former members to list.'
 	}),
 	acting: ActingActor
 });
-export type CordFormerMemberListInput = Infer<typeof CordFormerMemberListInput>;
+export type CordFormerMemberFindInput = Infer<typeof CordFormerMemberFindInput>;
 
-export const CordFormerMemberListOutput = object({ former_members: array(CordFormerMemberJson) });
-export type CordFormerMemberListOutput = Infer<typeof CordFormerMemberListOutput>;
+export const CordFormerMemberFindOutput = object({ former_members: array(CordFormerMemberJson) });
+export type CordFormerMemberFindOutput = Infer<typeof CordFormerMemberFindOutput>;
 
 export const CordBanDeleteInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'manage' }, description: 'The cord.' }),
@@ -1315,17 +1315,17 @@ export type CordLeaveInput = Infer<typeof CordLeaveInput>;
 export const CordLeaveOutput = object({ ok: literal(true) });
 export type CordLeaveOutput = Infer<typeof CordLeaveOutput>;
 
-export const CordSpaceListInput = object({
+export const CordSpaceFindInput = object({
 	cord_id: meta(Uuid, {
 		id_access: { kind: 'member' },
 		description: 'The cord whose spaces to list.'
 	}),
 	acting: ActingActor
 });
-export type CordSpaceListInput = Infer<typeof CordSpaceListInput>;
+export type CordSpaceFindInput = Infer<typeof CordSpaceFindInput>;
 
-export const CordSpaceListOutput = object({ spaces: array(CordSpaceJson) });
-export type CordSpaceListOutput = Infer<typeof CordSpaceListOutput>;
+export const CordSpaceFindOutput = object({ spaces: array(CordSpaceJson) });
+export type CordSpaceFindOutput = Infer<typeof CordSpaceFindOutput>;
 
 /** The actors one call names for a space's list, each a live member of the cord. */
 const CordSpaceActorIds = pipe(array(Uuid), max_length(CORD_SPACE_MEMBER_IDS_MAX));
@@ -1428,7 +1428,7 @@ export const CordSpaceMembersInput = object({
 });
 export type CordSpaceMembersInput = Infer<typeof CordSpaceMembersInput>;
 
-export const CordSpaceMemberListInput = object({
+export const CordSpaceMemberFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The space's cord." }),
 	space_id: meta(Uuid, {
 		id_access: { kind: 'bound', to: 'cord_id' },
@@ -1436,18 +1436,18 @@ export const CordSpaceMemberListInput = object({
 	}),
 	acting: ActingActor
 });
-export type CordSpaceMemberListInput = Infer<typeof CordSpaceMemberListInput>;
+export type CordSpaceMemberFindInput = Infer<typeof CordSpaceMemberFindInput>;
 
 /**
  * A space's list: whether it's restricted, and the members listed on it, by
  * actor id, sorted. On an open space the list is the managers' draft for
  * restricting it again, answered empty to anyone else.
  */
-export const CordSpaceMemberListOutput = object({
+export const CordSpaceMemberFindOutput = object({
 	restricted: boolean,
 	actor_ids: array(Uuid)
 });
-export type CordSpaceMemberListOutput = Infer<typeof CordSpaceMemberListOutput>;
+export type CordSpaceMemberFindOutput = Infer<typeof CordSpaceMemberFindOutput>;
 
 /** `cord_chat_message_create`'s input. `body` is always sent, blank only with a file. */
 export const CordChatMessageCreateInput = pipe(
@@ -1551,7 +1551,7 @@ export type CordChatReactionOutput = Infer<typeof CordChatReactionOutput>;
 /** A message's place in its space, as a list's bound. */
 const CordChatSeqBound = optional(pipe(number, safe_integer, min_value(0)));
 
-export const CordChatMessageListInput = object({
+export const CordChatMessageFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
 	space_id: meta(Uuid, {
 		id_access: { kind: 'bound', to: 'cord_id' },
@@ -1564,21 +1564,21 @@ export const CordChatMessageListInput = object({
 		description: 'Only messages after this `seq`, the oldest first; absent, the newest come first.'
 	}),
 	limit: meta(
-		optional(pipe(number, integer, min_value(1), max_value(CORD_CHAT_MESSAGE_LIST_LIMIT_MAX))),
+		optional(pipe(number, integer, min_value(1), max_value(CORD_CHAT_MESSAGE_FIND_LIMIT_MAX))),
 		{
-			description: `The most messages to answer; absent, ${CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT}.`
+			description: `The most messages to answer; absent, ${CORD_CHAT_MESSAGE_FIND_LIMIT_DEFAULT}.`
 		}
 	),
 	acting: ActingActor
 });
-export type CordChatMessageListInput = Infer<typeof CordChatMessageListInput>;
+export type CordChatMessageFindInput = Infer<typeof CordChatMessageFindInput>;
 
-export const CordChatMessageListOutput = object({
+export const CordChatMessageFindOutput = object({
 	messages: array(CordChatMessageJson),
 	/** Whether more messages lie past the last one, in the page's direction. */
 	has_more: boolean
 });
-export type CordChatMessageListOutput = Infer<typeof CordChatMessageListOutput>;
+export type CordChatMessageFindOutput = Infer<typeof CordChatMessageFindOutput>;
 
 export const CordChatReadSetInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The chat space's cord." }),
@@ -1619,17 +1619,17 @@ export const CordChatUnreadJson = object({
 });
 export type CordChatUnreadJson = Infer<typeof CordChatUnreadJson>;
 
-export const CordChatUnreadListInput = object({
+export const CordChatUnreadFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord.' }),
 	acting: ActingActor
 });
-export type CordChatUnreadListInput = Infer<typeof CordChatUnreadListInput>;
+export type CordChatUnreadFindInput = Infer<typeof CordChatUnreadFindInput>;
 
-export const CordChatUnreadListOutput = object({
+export const CordChatUnreadFindOutput = object({
 	/** The cord's live chat spaces the caller sees, oldest first. */
 	spaces: array(CordChatUnreadJson)
 });
-export type CordChatUnreadListOutput = Infer<typeof CordChatUnreadListOutput>;
+export type CordChatUnreadFindOutput = Infer<typeof CordChatUnreadFindOutput>;
 
 /** What `cord_chat_event` carries: the message as the list answers it. */
 export const CordChatEventParams = object({
@@ -1786,12 +1786,12 @@ export type CordForumThreadOrder = Infer<typeof CordForumThreadOrder>;
 const CordForumSeqBound = optional(pipe(number, safe_integer, min_value(0)));
 
 /**
- * `cord_forum_thread_list`'s input. The activity order's cursor is
+ * `cord_forum_thread_find`'s input. The activity order's cursor is
  * `before_pinned` and `before_activity_seq`, both or neither, the last thread
  * of the page before; the new order's is `before_seq`; neither takes the
  * other's.
  */
-export const CordForumThreadListInput = pipe(
+export const CordForumThreadFindInput = pipe(
 	object({
 		cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
 		space_id: meta(Uuid, {
@@ -1812,9 +1812,9 @@ export const CordForumThreadListInput = pipe(
 			description: 'In the new order, only threads before this `seq`.'
 		}),
 		limit: meta(
-			optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_THREAD_LIST_LIMIT_MAX))),
+			optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_THREAD_FIND_LIMIT_MAX))),
 			{
-				description: `The most threads to answer; absent, ${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT}.`
+				description: `The most threads to answer; absent, ${CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT}.`
 			}
 		),
 		acting: ActingActor
@@ -1829,7 +1829,7 @@ export const CordForumThreadListInput = pipe(
 		'each order takes its own cursor: the activity order before_pinned and before_activity_seq together, the new order before_seq'
 	)
 );
-export type CordForumThreadListInput = Infer<typeof CordForumThreadListInput>;
+export type CordForumThreadFindInput = Infer<typeof CordForumThreadFindInput>;
 
 /** A forum space's newest change number, as of the page it's answered with. */
 const CordForumLastChange = pipe(number, safe_integer, min_value(0));
@@ -1859,7 +1859,7 @@ export const CordForumThreadUnreadJson = object({
 });
 export type CordForumThreadUnreadJson = Infer<typeof CordForumThreadUnreadJson>;
 
-export const CordForumThreadListOutput = object({
+export const CordForumThreadFindOutput = object({
 	threads: array(CordForumThreadJson),
 	/** Whether more threads lie past the last one, in the page's order. */
 	has_more: boolean,
@@ -1870,12 +1870,12 @@ export const CordForumThreadListOutput = object({
 	unread: array(CordForumThreadUnreadJson),
 	/**
 	 * The space's newest change number as of the page. Of a list read in pages,
-	 * read on with `cord_forum_thread_change_list` from the first page's: a
+	 * read on with `cord_forum_thread_change_find` from the first page's: a
 	 * later page's is past changes to the threads before it.
 	 */
 	last_change: CordForumLastChange
 });
-export type CordForumThreadListOutput = Infer<typeof CordForumThreadListOutput>;
+export type CordForumThreadFindOutput = Infer<typeof CordForumThreadFindOutput>;
 
 export const CordForumPostCreateInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
@@ -1913,7 +1913,7 @@ export const CordForumPostCreateOutput = tagged_union('outcome', [
 ]);
 export type CordForumPostCreateOutput = Infer<typeof CordForumPostCreateOutput>;
 
-export const CordForumPostListInput = object({
+export const CordForumPostFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
 	space_id: meta(Uuid, {
 		id_access: { kind: 'bound', to: 'cord_id' },
@@ -1927,16 +1927,16 @@ export const CordForumPostListInput = object({
 		description: 'Only posts after this `seq`.'
 	}),
 	limit: meta(
-		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_POST_LIST_LIMIT_MAX))),
+		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_POST_FIND_LIMIT_MAX))),
 		{
-			description: `The most posts to answer; absent, ${CORD_FORUM_POST_LIST_LIMIT_DEFAULT}.`
+			description: `The most posts to answer; absent, ${CORD_FORUM_POST_FIND_LIMIT_DEFAULT}.`
 		}
 	),
 	acting: ActingActor
 });
-export type CordForumPostListInput = Infer<typeof CordForumPostListInput>;
+export type CordForumPostFindInput = Infer<typeof CordForumPostFindInput>;
 
-export const CordForumPostListOutput = object({
+export const CordForumPostFindOutput = object({
 	thread: CordForumThreadJson,
 	/** The thread's posts, oldest first: a parent before its replies. */
 	posts: array(CordForumPostJson),
@@ -1946,12 +1946,12 @@ export const CordForumPostListOutput = object({
 	unread: array(pipe(number, safe_integer, min_value(1))),
 	/**
 	 * The space's newest change number as of the page. Of a thread read in
-	 * pages, read on with `cord_forum_post_change_list` from the first page's: a
+	 * pages, read on with `cord_forum_post_change_find` from the first page's: a
 	 * later page's is past changes to the posts before it.
 	 */
 	last_change: CordForumLastChange
 });
-export type CordForumPostListOutput = Infer<typeof CordForumPostListOutput>;
+export type CordForumPostFindOutput = Infer<typeof CordForumPostFindOutput>;
 
 export const CordForumPostUpdateInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
@@ -2054,7 +2054,7 @@ const CordForumAfterChangedSeq = meta(pipe(number, safe_integer, min_value(0)), 
 		'Only what changed after this number: the `last_change` the first page of a list answered, or, reading on while `has_more`, the `changed_seq` of the last one answered.'
 });
 
-export const CordForumThreadChangeListInput = object({
+export const CordForumThreadChangeFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
 	space_id: meta(Uuid, {
 		id_access: { kind: 'bound', to: 'cord_id' },
@@ -2062,17 +2062,17 @@ export const CordForumThreadChangeListInput = object({
 	}),
 	after_changed_seq: CordForumAfterChangedSeq,
 	limit: meta(
-		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_THREAD_LIST_LIMIT_MAX))),
+		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_THREAD_FIND_LIMIT_MAX))),
 		{
-			description: `The most threads to answer; absent, ${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT}.`
+			description: `The most threads to answer; absent, ${CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT}.`
 		}
 	),
 	acting: ActingActor
 });
-export type CordForumThreadChangeListInput = Infer<typeof CordForumThreadChangeListInput>;
+export type CordForumThreadChangeFindInput = Infer<typeof CordForumThreadChangeFindInput>;
 
-/** As `CordForumThreadListOutput`, its threads in the order they last changed. */
-export const CordForumThreadChangeListOutput = object({
+/** As `CordForumThreadFindOutput`, its threads in the order they last changed. */
+export const CordForumThreadChangeFindOutput = object({
 	/** The threads that changed, those with no post left among them. */
 	threads: array(CordForumThreadJson),
 	/** Whether more changed past the last one. */
@@ -2082,9 +2082,9 @@ export const CordForumThreadChangeListOutput = object({
 	/** The space's newest change number as of the page. */
 	last_change: CordForumLastChange
 });
-export type CordForumThreadChangeListOutput = Infer<typeof CordForumThreadChangeListOutput>;
+export type CordForumThreadChangeFindOutput = Infer<typeof CordForumThreadChangeFindOutput>;
 
-export const CordForumPostChangeListInput = object({
+export const CordForumPostChangeFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
 	space_id: meta(Uuid, {
 		id_access: { kind: 'bound', to: 'cord_id' },
@@ -2096,17 +2096,17 @@ export const CordForumPostChangeListInput = object({
 	}),
 	after_changed_seq: CordForumAfterChangedSeq,
 	limit: meta(
-		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_POST_LIST_LIMIT_MAX))),
+		optional(pipe(number, integer, min_value(1), max_value(CORD_FORUM_POST_FIND_LIMIT_MAX))),
 		{
-			description: `The most posts to answer; absent, ${CORD_FORUM_POST_LIST_LIMIT_DEFAULT}.`
+			description: `The most posts to answer; absent, ${CORD_FORUM_POST_FIND_LIMIT_DEFAULT}.`
 		}
 	),
 	acting: ActingActor
 });
-export type CordForumPostChangeListInput = Infer<typeof CordForumPostChangeListInput>;
+export type CordForumPostChangeFindInput = Infer<typeof CordForumPostChangeFindInput>;
 
-/** As `CordForumPostListOutput`, its posts in the order they last changed. */
-export const CordForumPostChangeListOutput = object({
+/** As `CordForumPostFindOutput`, its posts in the order they last changed. */
+export const CordForumPostChangeFindOutput = object({
 	thread: CordForumThreadJson,
 	/** The posts that changed; a reply can come before the post it answers. */
 	posts: array(CordForumPostJson),
@@ -2117,7 +2117,7 @@ export const CordForumPostChangeListOutput = object({
 	/** The space's newest change number as of the page. */
 	last_change: CordForumLastChange
 });
-export type CordForumPostChangeListOutput = Infer<typeof CordForumPostChangeListOutput>;
+export type CordForumPostChangeFindOutput = Infer<typeof CordForumPostChangeFindOutput>;
 
 export const CordForumReadSetInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The forum space's cord." }),
@@ -2211,17 +2211,17 @@ export const CordForumUnreadJson = object({
 });
 export type CordForumUnreadJson = Infer<typeof CordForumUnreadJson>;
 
-export const CordForumUnreadListInput = object({
+export const CordForumUnreadFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord.' }),
 	acting: ActingActor
 });
-export type CordForumUnreadListInput = Infer<typeof CordForumUnreadListInput>;
+export type CordForumUnreadFindInput = Infer<typeof CordForumUnreadFindInput>;
 
-export const CordForumUnreadListOutput = object({
+export const CordForumUnreadFindOutput = object({
 	/** The cord's live forum spaces the caller sees, oldest first. */
 	spaces: array(CordForumUnreadJson)
 });
-export type CordForumUnreadListOutput = Infer<typeof CordForumUnreadListOutput>;
+export type CordForumUnreadFindOutput = Infer<typeof CordForumUnreadFindOutput>;
 
 /** A cord's override, as the setting answers it. */
 export const CordPresenceCordJson = object({
@@ -2325,7 +2325,7 @@ export type CordSpaceApprovalSetInput = Infer<typeof CordSpaceApprovalSetInput>;
 export const CordSpaceApprovalSetOutput = object({ space: CordSpaceJson });
 export type CordSpaceApprovalSetOutput = Infer<typeof CordSpaceApprovalSetOutput>;
 
-export const CordHoldListInput = object({
+export const CordHoldFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord to read.' }),
 	space_id: meta(optional(Uuid), {
 		id_access: { kind: 'bound', to: 'cord_id' },
@@ -2333,12 +2333,12 @@ export const CordHoldListInput = object({
 	}),
 	acting: ActingActor
 });
-export type CordHoldListInput = Infer<typeof CordHoldListInput>;
+export type CordHoldFindInput = Infer<typeof CordHoldFindInput>;
 
-export const CordHoldListOutput = object({ holds: array(CordHoldJson) });
-export type CordHoldListOutput = Infer<typeof CordHoldListOutput>;
+export const CordHoldFindOutput = object({ holds: array(CordHoldJson) });
+export type CordHoldFindOutput = Infer<typeof CordHoldFindOutput>;
 
-export const CordHoldContextListInput = object({
+export const CordHoldContextFindInput = object({
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: 'The cord to read.' }),
 	hold_ids: meta(pipe(array(Uuid), min_length(1), max_length(CORD_HOLD_CONTEXT_IDS_MAX)), {
 		id_access: { kind: 'bound', to: 'cord_id' },
@@ -2346,7 +2346,7 @@ export const CordHoldContextListInput = object({
 	}),
 	acting: ActingActor
 });
-export type CordHoldContextListInput = Infer<typeof CordHoldContextListInput>;
+export type CordHoldContextFindInput = Infer<typeof CordHoldContextFindInput>;
 
 /**
  * The words a held edit would replace: its post's own. They can't change while
@@ -2401,8 +2401,8 @@ export type CordHoldContextJson = Infer<typeof CordHoldContextJson>;
  * A new chat message and a held thread are about nothing written yet, and are
  * left out.
  */
-export const CordHoldContextListOutput = object({ contexts: array(CordHoldContextJson) });
-export type CordHoldContextListOutput = Infer<typeof CordHoldContextListOutput>;
+export const CordHoldContextFindOutput = object({ contexts: array(CordHoldContextJson) });
+export type CordHoldContextFindOutput = Infer<typeof CordHoldContextFindOutput>;
 
 const cord_hold_ids = {
 	cord_id: meta(Uuid, { id_access: { kind: 'member' }, description: "The post's cord." }),
@@ -2481,14 +2481,14 @@ export const cord_create_action_spec = {
 		'Create a cord. Instance admins only (a global `admin` grant). The caller becomes its `cord_owner`.'
 } satisfies RequestResponseActionSpec;
 
-export const cord_list_action_spec = {
-	method: 'cord_list',
+export const cord_find_action_spec = {
+	method: 'cord_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordListInput,
-	output: CordListOutput,
+	input: CordFindInput,
+	output: CordFindOutput,
 	async: true,
 	description: "The caller's cords, with their role in each."
 } satisfies RequestResponseActionSpec;
@@ -2519,14 +2519,14 @@ export const cord_update_action_spec = {
 	description: "Rename a cord. The cord's owner or stewards only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_admin_list_action_spec = {
-	method: 'cord_admin_list',
+export const cord_admin_find_action_spec = {
+	method: 'cord_admin_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required', roles: [ROLE_ADMIN] },
 	side_effects: false,
-	input: CordAdminListInput,
-	output: CordAdminListOutput,
+	input: CordAdminFindInput,
+	output: CordAdminFindOutput,
 	async: true,
 	description:
 		'Every cord on the instance with its member count, for instance admins (a global `admin` grant).'
@@ -2545,14 +2545,14 @@ export const cord_invite_create_action_spec = {
 	description: `Create an invite link to a cord, with an optional expiry and use limit. The cord's owner or stewards only; a link that admits newcomers also needs an instance admin (a global \`admin\` grant) and both limits, with an expiry of at most ${CORD_INVITE_NEWCOMER_EXPIRES_IN_SECONDS_MAX / (24 * 60 * 60)} days. Returns the link's token, which is never shown again. A cookie session only.`
 } satisfies RequestResponseActionSpec;
 
-export const cord_invite_list_action_spec = {
-	method: 'cord_invite_list',
+export const cord_invite_find_action_spec = {
+	method: 'cord_invite_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordInviteListInput,
-	output: CordInviteListOutput,
+	input: CordInviteFindInput,
+	output: CordInviteFindOutput,
 	async: true,
 	description:
 		"A cord's invite links with their status and redemption counts, newest first. The cord's owner or stewards only."
@@ -2612,14 +2612,14 @@ export const cord_invite_accept_action_spec = {
 	description: `Join a cord through an invite link, as a member. A cookie session only. Someone already in the cord keeps their role and spends no use of the link, and so does a newcomer who redeemed the link before signing up, whose use was spent then; they may accept until ${CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS / 60} minutes after the link expires. A link whose minter can no longer make it (they left the cord, were removed or made a plain member, lost their account, or, for a newcomer link, are no longer an instance admin) is refused as revoked, a newcomer's redemption included. Someone banned from the cord is refused, whatever the link.`
 } satisfies RequestResponseActionSpec;
 
-export const cord_member_list_action_spec = {
-	method: 'cord_member_list',
+export const cord_member_find_action_spec = {
+	method: 'cord_member_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordMemberListInput,
-	output: CordMemberListOutput,
+	input: CordMemberFindInput,
+	output: CordMemberFindOutput,
 	async: true,
 	description: "A cord's members with their roles, owners first. Members only."
 } satisfies RequestResponseActionSpec;
@@ -2680,29 +2680,29 @@ export const cord_member_ban_action_spec = {
 		"Ban someone from a cord: a current member, whom it removes, or a former one, so leaving first doesn't avoid it. The ban covers their whole account, and no invite link brings them back until it's lifted. An owner bans anyone but the last owner; a steward bans plain members, current or former. Nobody bans themself. The ban records the banner's role. Banning someone already banned keeps the first ban. Ends the invite links the member made to the cord. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_ban_list_action_spec = {
-	method: 'cord_ban_list',
+export const cord_ban_find_action_spec = {
+	method: 'cord_ban_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: false,
-	input: CordBanListInput,
-	output: CordBanListOutput,
+	input: CordBanFindInput,
+	output: CordBanFindOutput,
 	async: true,
 	description:
 		"A cord's bans, newest first. The cord's owners and stewards only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_former_member_list_action_spec = {
-	method: 'cord_former_member_list',
+export const cord_former_member_find_action_spec = {
+	method: 'cord_former_member_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: false,
-	input: CordFormerMemberListInput,
-	output: CordFormerMemberListOutput,
+	input: CordFormerMemberFindInput,
+	output: CordFormerMemberFindOutput,
 	async: true,
-	description: `A cord's former members: the people who held a role on it and whose account holds none now, each with the role they last held and when it ended, the most recent first, at most ${CORD_FORMER_MEMBER_LIST_MAX}. Anyone the cord bans isn't listed. The cord's owners and stewards only. A cookie session only.`
+	description: `A cord's former members: the people who held a role on it and whose account holds none now, each with the role they last held and when it ended, the most recent first, at most ${CORD_FORMER_MEMBER_FIND_MAX}. Anyone the cord bans isn't listed. The cord's owners and stewards only. A cookie session only.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_ban_delete_action_spec = {
@@ -2719,14 +2719,14 @@ export const cord_ban_delete_action_spec = {
 		'Lift a ban. An owner lifts any ban; a steward lifts only a ban a steward made. It gives back no role: the person comes back only through an invite link. Answers whether a ban was lifted. A cookie session only.'
 } satisfies RequestResponseActionSpec;
 
-export const cord_space_list_action_spec = {
-	method: 'cord_space_list',
+export const cord_space_find_action_spec = {
+	method: 'cord_space_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordSpaceListInput,
-	output: CordSpaceListOutput,
+	input: CordSpaceFindInput,
+	output: CordSpaceFindOutput,
 	async: true,
 	description: "A cord's spaces, oldest first. Members only."
 } satisfies RequestResponseActionSpec;
@@ -2778,7 +2778,7 @@ export const cord_space_member_add_action_spec = {
 	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordSpaceMembersInput,
-	output: CordSpaceMemberListOutput,
+	output: CordSpaceMemberFindOutput,
 	async: true,
 	rate_limit: 'mutation',
 	description:
@@ -2792,21 +2792,21 @@ export const cord_space_member_remove_action_spec = {
 	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: true,
 	input: CordSpaceMembersInput,
-	output: CordSpaceMemberListOutput,
+	output: CordSpaceMemberFindOutput,
 	async: true,
 	rate_limit: 'mutation',
 	description:
 		"Take members off a space's list, so a restricted space closes to them unless they're an owner or steward; one not on it changes nothing. Answers the list as it stands. The cord's owner or stewards only, over a cookie session only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_space_member_list_action_spec = {
-	method: 'cord_space_member_list',
+export const cord_space_member_find_action_spec = {
+	method: 'cord_space_member_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordSpaceMemberListInput,
-	output: CordSpaceMemberListOutput,
+	input: CordSpaceMemberFindInput,
+	output: CordSpaceMemberFindOutput,
 	async: true,
 	rate_limit: 'account',
 	description:
@@ -2827,17 +2827,17 @@ export const cord_chat_message_create_action_spec = {
 		"Write a message to a chat space. Any member of the cord. It's numbered next in the space and answered as `written`, and once written it's pushed to every socket subscribed to the cord as `cord_chat_event`. Where approval is asked, a member's message waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. The body's `@username`s that name members of the cord are answered as its `mentions`. A `nonce` its author already used in the space answers the message it wrote, or the post still waiting, writing and pushing nothing, and one whose post wasn't approved is refused. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
-export const cord_chat_message_list_action_spec = {
-	method: 'cord_chat_message_list',
+export const cord_chat_message_find_action_spec = {
+	method: 'cord_chat_message_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordChatMessageListInput,
-	output: CordChatMessageListOutput,
+	input: CordChatMessageFindInput,
+	output: CordChatMessageFindOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A page of a chat space's messages by their \`seq\`: the newest first, before \`before_seq\` when given; or, given \`after_seq\`, the ones after it, the oldest first (and before \`before_seq\` too, when both are given). At most \`limit\` (${CORD_CHAT_MESSAGE_LIST_LIMIT_DEFAULT} by default, up to ${CORD_CHAT_MESSAGE_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one in that direction. Members only.`
+	description: `A page of a chat space's messages by their \`seq\`: the newest first, before \`before_seq\` when given; or, given \`after_seq\`, the ones after it, the oldest first (and before \`before_seq\` too, when both are given). At most \`limit\` (${CORD_CHAT_MESSAGE_FIND_LIMIT_DEFAULT} by default, up to ${CORD_CHAT_MESSAGE_FIND_LIMIT_MAX}); \`has_more\` says whether more lie past the last one in that direction. Members only.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_chat_message_update_action_spec = {
@@ -2910,14 +2910,14 @@ export const cord_chat_read_set_action_spec = {
 		"Mark a chat space read through `seq`, for the caller alone: no other member sees it. The mark only moves forward, and never past the space's newest message; answers it as stored. Members only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_chat_unread_list_action_spec = {
-	method: 'cord_chat_unread_list',
+export const cord_chat_unread_find_action_spec = {
+	method: 'cord_chat_unread_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordChatUnreadListInput,
-	output: CordChatUnreadListOutput,
+	input: CordChatUnreadFindInput,
+	output: CordChatUnreadFindOutput,
 	async: true,
 	rate_limit: 'account',
 	description: `What the caller has left to read in each of a cord's chat spaces: the newest message's \`seq\`, where the caller's mark stands, and how many messages past it someone else wrote, up to ${CORD_CHAT_UNREAD_COUNT_MAX}, and how many of those mention the caller. Members only.`
@@ -2997,17 +2997,17 @@ export const cord_forum_thread_create_action_spec = {
 		"Start a thread in a forum space, with its title and opening post. Any member who sees the space. The thread and its opening post share the space's next number and are answered as `written`, the opening post's body's `@username`s that name members who see the space as its `mentions`, and once written they're pushed to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's thread waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a thread answers that thread and post, or the thread still waiting, writing and pushing nothing; one whose thread wasn't approved is refused, and so is one used for a reply. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
-export const cord_forum_thread_list_action_spec = {
-	method: 'cord_forum_thread_list',
+export const cord_forum_thread_find_action_spec = {
+	method: 'cord_forum_thread_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordForumThreadListInput,
-	output: CordForumThreadListOutput,
+	input: CordForumThreadFindInput,
+	output: CordForumThreadFindOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` what the caller has left to read in the page's threads and which of it mentions them, and \`last_change\` the number to read later changes from, the first page's when reading several. A thread whose every post is deleted isn't listed. Members who see the space.`
+	description: `A page of a forum space's threads, each with its opening post's author: by \`activity\`, pinned threads first, then the most recently active, past \`before_pinned\` and \`before_activity_seq\`; or \`new\`, the newest first, before \`before_seq\`. At most \`limit\` (${CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_FIND_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` what the caller has left to read in the page's threads and which of it mentions them, and \`last_change\` the number to read later changes from, the first page's when reading several. A thread whose every post is deleted isn't listed. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_create_action_spec = {
@@ -3024,17 +3024,17 @@ export const cord_forum_post_create_action_spec = {
 		"Reply to a post in a forum space, below it in its thread. Any member who sees the space; in a locked thread, owners and stewards alone. The reply takes the space's next number, one more depth than its parent, and moves the thread's activity and reply count; it's answered as `written`, with its body's `@username`s that name members who see the space as its `mentions`, and once written it's pushed with its thread to every socket subscribed to the cord that may see the space as `cord_forum_event`. Where approval is asked, a member's reply waits instead, answered as `waiting` and pushed only to its author and the cord's owners and stewards as `cord_hold_event`. A `nonce` its author already used in the space for a reply answers that reply, or the reply still waiting, writing and pushing nothing; one whose reply wasn't approved is refused, and so is one used for a thread. A cookie session only, since it speaks in its author's name."
 } satisfies RequestResponseActionSpec;
 
-export const cord_forum_post_list_action_spec = {
-	method: 'cord_forum_post_list',
+export const cord_forum_post_find_action_spec = {
+	method: 'cord_forum_post_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordForumPostListInput,
-	output: CordForumPostListOutput,
+	input: CordForumPostFindInput,
+	output: CordForumPostFindOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` which of the page's posts the caller hasn't read, and \`last_change\` the number to read later changes from, the first page's when reading several. Members who see the space.`
+	description: `A forum thread and a page of its posts, the oldest first, after \`after_seq\` when given, so a parent comes before its replies. At most \`limit\` (${CORD_FORUM_POST_FIND_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_FIND_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, \`unread\` which of the page's posts the caller hasn't read, and \`last_change\` the number to read later changes from, the first page's when reading several. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_post_update_action_spec = {
@@ -3079,30 +3079,30 @@ export const cord_forum_thread_update_action_spec = {
 		'Pin, unpin, lock, or unlock a forum thread: owners and stewards. A pinned thread lists first in the activity order; in a locked one only owners and stewards reply and edit, and anyone else may still delete their own posts. The thread is answered, and pushed as `cord_forum_event` with a `null` post. Flags already as asked change nothing. Audited, without any text. A cookie session only.'
 } satisfies RequestResponseActionSpec;
 
-export const cord_forum_thread_change_list_action_spec = {
-	method: 'cord_forum_thread_change_list',
+export const cord_forum_thread_change_find_action_spec = {
+	method: 'cord_forum_thread_change_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordForumThreadChangeListInput,
-	output: CordForumThreadChangeListOutput,
+	input: CordForumThreadChangeFindInput,
+	output: CordForumThreadChangeFindOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A page of a forum space's threads that changed after \`after_changed_seq\`, in the order they last changed: started, replied to, pinned, locked, or with a post edited or deleted. One whose every post is deleted is among them, with a \`live_count\` of 0. At most \`limit\` (${CORD_FORUM_THREAD_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` what the caller has left to read in the page's threads and which of it mentions them. Members who see the space.`
+	description: `A page of a forum space's threads that changed after \`after_changed_seq\`, in the order they last changed: started, replied to, pinned, locked, or with a post edited or deleted. One whose every post is deleted is among them, with a \`live_count\` of 0. At most \`limit\` (${CORD_FORUM_THREAD_FIND_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_THREAD_FIND_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` what the caller has left to read in the page's threads and which of it mentions them. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
-export const cord_forum_post_change_list_action_spec = {
-	method: 'cord_forum_post_change_list',
+export const cord_forum_post_change_find_action_spec = {
+	method: 'cord_forum_post_change_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordForumPostChangeListInput,
-	output: CordForumPostChangeListOutput,
+	input: CordForumPostChangeFindInput,
+	output: CordForumPostChangeFindOutput,
 	async: true,
 	rate_limit: 'account',
-	description: `A forum thread and a page of its posts that changed after \`after_changed_seq\`, in the order they last changed: written, edited, or deleted. A reply can come before the post it answers. At most \`limit\` (${CORD_FORUM_POST_LIST_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_LIST_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` which of the page's posts the caller hasn't read. Members who see the space.`
+	description: `A forum thread and a page of its posts that changed after \`after_changed_seq\`, in the order they last changed: written, edited, or deleted. A reply can come before the post it answers. At most \`limit\` (${CORD_FORUM_POST_FIND_LIMIT_DEFAULT} by default, up to ${CORD_FORUM_POST_FIND_LIMIT_MAX}); \`has_more\` says whether more lie past the last one, and \`unread\` which of the page's posts the caller hasn't read. Members who see the space.`
 } satisfies RequestResponseActionSpec;
 
 export const cord_forum_read_set_action_spec = {
@@ -3151,14 +3151,14 @@ export const cord_forum_thread_read_through_action_spec = {
 		"Mark a forum thread read through `seq`, the newest of its posts the client knows of, for the caller alone, so what's posted meanwhile stays unread. It only moves forward, and never past the thread's newest; answers how far the thread is read. Members who see the space."
 } satisfies RequestResponseActionSpec;
 
-export const cord_forum_unread_list_action_spec = {
-	method: 'cord_forum_unread_list',
+export const cord_forum_unread_find_action_spec = {
+	method: 'cord_forum_unread_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required' },
 	side_effects: false,
-	input: CordForumUnreadListInput,
-	output: CordForumUnreadListOutput,
+	input: CordForumUnreadFindInput,
+	output: CordForumUnreadFindOutput,
 	async: true,
 	rate_limit: 'account',
 	description: `What the caller has left to read in each of a cord's forum spaces they see: the newest \`seq\`, and the threads with something unread, the most recently active first, up to ${CORD_FORUM_UNREAD_THREADS_MAX}, each with the \`seq\`s of its unread posts, up to ${CORD_FORUM_UNREAD_SEQS_MAX}, and which of those mention the caller. Members only.`
@@ -3258,14 +3258,14 @@ export const cord_space_approval_set_action_spec = {
 		"Set a space's approval: following the cord's, or always asked. The cord's owners only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_hold_list_action_spec = {
-	method: 'cord_hold_list',
+export const cord_hold_find_action_spec = {
+	method: 'cord_hold_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: false,
-	input: CordHoldListInput,
-	output: CordHoldListOutput,
+	input: CordHoldFindInput,
+	output: CordHoldFindOutput,
 	async: true,
 	rate_limit: 'account',
 	description:
@@ -3328,14 +3328,14 @@ export const cord_hold_update_action_spec = {
 		"Change the words of a post of your own that waits, or of one refused, which sends it again to wait, under `CORD_HOLD_PER_AUTHOR_MAX`; by its kind's rules, a change of its words bumping its `revision`, and the same words waiting changing nothing. A held edit changed back to its post's own words, its title included, is withdrawn instead, answered and pushed as withdrawn. Its author only. A cookie session only."
 } satisfies RequestResponseActionSpec;
 
-export const cord_hold_context_list_action_spec = {
-	method: 'cord_hold_context_list',
+export const cord_hold_context_find_action_spec = {
+	method: 'cord_hold_context_find',
 	kind: 'request_response',
 	initiator: 'frontend',
 	auth: { account: 'required', actor: 'required', credential_types: ['session'] },
 	side_effects: false,
-	input: CordHoldContextListInput,
-	output: CordHoldContextListOutput,
+	input: CordHoldContextFindInput,
+	output: CordHoldContextFindOutput,
 	async: true,
 	rate_limit: 'account',
 	description: `What a decision on each of up to ${CORD_HOLD_CONTEXT_IDS_MAX} held posts needs from what's written: the words a held edit would replace, the post a held reply answers, and the thread a forum post is in. For whoever may read the hold, its author and the cord's owners and stewards; a hold the caller can't read, or that's gone, is left out, as one about nothing written is. Members only. A cookie session only.`
@@ -3364,30 +3364,30 @@ export const cord_hold_event_action_spec = {
 /** The chat verbs, which mount with the chat kind. */
 export const cord_chat_action_specs: Array<ActionSpecUnion> = [
 	cord_chat_message_create_action_spec,
-	cord_chat_message_list_action_spec,
+	cord_chat_message_find_action_spec,
 	cord_chat_message_update_action_spec,
 	cord_chat_message_delete_action_spec,
 	cord_chat_reaction_add_action_spec,
 	cord_chat_reaction_remove_action_spec,
 	cord_chat_read_set_action_spec,
-	cord_chat_unread_list_action_spec
+	cord_chat_unread_find_action_spec
 ];
 
 /** The forum verbs, which mount with the forum kind. */
 export const cord_forum_action_specs: Array<ActionSpecUnion> = [
 	cord_forum_thread_create_action_spec,
-	cord_forum_thread_list_action_spec,
+	cord_forum_thread_find_action_spec,
 	cord_forum_post_create_action_spec,
-	cord_forum_post_list_action_spec,
+	cord_forum_post_find_action_spec,
 	cord_forum_post_update_action_spec,
 	cord_forum_post_delete_action_spec,
 	cord_forum_thread_update_action_spec,
-	cord_forum_thread_change_list_action_spec,
-	cord_forum_post_change_list_action_spec,
+	cord_forum_thread_change_find_action_spec,
+	cord_forum_post_change_find_action_spec,
 	cord_forum_read_set_action_spec,
 	cord_forum_read_through_action_spec,
 	cord_forum_thread_read_through_action_spec,
-	cord_forum_unread_list_action_spec
+	cord_forum_unread_find_action_spec
 ];
 
 /**
@@ -3395,12 +3395,12 @@ export const cord_forum_action_specs: Array<ActionSpecUnion> = [
  * posts: chat or the forum.
  */
 export const cord_hold_action_specs: Array<ActionSpecUnion> = [
-	cord_hold_list_action_spec,
+	cord_hold_find_action_spec,
 	cord_hold_approve_action_spec,
 	cord_hold_refuse_action_spec,
 	cord_hold_withdraw_action_spec,
 	cord_hold_update_action_spec,
-	cord_hold_context_list_action_spec
+	cord_hold_context_find_action_spec
 ];
 
 /** The notification held posts push, which mounts with the hold verbs. */
@@ -3444,31 +3444,31 @@ export const cord_presence_action_specs: Array<RequestResponseActionSpec> = [
  */
 export const all_cord_domain_action_specs: Array<ActionSpecUnion> = [
 	cord_create_action_spec,
-	cord_list_action_spec,
+	cord_find_action_spec,
 	cord_get_action_spec,
 	cord_update_action_spec,
-	cord_admin_list_action_spec,
+	cord_admin_find_action_spec,
 	cord_invite_create_action_spec,
-	cord_invite_list_action_spec,
+	cord_invite_find_action_spec,
 	cord_invite_revoke_action_spec,
 	cord_invite_preview_action_spec,
 	cord_invite_redeem_action_spec,
 	cord_invite_accept_action_spec,
-	cord_member_list_action_spec,
+	cord_member_find_action_spec,
 	cord_member_role_set_action_spec,
 	cord_member_remove_action_spec,
 	cord_leave_action_spec,
 	cord_member_ban_action_spec,
-	cord_ban_list_action_spec,
-	cord_former_member_list_action_spec,
+	cord_ban_find_action_spec,
+	cord_former_member_find_action_spec,
 	cord_ban_delete_action_spec,
-	cord_space_list_action_spec,
+	cord_space_find_action_spec,
 	cord_space_create_action_spec,
 	cord_space_update_action_spec,
 	cord_space_delete_action_spec,
 	cord_space_member_add_action_spec,
 	cord_space_member_remove_action_spec,
-	cord_space_member_list_action_spec,
+	cord_space_member_find_action_spec,
 	...cord_approval_action_specs,
 	...cord_presence_action_specs,
 	...cord_chat_action_specs,

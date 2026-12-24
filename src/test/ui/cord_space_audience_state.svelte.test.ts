@@ -9,7 +9,7 @@ import {
 	ERROR_CORD_SPACE_NOT_FOUND,
 	type CordMemberJson,
 	type CordKnownSpace,
-	type CordSpaceMemberListOutput
+	type CordSpaceMemberFindOutput
 } from '#lib/cord_action_specs.ts';
 import { CORD_MEMBER, CORD_OWNER } from '#lib/cord_roles.ts';
 import {
@@ -33,16 +33,16 @@ type Api = ThrowingApi<FrontendActionsApi>;
 
 /** A list API whose answers the test gives by hand, in call order. */
 const create_held_api = () => {
-	const lists = hold_calls(['cord_space_member_list']);
+	const finds = hold_calls(['cord_space_member_find']);
 	const changes = hold_calls(['cord_space_member_add', 'cord_space_member_remove']);
 	return {
-		api: create_stub_api<Api>({ ...lists.methods, ...changes.methods }),
-		lists: lists.calls,
+		api: create_stub_api<Api>({ ...finds.methods, ...changes.methods }),
+		finds: finds.calls,
 		changes: changes.calls
 	};
 };
 
-const restricted = (...actor_ids: Array<Uuid>): CordSpaceMemberListOutput => ({
+const restricted = (...actor_ids: Array<Uuid>): CordSpaceMemberFindOutput => ({
 	restricted: true,
 	actor_ids
 });
@@ -57,57 +57,57 @@ const MEMBERS: Array<CordMemberJson> = [
 ];
 
 /** A state with `HEARTH`'s list loaded as `output`. */
-const loaded = async (output: CordSpaceMemberListOutput = restricted(BEA)) => {
+const loaded = async (output: CordSpaceMemberFindOutput = restricted(BEA)) => {
 	const held = create_held_api();
 	const audience = new CordSpaceAudienceState({ api: held.api });
 	audience.ensure(PORCH, HEARTH);
-	held.lists[0]!.answer(output);
+	held.finds[0]!.answer(output);
 	await wait();
 	return { ...held, audience };
 };
 
 describe('CordSpaceAudienceState', () => {
 	test('ensure loads a list once, and holds it', async () => {
-		const { audience, lists } = await loaded();
-		assert.deepEqual(lists[0]!.input, { cord_id: PORCH, space_id: HEARTH });
+		const { audience, finds } = await loaded();
+		assert.deepEqual(finds[0]!.input, { cord_id: PORCH, space_id: HEARTH });
 		assert.deepEqual(audience.get(HEARTH), { cord_id: PORCH, actor_ids: [BEA] });
 		audience.ensure(PORCH, HEARTH);
-		assert.strictEqual(lists.length, 1, 'held, so not loaded again');
+		assert.strictEqual(finds.length, 1, 'held, so not loaded again');
 	});
 
 	test('a list refused as gone is dropped; refused otherwise, it stays', async () => {
-		const { audience, lists } = await loaded();
+		const { audience, finds } = await loaded();
 		void audience.fetch(PORCH, HEARTH);
-		lists[1]!.fail(rpc_error('rate_limited'));
+		finds[1]!.fail(rpc_error('rate_limited'));
 		await wait();
 		assert.isDefined(audience.get(HEARTH));
 		void audience.fetch(PORCH, HEARTH);
-		lists[2]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		finds[2]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
 		await wait();
 		assert.isUndefined(audience.get(HEARTH));
 	});
 
 	test('a burst of reload_cord runs at most twice, the second after the first', async () => {
-		const { audience, lists } = await loaded();
+		const { audience, finds } = await loaded();
 		const reloads = [
 			audience.reload_cord(PORCH),
 			audience.reload_cord(PORCH),
 			audience.reload_cord(PORCH)
 		];
-		assert.strictEqual(lists.length, 2, 'one round on its way');
-		lists[1]!.answer(restricted(BEA));
+		assert.strictEqual(finds.length, 2, 'one round on its way');
+		finds[1]!.answer(restricted(BEA));
 		await wait();
-		assert.strictEqual(lists.length, 3, 'one more round for the rest of the burst');
-		lists[2]!.answer(restricted(DEE));
+		assert.strictEqual(finds.length, 3, 'one more round for the rest of the burst');
+		finds[2]!.answer(restricted(DEE));
 		await Promise.all(reloads);
-		assert.strictEqual(lists.length, 3, 'and no more');
+		assert.strictEqual(finds.length, 3, 'and no more');
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [DEE]);
 		void audience.reload_cord(PORCH);
-		assert.strictEqual(lists.length, 4, 'a later push starts afresh');
+		assert.strictEqual(finds.length, 4, 'a later push starts afresh');
 	});
 
 	test('reload_cord loads the lent members again too, in the same round', async () => {
-		const { audience, lists } = await loaded();
+		const { audience, finds } = await loaded();
 		let refetches = 0;
 		audience.lend_members(
 			PORCH,
@@ -120,7 +120,7 @@ describe('CordSpaceAudienceState', () => {
 		const reloaded = audience.reload_cord(PORCH);
 		void audience.reload_cord(BARN);
 		assert.strictEqual(refetches, 1, 'another cord’s reload doesn’t load these members');
-		lists[1]!.answer(restricted(BEA));
+		finds[1]!.answer(restricted(BEA));
 		await reloaded;
 		assert.strictEqual(refetches, 1);
 	});
@@ -129,12 +129,12 @@ describe('CordSpaceAudienceState', () => {
 		const held = create_held_api();
 		const audience = new CordSpaceAudienceState({ api: held.api });
 		audience.ensure(PORCH, HEARTH);
-		held.lists[0]!.fail(rpc_error('rate_limited'));
+		held.finds[0]!.fail(rpc_error('rate_limited'));
 		await wait();
 		assert.isUndefined(audience.get(HEARTH));
 		void audience.reload_cord(PORCH);
-		assert.strictEqual(held.lists.length, 2, 'not stuck');
-		held.lists[1]!.answer(restricted(BEA));
+		assert.strictEqual(held.finds.length, 2, 'not stuck');
+		held.finds[1]!.answer(restricted(BEA));
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA]);
 	});
@@ -143,10 +143,10 @@ describe('CordSpaceAudienceState', () => {
 		const held = create_held_api();
 		const audience = new CordSpaceAudienceState({ api: held.api });
 		audience.ensure(PORCH, HEARTH);
-		held.lists[0]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
+		held.finds[0]!.fail(rpc_error(ERROR_CORD_SPACE_NOT_FOUND));
 		await wait();
 		await audience.reload_cord(PORCH);
-		assert.strictEqual(held.lists.length, 1);
+		assert.strictEqual(held.finds.length, 1);
 	});
 
 	test('phrase isolates names on request; parts mark them', async () => {
@@ -166,16 +166,16 @@ describe('CordSpaceAudienceState', () => {
 	});
 
 	test('reload_cord loads again every list held for that cord, and no other', async () => {
-		const { audience, lists } = await loaded();
+		const { audience, finds } = await loaded();
 		audience.ensure(BARN, LOFT);
-		lists[1]!.answer(restricted());
+		finds[1]!.answer(restricted());
 		await wait();
 		void audience.reload_cord(PORCH);
 		assert.deepEqual(
-			lists.slice(2).map((l) => l.input.space_id),
+			finds.slice(2).map((l) => l.input.space_id),
 			[HEARTH]
 		);
-		lists[2]!.answer(restricted(BEA, DEE));
+		finds[2]!.answer(restricted(BEA, DEE));
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
 	});
@@ -208,7 +208,7 @@ describe('CordSpaceAudienceState', () => {
 	});
 
 	test('changes that overlap load the list again rather than trust an answer’s order', async () => {
-		const { audience, changes, lists } = await loaded();
+		const { audience, changes, finds } = await loaded();
 		const first = audience.set_listed(PORCH, HEARTH, DEE, true);
 		const second = audience.set_listed(PORCH, HEARTH, BEA, false);
 		// answered out of order: the later answer is the older snapshot
@@ -216,99 +216,99 @@ describe('CordSpaceAudienceState', () => {
 		await second;
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [DEE], 'kept as it comes, no flicker back');
 		assert.isTrue(audience.is_listed(HEARTH, DEE), 'the change on its way draws over it');
-		assert.strictEqual(lists.length, 1, 'no load while one is still on its way');
+		assert.strictEqual(finds.length, 1, 'no load while one is still on its way');
 		changes[0]!.answer(restricted(BEA, DEE));
 		await first;
-		assert.strictEqual(lists.length, 2, 'loaded again');
-		lists[1]!.answer(restricted(DEE));
+		assert.strictEqual(finds.length, 2, 'loaded again');
+		finds[1]!.answer(restricted(DEE));
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [DEE]);
 	});
 
 	test('a load answered while a change is still on its way leaves the list to that change', async () => {
-		const { audience, changes, lists } = await loaded();
+		const { audience, changes, finds } = await loaded();
 		void audience.fetch(PORCH, HEARTH);
 		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
-		lists[1]!.answer(restricted(BEA)); // read before the add
+		finds[1]!.answer(restricted(BEA)); // read before the add
 		await wait();
-		assert.strictEqual(lists.length, 2, 'not asked again: the change’s answer holds the list');
+		assert.strictEqual(finds.length, 2, 'not asked again: the change’s answer holds the list');
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA]);
 		changes[0]!.answer(restricted(BEA, DEE));
 		await added;
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
-		assert.strictEqual(lists.length, 2);
+		assert.strictEqual(finds.length, 2);
 	});
 
 	test('a load left to a change that’s then refused is asked again', async () => {
-		const { audience, changes, lists } = await loaded();
+		const { audience, changes, finds } = await loaded();
 		void audience.fetch(PORCH, HEARTH);
 		const removed = audience.set_listed(PORCH, HEARTH, BEA, false);
-		lists[1]!.answer(restricted(BEA, DEE)); // someone else added dee
+		finds[1]!.answer(restricted(BEA, DEE)); // someone else added dee
 		await wait();
-		assert.strictEqual(lists.length, 2, 'left to the change');
+		assert.strictEqual(finds.length, 2, 'left to the change');
 		changes[0]!.fail(rpc_error('rate_limited'));
 		assert.isFalse(await removed);
-		assert.strictEqual(lists.length, 3, 'the refusal holds no list, so it’s asked again');
-		lists[2]!.answer(restricted(BEA, DEE));
+		assert.strictEqual(finds.length, 3, 'the refusal holds no list, so it’s asked again');
+		finds[2]!.answer(restricted(BEA, DEE));
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
 	});
 
 	test('overlapping changes whose last fails still load the list, keeping the first’s', async () => {
-		const { audience, changes, lists } = await loaded();
+		const { audience, changes, finds } = await loaded();
 		const first = audience.set_listed(PORCH, HEARTH, DEE, true);
 		const second = audience.set_listed(PORCH, HEARTH, BEA, false);
 		changes[0]!.answer(restricted(BEA, DEE));
 		assert.isTrue(await first);
 		changes[1]!.fail(rpc_error(ERROR_CORD_MEMBER_NOT_FOUND));
 		assert.isFalse(await second);
-		assert.strictEqual(lists.length, 2, 'the list loads again after the overlap');
-		lists[1]!.answer(restricted(BEA, DEE));
+		assert.strictEqual(finds.length, 2, 'the list loads again after the overlap');
+		finds[1]!.answer(restricted(BEA, DEE));
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE], 'the first change stands');
 		assert.isTrue(audience.is_listed(HEARTH, BEA), 'the failed removal goes back');
 	});
 
 	test('a load answered after a change began is asked again', async () => {
-		const { audience, changes, lists } = await loaded();
+		const { audience, changes, finds } = await loaded();
 		void audience.fetch(PORCH, HEARTH);
 		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
 		changes[0]!.answer(restricted(BEA, DEE));
 		await added;
-		lists[1]!.answer(restricted(BEA)); // read before the add
+		finds[1]!.answer(restricted(BEA)); // read before the add
 		await wait();
-		assert.strictEqual(lists.length, 3, 'asked again');
-		lists[2]!.answer(restricted(BEA, DEE));
+		assert.strictEqual(finds.length, 3, 'asked again');
+		finds[2]!.answer(restricted(BEA, DEE));
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
 	});
 
 	test('a load begun while a change is on its way is asked again once it’s answered', async () => {
-		const { audience, changes, lists } = await loaded();
+		const { audience, changes, finds } = await loaded();
 		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
 		void audience.fetch(PORCH, HEARTH);
 		changes[0]!.answer(restricted(BEA, DEE));
 		await added;
-		lists[1]!.answer(restricted(BEA)); // read before the add
+		finds[1]!.answer(restricted(BEA)); // read before the add
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
-		assert.strictEqual(lists.length, 3, 'asked again');
-		lists[2]!.answer(restricted(BEA, DEE));
+		assert.strictEqual(finds.length, 3, 'asked again');
+		finds[2]!.answer(restricted(BEA, DEE));
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, [BEA, DEE]);
 	});
 
 	test('a load begun and answered while a change is on its way leaves the list to it', async () => {
-		const { audience, changes, lists } = await loaded();
+		const { audience, changes, finds } = await loaded();
 		const added = audience.set_listed(PORCH, HEARTH, DEE, true);
 		void audience.fetch(PORCH, HEARTH);
-		lists[1]!.answer(restricted()); // someone else took bea off
+		finds[1]!.answer(restricted()); // someone else took bea off
 		await wait();
-		assert.strictEqual(lists.length, 2, 'not asked again yet');
+		assert.strictEqual(finds.length, 2, 'not asked again yet');
 		changes[0]!.fail(rpc_error('rate_limited'));
 		assert.isFalse(await added);
-		assert.strictEqual(lists.length, 3, 'the refusal holds no list, so it’s asked again');
-		lists[2]!.answer(restricted());
+		assert.strictEqual(finds.length, 3, 'the refusal holds no list, so it’s asked again');
+		finds[2]!.answer(restricted());
 		await wait();
 		assert.deepEqual(audience.get(HEARTH)?.actor_ids, []);
 	});
@@ -340,10 +340,10 @@ describe('CordSpaceAudienceState', () => {
 	});
 
 	test('reset forgets every list and drops an answer on its way', async () => {
-		const { audience, lists } = await loaded();
+		const { audience, finds } = await loaded();
 		void audience.fetch(PORCH, HEARTH);
 		audience.reset();
-		lists[1]!.answer(restricted(DEE));
+		finds[1]!.answer(restricted(DEE));
 		await wait();
 		assert.isUndefined(audience.get(HEARTH));
 	});

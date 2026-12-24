@@ -85,7 +85,7 @@ use cord_server::cord_chat_queries::{
     CORD_CHAT_MESSAGE_MAX, CORD_CHAT_UNREAD_COUNT_MAX, CordChatError, CordChatMessageDraft,
     CordChatMessageRow, CordChatMessageTarget, query_cord_chat_message_create,
     query_cord_chat_message_delete, query_cord_chat_message_update, query_cord_chat_reaction_set,
-    query_cord_chat_read_set, query_cord_chat_unread_list,
+    query_cord_chat_read_set, query_cord_chat_unread_find,
 };
 use cord_server::cord_mention_queries::CORD_MENTION_MAX;
 use cord_server::cord_reactions::CORD_REACTION_EMOJIS;
@@ -210,7 +210,7 @@ impl World {
     /// A page of `space` as `actor` reads it, with `page`'s fields.
     async fn list(&self, actor: Uuid, cord: Uuid, space: Uuid, page: Value) -> (Vec<i64>, bool) {
         let params = with_params(json!({ "cord_id": cord, "space_id": space }), page);
-        let listed = assert_rpc_ok(self.call(actor, "cord_chat_message_list", params).await);
+        let listed = assert_rpc_ok(self.call(actor, "cord_chat_message_find", params).await);
         let seqs = listed["messages"]
             .as_array()
             .expect("a list")
@@ -238,7 +238,7 @@ impl World {
     /// `read_seq`, and `unread`.
     async fn unread(&self, actor: Uuid, cord: Uuid) -> Vec<(Uuid, i64, i64, i64)> {
         let listed = assert_rpc_ok(
-            self.call(actor, "cord_chat_unread_list", json!({ "cord_id": cord }))
+            self.call(actor, "cord_chat_unread_find", json!({ "cord_id": cord }))
                 .await,
         );
         listed["spaces"]
@@ -283,7 +283,7 @@ async fn chat_spaces_keep_their_messages() {
     scenario_a_message_round_trips(&world, cord, table, member).await;
     scenario_the_body_rules_hold(&world, cord, table, member).await;
     scenario_seq_is_gap_free_under_concurrent_writes(&world, cord, owner, member).await;
-    scenario_a_list_pages_both_ways(&world, cord, owner).await;
+    scenario_a_find_pages_both_ways(&world, cord, owner).await;
     scenario_the_masks(&world, cord, table, owner, member).await;
     scenario_a_removed_member_is_refused(&world, cord, table, owner).await;
     scenario_a_purge_keeps_the_messages(&world, cord, owner).await;
@@ -599,7 +599,7 @@ async fn scenario_read_state_masks(world: &World, cord: Uuid, owner: Uuid, membe
         &world
             .call(
                 outsider,
-                "cord_chat_unread_list",
+                "cord_chat_unread_find",
                 json!({ "cord_id": cord }),
             )
             .await,
@@ -631,7 +631,7 @@ async fn scenario_read_state_masks(world: &World, cord: Uuid, owner: Uuid, membe
     );
     for (method, params) in [
         ("cord_chat_read_set", read_set(table)),
-        ("cord_chat_unread_list", json!({ "cord_id": cord })),
+        ("cord_chat_unread_find", json!({ "cord_id": cord })),
     ] {
         assert_rpc_err(
             &world.call(leaving, method, params).await,
@@ -655,7 +655,7 @@ async fn scenario_read_state_masks(world: &World, cord: Uuid, owner: Uuid, membe
         matches!(refused, Err(CordChatError::CordNotFound)),
         "{refused:?}"
     );
-    let refused = in_tx!(world.pool, |tx| query_cord_chat_unread_list(
+    let refused = in_tx!(world.pool, |tx| query_cord_chat_unread_find(
         &tx, cord, leaving
     ));
     assert!(
@@ -740,7 +740,7 @@ async fn scenario_a_message_round_trips(world: &World, cord: Uuid, table: Uuid, 
         world
             .call(
                 member,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": table }),
             )
             .await,
@@ -829,7 +829,7 @@ async fn scenario_seq_is_gap_free_under_concurrent_writes(
     assert!(!has_more);
 }
 
-async fn scenario_a_list_pages_both_ways(world: &World, cord: Uuid, owner: Uuid) {
+async fn scenario_a_find_pages_both_ways(world: &World, cord: Uuid, owner: Uuid) {
     let space = world.space(owner, cord, "chat", "the ledger").await;
     for i in 1..=10 {
         world.send(owner, cord, space, &format!("entry {i}")).await;
@@ -912,7 +912,7 @@ async fn scenario_the_masks(world: &World, cord: Uuid, table: Uuid, owner: Uuid,
                 json!({ "cord_id": cord, "space_id": space, "body": "hi", "nonce": "a-mask" }),
             ),
             (
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             ),
         ]
@@ -957,7 +957,7 @@ async fn scenario_a_removed_member_is_refused(world: &World, cord: Uuid, table: 
         &world
             .call(
                 leaving,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": table }),
             )
             .await,
@@ -989,7 +989,7 @@ async fn scenario_a_purge_keeps_the_messages(world: &World, cord: Uuid, owner: U
         world
             .call(
                 owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             )
             .await,
@@ -1073,7 +1073,7 @@ async fn scenario_purged_authors_never_collide(world: &World, cord: Uuid, owner:
         world
             .call(
                 owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             )
             .await,
@@ -1196,7 +1196,7 @@ async fn scenario_an_edit_keeps_the_prior_body(
         world
             .call(
                 member,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": bench, "limit": 1 }),
             )
             .await,
@@ -1243,7 +1243,7 @@ async fn scenario_a_delete_leaves_a_tombstone(
         world
             .call(
                 member,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": bench, "after_seq": seq - 1, "limit": 1 }),
             )
             .await,
@@ -1674,7 +1674,7 @@ async fn mentions_in(world: &World, actor: Uuid, cord: Uuid, space: Uuid) -> (i6
         world
             .call(
                 actor,
-                "cord_chat_unread_list",
+                "cord_chat_unread_find",
                 json!({ "cord_id": cord, "acting": actor }),
             )
             .await,
@@ -1731,7 +1731,7 @@ async fn scenario_mentions_are_stored_and_answered(
         world
             .call(
                 member,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             )
             .await,
@@ -1877,7 +1877,7 @@ async fn scenario_an_edit_recomputes_the_mentions(
         world
             .call(
                 owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             )
             .await,
@@ -1926,7 +1926,7 @@ async fn scenario_a_purge_takes_its_mentions(world: &World, cord: Uuid, owner: U
         world
             .call(
                 owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             )
             .await,
@@ -2042,7 +2042,7 @@ impl World {
         assert_rpc_ok(
             self.call(
                 actor,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space, "limit": 1 }),
             )
             .await,
@@ -2632,7 +2632,7 @@ async fn scenario_a_purge_waits_out_a_write_of_its_author(world: &World) {
         world
             .call(
                 owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             )
             .await,
@@ -2710,7 +2710,7 @@ async fn scenario_a_purge_waits_out_a_mention_of_the_purged(world: &World) {
         world
             .call(
                 owner,
-                "cord_chat_message_list",
+                "cord_chat_message_find",
                 json!({ "cord_id": cord, "space_id": space }),
             )
             .await,

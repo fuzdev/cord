@@ -23,12 +23,12 @@ import {
 	CordChatMessageCreateOutput,
 	CordChatMessageDeleteOutput,
 	type CordChatMessageJson,
-	CordChatMessageListOutput,
+	CordChatMessageFindOutput,
 	CordChatMessageUpdateOutput,
 	CordChatReactionOutput,
 	CordChatReadSetOutput,
 	CORD_REACTION_EMOJIS,
-	CordChatUnreadListOutput,
+	CordChatUnreadFindOutput,
 	ERROR_CORD_CHAT_MESSAGE_BODY_INVALID,
 	ERROR_CORD_CHAT_MESSAGE_FORBIDDEN,
 	ERROR_CORD_CHAT_MESSAGE_NOT_FOUND,
@@ -92,11 +92,11 @@ describe('cord chat', () => {
 		assert.strictEqual(message.deleted_at, null);
 
 		const listed = expect_output(
-			await call(fixture, fixture, 'cord_chat_message_list', {
+			await call(fixture, fixture, 'cord_chat_message_find', {
 				cord_id: cord.id,
 				space_id: table
 			}),
-			CordChatMessageListOutput
+			CordChatMessageFindOutput
 		);
 		assert.deepEqual(listed, { messages: [message], has_more: false });
 
@@ -121,12 +121,12 @@ describe('cord chat', () => {
 		}
 		const page = async (params: Record<string, number>): Promise<[Array<number>, boolean]> => {
 			const listed = expect_output(
-				await call(fixture, fixture, 'cord_chat_message_list', {
+				await call(fixture, fixture, 'cord_chat_message_find', {
 					cord_id: cord.id,
 					space_id: ledger,
 					...params
 				}),
-				CordChatMessageListOutput
+				CordChatMessageFindOutput
 			);
 			return [listed.messages.map((m) => m.seq), listed.has_more];
 		};
@@ -156,8 +156,8 @@ describe('cord chat', () => {
 			);
 			assert.strictEqual(message.body, 'over the socket');
 			const listed = parse_or_throw(
-				CordChatMessageListOutput,
-				await socket.request('cord_chat_message_list', {
+				CordChatMessageFindOutput,
+				await socket.request('cord_chat_message_find', {
 					cord_id: cord.id,
 					space_id: table
 				})
@@ -193,8 +193,8 @@ describe('cord chat', () => {
 			ERROR_CREDENTIAL_TYPE_REQUIRED
 		);
 		const listed = expect_output(
-			await bearer('cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-			CordChatMessageListOutput
+			await bearer('cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+			CordChatMessageFindOutput
 		);
 		assert.deepEqual(listed.messages, [], 'nothing was written');
 	});
@@ -258,8 +258,8 @@ describe('cord chat', () => {
 		assert.isString(tombstone.deleted_at);
 		assert.deepEqual(
 			expect_output(
-				await call(fixture, ada, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-				CordChatMessageListOutput
+				await call(fixture, ada, 'cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+				CordChatMessageFindOutput
 			).messages,
 			[tombstone]
 		);
@@ -313,8 +313,8 @@ describe('cord chat', () => {
 			ERROR_CREDENTIAL_TYPE_REQUIRED
 		);
 		const listed = expect_output(
-			await bearer('cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-			CordChatMessageListOutput
+			await bearer('cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+			CordChatMessageFindOutput
 		);
 		assert.deepEqual(listed.messages, [message], 'nothing changed');
 	});
@@ -365,8 +365,8 @@ describe('cord chat', () => {
 		assert.deepEqual(added.reactions, expected);
 		assert.strictEqual(added.reaction_revision, 3);
 		const [listed] = expect_output(
-			await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-			CordChatMessageListOutput
+			await call(fixture, bea, 'cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+			CordChatMessageFindOutput
 		).messages;
 		assert.deepEqual(listed?.reactions, expected);
 		assert.strictEqual(listed?.reaction_revision, 3);
@@ -437,10 +437,10 @@ describe('cord chat', () => {
 		}
 		await send(fixture, ada, cord.id, table, 'mine');
 
-		const unread = async (caller: Caller): Promise<CordChatUnreadListOutput['spaces']> =>
+		const unread = async (caller: Caller): Promise<CordChatUnreadFindOutput['spaces']> =>
 			expect_output(
-				await call(fixture, caller, 'cord_chat_unread_list', { cord_id: cord.id }),
-				CordChatUnreadListOutput
+				await call(fixture, caller, 'cord_chat_unread_find', { cord_id: cord.id }),
+				CordChatUnreadFindOutput
 			).spaces;
 		const read_set = async (caller: Caller, seq: number): Promise<number> =>
 			expect_output(
@@ -493,8 +493,8 @@ describe('cord chat', () => {
 		);
 		assert.deepEqual(
 			expect_output(
-				await bearer('cord_chat_unread_list', { cord_id: cord.id }),
-				CordChatUnreadListOutput
+				await bearer('cord_chat_unread_find', { cord_id: cord.id }),
+				CordChatUnreadFindOutput
 			).spaces,
 			[{ space_id: table, last_seq: 5, read_seq: 5, unread: 0, mentions: 0 }]
 		);
@@ -521,14 +521,14 @@ describe('cord chat', () => {
 		// the author's own name mentions no one, nor a name no member has
 		assert.deepEqual(sent.mentions, [bea_id]);
 		const listed = expect_output(
-			await call(fixture, bea, 'cord_chat_message_list', { cord_id: cord.id, space_id: table }),
-			CordChatMessageListOutput
+			await call(fixture, bea, 'cord_chat_message_find', { cord_id: cord.id, space_id: table }),
+			CordChatMessageFindOutput
 		);
 		assert.deepEqual(listed.messages[0], sent);
-		const unread = async (caller: Caller): Promise<CordChatUnreadListOutput['spaces']> =>
+		const unread = async (caller: Caller): Promise<CordChatUnreadFindOutput['spaces']> =>
 			expect_output(
-				await call(fixture, caller, 'cord_chat_unread_list', { cord_id: cord.id }),
-				CordChatUnreadListOutput
+				await call(fixture, caller, 'cord_chat_unread_find', { cord_id: cord.id }),
+				CordChatUnreadFindOutput
 			).spaces;
 		assert.deepEqual(await unread(bea), [
 			{ space_id: table, last_seq: 3, read_seq: 0, unread: 2, mentions: 1 }
@@ -566,10 +566,10 @@ describe('cord chat', () => {
 		}
 		const bea = await fixture.create_account({ username: 'bea' });
 		await join_cord(fixture, cord.id, bea);
-		const unread = async (): Promise<CordChatUnreadListOutput['spaces']> =>
+		const unread = async (): Promise<CordChatUnreadFindOutput['spaces']> =>
 			expect_output(
-				await call(fixture, bea, 'cord_chat_unread_list', { cord_id: cord.id }),
-				CordChatUnreadListOutput
+				await call(fixture, bea, 'cord_chat_unread_find', { cord_id: cord.id }),
+				CordChatUnreadFindOutput
 			).spaces;
 
 		// the history is read, an empty space has nothing to read
@@ -598,7 +598,7 @@ describe('cord chat', () => {
 
 		const both = (space_id: string): Array<[string, Record<string, string | number>]> => [
 			['cord_chat_message_create', { cord_id: cord.id, space_id, body: 'hi', nonce: 'mask' }],
-			['cord_chat_message_list', { cord_id: cord.id, space_id }],
+			['cord_chat_message_find', { cord_id: cord.id, space_id }],
 			['cord_chat_read_set', { cord_id: cord.id, space_id, seq: 1 }]
 		];
 		for (const space_id of [table, den, foreign]) {
@@ -611,7 +611,7 @@ describe('cord chat', () => {
 			}
 		}
 		assert_refused(
-			await call(fixture, stranger, 'cord_chat_unread_list', { cord_id: cord.id }),
+			await call(fixture, stranger, 'cord_chat_unread_find', { cord_id: cord.id }),
 			ERROR_CORD_NOT_FOUND,
 			JSONRPC_ERROR_CODES.not_found
 		);
