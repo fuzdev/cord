@@ -102,6 +102,8 @@ describe('to_cord_invite_create_request', () => {
 		for (const [input, pattern] of [
 			[{ ...draft, max_uses: 0 }, /at least 1/],
 			[{ ...draft, max_uses: 2.5 }, /whole number/],
+			// a use limit the form's field can't read, never taken for no limit
+			[{ ...draft, max_uses: NaN }, /whole number/],
 			[{ ...draft, max_uses: CORD_INVITE_MAX_USES_MAX + 1 }, /at most/],
 			[
 				{ ...draft, admits_newcomers: true, max_uses: 3, expires_in_seconds: null },

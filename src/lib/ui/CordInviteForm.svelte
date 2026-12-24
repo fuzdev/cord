@@ -45,6 +45,7 @@
 
 	let expires_in_seconds: number | null = $state.raw(CORD_INVITE_EXPIRES_IN_SECONDS_DEFAULT);
 	let max_uses: number | null | undefined = $state.raw(null);
+	let max_uses_el: HTMLInputElement | undefined = $state.raw();
 	let admits_newcomers = $state.raw(false);
 	let invalid: string | null = $state.raw(null);
 
@@ -62,7 +63,9 @@
 		if (pending) return;
 		const checked = to_cord_invite_create_request(cord_id, {
 			expires_in_seconds,
-			max_uses,
+			// a number field holding text the browser can't read ("5e") binds `null`,
+			// as an empty one does, which would mean no limit: `NaN` is refused
+			max_uses: max_uses_el?.validity.badInput ? NaN : max_uses,
 			admits_newcomers
 		});
 		if (!checked.ok) {
@@ -128,6 +131,7 @@
 			max={CORD_INVITE_MAX_USES_MAX}
 			step="1"
 			bind:value={max_uses}
+			bind:this={max_uses_el}
 			placeholder={admits_newcomers ? 'how many people' : 'no limit'}
 			readonly={pending}
 		/>
