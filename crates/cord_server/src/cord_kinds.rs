@@ -468,7 +468,14 @@ impl CordKinds {
         cord_id: Uuid,
         actor_ids: &[Uuid],
     ) {
-        if let Some(lines) = &self.line {
+        // no `..`: a new kind's field doesn't compile until it says what it keeps of a member
+        let Self {
+            line,
+            chat: _,
+            forum: _,
+            sets: _,
+        } = self;
+        if let Some(lines) = line {
             queue_cord_line_evictions(effects, &lines.registry, cord_id, actor_ids);
         }
     }
