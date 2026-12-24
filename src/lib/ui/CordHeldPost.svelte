@@ -29,7 +29,8 @@
 		CORD_HOLD_WITH_THE_EDIT,
 		cord_hold_edit_changes_title,
 		to_cord_hold_mark,
-		to_cord_hold_quote
+		to_cord_hold_quote,
+		to_cord_hold_title_change
 	} from './cord_holds.ts';
 	import type { CordActorName } from './cord_names.ts';
 	import type { CordHoldEditDrafts, CordHoldEditFocus } from './cord_hold_edit_drafts.svelte.ts';
@@ -107,17 +108,24 @@
 	const holds = cord_holds_state_context.get();
 
 	let own_draft: CordTextDraft | null = $state.raw(null);
+	// the title `own_draft`'s form opened with, as `drafts` keeps for its own
+	let own_opened_title: string | undefined = $state.raw();
 	const kept = $derived(drafts?.get(hold.id));
 	const edit_draft: CordTextDraft | null = $derived(drafts ? (kept?.draft ?? null) : own_draft);
 	let editor_el: HTMLElement | undefined = $state.raw();
 	const editing = $derived(!!edit_draft && hold.state !== 'approved');
-	// whether the edit opened here, not kept from where the post was, so it takes focus
+	// whether "edit" was pressed here, not the edit kept from where the post was, so it takes focus
 	let opened_here = $state.raw(false);
 
 	const start_edit = (): void => {
 		opened_here = true;
+		// open already: the form keeps what's typed, and the title it opened with
+		if (edit_draft) return;
 		if (drafts) drafts.open(hold.id, hold.body, title);
-		else own_draft = new CordTextDraft({ keep: true, text: hold.body });
+		else {
+			own_draft = new CordTextDraft({ keep: true, text: hold.body });
+			own_opened_title = title;
+		}
 	};
 	/**
 	 * A function that closes a hold's edit, for a save to call once it lands, when
@@ -186,11 +194,9 @@
 		const sent = holds.update(hold_id, text, {
 			max,
 			allow_blank,
-			// left out while it's the `title` prop's, so a held edit with no title of
-			// its own keeps the thread's
-			// TODO compare with the title the form opened with: when `title` changes
-			// meanwhile, a save sends the old one back
-			title: new_title !== undefined && new_title !== title ? new_title : undefined
+			// left out while it's the one the form opened with, so a held edit with no
+			// title of its own keeps the thread's
+			title: to_cord_hold_title_change(new_title, drafts ? kept?.opened_title : own_opened_title)
 		});
 		const page_drafts = drafts;
 		if (!sent.ok) return sent;

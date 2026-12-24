@@ -27,6 +27,7 @@ import {
 	to_cord_hold_quote,
 	to_cord_hold_sections,
 	to_cord_hold_target,
+	to_cord_hold_title_change,
 	to_cord_hold_what,
 	to_cord_holds_known,
 	to_cord_space_holds_by,
@@ -468,6 +469,13 @@ describe('words', () => {
 		assert.isFalse(cord_hold_edit_changes_title(edit, replaces), 'no title: the post keeps its');
 		assert.isFalse(cord_hold_edit_changes_title({ ...edit, title: 'old' }, replaces));
 		assert.isTrue(cord_hold_edit_changes_title({ ...edit, title: 'new' }, replaces));
+	});
+
+	test('an edit names a title only when it was changed from the one its form opened with', () => {
+		assert.isUndefined(to_cord_hold_title_change('old', 'old'), 'left as it opened');
+		assert.strictEqual(to_cord_hold_title_change('new', 'old'), 'new');
+		assert.strictEqual(to_cord_hold_title_change('', 'old'), '', 'blanked');
+		assert.isUndefined(to_cord_hold_title_change(undefined, undefined), 'the body alone');
 	});
 
 	test('a quote is kept short, never the whole of a long post', () => {

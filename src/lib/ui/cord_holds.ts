@@ -96,6 +96,18 @@ export const cord_hold_edit_changes_title = (
 	replaces: CordHoldReplacesJson
 ): boolean => hold.title !== null && hold.title !== replaces.title;
 
+/**
+ * The title an edit of a held post sends: the one typed, or `undefined`, which
+ * leaves the title as it is, when that's the one the form opened with.
+ *
+ * @param opened - the title the form opened with, not the post's title now:
+ * compared with that, a save of the words alone would undo a change made since
+ */
+export const to_cord_hold_title_change = (
+	typed: string | undefined,
+	opened: string | undefined
+): string | undefined => (typed === opened ? undefined : typed);
+
 /** A waiting post's mark, beside its words. */
 export const CORD_HOLD_WAITING_MARK = 'waiting for approval';
 
