@@ -17,7 +17,7 @@ import {
 	error_reason,
 	expect_output
 } from '@fuzdev/fuz_app/testing/cross_backend/cross_rpc.ts';
-import { AuditLogListOutput } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
+import { AuditLogFindOutput } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { open_session_ws } from '@fuzdev/fuz_app/testing/cross_backend/ws_endpoint.ts';
 import { is_response_for } from '@fuzdev/fuz_app/testing/transports/ws_client.ts';
@@ -186,10 +186,10 @@ export const create_space = async (
 export const audit_events = async (
 	fixture: Fixture,
 	event_type: string
-): Promise<AuditLogListOutput['events']> =>
+): Promise<AuditLogFindOutput['events']> =>
 	expect_output(
-		await call(fixture, fixture, 'audit_log_list', { event_type }),
-		AuditLogListOutput
+		await call(fixture, fixture, 'audit_log_find', { event_type }),
+		AuditLogFindOutput
 	).events.reverse();
 
 /** Every wait on a socket a broken case could otherwise turn into a hang. */

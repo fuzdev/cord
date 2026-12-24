@@ -85,10 +85,10 @@ describe('admin RPC gate', () => {
 		const fixture = await setup_test();
 		const member = await fixture.create_account({ username: 'member' });
 		const calls: Array<[method: string, params: unknown]> = [
-			['admin_account_list', undefined],
-			['admin_session_list', undefined],
-			['invite_list', undefined],
-			['audit_log_list', {}],
+			['admin_account_find', undefined],
+			['admin_session_find', undefined],
+			['invite_find', undefined],
+			['audit_log_find', {}],
 			['app_settings_get', undefined]
 		];
 		for (const [method, params] of calls) {

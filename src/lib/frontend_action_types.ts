@@ -35,18 +35,18 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'account_verify', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	account_session_list?: {
+	account_session_find?: {
 		send_request?: (
-			action_event: TypedActionEvent<'account_session_list', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'account_session_find', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'account_session_list', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'account_session_find', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'account_session_list', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'account_session_find', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'account_session_list', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'account_session_find', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
 	account_session_revoke?: {
@@ -91,18 +91,18 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'account_token_create', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	account_token_list?: {
+	account_token_find?: {
 		send_request?: (
-			action_event: TypedActionEvent<'account_token_list', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'account_token_find', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'account_token_list', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'account_token_find', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'account_token_list', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'account_token_find', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'account_token_list', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'account_token_find', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
 	account_token_revoke?: {
@@ -119,32 +119,32 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'account_token_revoke', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	admin_account_list?: {
+	admin_account_find?: {
 		send_request?: (
-			action_event: TypedActionEvent<'admin_account_list', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'admin_account_find', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'admin_account_list', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'admin_account_find', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'admin_account_list', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'admin_account_find', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'admin_account_list', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'admin_account_find', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	admin_session_list?: {
+	admin_session_find?: {
 		send_request?: (
-			action_event: TypedActionEvent<'admin_session_list', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'admin_session_find', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'admin_session_list', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'admin_session_find', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'admin_session_list', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'admin_session_find', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'admin_session_list', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'admin_session_find', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
 	admin_session_revoke_all?: {
@@ -175,18 +175,18 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'admin_token_revoke_all', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	audit_log_list?: {
+	audit_log_find?: {
 		send_request?: (
-			action_event: TypedActionEvent<'audit_log_list', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'audit_log_find', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'audit_log_list', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'audit_log_find', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'audit_log_list', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'audit_log_find', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'audit_log_list', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'audit_log_find', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
 	audit_log_role_grant_history?: {
@@ -217,18 +217,18 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'invite_create', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	invite_list?: {
+	invite_find?: {
 		send_request?: (
-			action_event: TypedActionEvent<'invite_list', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'invite_find', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'invite_list', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'invite_find', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'invite_list', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'invite_find', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'invite_list', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'invite_find', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
 	invite_delete?: {
@@ -385,18 +385,18 @@ export interface FrontendActionHandlers {
 			action_event: TypedActionEvent<'role_grant_offer_retract', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
-	role_grant_offer_list?: {
+	role_grant_offer_find?: {
 		send_request?: (
-			action_event: TypedActionEvent<'role_grant_offer_list', 'send_request', 'handling'>
+			action_event: TypedActionEvent<'role_grant_offer_find', 'send_request', 'handling'>
 		) => void | Promise<void>;
 		receive_response?: (
-			action_event: TypedActionEvent<'role_grant_offer_list', 'receive_response', 'handling'>
+			action_event: TypedActionEvent<'role_grant_offer_find', 'receive_response', 'handling'>
 		) => void | Promise<void>;
 		send_error?: (
-			action_event: TypedActionEvent<'role_grant_offer_list', 'send_error', 'handling'>
+			action_event: TypedActionEvent<'role_grant_offer_find', 'send_error', 'handling'>
 		) => void | Promise<void>;
 		receive_error?: (
-			action_event: TypedActionEvent<'role_grant_offer_list', 'receive_error', 'handling'>
+			action_event: TypedActionEvent<'role_grant_offer_find', 'receive_error', 'handling'>
 		) => void | Promise<void>;
 	};
 	role_grant_offer_history?: {

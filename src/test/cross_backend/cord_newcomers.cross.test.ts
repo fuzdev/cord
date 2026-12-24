@@ -4,9 +4,9 @@ import { DEFAULT_TEST_PASSWORD } from '@fuzdev/fuz_app/testing/test_credentials.
 import { JSONRPC_ERROR_CODES } from '@fuzdev/fuz_app/http/jsonrpc_errors.ts';
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
 import {
-	AdminAccountListOutput,
+	AdminAccountFindOutput,
 	AppSettingsUpdateOutput,
-	InviteListOutput
+	InviteFindOutput
 } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { RoleGrantRevokeOutput } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
 import { ERROR_NO_MATCHING_INVITE } from '@fuzdev/fuz_app/http/error_schemas.ts';
@@ -159,9 +159,9 @@ describe('the newcomer path', () => {
 
 		// the reservation is an ordinary spine invite in the minter's name
 		const spine_invites = expect_output(
-			await call(fixture, fixture, 'invite_list', {}),
-			InviteListOutput
-		).items;
+			await call(fixture, fixture, 'invite_find', {}),
+			InviteFindOutput
+		).rows;
 		assert.deepEqual(
 			spine_invites.map((i) => [i.username, i.created_by, i.claimed_at]),
 			[['newcomer', fixture.actor.id, null]]
@@ -504,9 +504,9 @@ describe('a signup that claims no reservation', () => {
 		const transport = await sign_up(fixture, { username: 'newcomer' });
 		// open signup claimed nothing
 		const before = expect_output(
-			await call(fixture, fixture, 'invite_list', {}),
-			InviteListOutput
-		).items;
+			await call(fixture, fixture, 'invite_find', {}),
+			InviteFindOutput
+		).rows;
 		assert.deepEqual(
 			before.map((i) => [i.username, i.claimed_at]),
 			[['newcomer', null]]
@@ -523,9 +523,9 @@ describe('a signup that claims no reservation', () => {
 			redemption_accepted_count: 1
 		});
 		const after = expect_output(
-			await call(fixture, fixture, 'invite_list', {}),
-			InviteListOutput
-		).items;
+			await call(fixture, fixture, 'invite_find', {}),
+			InviteFindOutput
+		).rows;
 		assert.strictEqual(after[0]!.claimed_by_username, 'newcomer', 'the accept claimed it');
 		// audited with the invite it claimed
 		const [accept_event] = await audit_events(fixture, 'cord_invite_accept');
@@ -547,8 +547,8 @@ describe('a signup that claims no reservation', () => {
 		});
 		/** Each spine invite's email or username, and who claimed it, sorted. */
 		const claimed = async () =>
-			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput)
-				.items.map((i) => [i.email ?? i.username ?? '', i.claimed_by_username])
+			expect_output(await call(fixture, fixture, 'invite_find', {}), InviteFindOutput)
+				.rows.map((i) => [i.email ?? i.username ?? '', i.claimed_by_username])
 				.sort((a, b) => a[0]!.localeCompare(b[0]!));
 		assert.deepEqual(await claimed(), [
 			['newcomer', null],
@@ -620,7 +620,7 @@ describe('revoking a newcomer link', () => {
 		expect_output(await revoke(), CordInviteRevokeOutput);
 
 		assert.deepEqual(
-			expect_output(await call(fixture, fixture, 'invite_list', {}), InviteListOutput).items,
+			expect_output(await call(fixture, fixture, 'invite_find', {}), InviteFindOutput).rows,
 			[]
 		);
 		const signup = await fixture.fresh_transport()(
@@ -679,8 +679,8 @@ describe('newcomer links and their minter', () => {
 		assert.isTrue((await redeem_anonymous(fixture, token, 'early')).created);
 
 		const accounts = expect_output(
-			await call(fixture, fixture, 'admin_account_list', {}),
-			AdminAccountListOutput
+			await call(fixture, fixture, 'admin_account_find', {}),
+			AdminAccountFindOutput
 		).accounts;
 		const admin_grant = accounts
 			.find((a) => a.actor?.id === second.actor.id)!

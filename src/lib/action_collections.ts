@@ -26,20 +26,20 @@ export const ActionSpecs: ActionSpecs = {
 	cancel: cancel_specs.cancel_action_spec,
 	'peer/ping': peer_ping_specs.peer_ping_action_spec,
 	account_verify: account_specs.account_verify_action_spec,
-	account_session_list: account_specs.account_session_list_action_spec,
+	account_session_find: account_specs.account_session_find_action_spec,
 	account_session_revoke: account_specs.account_session_revoke_action_spec,
 	account_session_revoke_all: account_specs.account_session_revoke_all_action_spec,
 	account_token_create: account_specs.account_token_create_action_spec,
-	account_token_list: account_specs.account_token_list_action_spec,
+	account_token_find: account_specs.account_token_find_action_spec,
 	account_token_revoke: account_specs.account_token_revoke_action_spec,
-	admin_account_list: admin_specs.admin_account_list_action_spec,
-	admin_session_list: admin_specs.admin_session_list_action_spec,
+	admin_account_find: admin_specs.admin_account_find_action_spec,
+	admin_session_find: admin_specs.admin_session_find_action_spec,
 	admin_session_revoke_all: admin_specs.admin_session_revoke_all_action_spec,
 	admin_token_revoke_all: admin_specs.admin_token_revoke_all_action_spec,
-	audit_log_list: admin_specs.audit_log_list_action_spec,
+	audit_log_find: admin_specs.audit_log_find_action_spec,
 	audit_log_role_grant_history: admin_specs.audit_log_role_grant_history_action_spec,
 	invite_create: admin_specs.invite_create_action_spec,
-	invite_list: admin_specs.invite_list_action_spec,
+	invite_find: admin_specs.invite_find_action_spec,
 	invite_delete: admin_specs.invite_delete_action_spec,
 	account_delete: admin_specs.account_delete_action_spec,
 	account_purge: admin_specs.account_purge_action_spec,
@@ -51,7 +51,7 @@ export const ActionSpecs: ActionSpecs = {
 	role_grant_offer_accept: role_grant_offer_specs.role_grant_offer_accept_action_spec,
 	role_grant_offer_decline: role_grant_offer_specs.role_grant_offer_decline_action_spec,
 	role_grant_offer_retract: role_grant_offer_specs.role_grant_offer_retract_action_spec,
-	role_grant_offer_list: role_grant_offer_specs.role_grant_offer_list_action_spec,
+	role_grant_offer_find: role_grant_offer_specs.role_grant_offer_find_action_spec,
 	role_grant_offer_history: role_grant_offer_specs.role_grant_offer_history_action_spec,
 	role_grant_revoke: role_grant_offer_specs.role_grant_revoke_action_spec,
 	role_grant_assign: role_grant_offer_specs.role_grant_assign_action_spec,
@@ -150,20 +150,20 @@ export type ActionSpecs = {
 	readonly cancel: typeof cancel_specs.cancel_action_spec;
 	readonly 'peer/ping': typeof peer_ping_specs.peer_ping_action_spec;
 	readonly account_verify: typeof account_specs.account_verify_action_spec;
-	readonly account_session_list: typeof account_specs.account_session_list_action_spec;
+	readonly account_session_find: typeof account_specs.account_session_find_action_spec;
 	readonly account_session_revoke: typeof account_specs.account_session_revoke_action_spec;
 	readonly account_session_revoke_all: typeof account_specs.account_session_revoke_all_action_spec;
 	readonly account_token_create: typeof account_specs.account_token_create_action_spec;
-	readonly account_token_list: typeof account_specs.account_token_list_action_spec;
+	readonly account_token_find: typeof account_specs.account_token_find_action_spec;
 	readonly account_token_revoke: typeof account_specs.account_token_revoke_action_spec;
-	readonly admin_account_list: typeof admin_specs.admin_account_list_action_spec;
-	readonly admin_session_list: typeof admin_specs.admin_session_list_action_spec;
+	readonly admin_account_find: typeof admin_specs.admin_account_find_action_spec;
+	readonly admin_session_find: typeof admin_specs.admin_session_find_action_spec;
 	readonly admin_session_revoke_all: typeof admin_specs.admin_session_revoke_all_action_spec;
 	readonly admin_token_revoke_all: typeof admin_specs.admin_token_revoke_all_action_spec;
-	readonly audit_log_list: typeof admin_specs.audit_log_list_action_spec;
+	readonly audit_log_find: typeof admin_specs.audit_log_find_action_spec;
 	readonly audit_log_role_grant_history: typeof admin_specs.audit_log_role_grant_history_action_spec;
 	readonly invite_create: typeof admin_specs.invite_create_action_spec;
-	readonly invite_list: typeof admin_specs.invite_list_action_spec;
+	readonly invite_find: typeof admin_specs.invite_find_action_spec;
 	readonly invite_delete: typeof admin_specs.invite_delete_action_spec;
 	readonly account_delete: typeof admin_specs.account_delete_action_spec;
 	readonly account_purge: typeof admin_specs.account_purge_action_spec;
@@ -175,7 +175,7 @@ export type ActionSpecs = {
 	readonly role_grant_offer_accept: typeof role_grant_offer_specs.role_grant_offer_accept_action_spec;
 	readonly role_grant_offer_decline: typeof role_grant_offer_specs.role_grant_offer_decline_action_spec;
 	readonly role_grant_offer_retract: typeof role_grant_offer_specs.role_grant_offer_retract_action_spec;
-	readonly role_grant_offer_list: typeof role_grant_offer_specs.role_grant_offer_list_action_spec;
+	readonly role_grant_offer_find: typeof role_grant_offer_specs.role_grant_offer_find_action_spec;
 	readonly role_grant_offer_history: typeof role_grant_offer_specs.role_grant_offer_history_action_spec;
 	readonly role_grant_revoke: typeof role_grant_offer_specs.role_grant_revoke_action_spec;
 	readonly role_grant_assign: typeof role_grant_offer_specs.role_grant_assign_action_spec;
@@ -281,24 +281,24 @@ export interface ActionInputs {
 	cancel: Infer<typeof cancel_specs.cancel_action_spec.input>;
 	'peer/ping': Infer<typeof peer_ping_specs.peer_ping_action_spec.input>;
 	account_verify: Infer<typeof account_specs.account_verify_action_spec.input>;
-	account_session_list: Infer<typeof account_specs.account_session_list_action_spec.input>;
+	account_session_find: Infer<typeof account_specs.account_session_find_action_spec.input>;
 	account_session_revoke: Infer<typeof account_specs.account_session_revoke_action_spec.input>;
 	account_session_revoke_all: Infer<
 		typeof account_specs.account_session_revoke_all_action_spec.input
 	>;
 	account_token_create: Infer<typeof account_specs.account_token_create_action_spec.input>;
-	account_token_list: Infer<typeof account_specs.account_token_list_action_spec.input>;
+	account_token_find: Infer<typeof account_specs.account_token_find_action_spec.input>;
 	account_token_revoke: Infer<typeof account_specs.account_token_revoke_action_spec.input>;
-	admin_account_list: Infer<typeof admin_specs.admin_account_list_action_spec.input>;
-	admin_session_list: Infer<typeof admin_specs.admin_session_list_action_spec.input>;
+	admin_account_find: Infer<typeof admin_specs.admin_account_find_action_spec.input>;
+	admin_session_find: Infer<typeof admin_specs.admin_session_find_action_spec.input>;
 	admin_session_revoke_all: Infer<typeof admin_specs.admin_session_revoke_all_action_spec.input>;
 	admin_token_revoke_all: Infer<typeof admin_specs.admin_token_revoke_all_action_spec.input>;
-	audit_log_list: Infer<typeof admin_specs.audit_log_list_action_spec.input>;
+	audit_log_find: Infer<typeof admin_specs.audit_log_find_action_spec.input>;
 	audit_log_role_grant_history: Infer<
 		typeof admin_specs.audit_log_role_grant_history_action_spec.input
 	>;
 	invite_create: Infer<typeof admin_specs.invite_create_action_spec.input>;
-	invite_list: Infer<typeof admin_specs.invite_list_action_spec.input>;
+	invite_find: Infer<typeof admin_specs.invite_find_action_spec.input>;
 	invite_delete: Infer<typeof admin_specs.invite_delete_action_spec.input>;
 	account_delete: Infer<typeof admin_specs.account_delete_action_spec.input>;
 	account_purge: Infer<typeof admin_specs.account_purge_action_spec.input>;
@@ -318,8 +318,8 @@ export interface ActionInputs {
 	role_grant_offer_retract: Infer<
 		typeof role_grant_offer_specs.role_grant_offer_retract_action_spec.input
 	>;
-	role_grant_offer_list: Infer<
-		typeof role_grant_offer_specs.role_grant_offer_list_action_spec.input
+	role_grant_offer_find: Infer<
+		typeof role_grant_offer_specs.role_grant_offer_find_action_spec.input
 	>;
 	role_grant_offer_history: Infer<
 		typeof role_grant_offer_specs.role_grant_offer_history_action_spec.input
@@ -442,26 +442,26 @@ export interface ActionCallInputs {
 	cancel: InferInput<typeof cancel_specs.cancel_action_spec.input>;
 	'peer/ping': InferInput<typeof peer_ping_specs.peer_ping_action_spec.input>;
 	account_verify: InferInput<typeof account_specs.account_verify_action_spec.input>;
-	account_session_list: InferInput<typeof account_specs.account_session_list_action_spec.input>;
+	account_session_find: InferInput<typeof account_specs.account_session_find_action_spec.input>;
 	account_session_revoke: InferInput<typeof account_specs.account_session_revoke_action_spec.input>;
 	account_session_revoke_all: InferInput<
 		typeof account_specs.account_session_revoke_all_action_spec.input
 	>;
 	account_token_create: InferInput<typeof account_specs.account_token_create_action_spec.input>;
-	account_token_list: InferInput<typeof account_specs.account_token_list_action_spec.input>;
+	account_token_find: InferInput<typeof account_specs.account_token_find_action_spec.input>;
 	account_token_revoke: InferInput<typeof account_specs.account_token_revoke_action_spec.input>;
-	admin_account_list: InferInput<typeof admin_specs.admin_account_list_action_spec.input>;
-	admin_session_list: InferInput<typeof admin_specs.admin_session_list_action_spec.input>;
+	admin_account_find: InferInput<typeof admin_specs.admin_account_find_action_spec.input>;
+	admin_session_find: InferInput<typeof admin_specs.admin_session_find_action_spec.input>;
 	admin_session_revoke_all: InferInput<
 		typeof admin_specs.admin_session_revoke_all_action_spec.input
 	>;
 	admin_token_revoke_all: InferInput<typeof admin_specs.admin_token_revoke_all_action_spec.input>;
-	audit_log_list: InferInput<typeof admin_specs.audit_log_list_action_spec.input>;
+	audit_log_find: InferInput<typeof admin_specs.audit_log_find_action_spec.input>;
 	audit_log_role_grant_history: InferInput<
 		typeof admin_specs.audit_log_role_grant_history_action_spec.input
 	>;
 	invite_create: InferInput<typeof admin_specs.invite_create_action_spec.input>;
-	invite_list: InferInput<typeof admin_specs.invite_list_action_spec.input>;
+	invite_find: InferInput<typeof admin_specs.invite_find_action_spec.input>;
 	invite_delete: InferInput<typeof admin_specs.invite_delete_action_spec.input>;
 	account_delete: InferInput<typeof admin_specs.account_delete_action_spec.input>;
 	account_purge: InferInput<typeof admin_specs.account_purge_action_spec.input>;
@@ -481,8 +481,8 @@ export interface ActionCallInputs {
 	role_grant_offer_retract: InferInput<
 		typeof role_grant_offer_specs.role_grant_offer_retract_action_spec.input
 	>;
-	role_grant_offer_list: InferInput<
-		typeof role_grant_offer_specs.role_grant_offer_list_action_spec.input
+	role_grant_offer_find: InferInput<
+		typeof role_grant_offer_specs.role_grant_offer_find_action_spec.input
 	>;
 	role_grant_offer_history: InferInput<
 		typeof role_grant_offer_specs.role_grant_offer_history_action_spec.input
@@ -623,24 +623,24 @@ export interface ActionOutputs {
 	cancel: Infer<typeof cancel_specs.cancel_action_spec.output>;
 	'peer/ping': Infer<typeof peer_ping_specs.peer_ping_action_spec.output>;
 	account_verify: Infer<typeof account_specs.account_verify_action_spec.output>;
-	account_session_list: Infer<typeof account_specs.account_session_list_action_spec.output>;
+	account_session_find: Infer<typeof account_specs.account_session_find_action_spec.output>;
 	account_session_revoke: Infer<typeof account_specs.account_session_revoke_action_spec.output>;
 	account_session_revoke_all: Infer<
 		typeof account_specs.account_session_revoke_all_action_spec.output
 	>;
 	account_token_create: Infer<typeof account_specs.account_token_create_action_spec.output>;
-	account_token_list: Infer<typeof account_specs.account_token_list_action_spec.output>;
+	account_token_find: Infer<typeof account_specs.account_token_find_action_spec.output>;
 	account_token_revoke: Infer<typeof account_specs.account_token_revoke_action_spec.output>;
-	admin_account_list: Infer<typeof admin_specs.admin_account_list_action_spec.output>;
-	admin_session_list: Infer<typeof admin_specs.admin_session_list_action_spec.output>;
+	admin_account_find: Infer<typeof admin_specs.admin_account_find_action_spec.output>;
+	admin_session_find: Infer<typeof admin_specs.admin_session_find_action_spec.output>;
 	admin_session_revoke_all: Infer<typeof admin_specs.admin_session_revoke_all_action_spec.output>;
 	admin_token_revoke_all: Infer<typeof admin_specs.admin_token_revoke_all_action_spec.output>;
-	audit_log_list: Infer<typeof admin_specs.audit_log_list_action_spec.output>;
+	audit_log_find: Infer<typeof admin_specs.audit_log_find_action_spec.output>;
 	audit_log_role_grant_history: Infer<
 		typeof admin_specs.audit_log_role_grant_history_action_spec.output
 	>;
 	invite_create: Infer<typeof admin_specs.invite_create_action_spec.output>;
-	invite_list: Infer<typeof admin_specs.invite_list_action_spec.output>;
+	invite_find: Infer<typeof admin_specs.invite_find_action_spec.output>;
 	invite_delete: Infer<typeof admin_specs.invite_delete_action_spec.output>;
 	account_delete: Infer<typeof admin_specs.account_delete_action_spec.output>;
 	account_purge: Infer<typeof admin_specs.account_purge_action_spec.output>;
@@ -660,8 +660,8 @@ export interface ActionOutputs {
 	role_grant_offer_retract: Infer<
 		typeof role_grant_offer_specs.role_grant_offer_retract_action_spec.output
 	>;
-	role_grant_offer_list: Infer<
-		typeof role_grant_offer_specs.role_grant_offer_list_action_spec.output
+	role_grant_offer_find: Infer<
+		typeof role_grant_offer_specs.role_grant_offer_find_action_spec.output
 	>;
 	role_grant_offer_history: Infer<
 		typeof role_grant_offer_specs.role_grant_offer_history_action_spec.output
@@ -797,10 +797,10 @@ export interface ActionEventDatas {
 		ActionInputs['account_verify'],
 		ActionOutputs['account_verify']
 	>;
-	account_session_list: ActionEventRequestResponseData<
-		'account_session_list',
-		ActionInputs['account_session_list'],
-		ActionOutputs['account_session_list']
+	account_session_find: ActionEventRequestResponseData<
+		'account_session_find',
+		ActionInputs['account_session_find'],
+		ActionOutputs['account_session_find']
 	>;
 	account_session_revoke: ActionEventRequestResponseData<
 		'account_session_revoke',
@@ -817,25 +817,25 @@ export interface ActionEventDatas {
 		ActionInputs['account_token_create'],
 		ActionOutputs['account_token_create']
 	>;
-	account_token_list: ActionEventRequestResponseData<
-		'account_token_list',
-		ActionInputs['account_token_list'],
-		ActionOutputs['account_token_list']
+	account_token_find: ActionEventRequestResponseData<
+		'account_token_find',
+		ActionInputs['account_token_find'],
+		ActionOutputs['account_token_find']
 	>;
 	account_token_revoke: ActionEventRequestResponseData<
 		'account_token_revoke',
 		ActionInputs['account_token_revoke'],
 		ActionOutputs['account_token_revoke']
 	>;
-	admin_account_list: ActionEventRequestResponseData<
-		'admin_account_list',
-		ActionInputs['admin_account_list'],
-		ActionOutputs['admin_account_list']
+	admin_account_find: ActionEventRequestResponseData<
+		'admin_account_find',
+		ActionInputs['admin_account_find'],
+		ActionOutputs['admin_account_find']
 	>;
-	admin_session_list: ActionEventRequestResponseData<
-		'admin_session_list',
-		ActionInputs['admin_session_list'],
-		ActionOutputs['admin_session_list']
+	admin_session_find: ActionEventRequestResponseData<
+		'admin_session_find',
+		ActionInputs['admin_session_find'],
+		ActionOutputs['admin_session_find']
 	>;
 	admin_session_revoke_all: ActionEventRequestResponseData<
 		'admin_session_revoke_all',
@@ -847,10 +847,10 @@ export interface ActionEventDatas {
 		ActionInputs['admin_token_revoke_all'],
 		ActionOutputs['admin_token_revoke_all']
 	>;
-	audit_log_list: ActionEventRequestResponseData<
-		'audit_log_list',
-		ActionInputs['audit_log_list'],
-		ActionOutputs['audit_log_list']
+	audit_log_find: ActionEventRequestResponseData<
+		'audit_log_find',
+		ActionInputs['audit_log_find'],
+		ActionOutputs['audit_log_find']
 	>;
 	audit_log_role_grant_history: ActionEventRequestResponseData<
 		'audit_log_role_grant_history',
@@ -862,10 +862,10 @@ export interface ActionEventDatas {
 		ActionInputs['invite_create'],
 		ActionOutputs['invite_create']
 	>;
-	invite_list: ActionEventRequestResponseData<
-		'invite_list',
-		ActionInputs['invite_list'],
-		ActionOutputs['invite_list']
+	invite_find: ActionEventRequestResponseData<
+		'invite_find',
+		ActionInputs['invite_find'],
+		ActionOutputs['invite_find']
 	>;
 	invite_delete: ActionEventRequestResponseData<
 		'invite_delete',
@@ -922,10 +922,10 @@ export interface ActionEventDatas {
 		ActionInputs['role_grant_offer_retract'],
 		ActionOutputs['role_grant_offer_retract']
 	>;
-	role_grant_offer_list: ActionEventRequestResponseData<
-		'role_grant_offer_list',
-		ActionInputs['role_grant_offer_list'],
-		ActionOutputs['role_grant_offer_list']
+	role_grant_offer_find: ActionEventRequestResponseData<
+		'role_grant_offer_find',
+		ActionInputs['role_grant_offer_find'],
+		ActionOutputs['role_grant_offer_find']
 	>;
 	role_grant_offer_history: ActionEventRequestResponseData<
 		'role_grant_offer_history',

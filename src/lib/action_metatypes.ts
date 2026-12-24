@@ -14,20 +14,20 @@ export const ActionMethod = literals([
 	'cancel',
 	'peer/ping',
 	'account_verify',
-	'account_session_list',
+	'account_session_find',
 	'account_session_revoke',
 	'account_session_revoke_all',
 	'account_token_create',
-	'account_token_list',
+	'account_token_find',
 	'account_token_revoke',
-	'admin_account_list',
-	'admin_session_list',
+	'admin_account_find',
+	'admin_session_find',
 	'admin_session_revoke_all',
 	'admin_token_revoke_all',
-	'audit_log_list',
+	'audit_log_find',
 	'audit_log_role_grant_history',
 	'invite_create',
-	'invite_list',
+	'invite_find',
 	'invite_delete',
 	'account_delete',
 	'account_purge',
@@ -39,7 +39,7 @@ export const ActionMethod = literals([
 	'role_grant_offer_accept',
 	'role_grant_offer_decline',
 	'role_grant_offer_retract',
-	'role_grant_offer_list',
+	'role_grant_offer_find',
 	'role_grant_offer_history',
 	'role_grant_revoke',
 	'role_grant_assign',
@@ -142,20 +142,20 @@ export const RequestResponseActionMethod = literals([
 	'heartbeat',
 	'peer/ping',
 	'account_verify',
-	'account_session_list',
+	'account_session_find',
 	'account_session_revoke',
 	'account_session_revoke_all',
 	'account_token_create',
-	'account_token_list',
+	'account_token_find',
 	'account_token_revoke',
-	'admin_account_list',
-	'admin_session_list',
+	'admin_account_find',
+	'admin_session_find',
 	'admin_session_revoke_all',
 	'admin_token_revoke_all',
-	'audit_log_list',
+	'audit_log_find',
 	'audit_log_role_grant_history',
 	'invite_create',
-	'invite_list',
+	'invite_find',
 	'invite_delete',
 	'account_delete',
 	'account_purge',
@@ -167,7 +167,7 @@ export const RequestResponseActionMethod = literals([
 	'role_grant_offer_accept',
 	'role_grant_offer_decline',
 	'role_grant_offer_retract',
-	'role_grant_offer_list',
+	'role_grant_offer_find',
 	'role_grant_offer_history',
 	'role_grant_revoke',
 	'role_grant_assign',
@@ -279,20 +279,20 @@ export const FrontendActionMethod = literals([
 	'cancel',
 	'peer/ping',
 	'account_verify',
-	'account_session_list',
+	'account_session_find',
 	'account_session_revoke',
 	'account_session_revoke_all',
 	'account_token_create',
-	'account_token_list',
+	'account_token_find',
 	'account_token_revoke',
-	'admin_account_list',
-	'admin_session_list',
+	'admin_account_find',
+	'admin_session_find',
 	'admin_session_revoke_all',
 	'admin_token_revoke_all',
-	'audit_log_list',
+	'audit_log_find',
 	'audit_log_role_grant_history',
 	'invite_create',
-	'invite_list',
+	'invite_find',
 	'invite_delete',
 	'account_delete',
 	'account_purge',
@@ -304,7 +304,7 @@ export const FrontendActionMethod = literals([
 	'role_grant_offer_accept',
 	'role_grant_offer_decline',
 	'role_grant_offer_retract',
-	'role_grant_offer_list',
+	'role_grant_offer_find',
 	'role_grant_offer_history',
 	'role_grant_revoke',
 	'role_grant_assign',
@@ -408,20 +408,20 @@ export const BackendActionMethod = literals([
 	'cancel',
 	'peer/ping',
 	'account_verify',
-	'account_session_list',
+	'account_session_find',
 	'account_session_revoke',
 	'account_session_revoke_all',
 	'account_token_create',
-	'account_token_list',
+	'account_token_find',
 	'account_token_revoke',
-	'admin_account_list',
-	'admin_session_list',
+	'admin_account_find',
+	'admin_session_find',
 	'admin_session_revoke_all',
 	'admin_token_revoke_all',
-	'audit_log_list',
+	'audit_log_find',
 	'audit_log_role_grant_history',
 	'invite_create',
-	'invite_list',
+	'invite_find',
 	'invite_delete',
 	'account_delete',
 	'account_purge',
@@ -433,7 +433,7 @@ export const BackendActionMethod = literals([
 	'role_grant_offer_accept',
 	'role_grant_offer_decline',
 	'role_grant_offer_retract',
-	'role_grant_offer_list',
+	'role_grant_offer_find',
 	'role_grant_offer_history',
 	'role_grant_revoke',
 	'role_grant_assign',
@@ -534,20 +534,20 @@ export type BackendActionMethod = Infer<typeof BackendActionMethod>;
  */
 export const BackendRequestResponseMethod = literals([
 	'account_verify',
-	'account_session_list',
+	'account_session_find',
 	'account_session_revoke',
 	'account_session_revoke_all',
 	'account_token_create',
-	'account_token_list',
+	'account_token_find',
 	'account_token_revoke',
-	'admin_account_list',
-	'admin_session_list',
+	'admin_account_find',
+	'admin_session_find',
 	'admin_session_revoke_all',
 	'admin_token_revoke_all',
-	'audit_log_list',
+	'audit_log_find',
 	'audit_log_role_grant_history',
 	'invite_create',
-	'invite_list',
+	'invite_find',
 	'invite_delete',
 	'account_delete',
 	'account_purge',
@@ -559,7 +559,7 @@ export const BackendRequestResponseMethod = literals([
 	'role_grant_offer_accept',
 	'role_grant_offer_decline',
 	'role_grant_offer_retract',
-	'role_grant_offer_list',
+	'role_grant_offer_find',
 	'role_grant_offer_history',
 	'role_grant_revoke',
 	'role_grant_assign',
@@ -687,11 +687,11 @@ export interface FrontendActionsApi {
 		input?: void,
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['account_verify'] }, { error: JsonrpcErrorObject }>>;
-	account_session_list: (
+	account_session_find: (
 		input?: void,
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['account_session_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['account_session_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	account_session_revoke: (
 		input: ActionCallInputs['account_session_revoke'],
@@ -711,11 +711,11 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['account_token_create'] }, { error: JsonrpcErrorObject }>
 	>;
-	account_token_list: (
+	account_token_find: (
 		input?: void,
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['account_token_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['account_token_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	account_token_revoke: (
 		input: ActionCallInputs['account_token_revoke'],
@@ -723,17 +723,17 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['account_token_revoke'] }, { error: JsonrpcErrorObject }>
 	>;
-	admin_account_list: (
-		input?: ActionCallInputs['admin_account_list'],
+	admin_account_find: (
+		input?: ActionCallInputs['admin_account_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['admin_account_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['admin_account_find'] }, { error: JsonrpcErrorObject }>
 	>;
-	admin_session_list: (
-		input?: ActionCallInputs['admin_session_list'],
+	admin_session_find: (
+		input?: ActionCallInputs['admin_session_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['admin_session_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['admin_session_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	admin_session_revoke_all: (
 		input: ActionCallInputs['admin_session_revoke_all'],
@@ -747,10 +747,10 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['admin_token_revoke_all'] }, { error: JsonrpcErrorObject }>
 	>;
-	audit_log_list: (
-		input?: ActionCallInputs['audit_log_list'],
+	audit_log_find: (
+		input?: ActionCallInputs['audit_log_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['audit_log_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['audit_log_find'] }, { error: JsonrpcErrorObject }>>;
 	audit_log_role_grant_history: (
 		input?: ActionCallInputs['audit_log_role_grant_history'],
 		options?: RpcClientCallOptions
@@ -761,10 +761,10 @@ export interface FrontendActionsApi {
 		input: ActionCallInputs['invite_create'],
 		options?: RpcClientCallOptions
 	) => Promise<Result<{ value: ActionOutputs['invite_create'] }, { error: JsonrpcErrorObject }>>;
-	invite_list: (
-		input?: ActionCallInputs['invite_list'],
+	invite_find: (
+		input?: ActionCallInputs['invite_find'],
 		options?: RpcClientCallOptions
-	) => Promise<Result<{ value: ActionOutputs['invite_list'] }, { error: JsonrpcErrorObject }>>;
+	) => Promise<Result<{ value: ActionOutputs['invite_find'] }, { error: JsonrpcErrorObject }>>;
 	invite_delete: (
 		input: ActionCallInputs['invite_delete'],
 		options?: RpcClientCallOptions
@@ -821,11 +821,11 @@ export interface FrontendActionsApi {
 	) => Promise<
 		Result<{ value: ActionOutputs['role_grant_offer_retract'] }, { error: JsonrpcErrorObject }>
 	>;
-	role_grant_offer_list: (
-		input?: ActionCallInputs['role_grant_offer_list'],
+	role_grant_offer_find: (
+		input?: ActionCallInputs['role_grant_offer_find'],
 		options?: RpcClientCallOptions
 	) => Promise<
-		Result<{ value: ActionOutputs['role_grant_offer_list'] }, { error: JsonrpcErrorObject }>
+		Result<{ value: ActionOutputs['role_grant_offer_find'] }, { error: JsonrpcErrorObject }>
 	>;
 	role_grant_offer_history: (
 		input?: ActionCallInputs['role_grant_offer_history'],
