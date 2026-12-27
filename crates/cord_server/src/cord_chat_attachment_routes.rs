@@ -114,8 +114,8 @@ use fuz_auth::{
 use fuz_crypto::ContentHash;
 use fuz_fact::{FactContent, FactError, FactStore, PutOptions, PutStreamOutcome};
 use fuz_http::{
-    BodyCap, ClientIp, HeaderRead, RouteGroup, RouteParams, assert_known_query_keys,
-    parse_wire_uuid, query_first, read_content_length, read_content_type, read_query_pairs,
+    BodyCap, ClientIp, HeaderRead, RouteGroup, RouteParams, parse_wire_uuid, query_first,
+    read_content_length, read_content_type, read_query_pairs, reject_unknown_query_keys,
     rest_error_response,
 };
 use serde_json::json;
@@ -394,7 +394,7 @@ struct UploadQuery {
 /// Read the upload's query (module doc §The upload's phases).
 fn parse_upload_query(query: Option<&str>) -> Result<UploadQuery, Response> {
     let pairs = read_query_pairs(query).map_err(|_| fuz_http::invalid_query_params_response())?;
-    assert_known_query_keys(&pairs, UPLOAD_QUERY_KEYS)?;
+    reject_unknown_query_keys(&pairs, UPLOAD_QUERY_KEYS)?;
     let acting = parse_acting_query(query_first(&pairs, "acting"))?;
     let (Some(cord_id), Some(space_id), Some(name), Some(content_type)) = (
         query_first(&pairs, "cord_id").and_then(parse_wire_uuid),
@@ -617,7 +617,7 @@ async fn read_phases(
     headers: &HeaderMap,
 ) -> Result<Response, Response> {
     let pairs = read_query_pairs(query).map_err(|_| fuz_http::invalid_query_params_response())?;
-    assert_known_query_keys(&pairs, READ_QUERY_KEYS)?;
+    reject_unknown_query_keys(&pairs, READ_QUERY_KEYS)?;
     let acting = parse_acting_query(query_first(&pairs, "acting"))?;
     let auth = resolve(state, headers, client_ip).await?;
     // a narrowed token is RPC-only
@@ -691,7 +691,7 @@ async fn read_held_phases(
     headers: &HeaderMap,
 ) -> Result<Response, Response> {
     let pairs = read_query_pairs(query).map_err(|_| fuz_http::invalid_query_params_response())?;
-    assert_known_query_keys(&pairs, READ_QUERY_KEYS)?;
+    reject_unknown_query_keys(&pairs, READ_QUERY_KEYS)?;
     let acting = parse_acting_query(query_first(&pairs, "acting"))?;
     let auth = resolve(state, headers, client_ip).await?;
     // what waits is read by session only, as the hold verbs are

@@ -5,7 +5,7 @@
 //! - `fuz_auth::account_router` → `/api/account/{status,login,logout,password}`
 //! - `fuz_auth::bootstrap_routes::bootstrap_router` → `/api/account/bootstrap`
 //! - `fuz_auth::signup_routes::signup_router` → `/api/account/signup`
-//! - `fuz_actions::create_rpc_router` → `/api/rpc` (GET + POST)
+//! - `fuz_actions::rpc_router` → `/api/rpc` (GET + POST)
 //! - `fuz_actions::register_action_ws` → `/api/ws`, over the same registry;
 //!   the protocol actions, the room verbs (a cord's lines,
 //!   [`crate::cord_lines`]), and the presence verbs (a cord's pushes and its
@@ -58,8 +58,8 @@ use fuz_actions::server::{
     assemble_action_registry, boot_only, create_app_backend, fallback_group, probe_router,
 };
 use fuz_actions::{
-    ActionRateLimits, ActionRegistry, FinalActionSpecsFactory, WsRoleGate, create_rpc_router,
-    protocol_action_specs, register_action_ws,
+    ActionRateLimits, ActionRegistry, FinalActionSpecsFactory, WsRoleGate, protocol_action_specs,
+    register_action_ws, rpc_router,
 };
 use fuz_http::{
     BaseServerEnv, BodyCap, DEFAULT_BODY_LIMIT_BYTES, GatedRouter, RouteGroup, compose_stack,
@@ -275,7 +275,7 @@ fn compose_full_router(
     // instead.
     let dispatch = backend.action_dispatch(gate.clone(), registry, &limits)?;
     let api = Router::new()
-        .merge(create_rpc_router(dispatch.clone()))
+        .merge(rpc_router(dispatch.clone()))
         .merge(register_action_ws(
             backend.ws_route_state(dispatch, WsRoleGate::AnyAccount),
         ));
