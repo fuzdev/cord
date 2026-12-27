@@ -8,8 +8,8 @@
 //! prints usage. Anything else exits `2` with usage on stderr.
 //!
 //! A failed start prints its error chain and a hint, and exits `2` when the
-//! caller must fix something local (env, the database's isolation setting),
-//! `1` otherwise.
+//! caller must fix something local (env, the database's isolation setting,
+//! the facts directory), `1` otherwise.
 
 use std::process::ExitCode;
 use std::sync::Arc;

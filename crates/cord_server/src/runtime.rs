@@ -101,7 +101,7 @@ impl CordFactsDir {
     ///
     /// [`StartupError::Config`] (exit `2`) when the home directory can't be
     /// found, or when the directory can't be made: the operator fixes the
-    /// path, or what is at it.
+    /// home directory, or what is at the path.
     pub async fn resolve(&self) -> Result<PathBuf, StartupError> {
         let dir = match self {
             Self::UnderHome => fuz_sys::home_dir()
