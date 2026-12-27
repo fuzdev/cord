@@ -177,7 +177,7 @@ async fn main() -> ExitCode {
         Err(e) => return fuz_sys::cli::report_failure(&e, None, 2),
     };
 
-    let (daemon_token_state, _dir) = match testing_server_start(
+    let (daemon_token_state, run_dir) = match testing_server_start(
         "testing_cordd",
         invocation,
         &cord_migration_namespaces(&kinds.schemas()),
@@ -190,12 +190,8 @@ async fn main() -> ExitCode {
     };
 
     // the fact store's files go under the daemon-token directory, the run's
-    // own, never the developer's home; read as the token's read it, which
-    // refused it above if it were unset or blank
-    let facts_dir = CordFactsDir::At(
-        fuz_sys::expand_tilde(&std::env::var(DAEMON_TOKEN_DIR_ENV).unwrap_or_default())
-            .join("facts"),
-    );
+    // own, never the developer's home
+    let facts_dir = CordFactsDir::At(run_dir.join("facts"));
 
     let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, backend| {
         // the reset drops every line's seats and watches and every cord's
