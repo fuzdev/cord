@@ -19,10 +19,16 @@ them from any working directory.
 - `zap` on your `PATH`, and `gro`, which zap evaluates
   `zap.ts` with; both are built from source (see
   [zap's install guide](https://zap.fuz.dev/docs/install)), and the `zap`
-  binary must be the same 0.x minor as the `@fuzdev/zap` package
+  binary must be the same 0.x minor as the `@fuzdev/zap` package. zap takes
+  `gro` by absolute path, from `ZAP_GRO` or `--gro`, never from your `PATH`,
+  and evaluates `zap.ts` only with the exact build [`zap.lock`](zap.lock)
+  pins. A build of `gro` isn't reproducible across machines, so unless you
+  have a copy of the pinned one, pin your own in
+  [step 2](#2-the-operator-env)
 - this repo checked out beside fuz's Rust server crates and pglet (the
   `cordd` build, see the README), with `npm install` run for the `@fuzdev/zap` dev dependency
-- the Rust toolchain and `gro`, for the build zap runs locally; `cordd` is
+- the Rust toolchain and `gro`, for the build zap runs locally (`gro build`
+  there is the Node gro, which `npm install` brings); `cordd` is
   built on your machine and shipped as-is, so build on Linux x86_64 with a
   glibc no newer than the host's (Debian 13 building for Debian 13 is fine;
   a Mac isn't)
@@ -48,6 +54,17 @@ cp .env.production.example .env.production   # gitignored
 Fill in `DEPLOY_HOST`, `DEPLOY_CERTBOT_EMAIL`, and `SECRET_FUZ_COOKIE_KEYS`
 (`openssl rand -hex 32`), and check the rest. This file stays on your
 machine; zap generates the host's env file for `cordd` from `zap.ts`.
+
+Unless your `gro` is a copy of the one `zap.lock` pins, pin yours, with
+`ZAP_GRO` set to its absolute path:
+
+```bash
+zap lock --env-file .env.production zap.ts
+git diff zap.lock   # only `gro_blake3` should change
+```
+
+`zap lock` pins whatever `gro` it's given, so give it one you built yourself.
+Then commit `zap.lock`, since a deploy's wetrun refuses a dirty tree.
 
 `npm run validate` evaluates the config offline, touching no host.
 
@@ -294,10 +311,13 @@ the end: `rm -f ~/.cord/secret_bootstrap_token`.
   `/api/attachments` location matches (`client_max_body_size 25m`, the
   body streamed to `cordd` unbuffered); the rest of the site keeps its
   1 MiB cap. **The attachment sweep** runs in `cordd` when it starts and
-  then hourly: it erases a file no message carries (a deleted message's,
-  or an upload never sent) once a day has passed since anyone last
+  then hourly: it erases a file that no message carries, nor any post
+  waiting for approval or refused in the last 30 days (a deleted message's,
+  or an upload never sent), once a day has passed since anyone last
   uploaded those bytes, its database row and its disk file both, and logs
-  what each pass erased, as counts, to `journalctl -u cordd`. A file whose
+  what each pass erased, as counts, to `journalctl -u cordd`. A pass also
+  erases the words of a post or an edit refused more than 30 days ago, and its
+  files once nothing else carries them. A file whose
   bytes another live message also carries stays with that message. A
   crash between a pass's commit and its unlinks leaves those disk files
   behind with no row; nothing serves them, and nothing reclaims them yet.

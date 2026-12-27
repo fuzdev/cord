@@ -5,10 +5,10 @@
 > self-hosted voice, video, chat, and forums for connection with your people 🔌 pre-alpha
 
 > ⚠️ **Not ready to be used.** There is no release and no supported install.
-> Lines, chat, and forums work; feeds, the column dashboard, forum
-> reactions, and linked Bluesky and ActivityPub accounts are planned. APIs,
-> wire shapes, and the database schema break without notice, and its
-> security is not ready to be trusted.
+> Lines, chat, and forums work; feeds, the column dashboard, the phone
+> layout, forum reactions and attachments, and linked Bluesky and ActivityPub
+> accounts are planned. APIs, wire shapes, and the database schema break
+> without notice, and its security is not ready to be trusted.
 
 _plug unplug_
 
@@ -70,10 +70,10 @@ database.
   to create the first), each cord has a page with its name, your role, and its
   members, its owners and stewards can rename it, and the admin area lists
   every cord with its member count
-- invites and members: owners and stewards share invite links, including
-  ones that welcome someone new to the instance, and the cord's members
-  can be given roles, removed, banned and unbanned, or leave, as long as
-  the cord keeps an owner
+- invites and members: owners and stewards share invite links, and the
+  instance admins among them can make ones that welcome someone new to the
+  instance; the cord's members can be given roles, removed, banned and
+  unbanned, or leave, as long as the cord keeps an owner
 - spaces: a cord's owners and stewards add spaces to it (lines, chats, and forums),
   rename them, and delete them; its members see them in the rail and open
   them as tabs on the cord's page, a preview tab and the ones they keep
@@ -160,10 +160,11 @@ database.
   sessions, invite-gated signup, first-account bootstrap, the cord, invite,
   member, and space actions, the chat actions (writing, paging, editing,
   deleting, reacting, and read state), the upload and serving of chat
-  messages' files, the forum actions (starting threads, replying, listing
-  threads and their posts, and read state), the approval actions, the
-  subscriptions that push a cord's chat and its forums' new threads and
-  replies to its members' open tabs, the online roster and its setting, the
+  messages' files, the forum actions (starting threads, replying, editing
+  and deleting posts, pinning and locking threads, listing threads and their
+  posts, and read state), the approval actions, the subscriptions that push
+  what changes in a cord's chats and forums to its members' open tabs, the
+  online roster and its setting, the
   room actions a line's call runs on, a JSON-RPC endpoint, a WebSocket
   endpoint, and health and readiness checks
 
@@ -331,8 +332,8 @@ PostgreSQL database created and dropped for the run:
 
 ```bash
 # end-to-end tests of auth, cords, members, invites, newcomer links,
-# spaces, lines, chat and its files, forums, and the online roster, plus
-# fuz_app's shared spine suites: build testing_cordd and pglet_server, and
+# spaces, lines, chat and its files, forums, approval, and the online roster,
+# plus fuz_app's shared spine suites: build testing_cordd and pglet_server, and
 # drive three testing_cordd servers over HTTP and WebSocket, one with every
 # space kind, one with none, and one with forums alone
 npm run test:cross
@@ -344,10 +345,11 @@ npm run test:cross
 host: nginx serving the frontend, PostgreSQL, and `cordd` as a hardened
 systemd service, provisioned and deployed with
 [zap](https://zap.fuz.dev/). [DEPLOY.md](DEPLOY.md) is the runbook.
-Deploying needs the `zap` binary and `gro`, both built from source
-([install](https://zap.fuz.dev/docs/install)); `package.json` installs zap's
-recipes from npm. The `cordd` build also needs fuz's server crates and pglet
-beside this repo.
+Deploying needs the `zap` binary and the `gro` binary it evaluates `zap.ts`
+with, both built from source ([install](https://zap.fuz.dev/docs/install)).
+The Node gro, from npm ([Developing](#developing)), builds the frontend, and
+`package.json` installs zap's recipes from npm. The `cordd` build also needs
+fuz's server crates and pglet beside this repo.
 
 [cord.fuz.dev](https://cord.fuz.dev/) is a static site built from the same
 frontend (`npm run build:site`): the intro, about, and the a/v check, with

@@ -152,7 +152,8 @@ one per module family, beside:
   command line with its exit codes
 - `request_reads_census`, `rate_limit_census`, `id_access_census`,
   `find_paging_census`, `pool_census`, `id_seeding` — the spine's censuses
-  over the mounted specs
+  over the mounted specs, except `request_reads_census`, which holds the
+  handlers to the spine's strict readers for query and path params
 
 Each suite's module doc lists what it covers. They share `tests/common/`:
 `CordDispatcher` calls verbs through the spine's dispatcher over the specs
