@@ -124,6 +124,8 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
   and forums)
 - **The a/v check** — `MediaCheck` and its `Media*` parts, over fuz_ui's
   browser media
+- **The admin gate** — `RoleGrantOffers`, the roles offered to the account
+  it refuses (`role_grant_offers.ts`)
 - `ChoiceButtons` — one of a few, picked from buttons in view
 
 ## Rules that cross modules
@@ -207,8 +209,9 @@ In `src/routes/`, prerendered signed out and filled in by the browser:
   roster setting
 - `/join` — where an invite link lands (`/join#<token>`; the fragment never
   reaches a server)
-- `/admin` — the gate (health, bootstrap, login), then `accounts`, `audit`,
-  `cords`, `invites`, and `sessions`
+- `/admin` — the gate (health, bootstrap, login, and for an account that
+  isn't an admin, who can grant it the role and any role offered to it), then
+  `accounts`, `audit`, `cords`, `invites`, and `sessions`
 
 A cord's pages aren't prerendered: the web server falls back to the build's
 `spa.html` for all of them. The `c/[cord_id]` layout holds the session gates,

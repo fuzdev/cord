@@ -1,12 +1,15 @@
 /**
  * The rows the state classes' tests hold, as the server answers them: a chat
- * message, a forum's thread and post, and a space, each numbered or named by
- * its test and taking `overrides` for what that test is about. A test file
+ * message, a forum's thread and post, a space, and a role-grant offer, each
+ * numbered or named by its test and taking `overrides` for what that test is
+ * about; and an account's status. A test file
  * keeps a helper of its own only to name its own space and people.
  *
  * @module
  */
 
+import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
+import type { RoleGrantOfferJson } from '@fuzdev/fuz_app/auth/role_grant_offer_schema.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
 import type {
@@ -197,5 +200,57 @@ export const create_space = (
 	approval: 'cord',
 	posts_wait: false,
 	created_at: CREATED_AT,
+	...overrides
+});
+
+/** The account of `to_account_status`, which `create_role_grant_offer`'s offers are made to. */
+const ADA_ACCOUNT = '55555555-5555-4555-8555-555555555555' as Uuid;
+
+/** What the account status route answers for Ada, signed in, with the global `admin` grant or none. */
+export const to_account_status = (options: { admin: boolean }) => ({
+	account: {
+		id: ADA_ACCOUNT,
+		username: 'ada',
+		email: null,
+		email_verified: false,
+		created_at: CREATED_AT
+	},
+	actor: { id: '66666666-6666-4666-8666-666666666666' as Uuid, name: 'ada' },
+	role_grants: options.admin
+		? [
+				{
+					id: '77777777-7777-4777-8777-777777777777' as Uuid,
+					role: ROLE_ADMIN,
+					scope_kind: null,
+					scope_id: null,
+					created_at: CREATED_AT,
+					expires_at: null,
+					granted_by: null
+				}
+			]
+		: []
+});
+
+/** The offer numbered `seq` of the global `admin` role to Ada, pending. */
+export const create_role_grant_offer = (
+	seq: number,
+	overrides: Partial<RoleGrantOfferJson> = {}
+): RoleGrantOfferJson => ({
+	id: to_row_id(seq),
+	from_actor_id: AUTHOR,
+	to_account_id: ADA_ACCOUNT,
+	to_actor_id: null,
+	role: ROLE_ADMIN,
+	scope_kind: null,
+	scope_id: null,
+	message: null,
+	created_at: CREATED_AT,
+	expires_at: '2999-01-01T00:00:00Z',
+	accepted_at: null,
+	declined_at: null,
+	decline_reason: null,
+	retracted_at: null,
+	superseded_at: null,
+	resulting_role_grant_id: null,
 	...overrides
 });

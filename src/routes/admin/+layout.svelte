@@ -15,6 +15,7 @@
 
 	import { cord_rpc_context } from '#lib/ui/rpc.ts';
 	import { cord_auth_state_context } from '#lib/ui/cord_auth_state.svelte.ts';
+	import RoleGrantOffers from '#lib/ui/RoleGrantOffers.svelte';
 
 	const { children }: { children: Snippet } = $props();
 
@@ -70,8 +71,12 @@
 			<h1>admin</h1>
 			<p>
 				You're signed in as <strong>{auth_state.account?.username}</strong>, which isn't an admin
-				account.
+				account. An admin can grant it the admin role.
 			</p>
+			<!-- keyed, since a session recheck can move the tab to another account in place -->
+			{#key auth_state.account?.id}
+				<RoleGrantOffers />
+			{/key}
 		{:else if auth_state.verified}
 			<!-- a login or bootstrap succeeded and the account is still loading -->
 			<p class="text_50">checking session...</p>
