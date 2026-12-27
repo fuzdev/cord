@@ -99,8 +99,9 @@ impl CordFactsDir {
     ///
     /// # Errors
     ///
-    /// [`StartupError::Config`] when the home directory can't be found, and
-    /// [`StartupError::Internal`] when the directory can't be made.
+    /// [`StartupError::Config`] (exit `2`) when the home directory can't be
+    /// found, or when the directory can't be made: the operator fixes the
+    /// path, or what is at it.
     pub async fn resolve(&self) -> Result<PathBuf, StartupError> {
         let dir = match self {
             Self::UnderHome => fuz_sys::home_dir()
@@ -111,7 +112,7 @@ impl CordFactsDir {
         let mut builder = tokio::fs::DirBuilder::new();
         builder.recursive(true).mode(0o700);
         builder.create(&dir).await.map_err(|e| {
-            StartupError::Internal(format!("the facts directory {}: {e}", dir.display()))
+            StartupError::Config(format!("the facts directory {}: {e}", dir.display()))
         })?;
         Ok(dir)
     }
@@ -213,7 +214,8 @@ pub fn extra_upkeep(
 /// [`StartupError`] for env or config failures (a malformed ICE var
 /// included, boot-only too), database connectivity or
 /// migration failures, a `default_transaction_isolation` other than
-/// `read committed`, and bind or serve failures.
+/// `read committed`, a facts directory that can't be made, and bind or serve
+/// failures.
 pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     let RunAppOptions {
         spine:
@@ -321,6 +323,39 @@ mod tests {
             source: std::io::Error::other("in use"),
         };
         assert_eq!(startup_hint(&bind), bind.hint());
+    }
+
+    /// What is at the facts directory's path decides the boot: a directory or
+    /// a link to one is used as it is, a missing one is made, and anything else
+    /// is a config failure, exit `2`, naming the path.
+    #[tokio::test]
+    async fn a_facts_directory_that_cannot_be_made_is_a_config_failure() {
+        let scratch = fuz_testing::TestDir::new("cord_facts_dir");
+        let at = |name: &str| scratch.path().join(name);
+        std::fs::create_dir(at("directory")).expect("mkdir");
+        std::fs::write(at("file"), "").expect("write");
+        std::os::unix::fs::symlink(at("directory"), at("link")).expect("symlink");
+        std::os::unix::fs::symlink(at("absent"), at("dangling")).expect("symlink");
+
+        for name in ["directory", "link", "missing/facts"] {
+            let dir = CordFactsDir::At(at(name)).resolve().await.expect(name);
+            assert_eq!(dir, at(name));
+            assert!(dir.is_dir(), "{name}");
+        }
+        for name in ["file", "file/facts", "dangling"] {
+            let error = CordFactsDir::At(at(name))
+                .resolve()
+                .await
+                .expect_err("not a directory, nor a place for one");
+            assert_eq!(error.exit_code(), 2, "{name}: {error}");
+            let message = error.to_string();
+            let expected = format!(
+                "invalid configuration: the facts directory {}: ",
+                at(name).display()
+            );
+            assert!(message.starts_with(&expected), "{message}");
+        }
+        assert!(!at("absent").exists(), "a dangling link isn't followed");
     }
 
     #[test]

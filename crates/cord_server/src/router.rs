@@ -199,7 +199,8 @@ pub enum BuiltRouter {
 /// # Errors
 ///
 /// [`StartupError`] when the spine core can't boot (pool, cookie keys,
-/// isolation, migrations) or the action registry doesn't compile.
+/// isolation, migrations), the facts directory can't be made
+/// ([`CordFactsDir::resolve`]), or the action registry doesn't compile.
 pub async fn build_router(
     env: &BaseServerEnv,
     kinds: CordKindMounts,
