@@ -14,14 +14,8 @@ import { all_account_action_specs } from '@fuzdev/fuz_app/auth/account_action_sp
 import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
 import { role_grant_offer_notification_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_notifications.ts';
-import {
-	all_presence_action_specs,
-	presence_notification_action_specs
-} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
-import {
-	all_room_action_specs,
-	room_notification_action_specs
-} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import { all_presence_specs } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import { all_room_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 
 import {
 	all_cord_domain_action_specs,
@@ -97,12 +91,12 @@ export const gen: Gen = ({ origin_path }) => {
 			{
 				ns: 'presence_specs',
 				module: '@fuzdev/fuz_app/actions/presence_action_specs.ts',
-				specs: [...all_presence_action_specs, ...presence_notification_action_specs]
+				specs: all_presence_specs
 			},
 			{
 				ns: 'room_specs',
 				module: '@fuzdev/fuz_app/actions/room_action_specs.ts',
-				specs: [...all_room_action_specs, ...room_notification_action_specs]
+				specs: all_room_specs
 			}
 		],
 		imports

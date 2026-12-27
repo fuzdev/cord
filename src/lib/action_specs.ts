@@ -13,14 +13,8 @@
 
 import type { ActionSpecUnion } from '@fuzdev/fuz_app/actions/action_spec.ts';
 import { protocol_action_specs } from '@fuzdev/fuz_app/actions/protocol.ts';
-import {
-	all_presence_action_specs,
-	presence_notification_action_specs
-} from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
-import {
-	all_room_action_specs,
-	room_notification_action_specs
-} from '@fuzdev/fuz_app/actions/room_action_specs.ts';
+import { all_presence_specs } from '@fuzdev/fuz_app/actions/presence_action_specs.ts';
+import { all_room_specs } from '@fuzdev/fuz_app/actions/room_action_specs.ts';
 import { all_account_action_specs } from '@fuzdev/fuz_app/auth/account_action_specs.ts';
 import { all_admin_action_specs } from '@fuzdev/fuz_app/auth/admin_action_specs.ts';
 import { all_role_grant_offer_action_specs } from '@fuzdev/fuz_app/auth/role_grant_offer_action_specs.ts';
@@ -59,10 +53,8 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 	...cord_forum_notification_action_specs,
 	...cord_hold_notification_action_specs,
 	...cord_notification_action_specs,
-	...all_presence_action_specs,
-	...presence_notification_action_specs,
-	...all_room_action_specs,
-	...room_notification_action_specs
+	...all_presence_specs,
+	...all_room_specs
 ];
 
 /**
@@ -74,7 +66,7 @@ export const all_cord_action_specs: Array<ActionSpecUnion> = [
 export const cord_kind_action_specs: Readonly<
 	Record<CordSpaceKind, ReadonlyArray<ActionSpecUnion>>
 > = {
-	line: [...all_room_action_specs, ...room_notification_action_specs],
+	line: all_room_specs,
 	chat: [...cord_chat_action_specs, ...cord_chat_notification_action_specs],
 	forum: [...cord_forum_action_specs, ...cord_forum_notification_action_specs]
 };
