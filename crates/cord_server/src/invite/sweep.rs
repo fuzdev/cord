@@ -71,7 +71,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use deadpool_postgres::{Object, Pool};
-use fuz_auth::{AuditEmitter, AuditLogInput, AuditRouting, CollectingAuditPostCommit};
+use fuz_auth::{AuditEmitter, AuditLogInput, CollectingAuditPostCommit};
 use fuz_cell::CellError;
 use fuz_db::{DbError, commit_checked};
 use fuz_http::CancellationToken;
@@ -279,12 +279,7 @@ async fn end_link(
     audit
         .emit_in_tx(
             &tx,
-            AuditLogInput::for_custom_event(
-                CORD_INVITE_REVOKE_AUDIT_EVENT,
-                AuditRouting::InTx,
-                AuditRouting::Pool,
-            )
-            .metadata(json!({
+            AuditLogInput::for_custom_event(CORD_INVITE_REVOKE_AUDIT_EVENT).metadata(json!({
                 "cord_id": invite.cord_id,
                 "invite_id": invite.id,
                 "released_signup_invite_ids": released_signup_invite_ids,
@@ -380,17 +375,14 @@ async fn hold_link(
     audit
         .emit_in_tx(
             &tx,
-            AuditLogInput::for_custom_event(
-                CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT,
-                AuditRouting::InTx,
-                AuditRouting::Pool,
-            )
-            .metadata(json!({
-                "cord_id": invite.cord_id,
-                "invite_id": invite.id,
-                "released_signup_invite_ids": released_signup_invite_ids,
-                "refunded": refunded,
-            })),
+            AuditLogInput::for_custom_event(CORD_INVITE_REDEMPTION_EXPIRE_AUDIT_EVENT).metadata(
+                json!({
+                    "cord_id": invite.cord_id,
+                    "invite_id": invite.id,
+                    "released_signup_invite_ids": released_signup_invite_ids,
+                    "refunded": refunded,
+                }),
+            ),
             &post_commit,
         )
         .await
@@ -502,12 +494,7 @@ async fn sweep_link(
     audit
         .emit_in_tx(
             &tx,
-            AuditLogInput::for_custom_event(
-                CORD_INVITE_EXPIRE_AUDIT_EVENT,
-                AuditRouting::InTx,
-                AuditRouting::Pool,
-            )
-            .metadata(json!({
+            AuditLogInput::for_custom_event(CORD_INVITE_EXPIRE_AUDIT_EVENT).metadata(json!({
                 "cord_id": cord_id,
                 "invite_id": invite_id,
                 "released_signup_invite_ids": released_signup_invite_ids,

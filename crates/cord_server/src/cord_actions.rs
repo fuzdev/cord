@@ -32,8 +32,8 @@
 use deadpool_postgres::GenericClient;
 use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::{
-    AuditEventType, AuditLogInput, AuditRouting, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN,
-    RateLimitClass, RequestActorContext, RoleGrantAuditGrant, role_grant_audit_metadata,
+    AuditEventType, AuditLogInput, AuthSpec, CredentialGate, IdAccess, ROLE_ADMIN, RateLimitClass,
+    RequestActorContext, RoleGrantAuditGrant, role_grant_audit_metadata,
 };
 use fuz_http::{
     InputShape, JsonrpcError, forbidden, internal_error_with_source, invalid_input_params,
@@ -189,11 +189,9 @@ pub(crate) async fn require_cord_manager_fresh<C: GenericClient + ?Sized>(
 
 // -- Audit --------------------------------------------------------------------
 
-/// Audit one of Cord's own events (`cord_create`, `cord_update`,
-/// `cord_invite_*`, `cord_space_*`, `cord_chat_message_delete`,
-/// `cord_forum_post_delete`, `cord_forum_thread_update`) in the action's
-/// transaction: in the caller's name, or, for an anonymous caller
-/// (`auth` of `None`), with the request's IP alone.
+/// Audit one of Cord's own events, `event`, in the action's transaction: in
+/// the caller's name, or, for an anonymous caller (`auth` of `None`), with the
+/// request's IP alone.
 pub(crate) async fn audit_cord_event<C: GenericClient + ?Sized>(
     client: &C,
     ctx: &ActionContext<'_>,
@@ -201,7 +199,7 @@ pub(crate) async fn audit_cord_event<C: GenericClient + ?Sized>(
     event: &'static str,
     metadata: Value,
 ) -> Result<(), JsonrpcError> {
-    let mut input = AuditLogInput::for_custom_event(event, AuditRouting::InTx, AuditRouting::Pool);
+    let mut input = AuditLogInput::for_custom_event(event);
     if let Some(auth) = auth {
         input = input.actor(auth.actor.id).account(auth.account.id);
     }
