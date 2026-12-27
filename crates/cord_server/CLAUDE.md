@@ -151,7 +151,8 @@ one per module family, beside:
 - `transaction_isolation`, `cordd_args` — the isolation check at boot, and the
   command line with its exit codes
 - `request_reads_census`, `rate_limit_census`, `id_access_census`,
-  `pool_census`, `id_seeding` — the spine's censuses over the mounted specs
+  `find_paging_census`, `pool_census`, `id_seeding` — the spine's censuses
+  over the mounted specs
 
 Each suite's module doc lists what it covers. They share `tests/common/`:
 `CordDispatcher` calls verbs through the spine's dispatcher over the specs

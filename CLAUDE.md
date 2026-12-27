@@ -260,7 +260,8 @@ for approval in `cord_hold_action_specs`); any new `ERROR_CORD_*` reason or
 otherwise); its credential gate by § Session only; its `with_id_access` and
 rate class on the Rust spec, with its params in `inputs()` in
 `tests/pool_census.rs` and, for an id it masks, a seeder in
-`tests/id_seeding.rs` and `src/test/cross_backend/cord_id_seeders.ts`; the
+`tests/id_seeding.rs` and `src/test/cross_backend/cord_id_seeders.ts`; for a
+`*_find` verb, how it pages in `tests/find_paging_census.rs`; the
 side-effect, session, and budget lists in
 `src/test/cord_action_specs.test.ts`; words for new reasons in
 `ui/cord_errors.ts`; `gro gen`; then a cross test.

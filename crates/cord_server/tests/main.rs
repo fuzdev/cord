@@ -21,6 +21,7 @@ mod cord_sets;
 mod cord_spaces;
 mod cordd_args;
 mod cords;
+mod find_paging_census;
 mod id_access_census;
 mod id_seeding;
 mod kind_schemas;
