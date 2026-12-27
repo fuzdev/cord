@@ -50,18 +50,16 @@
 //!    `cord_chat_attachment_not_held`, as for one never put, and the client
 //!    uploads it again.
 //!
-//! Once the transaction commits, each deleted fact's file under the facts
-//! directory is unlinked (an embedded fact had its bytes in its row). A file
-//! already gone is fine; any other failure is logged at `warn` and the file
-//! left. The unlinks skip a hash that has a `fact` row again by then (the
-//! same bytes put again since the delete, whose file is that put's), and
-//! run on a blocking task, so a shutdown dropping the pass doesn't cut them
-//! short. A commit that fails after landing, or a crash between the commit
-//! and the unlinks, leaves those files on disk with no row: unreachable,
-//! never served, and taking space only. One window stays open: the store
-//! writes a put's file before its row, so the same bytes put again, their
-//! file landing before an unlink and their row committing after the check,
-//! lose that file to the unlink; a later put of those bytes writes it back.
+//! Once the transaction commits, [`fuz_fact::unlink_deleted_fact_files`]
+//! unlinks each deleted fact's file under the facts directory (an embedded
+//! fact had its bytes in its row). It skips a hash that has a `fact` row
+//! again by then (the same bytes put again since the delete, whose file is
+//! that put's) and logs a file it can't remove. Its unlinks, once started,
+//! run to the end even when a shutdown drops the pass. Its doc has the rest
+//! it leaves alone and the one window where a put can lose its file. A commit
+//! that fails after landing, or a crash between the commit and the unlinks,
+//! leaves those files on disk with no row: unreachable, never served, and
+//! taking space only.
 //!
 //! **Locks.** The pass takes no cord lock and waits on no writer of a fact:
 //!
@@ -92,9 +90,8 @@ use std::time::Duration;
 
 use deadpool_postgres::Pool;
 use fuz_cell::CellError;
-use fuz_crypto::ContentHash;
 use fuz_db::{DbError, commit_checked};
-use fuz_fact::{FactError, FactReferenceColumn, OrphanFact, fact_disk_join, parse_fact_file_url};
+use fuz_fact::{FactError, FactReferenceColumn, OrphanFact, unlink_deleted_fact_files};
 use fuz_http::CancellationToken;
 use tokio::task::JoinHandle;
 
@@ -295,157 +292,11 @@ pub async fn cord_chat_attachment_sweep_pass(
     for fact in &facts {
         tracing::debug!(hash = fact.hash, size = fact.size, "swept a chat file");
     }
-    let files_unlinked = unlink_swept_files(&client, facts_dir, &facts).await;
+    let files_unlinked = unlink_deleted_fact_files(&client, facts_dir, &facts).await;
     Ok(CordChatAttachmentSwept {
         refused_expired,
         leftover_rows,
         facts,
         files_unlinked,
     })
-}
-
-/// Unlink the files of the facts a committed pass deleted, answering how
-/// many it removed.
-///
-/// A hash with a `fact` row again (the same bytes put since the delete) is
-/// skipped: its file is that put's. A malformed `external_url` names no file
-/// this pass can bind, and one naming another fact's file is corruption; both
-/// are skipped with a log that echoes neither the URL (the column is free
-/// text) nor the hash (hashes go no higher than `debug`). The removals run on
-/// a blocking task, which a dropped pass doesn't cancel.
-async fn unlink_swept_files(
-    client: &impl deadpool_postgres::GenericClient,
-    facts_dir: &Path,
-    facts: &[OrphanFact],
-) -> usize {
-    let on_disk: Vec<&OrphanFact> = facts
-        .iter()
-        .filter(|fact| fact.external_url.is_some())
-        .collect();
-    if on_disk.is_empty() {
-        return 0;
-    }
-    let hashes: Vec<&str> = on_disk.iter().map(|fact| fact.hash.as_str()).collect();
-    let back: Vec<String> = match client
-        .query(
-            "SELECT hash FROM fact WHERE hash = ANY($1::text[])",
-            &[&hashes],
-        )
-        .await
-    {
-        Ok(rows) => rows.iter().map(|row| row.get(0)).collect(),
-        Err(e) => {
-            // unsure which came back, so unlink none
-            let error: &(dyn std::error::Error + 'static) = &e;
-            tracing::warn!(error, "cord attachment sweep: reading re-put facts failed");
-            return 0;
-        }
-    };
-    let mut paths = Vec::new();
-    for fact in on_disk {
-        if back.contains(&fact.hash) {
-            continue;
-        }
-        if let Some(path) = swept_file_path(facts_dir, fact) {
-            paths.push(path);
-        }
-    }
-    let removing = tokio::task::spawn_blocking(move || {
-        let mut removed = 0;
-        for path in paths {
-            match std::fs::remove_file(&path) {
-                Ok(()) => removed += 1,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    // the path names the hash, so only at debug
-                    tracing::debug!(path = %path.display(), "cord attachment sweep: unlink failed");
-                    tracing::warn!(
-                        error = %fuz_sys::cli::format_error_chain(&e),
-                        "cord attachment sweep: unlink failed"
-                    );
-                }
-            }
-        }
-        removed
-    });
-    removing.await.unwrap_or_else(|e| {
-        let error: &(dyn std::error::Error + 'static) = &e;
-        tracing::warn!(error, "cord attachment sweep: the unlinks stopped");
-        0
-    })
-}
-
-/// The file a deleted fact's `external_url` names under `facts_dir`, when
-/// it's the canonical form and names this fact's own file.
-fn swept_file_path(facts_dir: &Path, fact: &OrphanFact) -> Option<PathBuf> {
-    let external_url = fact.external_url.as_deref()?;
-    let Ok(hash) = ContentHash::parse_fact_hash(&fact.hash) else {
-        tracing::warn!("cord attachment sweep: unparseable hash; not unlinking its file");
-        return None;
-    };
-    let Some(parsed) = parse_fact_file_url(external_url) else {
-        tracing::warn!("cord attachment sweep: non-canonical external_url; not unlinking");
-        return None;
-    };
-    if !parsed.addresses(&hash) {
-        tracing::error!(
-            "cord attachment sweep: external_url addresses another fact's file; not unlinking"
-        );
-        return None;
-    }
-    Some(fact_disk_join(facts_dir, &parsed))
-}
-
-#[cfg(test)]
-mod tests {
-    use fuz_fact::{FactStore, PgFactStore, PutOptions};
-    use fuz_testing::{TestDir, TestEngine, TestingDbOptions, fresh_test_db};
-
-    use super::*;
-    use crate::router::cord_base_migration_namespaces;
-
-    /// A hash the delete took that has a `fact` row again by the unlinks (the
-    /// same bytes put since) keeps its file: the file is the new put's.
-    #[tokio::test]
-    async fn the_unlinks_skip_a_fact_put_again_since_the_delete() {
-        let db = fresh_test_db(TestingDbOptions {
-            suite: "cord_server",
-            migrations: &cord_base_migration_namespaces(),
-            setup_sql: None,
-            engine: TestEngine::Any,
-        })
-        .await;
-        let facts_dir = TestDir::new("cord_sweep_unit_facts");
-        let dir = facts_dir.path();
-        let store = PgFactStore::new((*db).clone()).with_disk_root(dir.to_path_buf());
-        let bytes = vec![9_u8; fuz_fact::FACT_EMBEDDED_THRESHOLD_DEFAULT + 1];
-        let put = || {
-            store.put(
-                &bytes,
-                PutOptions {
-                    content_type: None,
-                    refs: None,
-                    holder: None,
-                },
-            )
-        };
-        put().await.expect("the put");
-
-        // no grace: the pass takes the fact and unlinks its file
-        let swept = cord_chat_attachment_sweep_pass(&db, dir, Duration::ZERO)
-            .await
-            .expect("the pass");
-        assert_eq!(swept.facts.len(), 1);
-        assert_eq!(swept.files_unlinked, 1);
-        let fact = &swept.facts[0];
-        let path = swept_file_path(dir, fact).expect("a canonical file");
-        assert!(!path.exists());
-
-        // the same bytes put again: the file is back, and its row
-        put().await.expect("the put again");
-        assert!(path.is_file());
-        let client = db.get().await.expect("pool.get");
-        assert_eq!(unlink_swept_files(&client, dir, &swept.facts).await, 0);
-        assert!(path.is_file(), "the new put's file stays");
-    }
 }
