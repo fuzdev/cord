@@ -379,7 +379,8 @@ async fn the_upload_refuses_whom_and_what_it_should_before_reading() {
             "{name:?} {content_type:?}"
         );
     }
-    // the query's shape: an unknown key, a missing one, a malformed id
+    // the query's shape: an unknown key, a missing one, a malformed id, an id
+    // spelled without its hyphens
     for query in [
         format!(
             "cord_id={}&space_id={}&name=a&content_type=a/b&extra=1",
@@ -387,6 +388,11 @@ async fn the_upload_refuses_whom_and_what_it_should_before_reading() {
         ),
         format!("cord_id={}&name=a&content_type=a/b", w.cord),
         format!("cord_id=nope&space_id={}&name=a&content_type=a/b", w.table),
+        format!(
+            "cord_id={}&space_id={}&name=a&content_type=a/b",
+            w.cord.simple(),
+            w.table
+        ),
     ] {
         let builder = Request::builder()
             .method("POST")
@@ -818,7 +824,7 @@ async fn the_read_serves_a_file_to_who_may_see_it_and_masks_every_refusal_alike(
             member,
             format!("/api/attachments/{}/{}/{id}/0", w.other_cord, w.other_table),
         ),
-        // no such message, and a malformed id
+        // no such message, a malformed id, and one spelled without its hyphens
         (
             member,
             format!(
@@ -831,6 +837,10 @@ async fn the_read_serves_a_file_to_who_may_see_it_and_masks_every_refusal_alike(
         (
             member,
             format!("/api/attachments/{}/{}/nope/0", w.cord, w.table),
+        ),
+        (
+            member,
+            format!("/api/attachments/{}/{}/{id}/0", w.cord.simple(), w.table),
         ),
     ];
     for (who, path) in &refusals {
@@ -1204,10 +1214,10 @@ async fn fact_exists(pool: &fuz_db::Pool, hash: &str) -> bool {
 /// layout, whether or not it exists.
 fn disk_path(facts_dir: &std::path::Path, hash: &str) -> PathBuf {
     let hash = fuz_crypto::ContentHash::parse_fact_hash(hash).expect("a fact hash");
-    let url = fuz_fact::mint_fact_file_url(&hash).expect("a blake3 hash");
+    let url = fuz_fact::mint_file_fact_url(&hash).expect("a blake3 hash");
     fuz_fact::fact_disk_join(
         facts_dir,
-        &fuz_fact::parse_fact_file_url(&url).expect("a canonical url"),
+        &fuz_fact::parse_file_fact_url(&url).expect("a canonical url"),
     )
 }
 

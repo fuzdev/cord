@@ -114,7 +114,7 @@ const cord_backend_config = (database_url: string, options: CordBackendOptions):
 			fact_serving: false,
 			fact_serving_admin_hash: false,
 			ready: true,
-			// `PROTOCOL_ACTION_SPECS` (`peer/ping`) sit in the one registry both
+			// `protocol_action_specs` (`peer/ping`) sit in the one registry both
 			// `/api/rpc` and `/api/ws` serve
 			peer_request: true,
 			// `build_auth_spec_set` is in that registry, so the WS endpoint mounts

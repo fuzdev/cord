@@ -177,7 +177,7 @@ async fn main() -> ExitCode {
         Err(e) => return fuz_sys::cli::report_failure(&e, None, 2),
     };
 
-    let daemon_token_state = match testing_server_start(
+    let (daemon_token_state, _dir) = match testing_server_start(
         "testing_cordd",
         invocation,
         &cord_migration_namespaces(&kinds.schemas()),
@@ -185,7 +185,7 @@ async fn main() -> ExitCode {
     )
     .await
     {
-        Ok(state) => state,
+        Ok(started) => started,
         Err(exit) => return exit,
     };
 
@@ -197,7 +197,7 @@ async fn main() -> ExitCode {
             .join("facts"),
     );
 
-    let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, runtime| {
+    let extra_action_specs_factory: ExtraActionSpecsFactory = Box::new(move |app, backend| {
         // the reset drops every line's seats and watches and every cord's
         // presence set too, telling no one, so none outlives its test
         let tables = [
@@ -220,7 +220,7 @@ async fn main() -> ExitCode {
             cord_sets.clear();
             truncate(db)
         });
-        let mut specs = testing_standard_specs(&runtime, Some(reset_state))?;
+        let mut specs = testing_standard_specs(backend, Some(reset_state))?;
         specs.push(cord_testing_actions::create_testing_cord_invite_expire_action_spec());
         Ok(specs)
     });

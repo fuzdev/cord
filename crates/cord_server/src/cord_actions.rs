@@ -453,7 +453,7 @@ async fn handle_cord_admin_find<C: GenericClient + ?Sized>(
     if !is_instance_admin(auth) {
         return Err(forbidden(
             "only instance admins list every cord",
-            Some(fuz_http::INSUFFICIENT_PERMISSIONS_REASON),
+            Some(fuz_http::ERROR_INSUFFICIENT_PERMISSIONS),
         ));
     }
     let rows = query_cord_admin_find(client)

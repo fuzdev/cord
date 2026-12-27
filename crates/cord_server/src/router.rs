@@ -58,8 +58,8 @@ use fuz_actions::server::{
     assemble_action_registry, boot_only, create_app_backend, fallback_group, probe_router,
 };
 use fuz_actions::{
-    ActionRateLimits, ActionRegistry, FinalActionSpecsFactory, PROTOCOL_ACTION_SPECS,
-    create_rpc_router, register_action_ws,
+    ActionRateLimits, ActionRegistry, FinalActionSpecsFactory, WsRoleGate, create_rpc_router,
+    protocol_action_specs, register_action_ws,
 };
 use fuz_http::{
     BaseServerEnv, BodyCap, DEFAULT_BODY_LIMIT_BYTES, GatedRouter, RouteGroup, compose_stack,
@@ -269,13 +269,14 @@ fn compose_full_router(
     // a member surface, and every server-initiated push picks its own
     // recipients: the spine's role-grant offers by account, a cord's pushes
     // and roster by its presence set's watches, admitted to its members
-    // (`crate::cord_sets`), and a line's events by its seats and watches. Add
-    // roles here the moment a push goes to every socket instead.
+    // (`crate::cord_sets`), and a line's events by its seats and watches. Gate
+    // it on roles (`WsRoleGate::only`) the moment a push goes to every socket
+    // instead.
     let dispatch = backend.action_dispatch(gate.clone(), registry, &limits)?;
     let api = Router::new()
         .merge(create_rpc_router(dispatch.clone()))
         .merge(register_action_ws(
-            backend.ws_route_state(dispatch, Vec::new()),
+            backend.ws_route_state(dispatch, WsRoleGate::AnyAccount),
         ));
 
     // The admin audit-log SSE stream, mounted at its absolute path: admins
@@ -352,7 +353,7 @@ pub fn cord_server_action_specs(
     kinds: &CordKinds,
     sets: &CordSets,
 ) -> Result<Vec<fuz_actions::ActionSpec>, StartupError> {
-    let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
+    let mut specs: Vec<fuz_actions::ActionSpec> = protocol_action_specs();
     specs.extend(backend.auth_spec_set(
         Arc::new(crate::roles::CORD_OFFER_AUTHORIZE),
         Arc::clone(crate::roles::cord_role_registry()),
@@ -998,8 +999,8 @@ mod tests {
 
     #[test]
     fn extra_action_specs_factory_folds_into_the_registry() {
-        let factory: ExtraActionSpecsFactory = Box::new(|_app, runtime| {
-            assert_eq!(runtime.session_cookie_name, CORD_SESSION_COOKIE_NAME);
+        let factory: ExtraActionSpecsFactory = Box::new(|_app, backend| {
+            assert_eq!(backend.session_cookie_name, CORD_SESSION_COOKIE_NAME);
             Ok(vec![fuz_actions::public_no_db_spec(
                 "_testing_seam_probe",
                 InputShape::Object,
@@ -1020,7 +1021,7 @@ mod tests {
     /// and what it returns mounts after them.
     #[test]
     fn final_action_specs_factory_sees_the_assembled_specs() {
-        let extra: ExtraActionSpecsFactory = Box::new(|_app, _runtime| {
+        let extra: ExtraActionSpecsFactory = Box::new(|_app, _backend| {
             Ok(vec![fuz_actions::public_no_db_spec(
                 "_testing_seam_probe",
                 InputShape::Object,

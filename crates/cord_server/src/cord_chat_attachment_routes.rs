@@ -114,8 +114,9 @@ use fuz_auth::{
 use fuz_crypto::ContentHash;
 use fuz_fact::{FactContent, FactError, FactStore, PutOptions, PutStreamOutcome};
 use fuz_http::{
-    BodyCap, ClientIp, HeaderRead, RouteGroup, RouteParams, assert_known_query_keys, query_first,
-    read_content_length, read_content_type, read_query_pairs, rest_error_response,
+    BodyCap, ClientIp, HeaderRead, RouteGroup, RouteParams, assert_known_query_keys,
+    parse_wire_uuid, query_first, read_content_length, read_content_type, read_query_pairs,
+    rest_error_response,
 };
 use serde_json::json;
 use tokio::sync::Semaphore;
@@ -369,12 +370,6 @@ pub fn cord_chat_attachments_group(state: CordAttachmentsRouteState) -> RouteGro
     .refuse_simple_requests()
 }
 
-/// Parse a wire id, the strict grammar the verbs read.
-fn parse_id(raw: Option<&str>) -> Option<Uuid> {
-    raw.filter(|raw| fuz_http::is_valid_uuid(raw))
-        .and_then(|raw| Uuid::parse_str(raw).ok())
-}
-
 /// Resolve the request's credential, or answer its refusal.
 async fn resolve(
     state: &CordAttachmentsRouteState,
@@ -402,8 +397,8 @@ fn parse_upload_query(query: Option<&str>) -> Result<UploadQuery, Response> {
     assert_known_query_keys(&pairs, UPLOAD_QUERY_KEYS)?;
     let acting = parse_acting_query(query_first(&pairs, "acting"))?;
     let (Some(cord_id), Some(space_id), Some(name), Some(content_type)) = (
-        parse_id(query_first(&pairs, "cord_id")),
-        parse_id(query_first(&pairs, "space_id")),
+        query_first(&pairs, "cord_id").and_then(parse_wire_uuid),
+        query_first(&pairs, "space_id").and_then(parse_wire_uuid),
         query_first(&pairs, "name"),
         query_first(&pairs, "content_type"),
     ) else {
@@ -634,9 +629,9 @@ async fn read_phases(
     let (cord_id, space_id, message_id, ordinal) = path
         .and_then(|RouteParams((cord_id, space_id, message_id, ordinal))| {
             Some((
-                parse_id(Some(&cord_id))?,
-                parse_id(Some(&space_id))?,
-                parse_id(Some(&message_id))?,
+                parse_wire_uuid(&cord_id)?,
+                parse_wire_uuid(&space_id)?,
+                parse_wire_uuid(&message_id)?,
                 parse_ordinal(&ordinal)?,
             ))
         })
@@ -708,9 +703,9 @@ async fn read_held_phases(
     let (cord_id, space_id, hold_id, ordinal) = path
         .and_then(|RouteParams((cord_id, space_id, hold_id, ordinal))| {
             Some((
-                parse_id(Some(&cord_id))?,
-                parse_id(Some(&space_id))?,
-                parse_id(Some(&hold_id))?,
+                parse_wire_uuid(&cord_id)?,
+                parse_wire_uuid(&space_id)?,
+                parse_wire_uuid(&hold_id)?,
                 parse_ordinal(&ordinal)?,
             ))
         })
