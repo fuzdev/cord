@@ -54,8 +54,8 @@ use std::sync::Arc;
 use axum::Router;
 use fuz_actions::room::IceEnv;
 use fuz_actions::server::{
-    AppBackendSpec, BootedAppBackend, SpineBackendOptions, StartupError, assemble_action_registry,
-    boot_only, create_app_backend, fallback_group, probe_router,
+    AppBackend, AppBackendSpec, BootedAppBackend, SpineBackendOptions, StartupError,
+    assemble_action_registry, boot_only, create_app_backend, fallback_group, probe_router,
 };
 use fuz_actions::{
     ActionRateLimits, ActionRegistry, FinalActionSpecsFactory, PROTOCOL_ACTION_SPECS,
@@ -339,30 +339,23 @@ pub fn cord_action_rate_limits(mode: fuz_auth::RateLimiterMode) -> ActionRateLim
 /// chat is ([`crate::cord_chat_actions`]), and the forum verbs when the forum
 /// is ([`crate::cord_forum_actions`]).
 ///
-/// `audit`, `connection_closer` and `login_account_rate_limiter` are the
-/// backend's (`AppBackend::audit_emitter`, `AppBackend::connection_closer`,
-/// `AppBackend::login_account_rate_limiter`); the rate census
-/// (`tests/rate_limit_census.rs`) builds the same set over inert ones, and the
-/// pool census (`tests/pool_census.rs`) over a pool of one client.
+/// The rate census (`tests/rate_limit_census.rs`) builds the same set over an
+/// inert `backend`, and the pool census (`tests/pool_census.rs`) over one whose
+/// pool holds one client.
 ///
 /// # Errors
 ///
 /// [`StartupError::Internal`] when a kind's verbs don't build
 /// ([`crate::cord_kinds::CordKindSpecsError`], a build defect).
 pub fn cord_server_action_specs(
-    audit: Arc<fuz_auth::AuditEmitter>,
-    connection_closer: Arc<dyn fuz_auth::ConnectionCloser>,
-    login_account_rate_limiter: Option<Arc<fuz_auth::RateLimiter>>,
+    backend: &AppBackend,
     kinds: &CordKinds,
     sets: &CordSets,
 ) -> Result<Vec<fuz_actions::ActionSpec>, StartupError> {
     let mut specs: Vec<fuz_actions::ActionSpec> = PROTOCOL_ACTION_SPECS();
-    specs.extend(fuz_actions::auth_adapter::build_auth_spec_set(
-        audit,
-        connection_closer,
+    specs.extend(backend.auth_spec_set(
         Arc::new(crate::roles::CORD_OFFER_AUTHORIZE),
         Arc::clone(crate::roles::cord_role_registry()),
-        login_account_rate_limiter,
     ));
     specs.extend(crate::cord_actions::cord_action_specs(kinds, sets));
     specs.extend(
@@ -385,13 +378,7 @@ fn build_action_registry(
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
     final_action_specs_factory: Option<FinalActionSpecsFactory>,
 ) -> Result<Arc<ActionRegistry>, StartupError> {
-    let specs = cord_server_action_specs(
-        Arc::clone(&app.backend.audit_emitter),
-        app.backend.connection_closer(),
-        app.backend.login_account_rate_limiter.clone(),
-        &app.kinds,
-        &app.sets,
-    )?;
+    let specs = cord_server_action_specs(&app.backend, &app.kinds, &app.sets)?;
     assemble_action_registry(
         specs,
         &app.backend,

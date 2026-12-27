@@ -1700,18 +1700,16 @@ async fn a_removal_reports_the_offers_its_revoke_superseded() {
     let sender = Arc::new(RecordingSender::default());
     let audit = Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default()));
     let (kinds, rooms) = crate::common::detached();
+    let backend = fuz_actions::server::AppBackend {
+        audit_emitter: Arc::clone(&audit),
+        ..crate::common::backend_over(&pool)
+    };
     let options = fuz_actions::perform_action::PerformActionOptions {
         notification_sender: Arc::<RecordingSender>::clone(&sender),
         ..dispatch_options(
             &pool,
-            cord_server::router::cord_server_action_specs(
-                Arc::clone(&audit),
-                Arc::new(fuz_auth::NoopConnectionCloser),
-                None,
-                &kinds,
-                &rooms,
-            )
-            .expect("the specs build"),
+            cord_server::router::cord_server_action_specs(&backend, &kinds, &rooms)
+                .expect("the specs build"),
         )
     };
     assert_rpc_ok(

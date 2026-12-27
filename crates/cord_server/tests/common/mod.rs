@@ -43,8 +43,8 @@ use cord_server::invite::redemption_queries::{
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::router::{
-    BuiltRouter, build_router, cord_base_migration_namespaces, cord_migration_namespaces,
-    cord_server_action_specs,
+    BuiltRouter, build_router, cord_backend_spec, cord_base_migration_namespaces,
+    cord_migration_namespaces, cord_server_action_specs,
 };
 use cord_server::runtime::CordFactsDir;
 use fuz_actions::ActionSpec;
@@ -334,16 +334,20 @@ async fn perform_on(
     perform_call(options, call).await
 }
 
+/// An inert spine core over `pool`: its audit emitter writes there, and no
+/// connection is registered.
+pub fn backend_over(pool: &Pool) -> AppBackend {
+    let spec = cord_backend_spec(&CordKindMounts::ALL.schemas()).expect("the spec builds");
+    AppBackend {
+        pool: pool.clone(),
+        audit_emitter: Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
+        ..fuz_testing::inert_app_backend(&spec, TESTING_ALLOWED_ORIGIN)
+    }
+}
+
 /// `cordd`'s specs over `kinds` and `sets`.
 pub fn specs_over(pool: &Pool, kinds: &CordKinds, sets: &CordSets) -> Vec<ActionSpec> {
-    cord_server_action_specs(
-        Arc::new(fuz_auth::AuditEmitter::new(pool.clone(), Arc::default())),
-        Arc::new(fuz_auth::NoopConnectionCloser),
-        None,
-        kinds,
-        sets,
-    )
-    .expect("the specs build")
+    cord_server_action_specs(&backend_over(pool), kinds, sets).expect("the specs build")
 }
 
 /// `cordd`'s specs with every kind and the sets mounted, over an unreachable
@@ -362,14 +366,7 @@ pub fn backend_specs(backend: &AppBackend) -> Vec<ActionSpec> {
         IceEnv::default(),
         &sets,
     );
-    cord_server_action_specs(
-        Arc::clone(&backend.audit_emitter),
-        backend.connection_closer(),
-        None,
-        &kinds,
-        &sets,
-    )
-    .expect("the specs build")
+    cord_server_action_specs(backend, &kinds, &sets).expect("the specs build")
 }
 
 /// Whether the spine's visibility-filtered `cell_find` shows `cell_id` to an
