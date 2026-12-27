@@ -85,7 +85,8 @@ use fuz_auth::role_grant_offer_queries::{
     RoleGrantOfferError, SupersededOffer, query_revoke_role_grant,
 };
 use fuz_auth::{
-    OfferGrantorCheck, query_create_role_grant, query_scope_lock_shared, role_grant_live_sql,
+    CreateRoleGrantInput, OfferGrantorCheck, query_create_role_grant, query_scope_lock_shared,
+    role_grant_live_sql,
 };
 use fuz_cell::CellError;
 use fuz_db::{ActionDb, iso8601_timestamp_column};
@@ -174,12 +175,11 @@ pub(crate) async fn query_cord_role_grant_create<C: GenericClient + ?Sized>(
 ) -> Result<Uuid, CellError> {
     Ok(query_create_role_grant(
         client,
-        &actor_id,
-        role.as_str(),
-        Some(CORD_SCOPE_KIND),
-        Some(&cord_id),
-        granted_by.as_ref(),
-        None,
+        CreateRoleGrantInput {
+            scope_kind: Some(CORD_SCOPE_KIND),
+            scope_id: Some(cord_id),
+            ..CreateRoleGrantInput::new(actor_id, role.as_str(), granted_by)
+        },
     )
     .await?
     .id)

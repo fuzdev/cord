@@ -69,7 +69,7 @@ use deadpool_postgres::GenericClient;
 use fuz_auth::ROLE_ADMIN;
 use fuz_auth::account_queries::{query_account_by_username, query_account_lock_live_parties};
 use fuz_auth::invite_queries::{
-    InviteCreateError, query_create_invite, query_invite_claim_unscoped,
+    CreateInviteInput, InviteCreateError, query_create_invite, query_invite_claim_unscoped,
     query_invite_delete_unclaimed,
 };
 use fuz_cell::CellError;
@@ -346,7 +346,16 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
     {
         return Err(CordInviteError::UsernameUnavailable);
     }
-    let signup_invite = match query_create_invite(client, None, Some(username), &minted_by).await {
+    let signup_invite = match query_create_invite(
+        client,
+        CreateInviteInput {
+            email: None,
+            username: Some(username),
+            created_by: minted_by,
+        },
+    )
+    .await
+    {
         Ok(signup_invite) => signup_invite,
         // a concurrent reservation of the same username committed first
         Err(InviteCreateError::Duplicate) => return Err(CordInviteError::UsernameUnavailable),

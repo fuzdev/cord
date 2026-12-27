@@ -21,7 +21,7 @@ use cord_server::cord_queries::{
     query_cord_rename, query_cords_by_ids,
 };
 use cord_server::roles::{CORD_MEMBER, CORD_OWNER, CORD_SCOPE_KIND};
-use fuz_auth::query_create_role_grant;
+use fuz_auth::{CreateRoleGrantInput, query_create_role_grant};
 use fuz_cell::cell_grant_queries::query_cell_grant_find_for_cell;
 use fuz_cell::cell_queries::query_cell_get;
 use fuz_cell::{CellGrantLevel, CellVisibility};
@@ -137,12 +137,11 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
     // visibility query agrees with the stamped grants
     query_create_role_grant(
         &client,
-        &member,
-        CORD_MEMBER,
-        Some(CORD_SCOPE_KIND),
-        Some(&cord.id),
-        Some(&owner),
-        None,
+        CreateRoleGrantInput {
+            scope_kind: Some(CORD_SCOPE_KIND),
+            scope_id: Some(cord.id),
+            ..CreateRoleGrantInput::new(member, CORD_MEMBER, Some(owner))
+        },
     )
     .await
     .expect("member grant");

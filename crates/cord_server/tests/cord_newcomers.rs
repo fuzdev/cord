@@ -69,7 +69,8 @@ use cord_server::invite::sweep::{
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::runtime::extra_upkeep;
 use fuz_auth::invite_queries::{
-    query_create_invite, query_invite_claim_unscoped, query_invite_find_unclaimed_match_for_update,
+    CreateInviteInput, query_create_invite, query_invite_claim_unscoped,
+    query_invite_find_unclaimed_match_for_update,
 };
 use fuz_auth::{AuditEmitter, AuditLogEvent, ROLE_ADMIN};
 use fuz_cell::CellError;
@@ -567,12 +568,26 @@ async fn scenario_a_redemption_reserves_a_username(
     seed_actor(pool, "taken").await;
     {
         let client = pool.get().await.expect("pool.get");
-        query_create_invite(&client, None, Some("reserved"), &admin)
-            .await
-            .expect("an instance admin's own invite");
-        query_create_invite(&client, Some("both@example.com"), Some("paired"), &admin)
-            .await
-            .expect("an invite naming an email and a username");
+        query_create_invite(
+            &client,
+            CreateInviteInput {
+                email: None,
+                username: Some("reserved"),
+                created_by: admin,
+            },
+        )
+        .await
+        .expect("an instance admin's own invite");
+        query_create_invite(
+            &client,
+            CreateInviteInput {
+                email: Some("both@example.com"),
+                username: Some("paired"),
+                created_by: admin,
+            },
+        )
+        .await
+        .expect("an invite naming an email and a username");
         client
             .execute(
                 "UPDATE account SET deleted_at = NOW() WHERE username = 'taken'",
@@ -930,9 +945,16 @@ async fn scenario_an_account_that_took_a_waiting_username(
 async fn scenario_an_older_email_invite_won_the_claim(pool: &Pool, cord: &CordRow, admin: Uuid) {
     {
         let client = pool.get().await.expect("pool.get");
-        query_create_invite(&client, Some("mail@example.com"), None, &admin)
-            .await
-            .expect("an older email invite");
+        query_create_invite(
+            &client,
+            CreateInviteInput {
+                email: Some("mail@example.com"),
+                username: None,
+                created_by: admin,
+            },
+        )
+        .await
+        .expect("an older email invite");
     }
     let (mailed, mailed_id) = mint(pool, cord.id, admin, Some(3600), Some(1), true).await;
     let mailer_redeemed = redeem(pool, &mailed, "mailer").await.expect("redeem");
