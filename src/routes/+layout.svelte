@@ -163,7 +163,8 @@
 		...(forum_read_state && { forum: forum_read_state })
 	});
 	// a cord's set's pushes go to the subscriptions, a line's room events to
-	// the call state's room client
+	// the call state's room client, and a revoked role grant rechecks the
+	// session, which reads again the role grants the gates go by
 	Object.assign(
 		handlers,
 		merge_frontend_action_handlers(
@@ -172,7 +173,8 @@
 				? to_room_notification_handlers((method, params) =>
 						call_state.rooms.receive(method, params)
 					)
-				: {}
+				: {},
+			{ role_grant_revoked: { receive: () => void socket.recheck_session() } }
 		)
 	);
 	// the spaces of the cord you're on, and its space tabs, live here rather

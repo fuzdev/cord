@@ -178,7 +178,9 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
 - Session views wait on `session_checked`, and signed-in ones gate on
   `signed_in`. A gate in front of one of fuz_app's forms never waits on
   `verifying`, which would unmount the form mid-submit.
-- Admin UI gates on `auth_state.is_admin`, the global grant.
+- Admin UI gates on `auth_state.is_admin`, the global grant. The root layout
+  rechecks the session on a pushed `role_grant_revoked`, so the gate closes
+  without a reload.
 - A tab or a control hidden by role is a courtesy: a managers' page guards
   itself too and fetches nothing for anyone else, and the server judges
   again.

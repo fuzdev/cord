@@ -68,7 +68,9 @@
  * A re-check answers only for the client it began on, and gives up as unknown
  * after `CORD_SOCKET_WAIT_TIMEOUT`. A socket revoked again soon after such a
  * reopen (`CORD_SOCKET_REOPEN_WINDOW`) reopens on a backoff, never in a tight
- * loop.
+ * loop. The root layout also calls `recheck_session` on a pushed
+ * `role_grant_revoked`, which leaves the session live: the answer carries the
+ * role grants the account has left, and the open socket stays.
  *
  * **What shows.** The rail (`CordNav`) says the socket is reconnecting once
  * it has been down for `CORD_SOCKET_RECONNECTING_DELAY`, and while it's
