@@ -638,6 +638,7 @@ mod tests {
             deleted_at: None,
             created_by: None,
             updated_by: None,
+            cloned_from_id: None,
             grant_count: 3,
         }
     }

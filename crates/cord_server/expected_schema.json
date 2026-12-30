@@ -63,6 +63,7 @@
     "id"
   ],
   "cell": [
+    "cloned_from_id",
     "created_at",
     "created_by",
     "data",

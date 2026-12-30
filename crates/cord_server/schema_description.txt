@@ -90,6 +90,7 @@ column auth_session.expires_at type=timestamp with time zone not_null=t default=
 column auth_session.id type=text not_null=t default= collation=default identity= generated=
 column bootstrap_lock.bootstrapped type=boolean not_null=t default=false collation= identity= generated=
 column bootstrap_lock.id type=integer not_null=t default=1 collation= identity= generated=
+column cell.cloned_from_id type=uuid not_null=f default= collation= identity= generated=
 column cell.created_at type=timestamp with time zone not_null=t default=now() collation= identity= generated=
 column cell.created_by type=uuid not_null=f default= collation= identity= generated=
 column cell.data type=jsonb not_null=t default= collation= identity= generated=
@@ -326,10 +327,11 @@ constraint auth_session.auth_session_account_id_fkey type=f validated=t deferrab
 constraint auth_session.auth_session_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint bootstrap_lock.bootstrap_lock_id_check type=c validated=t deferrable=f deferred=f CHECK ((id = 1))
 constraint bootstrap_lock.bootstrap_lock_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
-constraint cell.cell_parent_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (parent_id) REFERENCES cell(id) ON DELETE SET NULL
+constraint cell.cell_parent_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (parent_id) REFERENCES cell(id)
+constraint cell.cell_parent_root_paired type=c validated=t deferrable=f deferred=f CHECK (((parent_id IS NULL) = (root_id IS NULL)))
 constraint cell.cell_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint cell.cell_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
-constraint cell.cell_root_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (root_id) REFERENCES cell(id) ON DELETE SET NULL
+constraint cell.cell_root_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (root_id) REFERENCES cell(id)
 constraint cell.cell_visibility_check type=c validated=t deferrable=f deferred=f CHECK ((visibility = ANY (ARRAY['private'::text, 'public'::text])))
 constraint cell_field.cell_field_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (source_id, name)
 constraint cell_field.cell_field_source_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (source_id) REFERENCES cell(id) ON DELETE CASCADE
@@ -808,5 +810,6 @@ migration fuz_auth 8 drop_provenance_stamp_foreign_keys
 migration fuz_auth 9 audit_log_retention_index
 migration fuz_auth 10 drop_invite_and_offer_stamp_foreign_keys
 migration fuz_cell 0 full_cell_schema
+migration fuz_cell 1 require_cell_parent_root_paired
 migration fuz_facts 0 full_fact_schema
 migration fuz_facts 1 fact_holder
