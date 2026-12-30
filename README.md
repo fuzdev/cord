@@ -31,17 +31,17 @@ A **cord** is your group ("join our cord"). Inside it, everything is a
   isn't saved. You join silent, and your mic, camera, and screen each stay
   off until you turn them on.
 - **chat**: saved messages, with unread markers so you can catch up.
-- **forum**: threads with nested comments and reactions, sorted by
-  activity or newest first.
-- **feed**: a source the cord pins so everyone sees the same thing: a
+- **forum**: threads with nested comments, sorted by activity or newest
+  first. Reactions are planned.
+- **feed**, planned: a source the cord pins so everyone sees the same thing: a
   Bluesky or ActivityPub feed, list, or account, or an RSS, Atom, or JSON
   Feed source. Read it as a list of posts that each open into their
   thread, or as a timeline.
 
-The same spaces can be seen through different views: on desktop, a sidebar
-with the active space beside it, or a dashboard of spaces in columns side
-by side; on a phone, a single column. More ways to view a space's
-contents, like a list, a tree, or a table, are planned.
+The same spaces are to be seen through different views. Today there is a
+sidebar with the active space beside it. Planned: a dashboard of spaces in
+columns side by side on desktop, a single column on a phone, and more ways
+to view a space's contents, like a list, a tree, or a table.
 
 Accounts belong to your instance, the operator decides who can sign up,
 and each cord is joined by invite. Each cord has owners, stewards, and

@@ -29,6 +29,7 @@ What an instance needs before strangers can be let in:
 
 - signup open to anyone, with a new account limited to reading until an
   admin grants more;
+- named groups of members, which a mention can reach;
 - links an account can add and verify;
 - an automatic copy of the host's backups somewhere else;
 - a chat retention setting the instance runs with;
@@ -46,6 +47,9 @@ What an instance needs before strangers can be let in:
   as a timeline.
 - **Bluesky, to read**: shared feed spaces over Bluesky feeds, lists, and
   accounts. Nobody needs a Bluesky account to read them.
+- **Mastodon, to read**: shared feed spaces over a public account or a tag,
+  read as the feed its server already serves. Nobody needs a Mastodon
+  account to read them.
 
 ## The announcement
 
@@ -53,14 +57,16 @@ What an instance needs before strangers can be let in:
   of spaces in columns, and a phone layout over the same spaces.
 - A decision on removals: whether deleted words are held for a while, and who
   could see them.
+- Void: a member stops seeing someone in a cord, privately, and nobody is
+  told.
 - Self-hosting with docker compose behind your own reverse proxy, beside
   the zap config, and a guide covering both.
 - A branding pass.
 
-Cord is announced when these are done, in the first episode of the
+Cord is announced when these are done, with the intro video of the
 [@spiderspace_org](https://www.youtube.com/@spiderspace_org) YouTube
-channel, and its public instance opens to people then:
-`cord.spiderspace.org`, whose repo is `ryanatkn/cord.spiderspace.org`.
+channel. Its public instance, `cord.spiderspace.org`, opens to people then;
+the instance's repo will be `ryanatkn/cord.spiderspace.org`.
 
 ## After the announcement
 
@@ -75,9 +81,11 @@ channel, and its public instance opens to people then:
 
 ## Later, not ordered
 
-- ActivityPub, beside Bluesky in feed spaces and as a connected account.
+- A connected Mastodon account, as with Bluesky, so that both networks are
+  read and written in full, with what Cord adds beside them, like a void that
+  neither network is told of.
 - One place for what's addressed to you, like mentions and replies.
-- Joining a line by a link, as a guest with no account.
+- Joining a line by a link, with no account of your own.
 - Signing in with Bluesky.
 - Larger calls through a server that relays them.
 - Opt-in push notifications.
