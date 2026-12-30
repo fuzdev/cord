@@ -290,7 +290,7 @@ export const is_rpc_rate_limited = (e: unknown): boolean =>
 	rpc_error_code(e) === JSONRPC_ERROR_CODES.rate_limited;
 
 /** The instance's username rules, in words, for both the form's own check and the server's refusal. */
-export const CORD_USERNAME_RULE = `A username is ${USERNAME_LENGTH_MIN} to ${USERNAME_LENGTH_MAX} characters: letters, numbers, dashes, and underscores, starting with a letter and ending with a letter or number.`;
+export const CORD_USERNAME_RULE = `A username is ${USERNAME_LENGTH_MIN} to ${USERNAME_LENGTH_MAX} characters: letters a to z (no accents), numbers, dashes, and underscores, starting with a letter and ending with a letter or number.`;
 
 /** The cord name rules, in words, for the server's refusal of a name. */
 export const CORD_NAME_RULE = `A cord name is 1 to ${CORD_NAME_LENGTH_MAX} characters, with no invisible, control, or line-breaking characters, and no joining character at an edge, by a space, or doubled.`;
