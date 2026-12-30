@@ -354,6 +354,8 @@ fn parse_cord_space_create_params(
     let cord_id = parse_uuid_param(params, "cord_id")?;
     let kind = params
         .get("kind")
+        // serde alone also reads a kind from `{"chat": null}`
+        .filter(|kind| kind.is_string())
         .cloned()
         .and_then(|kind| serde_json::from_value::<CordSpaceKind>(kind).ok())
         .filter(|kind| mounts.is_mounted(*kind))
@@ -948,6 +950,27 @@ mod tests {
 
     const ACTOR_A: &str = "44444444-4444-4444-8444-444444444444";
     const ACTOR_B: &str = "55555555-5555-4555-8555-555555555555";
+
+    /// The kind is a string, as the twin's is: serde alone also reads
+    /// `{"chat": null}` as `chat`.
+    #[test]
+    fn a_create_takes_its_kind_as_a_string_alone() {
+        let parse = |kind: Value| {
+            let params = json!({ "cord_id": CORD_ID, "kind": kind, "name": "x" });
+            parse_cord_space_create_params(&params, CordKindMounts::ALL)
+        };
+        for (kind, read) in [
+            ("line", CordSpaceKind::Line),
+            ("chat", CordSpaceKind::Chat),
+            ("forum", CordSpaceKind::Forum),
+        ] {
+            assert_eq!(parse(json!(kind)).unwrap().kind, read);
+            assert_refused(parse(json!({ kind: null })), None, kind);
+        }
+        for kind in [json!(["chat"]), json!("Chat"), json!(0), Value::Null] {
+            assert_refused(parse(kind.clone()), None, &kind.to_string());
+        }
+    }
 
     #[test]
     fn a_create_names_who_sees_the_space() {
