@@ -37,8 +37,8 @@ use deadpool_postgres::GenericClient;
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
 use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
 use fuz_cell::cell_queries::{
-    query_cell_create, query_cell_find_by_kind, query_cell_get, query_cell_load_many,
-    query_cell_update,
+    CellCreateQueryInput, query_cell_create, query_cell_find_by_kind, query_cell_get,
+    query_cell_load_many, query_cell_update,
 };
 use fuz_cell::{CellError, CellRow, CellVisibility};
 use serde::{Deserialize, Serialize};
@@ -308,13 +308,11 @@ pub async fn query_cord_create<C: GenericClient + ?Sized>(
     });
     let cell = query_cell_create(
         client,
-        &data,
-        Some(CORD_CELL_KIND),
-        Some(CellVisibility::Private),
-        None,
-        None,
-        None,
-        None,
+        CellCreateQueryInput {
+            kind: Some(CORD_CELL_KIND),
+            visibility: Some(CellVisibility::Private),
+            ..CellCreateQueryInput::new(&data)
+        },
     )
     .await?;
     let owner_role_grant_id = query_cord_role_grant_create(

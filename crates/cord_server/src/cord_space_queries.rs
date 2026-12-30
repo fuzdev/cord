@@ -98,7 +98,9 @@ use fuz_cell::cell_grant_queries::{
     query_cell_grant_create, query_cell_grant_delete, query_cell_grant_find_for_cell,
 };
 use fuz_cell::cell_grant_schema::CellGrantPrincipalInput;
-use fuz_cell::cell_queries::{query_cell_create, query_cell_delete, query_cell_update};
+use fuz_cell::cell_queries::{
+    CellCreateQueryInput, query_cell_create, query_cell_delete, query_cell_update,
+};
 use fuz_cell::{CellError, CellVisibility};
 use fuz_db::tokio_postgres::Row;
 use fuz_db::{col, iso8601_timestamp_expr, qualify_columns};
@@ -632,13 +634,13 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
     });
     let cell = query_cell_create(
         client,
-        &data,
-        Some(CORD_SPACE_CELL_KIND),
-        Some(CellVisibility::Private),
-        None,
-        Some(cord_id),
-        Some(cord_id),
-        None,
+        CellCreateQueryInput {
+            kind: Some(CORD_SPACE_CELL_KIND),
+            visibility: Some(CellVisibility::Private),
+            parent_id: Some(cord_id),
+            root_id: Some(cord_id),
+            ..CellCreateQueryInput::new(&data)
+        },
     )
     .await?;
     for (role, level) in CORD_STAMPED_GRANTS {
@@ -773,7 +775,7 @@ pub async fn query_cord_space_delete<C: GenericClient + ?Sized>(
     let Some((space, _)) = query_cord_space_lock(client, cord_id, space_id, mounts).await? else {
         return Err(CordSpaceError::SpaceNotFound);
     };
-    if !query_cell_delete(client, space_id, None).await? {
+    if !query_cell_delete(client, space_id).await? {
         return Err(CordSpaceError::SpaceNotFound);
     }
     Ok(space)
