@@ -574,7 +574,7 @@ where
             rest_error_response(StatusCode::INSUFFICIENT_STORAGE, "storage_full")
         }
         e if is_body_read_failure(&e) => {
-            tracing::debug!(error = %e, "attachment upload broke off");
+            tracing::debug!(error = e.to_string(), "attachment upload broke off");
             rest_error_response(
                 StatusCode::BAD_REQUEST,
                 ERROR_CORD_CHAT_ATTACHMENT_UPLOAD_INCOMPLETE,
