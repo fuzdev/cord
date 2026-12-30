@@ -279,6 +279,9 @@
 	const to_replies = (count: number): string => (count === 1 ? '1 reply' : `${count} replies`);
 </script>
 
+<!-- TODO this note says less than chat's does. The instance keeps an edited post's earlier
+words too, which its operator can see, and a delete doesn't reach the operator's backups.
+`CordChatSpace` says both. -->
 <p class="text_50 font_size_sm">
 	Threads here are saved:
 	{#each audience as part, i (i)}{#if part.name}<bdi>{part.text}</bdi>{:else}{part.text}{/if}{/each}

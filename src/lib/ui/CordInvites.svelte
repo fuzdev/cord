@@ -189,6 +189,10 @@
 					{#if minter && minter.kind !== 'manager'}
 						<p class="font_size_sm mt_0 mb_0">
 							Whoever made this link isn't an owner or steward here anymore.
+							<!-- TODO this sentence is wrong. A link whose maker can no longer make one is
+							refused when it's used, and the sweep then ends it (`invite/queries.rs`). It shows
+							only between a change Cord doesn't make itself, like an account's delete, and
+							that sweep. -->
 							{#if invite.status === 'active'}
 								It still works until it's
 								revoked{invite.expires_at === null && invite.max_uses === null
