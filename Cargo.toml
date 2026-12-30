@@ -39,7 +39,11 @@ fuz_testing = { path = "../fuz/crates/fuz_testing" }
 
 # Async runtime + web framework.
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "sync", "fs", "signal", "time", "process", "io-util"] }
-axum = { version = "0.8", features = ["ws"] }
+# axum's default features but `json`, which turns on `serde_json`'s `raw_value`
+# for the whole build, and `fuz_http::compose_stack` refuses to start a server
+# built with that. JSON answers go through `fuz_http::Json`, JSON bodies through
+# `fuz_http::parse_json_body`.
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "matched-path", "original-uri", "query", "tokio", "tower-log", "tracing", "ws"] }
 # Streaming an upload's body into the fact store and a stored file back out.
 tokio-util = { version = "0.7", features = ["io"] }
 futures = "0.3"

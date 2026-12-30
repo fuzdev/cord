@@ -489,7 +489,7 @@ async fn upload_phases(
     let stored = store_within(slot, UPLOAD_DEADLINE, put).await?;
     tracing::debug!(size = stored.size, "attachment stored");
     Ok(
-        axum::Json(json!({ "hash": stored.hash.to_prefixed(), "size": stored.size }))
+        fuz_http::Json(json!({ "hash": stored.hash.to_prefixed(), "size": stored.size }))
             .into_response(),
     )
 }
