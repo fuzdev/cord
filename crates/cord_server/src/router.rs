@@ -190,7 +190,7 @@ pub enum BuiltRouter {
 /// It mounts the space kinds in `kinds` ([`crate::cord_kinds`]), migrating
 /// and expecting their own tables ([`cord_backend_spec`]); the lines' joins
 /// answer `ice`'s servers ([`crate::cord_lines`]); and chat's files are kept
-/// under `facts_dir`, resolved and made once the database is up.
+/// under `facts_dir`, resolved and made before the database is migrated.
 ///
 /// Falls back to a boot-only router (`/health` and `/` only) when
 /// `DATABASE_URL` is absent, so the binary can be smoke-tested without a live
@@ -199,7 +199,7 @@ pub enum BuiltRouter {
 /// # Errors
 ///
 /// [`StartupError`] when the spine core can't boot (pool, cookie keys,
-/// isolation, migrations), the facts directory can't be made
+/// isolation, migrations), the facts directory can't be made or written
 /// ([`CordFactsDir::resolve`]), or the action registry doesn't compile.
 pub async fn build_router(
     env: &BaseServerEnv,
@@ -215,8 +215,9 @@ pub async fn build_router(
         return Ok(BuiltRouter::BootOnly(boot_only(env, &spec, SERVER_NAME)?));
     }
 
-    let BootedAppBackend { backend, ready } = create_app_backend(env, &spec, backend).await?;
+    // before the migrations, so a directory chat can't use changes no database
     let facts_dir = facts_dir.resolve().await?;
+    let BootedAppBackend { backend, ready } = create_app_backend(env, &spec, backend).await?;
     // the spec embeds a fixture, so the boot built `/ready`
     let ready = ready.unwrap_or_default();
     if backend

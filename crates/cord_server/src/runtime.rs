@@ -95,13 +95,14 @@ pub const CORD_FACTS_HOME_SUBDIR: &str = ".cord/facts";
 
 impl CordFactsDir {
     /// The directory, made with its parents (owner-only, `0700`, where it's
-    /// made) when it doesn't exist.
+    /// made) when it doesn't exist, and checked that it can be written
+    /// ([`fuz_fact::create_facts_dir`]).
     ///
     /// # Errors
     ///
     /// [`StartupError::Config`] (exit `2`) when the home directory can't be
-    /// found, or when the directory can't be made: the operator fixes the
-    /// home directory, or what is at the path.
+    /// found, or when the directory can't be made or written: the operator
+    /// fixes the home directory, or what is at the path.
     pub async fn resolve(&self) -> Result<PathBuf, StartupError> {
         let dir = match self {
             Self::UnderHome => fuz_sys::home_dir()
@@ -109,9 +110,7 @@ impl CordFactsDir {
                 .join(CORD_FACTS_HOME_SUBDIR),
             Self::At(dir) => dir.clone(),
         };
-        let mut builder = tokio::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder.create(&dir).await.map_err(|e| {
+        fuz_fact::create_facts_dir(&dir, 0o700).await.map_err(|e| {
             StartupError::Config(format!("the facts directory {}: {e}", dir.display()))
         })?;
         Ok(dir)
@@ -214,7 +213,7 @@ pub fn extra_upkeep(
 /// [`StartupError`] for env or config failures (a malformed ICE var
 /// included, boot-only too), database connectivity or
 /// migration failures, a `default_transaction_isolation` other than
-/// `read committed`, a facts directory that can't be made, and bind or serve
+/// `read committed`, a facts directory that can't be made or written, and bind or serve
 /// failures.
 pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
     let RunAppOptions {
@@ -326,27 +325,32 @@ mod tests {
     }
 
     /// What is at the facts directory's path decides the boot: a directory or
-    /// a link to one is used as it is, a missing one is made, and anything else
-    /// is a config failure, exit `2`, naming the path.
+    /// a link to one is used as it is when it can be written, a missing one is
+    /// made, and anything else is a config failure, exit `2`, naming the path.
     #[tokio::test]
-    async fn a_facts_directory_that_cannot_be_made_is_a_config_failure() {
+    async fn a_facts_directory_that_cannot_be_used_is_a_config_failure() {
+        use std::os::unix::fs::PermissionsExt as _;
+
         let scratch = fuz_testing::TestDir::new("cord_facts_dir");
         let at = |name: &str| scratch.path().join(name);
         std::fs::create_dir(at("directory")).expect("mkdir");
         std::fs::write(at("file"), "").expect("write");
         std::os::unix::fs::symlink(at("directory"), at("link")).expect("symlink");
         std::os::unix::fs::symlink(at("absent"), at("dangling")).expect("symlink");
+        std::fs::create_dir(at("read-only")).expect("mkdir");
+        std::fs::set_permissions(at("read-only"), std::fs::Permissions::from_mode(0o555))
+            .expect("chmod");
 
         for name in ["directory", "link", "missing/facts"] {
             let dir = CordFactsDir::At(at(name)).resolve().await.expect(name);
             assert_eq!(dir, at(name));
             assert!(dir.is_dir(), "{name}");
         }
-        for name in ["file", "file/facts", "dangling"] {
+        for name in ["file", "file/facts", "dangling", "read-only"] {
             let error = CordFactsDir::At(at(name))
                 .resolve()
                 .await
-                .expect_err("not a directory, nor a place for one");
+                .expect_err("no directory the store can use");
             assert_eq!(error.exit_code(), 2, "{name}: {error}");
             let message = error.to_string();
             let expected = format!(
