@@ -383,8 +383,7 @@ pub async fn cell_find_shows(pool: &Pool, actor_id: Uuid, cell_id: Uuid) -> bool
             actor_id,
             grants.iter().map(|g| (g.role.as_str(), g.scope_id)),
         ),
-        limit: 10,
-        ..CellFindParams::default()
+        ..CellFindParams::new(10, 0)
     };
     !query_cell_find(&client, &params)
         .await
