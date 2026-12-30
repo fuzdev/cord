@@ -949,7 +949,7 @@ impl Verbs {
             .is_some()
     }
 
-    /// Whether the space `space` carries its member viewer grant.
+    /// Whether the space `space` carries its member view grant.
     async fn has_member_grant(&self, space: Uuid) -> bool {
         let client = self.pool.get().await.expect("pool.get");
         query_cell_grant_find_for_cell(&client, space, None, None)
@@ -1153,7 +1153,7 @@ async fn scenario_every_read_follows_the_list(verbs: &Verbs) {
     assert_eq!(verbs.listed(n.unlisted, n.cord).await, [open]);
     assert!(!verbs.on_line(n.unlisted, line).await);
     assert!(!verbs.on_line(n.stranger, line).await);
-    // a restricted space carries no member viewer grant
+    // a restricted space carries no member view grant
     assert!(verbs.has_member_grant(open).await);
     assert!(!verbs.has_member_grant(closed).await);
 
@@ -1386,7 +1386,7 @@ async fn scenario_someone_added_starts_read_through(verbs: &Verbs) {
     assert_eq!(verbs.unread_in(n.listed, n.cord, space).await, Some((3, 1)));
 }
 
-/// Restricting drops the member viewer grant and opening stamps it again,
+/// Restricting drops the member view grant and opening stamps it again,
 /// keeping the list; a rename alone touches neither; the audit names the
 /// flag.
 async fn scenario_restricting_and_opening(verbs: &Verbs) {

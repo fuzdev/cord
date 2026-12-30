@@ -25,7 +25,7 @@
 //! gates' read), a line's authorizer ([`query_cord_line_cord_for_member`]),
 //! a space's viewers ([`query_cord_space_viewers`]), and the members a chat
 //! message may mention. Someone who can't see a space reads it as missing,
-//! as a deleted one reads. A restricted space carries no member viewer grant
+//! as a deleted one reads. A restricted space carries no member view grant
 //! (the stamped `cord_member` one is dropped when it's restricted and stamped
 //! again when it opens), so the spine's view checks admit only its managers;
 //! its listed members reach it only through Cord's verbs. The list is kept
@@ -97,7 +97,7 @@ use fuz_auth::role_grant_live_sql;
 use fuz_cell::cell_grant_queries::{
     query_cell_grant_create, query_cell_grant_delete, query_cell_grant_find_for_cell,
 };
-use fuz_cell::cell_grant_schema::CellGrantPrincipalInput;
+use fuz_cell::cell_grant_schema::CellGrantRecipient;
 use fuz_cell::cell_queries::{
     CellCreateQueryInput, query_cell_create, query_cell_delete, query_cell_update,
 };
@@ -597,7 +597,7 @@ async fn query_cord_space_lock<C: GenericClient + ?Sized>(
 /// The cord's owner or stewards only, by the role read under the cord's lock.
 /// Refuses once the cord holds [`CORD_SPACE_COUNT_MAX`] live spaces. `name`
 /// must already be validated ([`validate_cord_space_name`]). A restricted
-/// space gets no member viewer grant (module doc §Who sees a space), and its
+/// space gets no member view grant (module doc §Who sees a space), and its
 /// listed actors must be live members of the cord, whose accounts are locked
 /// as a visibility change locks them (module doc). The cell's `created_by`
 /// stays `NULL`; the caller records the creator in an audit event.
@@ -651,7 +651,7 @@ pub async fn query_cord_space_create<C: GenericClient + ?Sized>(
             client,
             cell.id,
             level,
-            &CellGrantPrincipalInput::Role {
+            &CellGrantRecipient::Role {
                 role: role.to_owned(),
                 scope_id: Some(cord_id),
             },
@@ -847,7 +847,7 @@ async fn query_cord_space_member_insert<C: GenericClient + ?Sized>(
     Ok(inserted > 0)
 }
 
-/// Stamp the space `space_id`'s member viewer grant, scoped to the cord
+/// Stamp the space `space_id`'s member view grant, scoped to the cord
 /// `cord_id` (`present`), or drop it: an open space has it, a restricted
 /// one doesn't (module doc §Who sees a space).
 async fn query_cord_space_member_grant_set<C: GenericClient + ?Sized>(
@@ -863,7 +863,7 @@ async fn query_cord_space_member_grant_set<C: GenericClient + ?Sized>(
                     client,
                     space_id,
                     level,
-                    &CellGrantPrincipalInput::Role {
+                    &CellGrantRecipient::Role {
                         role: role.to_owned(),
                         scope_id: Some(cord_id),
                     },
@@ -1151,7 +1151,7 @@ pub async fn query_cord_space_lock_for_visibility<C: GenericClient + ?Sized>(
 /// audience the caller holds.
 ///
 /// The caller took them with [`query_cord_space_lock_for_visibility`].
-/// Restricting the space drops its member viewer grant, opening it stamps it
+/// Restricting the space drops its member view grant, opening it stamps it
 /// again, and its list stays either way. Answers whom it opened the space to
 /// or closed it to.
 ///

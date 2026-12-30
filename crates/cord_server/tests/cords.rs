@@ -113,8 +113,8 @@ async fn cords_are_structural_cells_governed_by_role_grants() {
     assert!(
         stamped
             .iter()
-            .all(|(_, level)| *level == CellGrantLevel::Viewer),
-        "a system cell takes no editor grant"
+            .all(|(_, level)| *level == CellGrantLevel::View),
+        "a system cell takes no edit grant"
     );
 
     // reads

@@ -13,7 +13,7 @@
 //! members, plus a global `admin` through the spine's admin bypass (nothing
 //! cord mounts serves cells through those paths today: the spine's generic
 //! cell verbs, `fuz_cell_actions`, aren't mounted).
-//! They do **not** enable any spine edit path: each is a `viewer` grant, and
+//! They do **not** enable any spine edit path: each is a `view` grant, and
 //! the spine's edit level treats a `created_by = NULL` cell as admin-only
 //! whatever grants it holds. So cord cells change only through Cord's own
 //! verbs, and nothing may rely on the spine's cell edit paths for them.
@@ -35,7 +35,7 @@ use std::collections::HashMap;
 
 use deadpool_postgres::GenericClient;
 use fuz_cell::cell_grant_queries::query_cell_grant_create;
-use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantPrincipalInput};
+use fuz_cell::cell_grant_schema::{CellGrantLevel, CellGrantRecipient};
 use fuz_cell::cell_queries::{
     CellCreateQueryInput, query_cell_create, query_cell_find_by_kind, query_cell_get,
     query_cell_load_many, query_cell_update,
@@ -63,13 +63,13 @@ pub const CORD_NAME_LENGTH_MAX: usize = 100;
 ///
 /// One per cord role, never one per member, each scoped to the cord, on the
 /// cord and on each of its spaces ([`crate::cord_space_queries`]). A
-/// `viewer` grant each, since a cord cell is a system cell
-/// (`created_by = NULL`), where an `editor` grant gives no edit: what an owner
+/// `view` grant each, since a cord cell is a system cell
+/// (`created_by = NULL`), where an `edit` grant gives no edit: what an owner
 /// or a steward may change is Cord's own verbs' to decide.
 pub const CORD_STAMPED_GRANTS: [(&str, CellGrantLevel); 3] = [
-    (CORD_MEMBER, CellGrantLevel::Viewer),
-    (CORD_STEWARD, CellGrantLevel::Viewer),
-    (CORD_OWNER, CellGrantLevel::Viewer),
+    (CORD_MEMBER, CellGrantLevel::View),
+    (CORD_STEWARD, CellGrantLevel::View),
+    (CORD_OWNER, CellGrantLevel::View),
 ];
 
 /// The cord's fields in its cell's `data`.
@@ -349,7 +349,7 @@ pub(crate) async fn query_cord_cell_grants_stamp<C: GenericClient + ?Sized>(
             client,
             cell_id,
             level,
-            &CellGrantPrincipalInput::Role {
+            &CellGrantRecipient::Role {
                 role: role.to_owned(),
                 scope_id: Some(cord_id),
             },
