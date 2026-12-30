@@ -116,7 +116,9 @@
 //!
 //! ## What a token tells its holder
 //!
-//! The token is the secret, so a real token's refusals name their reason
+//! The token is the secret. The verbs that take one declare
+//! [`Sensitivity::Secret`], which keeps preview, a read, off `GET /rpc`.
+//! A real token's refusals name their reason
 //! (`cord_invite_revoked`, `cord_invite_expired`, `cord_invite_exhausted`,
 //! and for redeem `cord_invite_not_for_newcomers`, all `conflict`), while any
 //! other token in bounds gets `cord_invite_not_found`. A token out of bounds (empty, or
@@ -161,7 +163,8 @@ use fuz_actions::{ActionContext, ActionSpec, action_handler};
 use fuz_auth::primitive_schemas::{USERNAME_LENGTH_MAX, USERNAME_LENGTH_MIN};
 use fuz_auth::{
     AuditEventType, AuthSpec, CredentialGate, DEFAULT_RATE_LIMITER_MAX_KEYS, IdAccess,
-    RateLimitClass, RateLimiterOptions, RequestActorContext, is_valid_username_for_creation,
+    RateLimitClass, RateLimiterOptions, RequestActorContext, Sensitivity,
+    is_valid_username_for_creation,
 };
 use fuz_http::{
     InputShape, JsonrpcError, conflict, forbidden, internal_error_with_source,
@@ -916,6 +919,7 @@ pub(crate) fn cord_invite_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_sensitivity(Sensitivity::Secret)
         .with_rate_limit(RateLimitClass::Ip),
         ActionSpec::with_side_effects(
             "cord_invite_redeem",
@@ -928,6 +932,7 @@ pub(crate) fn cord_invite_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_sensitivity(Sensitivity::Secret)
         .with_rate_limit(RateLimitClass::Ip),
         ActionSpec::with_side_effects(
             "cord_invite_accept",
@@ -944,6 +949,7 @@ pub(crate) fn cord_invite_action_specs(kinds: &CordKinds) -> Vec<ActionSpec> {
                 })
             }),
         )
+        .with_sensitivity(Sensitivity::Secret)
         .with_rate_limit(RateLimitClass::Account),
     ]
 }

@@ -654,3 +654,23 @@ async fn scenario_accepts_never_overshoot_max_uses(pool: &Pool) {
     let members = query_cord_members(&client, busy.id).await.expect("members");
     assert_eq!(members.len(), 4, "the host and three guests");
 }
+
+/// Every verb that takes a link's token declares it secret, so `GET /rpc`
+/// refuses preview, the one that is a read, and no link's token is served from
+/// a URL.
+#[test]
+fn the_verbs_that_take_a_token_declare_it_secret() {
+    let secret: Vec<&str> = crate::common::detached_specs()
+        .iter()
+        .filter(|spec| spec.sensitivity == Some(fuz_auth::Sensitivity::Secret))
+        .map(|spec| spec.method)
+        .collect();
+    assert_eq!(
+        secret,
+        [
+            "cord_invite_preview",
+            "cord_invite_redeem",
+            "cord_invite_accept"
+        ]
+    );
+}
