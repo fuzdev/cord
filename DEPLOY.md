@@ -113,6 +113,12 @@ Open `https://<domain>/admin`, paste the token, and choose a username and
 password. That first account is the instance admin. `cordd` deletes the
 token once it's used, and the claim can't be made again.
 
+Nothing in the app resets that account's password without the current one. If
+it's lost or stolen, fuz_app's
+[recovery.md](https://github.com/fuzdev/fuz_app/blob/main/docs/recovery.md)
+has the steps, by hand on the host with the server stopped. Its `myapp` is the
+service `cordd`, and `cord` for the user, the role and the database.
+
 ## 6. The first cord
 
 Signed in as the instance admin, the home page offers "create your first cord".
