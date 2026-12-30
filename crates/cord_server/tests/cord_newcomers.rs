@@ -42,8 +42,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{
-    DB, Remover, accept, account_of, add_member, commit_once_waited_on, create_cord, held_tx, mint,
-    purge_first, purge_second, redeem, redemption_list, status_of,
+    CordDispatcher, DB, Remover, accept, account_of, add_member, commit_once_waited_on,
+    create_cord, held_tx, mint, purge_first, purge_second, redeem, redemption_list, status_of,
 };
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_attachment_sweep::{
@@ -69,6 +69,7 @@ use cord_server::invite::sweep::{
 };
 use cord_server::roles::CORD_SCOPE_KIND;
 use cord_server::runtime::extra_upkeep;
+use fuz_auth::actor_queries::query_count_active_accounts_with_global_role_locked;
 use fuz_auth::invite_queries::{
     CreateInviteInput, query_create_invite, query_invite_claim_unscoped,
     query_invite_find_unclaimed_match_for_update,
@@ -78,9 +79,10 @@ use fuz_cell::CellError;
 use fuz_db::tokio_postgres::error::SqlState;
 use fuz_db::{ActionDb, Pool};
 use fuz_testing::{
-    execute_sql, grant_role, grant_scoped_role, in_tx, query_scalar, seed_actor, until_blocked_by,
-    until_lock_waiters, until_lock_waiters_or,
+    assert_rpc_ok, execute_sql, grant_role, grant_scoped_role, in_tx, query_scalar, seed_actor,
+    until_blocked_by, until_lock_waiters, until_lock_waiters_or,
 };
+use serde_json::json;
 use uuid::Uuid;
 
 /// Seed an actor holding a global `admin` grant.
@@ -269,6 +271,7 @@ async fn the_hold_and_the_minter_lock_on_real_row_locks() {
     scenario_a_signup_claiming_at_the_hold_keeps_its_reservation(&pool, &cord, admin).await;
     scenario_a_redeem_waits_out_a_signup_claiming_at_the_hold(&pool, &cord, admin).await;
     scenario_a_revoke_waits_out_a_purge_of_the_minter(&pool, &cord).await;
+    scenario_a_revoke_between_two_admins_across_the_last_admin_guard(&pool, &cord).await;
     scenario_the_expiry_pass_skips_a_minter_being_purged(&pool, &cord).await;
 }
 
@@ -462,6 +465,61 @@ async fn scenario_a_revoke_waits_out_a_purge_of_the_minter(pool: &Pool, cord: &C
         revoked.released_signup_invite_ids.is_empty(),
         "the purge voided the reservation first"
     );
+    assert_eq!(status_of(pool, &link).await, CordInviteStatus::Revoked);
+}
+
+/// A revoke by one instance admin of another's link, across the spine's
+/// last-admin guard: the revoke holds the minter's account and locks its
+/// caller's grants at its commit. The guard waits on the minter's account past
+/// the caller's, holding neither's grants, so both finish.
+async fn scenario_a_revoke_between_two_admins_across_the_last_admin_guard(
+    pool: &Pool,
+    cord: &CordRow,
+) {
+    let mut admins = Vec::new();
+    for username in ["revoke_vs_guard_a", "revoke_vs_guard_b"] {
+        let actor = seed_minter(pool, cord.id, username).await;
+        admins.push((account_of(pool, actor).await, actor));
+    }
+    // the guard reaches the caller's account first
+    admins.sort_unstable();
+    let [(_, revoker), (_, minter)] = admins[..] else {
+        panic!("two admins");
+    };
+    let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
+
+    // holding the link stops the revoke past its account locks and before its
+    // commit
+    held_tx!(pool, holder, holder_pid);
+    holder
+        .execute(
+            "SELECT 1 FROM cord_invite WHERE id = $1 FOR UPDATE",
+            &[&link_id],
+        )
+        .await
+        .expect("hold the link");
+    let revoking = CordDispatcher::new(pool.clone()).spawn_call(
+        revoker,
+        "cord_invite_revoke",
+        json!({ "cord_id": cord.id, "invite_id": link_id }),
+    );
+    until_blocked_by(pool, holder_pid, "the revoke waits on the link").await;
+    let guarding = tokio::spawn({
+        let pool = pool.clone();
+        async move {
+            in_tx!(pool, |tx| {
+                query_count_active_accounts_with_global_role_locked(&tx, ROLE_ADMIN, None)
+            })
+        }
+    });
+    until_lock_waiters(pool, 2, "the guard waits on the revoke").await;
+    holder.rollback().await.expect("release the link");
+
+    assert_rpc_ok(revoking.await.expect("the revoke task"));
+    guarding
+        .await
+        .expect("the guard task")
+        .expect("the guard, no deadlock");
     assert_eq!(status_of(pool, &link).await, CordInviteStatus::Revoked);
 }
 
@@ -1144,8 +1202,8 @@ async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
 #[derive(Debug, Clone, Copy)]
 enum MinterRemoval {
     /// The spine's `account_delete`: the last-admin guard (every admin's
-    /// account, actor, and grant rows), the account's row, then the
-    /// tombstones and the invite cascade.
+    /// account row), the account's row, then the tombstones and the invite
+    /// cascade.
     Delete,
     /// The spine's `role_grant_revoke` of the minter's global `admin`: the
     /// last-admin guard, then the revoke, which takes the revokee's account
@@ -1161,13 +1219,13 @@ enum MinterRemoval {
 /// redemption waits on the minter's account row the removal holds, then is
 /// refused as a revoked link, and the two never deadlock.
 ///
-/// The removal takes the minter's account row first and its `admin` grant
-/// last (the last-admin guard locks account, actor, grant), so the
-/// redemption takes the minter's account row before it reads the grant under
-/// its share lock: the other order would hold the grant while waiting on the
-/// account the removal holds while it waits on the grant. The replay stalls
-/// the removal between the two (a holder of the minter's actor row, which the
-/// guard locks between them), starts the redemption, then releases the stall.
+/// A revoke and a purge take the minter's account row first and write its
+/// `admin` grant after it, so the redemption takes the minter's account row
+/// before it reads the grant under its share lock: the other order would hold
+/// the grant while waiting on the account the removal holds while it waits on
+/// the grant. The replay stalls the removal at its first write past the
+/// account (a holder of the minter's grant for a revoke, of its actor for a
+/// delete or a purge), starts the redemption, then releases the stall.
 async fn scenario_a_removal_of_the_minter_mid_redeem(
     pool: &Pool,
     cord: &CordRow,
@@ -1190,15 +1248,19 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
     .await;
 
     let remover = Remover::seed(pool).await;
-    // the stall: the guard locks the minter's actor row after its account row
     held_tx!(pool, stall, stall_pid);
-    stall
-        .execute(
+    let (stall_sql, stalled_id) = match removal {
+        // shared, so the stall never holds the redemption's own read of the grant
+        MinterRemoval::Revoke => ("SELECT 1 FROM role_grant WHERE id = $1 FOR SHARE", grant_id),
+        MinterRemoval::Delete | MinterRemoval::Purge => (
             "SELECT 1 FROM actor WHERE id = $1 FOR NO KEY UPDATE",
-            &[&minter],
-        )
+            minter,
+        ),
+    };
+    stall
+        .execute(stall_sql, &[&stalled_id])
         .await
-        .expect("hold the minter's actor");
+        .expect("hold what the removal writes past the account");
 
     let removing = tokio::spawn({
         let pool = pool.clone();
@@ -1223,7 +1285,7 @@ async fn scenario_a_removal_of_the_minter_mid_redeem(
     until_blocked_by(
         pool,
         stall_pid,
-        &format!("{removal:?}: the removal stalls at the minter's actor"),
+        &format!("{removal:?}: the removal stalls past the minter's account"),
     )
     .await;
 

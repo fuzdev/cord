@@ -53,7 +53,7 @@
 //! never meets it. Every redemption then checks the minter can still mint the
 //! link (`query_cord_invite_minter_can_mint`): their cord role, then their
 //! global `admin` grant under another share lock, account before grant as
-//! the last-admin guard takes them, so a delete of the minter or a revoke of
+//! a revoke takes them, so a delete of the minter or a revoke of
 //! the grant either commits first and refuses the redemption, or waits for
 //! the redemption to commit (a delete then deletes its signup invite with the
 //! minter's other unclaimed ones). A change of the minter's cord role goes
@@ -398,8 +398,8 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
 /// takes on its issuer's account. A removal of the minter takes that row
 /// first, and Cord's member verbs then lock the minter's links to end them,
 /// so the link's lock taken first would hold what they wait on while waiting
-/// on the account they hold. Every removal also takes the row before the
-/// minter's `admin` grant (the last-admin guard's order), which
+/// on the account they hold. A revoke of the minter's `admin` grant and a
+/// purge also take the row before they write the grant, which
 /// [`require_minting_minter`] reads after it. A removal committed first is
 /// waited for and closes the link to new reservations; one arriving later waits
 /// for the redemption, and a delete or purge then deletes its signup invite
