@@ -42,8 +42,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::{
-    DB, Remover, accept, account_of, add_member, create_cord, held_tx, mint, purge_first, redeem,
-    redemption_list, status_of,
+    DB, Remover, accept, account_of, add_member, commit_once_waited_on, create_cord, held_tx, mint,
+    purge_first, purge_second, redeem, redemption_list, status_of,
 };
 use cord_server::cord_authz::CordRole;
 use cord_server::cord_chat_attachment_sweep::{
@@ -55,7 +55,8 @@ use cord_server::cord_queries::CordRow;
 use cord_server::cord_queries::query_cord_rename;
 use cord_server::invite::queries::{
     CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS, CordInviteError, CordInviteStatus,
-    query_cord_invite_find, query_cord_invite_revoke,
+    hash_cord_invite_token, query_cord_invite_accept, query_cord_invite_find,
+    query_cord_invite_revoke,
 };
 use cord_server::invite::redemption_queries::{
     CORD_INVITE_REDEMPTION_HOLD_SECONDS, CordInviteRedeemed, query_actor_holds_global_admin,
@@ -242,7 +243,13 @@ async fn newcomer_links_race_removals_and_purges_in_lock_order() {
     }
     scenario_a_purge_a_leave_and_an_accept(&pool, &cord).await;
     scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(&pool).await;
-    scenario_a_purge_of_the_newcomer_mid_fallback_accept(&pool, &cord).await;
+    for at in [
+        NewcomerPurge::Locked,
+        NewcomerPurge::Cascaded,
+        NewcomerPurge::After,
+    ] {
+        scenario_a_purge_of_the_newcomer_mid_fallback_accept(&pool, &cord, at).await;
+    }
     for racer in [LinkUse::Accept, LinkUse::Redeem] {
         for first in [RaceFirst::Remove, RaceFirst::Use] {
             scenario_a_remove_of_the_minter_races_a_use(&pool, &cord, admin, racer, first).await;
@@ -1101,7 +1108,7 @@ async fn scenario_a_tombstoned_minter_actor_ends_the_link(pool: &Pool, cord: &Co
     ));
 }
 
-/// A purged minter (a null `created_by`) fails closed.
+/// A purged minter fails closed: the link's `created_by` names nobody.
 async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
     let purged = seed_minter(pool, cord.id, "purged").await;
     let (purged_link, purged_id) = mint(pool, cord.id, purged, Some(3600), Some(3), true).await;
@@ -1118,7 +1125,7 @@ async fn scenario_a_purged_minter_fails_closed(pool: &Pool, cord: &CordRow) {
             &[&purged_id],
         )
         .await;
-        assert_eq!(created_by, None);
+        assert_eq!(created_by, Some(purged));
     }
     assert!(matches!(
         redeem(pool, &purged_link, "someone").await,
@@ -1145,8 +1152,8 @@ enum MinterRemoval {
     /// row (held by the guard already).
     Revoke,
     /// The spine's `account_purge`: the purge lock, the last-admin guard, the
-    /// account's `FOR UPDATE`, the invite void, then the delete, whose
-    /// cascade sets the link's `created_by` null.
+    /// account's `FOR UPDATE`, the invite void, then the delete, which
+    /// leaves the link's row as it was.
     Purge,
 }
 
@@ -1158,9 +1165,7 @@ enum MinterRemoval {
 /// last (the last-admin guard locks account, actor, grant), so the
 /// redemption takes the minter's account row before it reads the grant under
 /// its share lock: the other order would hold the grant while waiting on the
-/// account the removal holds while it waits on the grant. A purge's cascade
-/// also writes the link's row (its `created_by` goes null), so the
-/// redemption takes the account row before the link's too. The replay stalls
+/// account the removal holds while it waits on the grant. The replay stalls
 /// the removal between the two (a holder of the minter's actor row, which the
 /// guard locks between them), starts the redemption, then releases the stall.
 async fn scenario_a_removal_of_the_minter_mid_redeem(
@@ -1288,10 +1293,9 @@ enum NewcomerSignup {
 
 /// An accept racing a purge of the link's minter, on real row locks: the
 /// purge deletes the minter's unclaimed invites (one may be the redemption's,
-/// which a fallback accept locks with its redemption), its cascade deletes
-/// the minter's actor (the accept's grant names it as its `granted_by`, which
-/// keeps the purged id and so is not written), and sets the link's
-/// `created_by` null, writing the link's row. Accept
+/// which a fallback accept locks with its redemption) and the minter's actor
+/// (the accept's grant names it as its `granted_by` and the link as its
+/// `created_by`, which keep the purged id and so aren't written). Accept
 /// key-shares the minter's account row before the link's lock, and the
 /// purge takes that row `FOR UPDATE` before any of those writes, so one waits
 /// for the other and neither deadlocks: both commit. Held at the cord, the
@@ -1379,8 +1383,9 @@ async fn scenario_a_purge_of_the_minter_mid_accept(
     )
     .await;
     assert_eq!(
-        created_by, None,
-        "{label}: the purge nulled the link's minter"
+        created_by,
+        Some(minter),
+        "{label}: the link keeps its minter's id"
     );
 }
 
@@ -1484,42 +1489,128 @@ async fn scenario_a_purge_of_a_minter_who_renamed_the_cord_mid_accept(pool: &Poo
     assert_eq!(use_count(pool, link_id).await, 0);
 }
 
+/// Where a purge of the newcomer stands when their fallback accept starts.
+#[derive(Debug, Clone, Copy)]
+enum NewcomerPurge {
+    /// It holds the newcomer's account and has deleted nothing.
+    Locked,
+    /// It has deleted the account and the actor, uncommitted.
+    Cascaded,
+    /// It hasn't started, and comes while the accept is uncommitted.
+    After,
+}
+
 /// A fallback accept racing a purge of the newcomer accepting, on real row
 /// locks: the newcomer's signup claimed no invite, so the accept claims the
-/// redemption's for their account, a write naming the account the purge
-/// holds `FOR UPDATE`. Accept claims before its grant names the newcomer's
-/// actor, so it holds nothing the purge's delete of that actor waits on: the
-/// purge commits, and the accept fails on the account the purge removed,
-/// rather than one of the two deadlocking.
-async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(pool: &Pool, cord: &CordRow) {
-    let minter = seed_minter(pool, cord.id, "minting_for_the_purged").await;
+/// redemption's for their account. That claim names the account with no
+/// foreign key, so it waits on nothing, and the two first meet at the
+/// newcomer's actor, which the accept's grant names and the purge deletes.
+/// Neither order deadlocks: an accept that reaches the actor first commits
+/// and the purge takes its grant, and one that comes after the delete waits
+/// the purge out and fails on the removed actor, writing nothing.
+async fn scenario_a_purge_of_the_newcomer_mid_fallback_accept(
+    pool: &Pool,
+    cord: &CordRow,
+    at: NewcomerPurge,
+) {
+    let label = format!("{at:?}").to_lowercase();
+    let minter = seed_minter(pool, cord.id, &format!("minting_{label}")).await;
     let (link, link_id) = mint(pool, cord.id, minter, Some(3600), Some(3), true).await;
-    redeem(pool, &link, "purged_mid_accept_newcomer")
+    let username = format!("newcomer_{label}");
+    let signup_invite = redeem(pool, &link, &username)
         .await
-        .expect("redeem");
+        .expect("redeem")
+        .redemption
+        .signup_invite_id
+        .expect("the reservation");
     // open signup: an account with the username, the invite left unclaimed
-    let newcomer = seed_actor(pool, "purged_mid_accept_newcomer").await;
+    let newcomer = seed_actor(pool, &username).await;
     let newcomer_account = account_of(pool, newcomer).await;
 
-    let accepted = purge_first(
+    let joins = match at {
+        NewcomerPurge::Locked => {
+            let remover = Remover::seed(pool).await;
+            held_tx!(pool, purge);
+            remover
+                .lock(&purge, newcomer_account)
+                .await
+                .expect("the purge's locks");
+            tokio::time::timeout(Duration::from_secs(10), accept(pool, &link, newcomer))
+                .await
+                .expect("the accept waits on nothing the purge holds")
+                .expect("the accept commits");
+            remover
+                .cascade(&purge, newcomer_account)
+                .await
+                .expect("the purge's cascade");
+            purge.commit().await.expect("the purge commits");
+            true
+        }
+        NewcomerPurge::Cascaded => {
+            let remover = Remover::seed(pool).await;
+            held_tx!(pool, purge);
+            remover
+                .lock(&purge, newcomer_account)
+                .await
+                .expect("the purge's locks");
+            remover
+                .cascade(&purge, newcomer_account)
+                .await
+                .expect("the purge's cascade");
+            let accepting = tokio::spawn({
+                let pool = pool.clone();
+                async move { accept(&pool, &link, newcomer).await }
+            });
+            let accepted = commit_once_waited_on(
+                pool,
+                purge,
+                accepting,
+                "the accept's grant waits on the deleted actor",
+            )
+            .await;
+            let Err(CordInviteError::Db(CellError::Db(e))) = &accepted else {
+                panic!("the accept fails on the removed actor: {accepted:?}");
+            };
+            assert_eq!(
+                e.code(),
+                Some(&SqlState::FOREIGN_KEY_VIOLATION),
+                "the accept fails on the removed actor, not a deadlock: {e:?}"
+            );
+            false
+        }
+        NewcomerPurge::After => {
+            held_tx!(pool, accepting);
+            query_cord_invite_accept(&accepting, &hash_cord_invite_token(&link), newcomer)
+                .await
+                .expect("accept");
+            purge_second(
+                pool,
+                accepting,
+                newcomer_account,
+                "the purge waits on the actor the accept's grant names",
+            )
+            .await;
+            true
+        }
+    };
+
+    let grants: i64 = query_scalar(
         pool,
-        newcomer_account,
-        "the accept waits on the newcomer's account",
-        {
-            let pool = pool.clone();
-            async move { accept(&pool, &link, newcomer).await }
-        },
+        "SELECT COUNT(*) FROM role_grant WHERE actor_id = $1",
+        &[&newcomer],
     )
     .await;
-    let Err(CordInviteError::Db(CellError::Db(e))) = &accepted else {
-        panic!("the accept fails on the removed account: {accepted:?}");
-    };
+    assert_eq!(grants, 0, "{label}: no grant outlives the newcomer");
     assert_eq!(
-        e.code(),
-        Some(&SqlState::FOREIGN_KEY_VIOLATION),
-        "the accept fails on the removed account, not a deadlock: {e:?}"
+        claimed_by(pool, signup_invite).await,
+        joins.then_some(newcomer_account),
+        "{label}: a claim that committed keeps the purged id"
     );
-    assert_eq!(use_count(pool, link_id).await, 1, "only the redeem's use");
+    assert_eq!(
+        use_count(pool, link_id).await,
+        1,
+        "{label}: only the redeem's use"
+    );
 }
 
 /// A closed or expired link never says whether a username is free.

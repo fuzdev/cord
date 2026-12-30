@@ -43,8 +43,8 @@
 //! answers that message, writing nothing (whatever body it carries), so a
 //! send retried after a lost answer posts once, and a reader catching up
 //! can tell its own message by it. One deleted since is answered as its
-//! tombstone. A purge nulls the author, after which no one can repeat their
-//! nonce; rows with a null author never collide.
+//! tombstone. A purged author's messages keep their id, which no other actor
+//! ever has, so no one can repeat their nonces.
 //!
 //! **Edits and deletes.** A message's author may replace its body
 //! ([`query_cord_chat_message_update`]); nobody else may, and a purged
@@ -166,14 +166,16 @@
 //! An edit, a delete, or a reaction takes the counter to change a message,
 //! then the message's row `FOR NO KEY UPDATE`, by its id and space, and
 //! applies the rules to the locked row. Two changes to one message run one at
-//! a time from its row, the second reading what the first wrote. A purge's
-//! cascade nulls `author_id` and `deleted_by` with an update of the row: the
-//! author's own edit or delete holds the author's account first, so a purge
-//! is waited out (the gate then finds no member) or waits for it; a
-//! moderator's delete locks the author's account too, before the counter
-//! (below), so it either waits there until the purge commits, then reads the
-//! author nulled (a purged author's message), or holds the account first and
-//! makes the purge wait for it. The author's role, which a moderated delete
+//! a time from its row, the second reading what the first wrote. A purge
+//! never writes the row, whose `author_id` and `deleted_by` have no foreign
+//! key, but it deletes the author's grants, and their held edit of the
+//! message and reactions on it: the author's own edit or delete holds the
+//! author's account first, so a purge is waited out (the gate then finds no
+//! member) or waits for it; a moderator's delete locks the author's account
+//! too, before the counter (below), so it either waits there until the purge
+//! commits, then finds the author with no role here (a purged author's
+//! message), or holds the account first and makes the purge wait for it. The
+//! author's role, which a moderated delete
 //! weighs (live, else their newest grant's), is a plain read with no lock, as
 //! the actor's own is: the other managing writes read roles afresh without
 //! the cord's lock too, and a role change that commits after the read
@@ -206,28 +208,27 @@
 //! have reacted, and an account with several actors may have several rows), so
 //! it locks their accounts first and never meets a purge there midway. After
 //! the gate it reads the author's account with no lock and locks it `FOR KEY
-//! SHARE`, before the counter: a purge of the author, which writes the
-//! message's row, is waited out holding nothing it needs, or waits at the
-//! account. Then, holding the message's row, it locks `FOR KEY SHARE`, in id
-//! order, the accounts of every actor with a mention or reaction row on the
-//! message, before it drops either. Under the row lock those rows only shrink
-//! (every verb that writes them holds the row; a purge only deletes), so the
-//! set read is the set dropped. A purge of one of those accounts that holds it
-//! first is waited out while the delete holds the row, which that purge doesn't
-//! write (the author's account is held already, so it's another's); one that
-//! comes after waits at the account until the delete commits, its cascade then
-//! finding the rows gone. No edge is added: `FOR KEY SHARE` meets only a purge.
-//! It drops the message's attachment rows too, which need no account: no
-//! purge's cascade reaches them.
+//! SHARE`, before the counter: a purge of the author, which deletes their held
+//! edit of the message as the delete does, is waited out holding nothing it
+//! needs, or waits at the account. Then, holding the message's row, it locks
+//! `FOR KEY SHARE`, in id order, the accounts of every actor with a mention or
+//! reaction row on the message, before it drops either. Under the row lock
+//! those rows only shrink (every verb that writes them holds the row; a purge
+//! only deletes), so the set read is the set dropped. A purge of one of those
+//! accounts that holds it first is waited out while the delete holds the row,
+//! which that purge doesn't write (the author's account is held already, so
+//! it's another's); one that comes after waits at the account until the delete
+//! commits, its cascade then finding the rows gone. No edge is added: `FOR KEY
+//! SHARE` meets only a purge. It drops the message's attachment rows too, which
+//! need no account: no purge's cascade reaches them.
 //!
 //! A reaction inserts or deletes only its own actor's row on the message,
 //! after the row lock; the insert's foreign-key `KEY SHARE` locks fall on the
 //! message's row, which it holds, and the reactor's actor, whose account it
 //! holds. So a purge of the reactor is waited out at the account, or waits
 //! there for the reaction to commit, its cascade then taking the new row; a
-//! purge of anyone else never touches the reactor's row, and one of the
-//! author meets the reaction at the message's row, one waiting for the other
-//! with nothing else between them, as for a moderator's delete. A reaction
+//! purge of anyone else, the author included, touches neither the reactor's
+//! row nor the message's. A reaction
 //! and an edit or a delete of the message run one at a time from its row. No
 //! edge is added.
 //!
@@ -339,7 +340,7 @@ pub struct CordChatMessageRow {
     pub space_id: Uuid,
     /// Its place in the space, from `1`.
     pub seq: i64,
-    /// The actor who wrote it; `None` once that actor is purged.
+    /// The actor who wrote it, purged since or not; `None` names nobody.
     pub author_id: Option<Uuid>,
     /// Empty once the message is deleted.
     pub body: String,
@@ -347,8 +348,8 @@ pub struct CordChatMessageRow {
     pub created_at: String,
     pub edited_at: Option<String>,
     pub deleted_at: Option<String>,
-    /// Who deleted it; `None` while it isn't deleted, or once that actor is
-    /// purged. Never on the wire.
+    /// Who deleted it, purged since or not; `None` while it isn't deleted.
+    /// Never on the wire.
     pub deleted_by: Option<Uuid>,
     /// The author's client's key for it, unique per author and space (module
     /// doc); a message written before nonces existed has a random one.
@@ -357,8 +358,7 @@ pub struct CordChatMessageRow {
     /// and for the delete.
     pub revision: i32,
     /// Once deleted, whether its author deleted it (`false`: an owner or
-    /// steward did); `None` while it isn't deleted. Outlives a purge of
-    /// either.
+    /// steward did); `None` while it isn't deleted.
     pub deleted_by_author: Option<bool>,
     /// The actors it mentions, sorted, from `cord_chat_mention` (module doc
     /// §Mentions); empty once deleted. Not a column: `decode_message_row`
@@ -942,7 +942,7 @@ enum CordChatMessageChange<'a> {
     /// and approval asked.
     Edit { body: &'a str },
     /// A delete: the author's account, ahead of the counter, since a purge
-    /// of it writes the message's row (module doc §Locks).
+    /// of it deletes rows the delete drops (module doc §Locks).
     Delete,
     /// A reaction added or removed: nothing more.
     React,

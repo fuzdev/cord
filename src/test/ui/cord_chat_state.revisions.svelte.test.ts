@@ -89,21 +89,10 @@ describe('CordChatState revisions', () => {
 		assert.isNotNull(entry_of(chat, 2).message.deleted_at);
 	});
 
-	test("an equal revision replaces it, as a purge nulls its author's without one", async () => {
-		const { chat } = await open([message(1)]);
-		push(chat, { ...message(1), author_id: null });
-		assert.isNull(entry_of(chat, 1).message.author_id);
-	});
-
-	test('a null author held stays over a copy at the same revision that names one', async () => {
-		const { chat, finds } = await open([{ ...message(2), author_id: null }, message(1)]);
-		// a page read before the purge, answered after it
-		const refetched = chat.fetch();
-		finds[1]!.answer({ messages: [message(2), message(1)], has_more: false });
-		await refetched;
-		assert.isNull(entry_of(chat, 2).message.author_id);
-		push(chat, to_edited({ ...message(2), author_id: null }));
-		assert.strictEqual(entry_of(chat, 2).body, 'm2 again', 'a higher revision still replaces it');
+	test('an equal revision replaces it, as a purge takes a mention without one', async () => {
+		const { chat } = await open([{ ...message(1), mentions: [ME] }]);
+		push(chat, message(1));
+		assert.deepEqual(entry_of(chat, 1).message.mentions, []);
 	});
 
 	test('a push older than the earliest loaded is dropped while earlier ones are still to load', async () => {

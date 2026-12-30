@@ -12,7 +12,7 @@
 //! isn't a live chat space of the cord (another cord's, a line, a deleted
 //! one, a missing one) gets `cord_space_not_found`, by membership as the
 //! database has it, so a removed member is refused; a purge of an author
-//! keeps their messages with the author nulled; and a nonce makes a create
+//! keeps their messages and who wrote and deleted them; and a nonce makes a create
 //! idempotent per author and space, a repeat answering the first message
 //! (waiting at the counter for it, which only PostgreSQL shows), while
 //! purged authors' nonces never collide. Edits and deletes: an edit keeps
@@ -974,11 +974,16 @@ async fn scenario_a_removed_member_is_refused(world: &World, cord: Uuid, table: 
     );
 }
 
+/// A purge of an author keeps their messages as they were, the ids of who
+/// wrote and who deleted them included, though they name nobody now.
 async fn scenario_a_purge_keeps_the_messages(world: &World, cord: Uuid, owner: Uuid) {
     let space = world.space(owner, cord, "chat", "the guestbook").await;
     let guest = seed_actor(&world.pool, "chat_guest").await;
     add_member(&world.pool, cord, guest, CordRole::Member).await;
     let written = world.send(guest, cord, space, "thanks for having me").await;
+    let regretted = world.send(guest, cord, space, "never mind").await;
+    let tombstone =
+        assert_rpc_ok(world.delete(guest, cord, space, &regretted).await)["message"].clone();
     let account = account_of(&world.pool, guest).await;
     Remover::seed(&world.pool)
         .await
@@ -994,9 +999,16 @@ async fn scenario_a_purge_keeps_the_messages(world: &World, cord: Uuid, owner: U
             )
             .await,
     );
-    let mut kept = written;
-    kept["author_id"] = Value::Null;
-    assert_eq!(listed["messages"], json!([kept]));
+    assert_eq!(written["author_id"], json!(guest));
+    assert_eq!(listed["messages"], json!([tombstone, written]));
+    let regretted_id: Uuid = serde_json::from_value(regretted["id"].clone()).expect("an id");
+    let deleted_by: Option<Uuid> = query_scalar(
+        &world.pool,
+        "SELECT deleted_by FROM cord_chat_message WHERE id = $1",
+        &[&regretted_id],
+    )
+    .await;
+    assert_eq!(deleted_by, Some(guest));
 }
 
 /// A create repeating its author's nonce in a space answers the message
@@ -1042,12 +1054,12 @@ async fn scenario_a_nonce_makes_a_create_idempotent(
     assert_eq!(next["seq"], 3);
 }
 
-/// Two authors' messages under one nonce in one space both survive the
-/// purges that null their authors: the uniqueness is per live author, and
-/// null authors never collide.
+/// Two authors' messages under one nonce in one space both survive their
+/// authors' purges: the uniqueness is per author, and each keeps its own.
 async fn scenario_purged_authors_never_collide(world: &World, cord: Uuid, owner: Uuid) {
     let space = world.space(owner, cord, "chat", "the shared nonce").await;
     let mut accounts = Vec::new();
+    let mut guests = Vec::new();
     for name in ["nonce_guest_a", "nonce_guest_b"] {
         let guest = seed_actor(&world.pool, name).await;
         add_member(&world.pool, cord, guest, CordRole::Member).await;
@@ -1061,6 +1073,7 @@ async fn scenario_purged_authors_never_collide(world: &World, cord: Uuid, owner:
                 .await,
         );
         accounts.push(account_of(&world.pool, guest).await);
+        guests.push(json!(guest));
     }
     let remover = Remover::seed(&world.pool).await;
     for account in accounts {
@@ -1087,8 +1100,8 @@ async fn scenario_purged_authors_never_collide(world: &World, cord: Uuid, owner:
     assert_eq!(
         kept,
         [
-            (&Value::Null, &json!("shared")),
-            (&Value::Null, &json!("shared"))
+            (&guests[1], &json!("shared")),
+            (&guests[0], &json!("shared"))
         ]
     );
 }
@@ -2614,7 +2627,7 @@ async fn scenario_a_write_waits_out_a_purge_of_its_author(world: &World) {
 }
 
 /// The write holds the author's account first: the purge waits on it, then
-/// commits after it, nulling the new message's author.
+/// commits after it, the new message keeping its author's id.
 async fn scenario_a_purge_waits_out_a_write_of_its_author(world: &World) {
     let pool = &world.pool;
     let owner = seed_actor(pool, "write_first_owner").await;
@@ -2638,7 +2651,7 @@ async fn scenario_a_purge_waits_out_a_write_of_its_author(world: &World) {
             .await,
     );
     assert_eq!(listed["messages"][0]["id"], json!(message.id));
-    assert_eq!(listed["messages"][0]["author_id"], Value::Null);
+    assert_eq!(listed["messages"][0]["author_id"], json!(author));
     assert_eq!(listed["messages"][0]["body"], "just in time");
 }
 
@@ -2924,12 +2937,13 @@ async fn scenario_an_edit_waits_out_a_purge_of_its_author(world: &World) {
     let kept = message_row(pool, message.id).await;
     assert_eq!(
         (kept.0, kept.1.as_str(), kept.2),
-        (None, "as first written", 0)
+        (Some(author), "as first written", 0)
     );
 }
 
 /// The edit holds the author's account and the message first: the purge
-/// waits on it, then commits after it, nulling the edited message's author.
+/// waits on it, then commits after it, the edited message keeping its author's
+/// id.
 async fn scenario_a_purge_waits_out_an_edit_of_its_author(world: &World) {
     let pool = &world.pool;
     let (cord, space, author, account, message) =
@@ -2953,7 +2967,10 @@ async fn scenario_a_purge_waits_out_an_edit_of_its_author(world: &World) {
     assert!(edited.written().expect("written").written.is_some());
     purge_second(pool, edit, account, "the purge waits on the edit").await;
     let kept = message_row(pool, message.id).await;
-    assert_eq!((kept.0, kept.1.as_str(), kept.2), (None, "just in time", 1));
+    assert_eq!(
+        (kept.0, kept.1.as_str(), kept.2),
+        (Some(author), "just in time", 1)
+    );
 }
 
 /// The races between a moderator's delete and a purge of the message's
@@ -2975,15 +2992,15 @@ async fn steward_of(world: &World, cord: Uuid, name: &str) -> (Uuid, Uuid) {
     (steward, account)
 }
 
-/// The purge holds the author's account and has nulled the message's
-/// author, uncommitted: a steward's delete of a steward's message waits on
-/// the author's account, then reads its author gone, a purged author's
+/// The purge holds the author's account and has deleted their grants,
+/// uncommitted: a steward's delete of a steward's message waits on the
+/// author's account, then finds they hold no role here, a purged author's
 /// message, which any steward may delete.
 async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &World) {
     let pool = &world.pool;
     // the author a steward, whose message another steward may not delete
     // while they're in the cord or after they leave
-    let (cord, space, _, account, message) =
+    let (cord, space, author, account, message) =
         authored(world, "purge_then_delete", CordRole::Steward).await;
     let (steward, steward_account) = steward_of(world, cord, "purge_then_delete_steward").await;
     let target = CordChatMessageTarget {
@@ -3027,17 +3044,17 @@ async fn scenario_a_moderated_delete_waits_out_a_purge_of_the_author(world: &Wor
         .expect("the delete task")
         .expect("the delete commits");
     assert!(deleted.written.is_some_and(|w| w.moderated));
-    assert_eq!(deleted.message.author_id, None);
+    assert_eq!(deleted.message.author_id, Some(author));
     assert_eq!(deleted.message.deleted_by_author, Some(false));
     assert_eq!(deleted.message.body, "");
 }
 
 /// The steward's delete holds the author's account and the message's row
-/// first: the purge waits on it, then commits after, nulling the
-/// tombstone's author, which still says its author didn't take it down.
+/// first: the purge waits on it, then commits after, the tombstone keeping
+/// its author's id and still saying its author didn't take it down.
 async fn scenario_a_purge_waits_out_a_moderated_delete(world: &World) {
     let pool = &world.pool;
-    let (cord, space, _, account, message) =
+    let (cord, space, author, account, message) =
         authored(world, "delete_then_purge", CordRole::Member).await;
     let (steward, steward_account) = steward_of(world, cord, "delete_then_purge_steward").await;
     held_tx!(pool, delete, delete_pid);
@@ -3073,7 +3090,7 @@ async fn scenario_a_purge_waits_out_a_moderated_delete(world: &World) {
         .expect("the purge task")
         .expect("the purge commits");
     let kept = message_row(pool, message.id).await;
-    assert_eq!((kept.0, kept.1.as_str(), kept.2), (None, "", 1));
+    assert_eq!((kept.0, kept.1.as_str(), kept.2), (Some(author), "", 1));
     assert_eq!(kept.3, Some(false));
 }
 

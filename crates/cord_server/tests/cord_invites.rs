@@ -31,12 +31,15 @@ use cord_server::cord_member_queries::{
 };
 use cord_server::cord_queries::CordRow;
 use cord_server::invite::queries::{
-    CORD_INVITE_END_REASON_MINTER_LOST_AUTHORITY, CordInviteError, CordInviteStatus,
-    hash_cord_invite_token, query_cord_invite_find, query_cord_invite_revoke,
+    CORD_INVITE_END_REASON_MINTER_LOST_AUTHORITY, CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS,
+    CordInviteError, CordInviteStatus, hash_cord_invite_token, query_cord_invite_find,
+    query_cord_invite_lock_with_minter_account, query_cord_invite_minter_lost_authority,
+    query_cord_invite_revoke,
 };
 use cord_server::invite::sweep::cord_invite_end_pass;
 use cord_server::roles::CORD_SCOPE_KIND;
 use fuz_auth::AuditEmitter;
+use fuz_cell::CellError;
 use fuz_db::{ActionDb, Pool};
 use fuz_testing::{execute_sql, in_tx, query_scalar, seed_actor};
 use uuid::Uuid;
@@ -67,6 +70,7 @@ async fn invite_links_admit_existing_accounts() {
     scenario_the_list(&pool, &cord, &[expiring_id, revokable_id, invite_id]).await;
     scenario_a_deleted_cord_takes_its_links(&pool, &cord, owner, third).await;
     scenario_a_purged_minters_link_is_dead(&pool).await;
+    scenario_the_accept_lock_refuses_another_minter(&pool).await;
     scenario_the_member_verbs_end_a_managers_links(&pool).await;
     scenario_a_deleted_minter_ends_at_use_then_by_the_sweep(&pool).await;
     scenario_accepts_never_overshoot_max_uses(&pool).await;
@@ -362,8 +366,8 @@ async fn scenario_a_deleted_cord_takes_its_links(
     assert_eq!(left, 0, "links cascade with their cord");
 }
 
-/// A purged minter's link is dead: its `created_by` is null, and accept
-/// refuses it as revoked.
+/// A purged minter's link is dead: its `created_by` still names them, accept
+/// refuses it as revoked, and one end pass stamps it, leaving the next nothing.
 async fn scenario_a_purged_minters_link_is_dead(pool: &Pool) {
     let minter = seed_actor(pool, "minter").await;
     let joiner = seed_actor(pool, "joiner").await;
@@ -381,13 +385,62 @@ async fn scenario_a_purged_minters_link_is_dead(pool: &Pool) {
             &[&kept_id],
         )
         .await;
-        assert_eq!(created_by, None);
+        assert_eq!(created_by, Some(minter));
     }
-    assert!(matches!(
-        accept(pool, &kept_token, joiner).await,
-        Err(CordInviteError::Revoked)
-    ));
+    let accepted = accept(pool, &kept_token, joiner).await;
+    assert!(
+        matches!(accepted, Err(CordInviteError::Revoked)),
+        "{accepted:?}"
+    );
     assert_eq!(cord_grant_count(pool, kept.id, joiner).await, 0);
+
+    assert_eq!(status_of(pool, &kept_token).await, CordInviteStatus::Active);
+    let audit = Arc::new(AuditEmitter::new(pool.clone(), Arc::default()));
+    let ended = cord_invite_end_pass(pool, &audit).await;
+    assert!(ended.iter().any(|e| e.invite_id == kept_id), "{ended:?}");
+    assert_eq!(
+        status_of(pool, &kept_token).await,
+        CordInviteStatus::Revoked
+    );
+    let client = pool.get().await.expect("pool.get");
+    let left =
+        query_cord_invite_minter_lost_authority(&client, CORD_INVITE_NEWCOMER_ACCEPT_GRACE_SECONDS)
+            .await
+            .expect("select the links to end");
+    assert!(!left.contains(&kept_id), "{left:?}");
+}
+
+/// Accept's lock takes the minter the caller read before it: a link that names
+/// another by then refuses as a broken invariant, and one that names nobody
+/// passes, for the minter check to refuse.
+async fn scenario_the_accept_lock_refuses_another_minter(pool: &Pool) {
+    let minter = seed_actor(pool, "read_minter").await;
+    let other = seed_actor(pool, "other_minter").await;
+    let cord = create_cord(pool, "the gate", minter).await;
+    let (token, id) = mint(pool, cord.id, minter, None, None, false).await;
+    let hash = hash_cord_invite_token(&token);
+    let read = |read: Option<Uuid>| {
+        let hash = hash.clone();
+        async move {
+            in_tx!(pool, |tx| query_cord_invite_lock_with_minter_account(
+                &tx, &hash, read
+            ))
+        }
+    };
+    let locked = read(Some(minter)).await.expect("the lock");
+    assert_eq!(locked.expect("the link").id, id);
+    for stale in [Some(other), None] {
+        let refused = read(stale).await;
+        assert!(matches!(refused, Err(CellError::Decode(_))), "{refused:?}");
+    }
+    execute_sql(
+        pool,
+        "UPDATE cord_invite SET created_by = NULL WHERE id = $1",
+        &[&id],
+    )
+    .await;
+    let locked = read(Some(minter)).await.expect("the lock");
+    assert_eq!(locked.expect("the link").created_by, None);
 }
 
 /// Remove, demotion to member, and leave each end the member's links on the

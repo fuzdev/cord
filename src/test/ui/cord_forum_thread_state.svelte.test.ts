@@ -640,16 +640,10 @@ describe('CordForumThreadState holding what others write', () => {
 		assert.strictEqual(state.tree.loaded_through_seq, 2, 'a push never moves the cursor');
 	});
 
-	test('a post shown takes its newer copy in place, and a null author stays', async () => {
+	test('a post shown takes its newer copy in place', async () => {
 		const { state, push } = await open_live([post(1, null, 0), post(2, 1, 1, by_bea)]);
-		push(post(2, 1, 1, { author_id: null }), thread_at(1, 2, { author_id: null }));
-		assert.isNull(state.tree.posts.get(id(2))!.author_id);
-		assert.isNull(state.thread!.author_id);
-		// written before the purge, arriving after it, newer in all else
 		push(post(2, 1, 1, { ...by_bea, revision: 1, body: 'edited' }), thread_at(2, 3));
 		assert.strictEqual(state.tree.posts.get(id(2))!.body, 'edited');
-		assert.isNull(state.tree.posts.get(id(2))!.author_id);
-		assert.isNull(state.thread!.author_id);
 		assert.strictEqual(state.thread!.reply_count, 2);
 		assert.strictEqual(state.tree.waiting.size, 0);
 	});

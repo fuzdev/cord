@@ -982,8 +982,8 @@ pub(crate) async fn query_cord_member_ever<C: GenericClient + ?Sized>(
 /// against the author's live role, else against the role of the author's
 /// newest cord grant (a former member, or a soft-deleted actor or account,
 /// judged as a ban judges them), and by any owner or steward once the author
-/// is purged (`None`). Plain reads with no lock (a chat delete's,
-/// `crate::cord_chat_queries` §Locks).
+/// is purged, their grants gone with them. Plain reads with no lock (a chat
+/// delete's, `crate::cord_chat_queries` §Locks).
 ///
 /// # Errors
 ///
@@ -1003,8 +1003,8 @@ pub(crate) async fn query_cord_may_moderate<C: GenericClient + ?Sized>(
             .await?
             .map(|(_, last)| last),
     };
-    // an author who never held a role here can't have written in the cord;
-    // read as purged if one ever turns up
+    // an author with no grant here is purged: whoever wrote in the cord held
+    // one, and nothing else deletes it
     Ok(author_role.map_or_else(|| role.can_manage(), |author| role.can_remove(author)))
 }
 

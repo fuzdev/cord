@@ -31,8 +31,8 @@
 //! UPDATE` before it deletes the account's actors (the spine's contract in
 //! `fuz_auth::account_queries`): a purge that commits first is waited out, and
 //! the gate then finds no member, while a write that holds the row first makes
-//! the purge wait until it commits, after which the purge's cascade nulls the
-//! new row's `author_id` like the rest. `FOR KEY SHARE` conflicts with nothing
+//! the purge wait until it commits, the new row's `author_id` then naming
+//! nobody like the rest. `FOR KEY SHARE` conflicts with nothing
 //! else the spine takes on the row, so a write never waits on a login or a
 //! soft delete.
 //!
@@ -210,12 +210,12 @@ pub async fn query_cord_space_write_gate<C: GenericClient + ?Sized>(
 /// Lock `FOR KEY SHARE` the account that wrote the row `id` of the space, a
 /// delete's step between the gate and the counter.
 ///
-/// A purge of the author writes the row, so the delete waits it out before
-/// the counter, or makes it wait, never meeting it at the row. The author is
-/// read unlocked, then locked: a purge that commits meanwhile is waited out
-/// here, holding nothing it writes, and nulls the author the caller then
-/// reads under the counter. A row the space doesn't hold, or one whose author
-/// is purged, locks nothing.
+/// A purge of the author never writes the row, but it deletes the author's
+/// held edit of it, and their reactions to a message, which the delete drops
+/// too. So the delete waits the purge out before the counter, or makes it
+/// wait at the account, never meeting it midway through those rows. The
+/// author is read unlocked, then locked, and never changes. A row the space
+/// doesn't hold, or one whose author is purged, locks nothing.
 ///
 /// # Errors
 ///

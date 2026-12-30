@@ -326,7 +326,6 @@ constraint auth_session.auth_session_account_id_fkey type=f validated=t deferrab
 constraint auth_session.auth_session_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint bootstrap_lock.bootstrap_lock_id_check type=c validated=t deferrable=f deferred=f CHECK ((id = 1))
 constraint bootstrap_lock.bootstrap_lock_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
-constraint cell.cell_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
 constraint cell.cell_parent_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (parent_id) REFERENCES cell(id) ON DELETE SET NULL
 constraint cell.cell_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint cell.cell_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
@@ -346,7 +345,6 @@ constraint cell_item.cell_item_pkey type=p validated=t deferrable=f deferred=f P
 constraint cord_ban.cord_ban_account_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (account_id) REFERENCES account(id) ON DELETE CASCADE
 constraint cord_ban.cord_ban_banned_as_manager type=c validated=t deferrable=f deferred=f CHECK ((banned_as = ANY (ARRAY['cord_owner'::text, 'cord_steward'::text])))
 constraint cord_ban.cord_ban_cord_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cord_id) REFERENCES cell(id) ON DELETE CASCADE
-constraint cord_ban.cord_ban_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
 constraint cord_ban.cord_ban_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (cord_id, account_id)
 constraint cord_chat_attachment.cord_chat_attachment_hash_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (hash) REFERENCES fact(hash) ON DELETE RESTRICT
 constraint cord_chat_attachment.cord_chat_attachment_message_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (message_id) REFERENCES cord_chat_message(id) ON DELETE CASCADE
@@ -358,10 +356,8 @@ constraint cord_chat_mention.cord_chat_mention_message_id_fkey type=f validated=
 constraint cord_chat_mention.cord_chat_mention_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (message_id, actor_id)
 constraint cord_chat_mention.cord_chat_mention_seq_positive type=c validated=t deferrable=f deferred=f CHECK ((seq > 0))
 constraint cord_chat_mention.cord_chat_mention_space_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (space_id) REFERENCES cell(id) ON DELETE CASCADE
-constraint cord_chat_message.cord_chat_message_author_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (author_id) REFERENCES actor(id) ON DELETE SET NULL
 constraint cord_chat_message.cord_chat_message_deleted_body_empty type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) OR (body = ''::text)))
 constraint cord_chat_message.cord_chat_message_deleted_by_author_paired type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) = (deleted_by_author IS NULL)))
-constraint cord_chat_message.cord_chat_message_deleted_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (deleted_by) REFERENCES actor(id) ON DELETE SET NULL
 constraint cord_chat_message.cord_chat_message_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint cord_chat_message.cord_chat_message_reaction_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((reaction_revision >= 0))
 constraint cord_chat_message.cord_chat_message_revision_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((revision >= 0))
@@ -381,11 +377,9 @@ constraint cord_chat_space.cord_chat_space_space_id_fkey type=f validated=t defe
 constraint cord_forum_mention.cord_forum_mention_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
 constraint cord_forum_mention.cord_forum_mention_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (post_id, actor_id)
 constraint cord_forum_mention.cord_forum_mention_post_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (post_id) REFERENCES cord_forum_post(id) ON DELETE CASCADE
-constraint cord_forum_post.cord_forum_post_author_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (author_id) REFERENCES actor(id) ON DELETE SET NULL
 constraint cord_forum_post.cord_forum_post_changed_from_seq type=c validated=t deferrable=f deferred=f CHECK ((changed_seq >= seq))
 constraint cord_forum_post.cord_forum_post_deleted_body_empty type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) OR (body = ''::text)))
 constraint cord_forum_post.cord_forum_post_deleted_by_author_paired type=c validated=t deferrable=f deferred=f CHECK (((deleted_at IS NULL) = (deleted_by_author IS NULL)))
-constraint cord_forum_post.cord_forum_post_deleted_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (deleted_by) REFERENCES actor(id) ON DELETE SET NULL
 constraint cord_forum_post.cord_forum_post_depth_from_parent type=c validated=t deferrable=f deferred=f CHECK (((parent_id IS NULL) = (depth = 0)))
 constraint cord_forum_post.cord_forum_post_depth_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((depth >= 0))
 constraint cord_forum_post.cord_forum_post_parent_fk type=f validated=t deferrable=f deferred=f FOREIGN KEY (thread_id, parent_id) REFERENCES cord_forum_post(thread_id, id) ON DELETE CASCADE
@@ -438,7 +432,6 @@ constraint cord_hold_attachment.cord_hold_attachment_ordinal_bounded type=c vali
 constraint cord_hold_attachment.cord_hold_attachment_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (hold_id, ordinal)
 constraint cord_hold_attachment.cord_hold_attachment_size_nonnegative type=c validated=t deferrable=f deferred=f CHECK ((size >= 0))
 constraint cord_invite.cord_invite_cord_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cord_id) REFERENCES cell(id) ON DELETE CASCADE
-constraint cord_invite.cord_invite_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
 constraint cord_invite.cord_invite_max_uses_positive type=c validated=t deferrable=f deferred=f CHECK (((max_uses IS NULL) OR (max_uses > 0)))
 constraint cord_invite.cord_invite_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint cord_invite.cord_invite_role_member type=c validated=t deferrable=f deferred=f CHECK ((role = 'cord_member'::text))
@@ -468,8 +461,6 @@ constraint fact_holder.fact_holder_hash_fkey type=f validated=t deferrable=f def
 constraint fact_holder.fact_holder_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (actor_id, hash)
 constraint fact_ref.fact_ref_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (source_hash, target_hash)
 constraint fact_ref.fact_ref_source_hash_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (source_hash) REFERENCES fact(hash) ON DELETE CASCADE
-constraint invite.invite_claimed_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (claimed_by) REFERENCES account(id) ON DELETE SET NULL
-constraint invite.invite_created_by_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (created_by) REFERENCES actor(id) ON DELETE SET NULL
 constraint invite.invite_has_identifier type=c validated=t deferrable=f deferred=f CHECK (((email IS NOT NULL) OR (username IS NOT NULL)))
 constraint invite.invite_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint memo.memo_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (fn_id, input_hash)
@@ -479,7 +470,6 @@ constraint role_grant.role_grant_scope_kind_paired type=c validated=t deferrable
 constraint role_grant_offer.role_grant_offer_from_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (from_actor_id) REFERENCES actor(id) ON DELETE CASCADE
 constraint role_grant_offer.role_grant_offer_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
 constraint role_grant_offer.role_grant_offer_reason_iff_declined type=c validated=t deferrable=f deferred=f CHECK (((decline_reason IS NULL) OR (declined_at IS NOT NULL)))
-constraint role_grant_offer.role_grant_offer_resulting_role_grant_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (resulting_role_grant_id) REFERENCES role_grant(id) ON DELETE SET NULL
 constraint role_grant_offer.role_grant_offer_role_grant_iff_accepted type=c validated=t deferrable=f deferred=f CHECK (((accepted_at IS NOT NULL) = (resulting_role_grant_id IS NOT NULL)))
 constraint role_grant_offer.role_grant_offer_scope_kind_paired type=c validated=t deferrable=f deferred=f CHECK (((scope_kind IS NULL) = (scope_id IS NULL)))
 constraint role_grant_offer.role_grant_offer_single_terminal type=c validated=t deferrable=f deferred=f CHECK (((((((accepted_at IS NOT NULL))::integer + ((declined_at IS NOT NULL))::integer) + ((retracted_at IS NOT NULL))::integer) + ((superseded_at IS NOT NULL))::integer) <= 1))
@@ -698,7 +688,7 @@ index cell.idx_cell_created_by valid=t ready=t CREATE INDEX idx_cell_created_by 
 index cell.idx_cell_kind valid=t ready=t CREATE INDEX idx_cell_kind ON public.cell USING btree (kind) WHERE (deleted_at IS NULL)
 index cell.idx_cell_parent valid=t ready=t CREATE INDEX idx_cell_parent ON public.cell USING btree (parent_id, created_at, id) WHERE (deleted_at IS NULL)
 index cell.idx_cell_path_unique valid=t ready=t CREATE UNIQUE INDEX idx_cell_path_unique ON public.cell USING btree (path) WHERE ((path IS NOT NULL) AND (deleted_at IS NULL))
-index cell.idx_cell_refs valid=t ready=t CREATE INDEX idx_cell_refs ON public.cell USING gin (refs) WHERE ((refs IS NOT NULL) AND (deleted_at IS NULL))
+index cell.idx_cell_refs valid=t ready=t CREATE INDEX idx_cell_refs ON public.cell USING gin (refs) WHERE (refs IS NOT NULL)
 index cell.idx_cell_root valid=t ready=t CREATE INDEX idx_cell_root ON public.cell USING btree (root_id) WHERE (deleted_at IS NULL)
 index cell_field.cell_field_pkey valid=t ready=t CREATE UNIQUE INDEX cell_field_pkey ON public.cell_field USING btree (source_id, name)
 index cell_field.idx_cell_field_target valid=t ready=t CREATE INDEX idx_cell_field_target ON public.cell_field USING btree (target_id)
@@ -711,14 +701,11 @@ index cell_grant.idx_cell_grant_unique_role_scope valid=t ready=t CREATE UNIQUE 
 index cell_item.cell_item_pkey valid=t ready=t CREATE UNIQUE INDEX cell_item_pkey ON public.cell_item USING btree (list_id, "position")
 index cell_item.idx_cell_item_item valid=t ready=t CREATE INDEX idx_cell_item_item ON public.cell_item USING btree (item_id)
 index cord_ban.cord_ban_account_idx valid=t ready=t CREATE INDEX cord_ban_account_idx ON public.cord_ban USING btree (account_id)
-index cord_ban.cord_ban_created_by_idx valid=t ready=t CREATE INDEX cord_ban_created_by_idx ON public.cord_ban USING btree (created_by)
 index cord_ban.cord_ban_pkey valid=t ready=t CREATE UNIQUE INDEX cord_ban_pkey ON public.cord_ban USING btree (cord_id, account_id)
 index cord_chat_attachment.cord_chat_attachment_hash_idx valid=t ready=t CREATE INDEX cord_chat_attachment_hash_idx ON public.cord_chat_attachment USING btree (hash)
 index cord_chat_attachment.cord_chat_attachment_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_attachment_pkey ON public.cord_chat_attachment USING btree (message_id, ordinal)
 index cord_chat_mention.cord_chat_mention_actor_space_seq_idx valid=t ready=t CREATE INDEX cord_chat_mention_actor_space_seq_idx ON public.cord_chat_mention USING btree (actor_id, space_id, seq)
 index cord_chat_mention.cord_chat_mention_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_mention_pkey ON public.cord_chat_mention USING btree (message_id, actor_id)
-index cord_chat_message.cord_chat_message_author_idx valid=t ready=t CREATE INDEX cord_chat_message_author_idx ON public.cord_chat_message USING btree (author_id)
-index cord_chat_message.cord_chat_message_deleted_by_idx valid=t ready=t CREATE INDEX cord_chat_message_deleted_by_idx ON public.cord_chat_message USING btree (deleted_by)
 index cord_chat_message.cord_chat_message_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_message_pkey ON public.cord_chat_message USING btree (id)
 index cord_chat_message.cord_chat_message_space_author_nonce_unique valid=t ready=t CREATE UNIQUE INDEX cord_chat_message_space_author_nonce_unique ON public.cord_chat_message USING btree (space_id, author_id, nonce)
 index cord_chat_message.cord_chat_message_space_seq_unique valid=t ready=t CREATE UNIQUE INDEX cord_chat_message_space_seq_unique ON public.cord_chat_message USING btree (space_id, seq)
@@ -728,8 +715,6 @@ index cord_chat_revision.cord_chat_revision_pkey valid=t ready=t CREATE UNIQUE I
 index cord_chat_space.cord_chat_space_pkey valid=t ready=t CREATE UNIQUE INDEX cord_chat_space_pkey ON public.cord_chat_space USING btree (space_id)
 index cord_forum_mention.cord_forum_mention_actor_idx valid=t ready=t CREATE INDEX cord_forum_mention_actor_idx ON public.cord_forum_mention USING btree (actor_id)
 index cord_forum_mention.cord_forum_mention_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_mention_pkey ON public.cord_forum_mention USING btree (post_id, actor_id)
-index cord_forum_post.cord_forum_post_author_idx valid=t ready=t CREATE INDEX cord_forum_post_author_idx ON public.cord_forum_post USING btree (author_id)
-index cord_forum_post.cord_forum_post_deleted_by_idx valid=t ready=t CREATE INDEX cord_forum_post_deleted_by_idx ON public.cord_forum_post USING btree (deleted_by)
 index cord_forum_post.cord_forum_post_opening_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_opening_unique ON public.cord_forum_post USING btree (thread_id) WHERE (parent_id IS NULL)
 index cord_forum_post.cord_forum_post_pkey valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_pkey ON public.cord_forum_post USING btree (id)
 index cord_forum_post.cord_forum_post_space_author_nonce_unique valid=t ready=t CREATE UNIQUE INDEX cord_forum_post_space_author_nonce_unique ON public.cord_forum_post USING btree (space_id, author_id, nonce)
@@ -820,6 +805,7 @@ migration fuz_auth 6 role_grant_offer_expire_audited_at
 migration fuz_auth 7 account_username_lowercase
 migration fuz_auth 8 drop_provenance_stamp_foreign_keys
 migration fuz_auth 9 audit_log_retention_index
+migration fuz_auth 10 drop_invite_and_offer_stamp_foreign_keys
 migration fuz_cell 0 full_cell_schema
 migration fuz_facts 0 full_fact_schema
 migration fuz_facts 1 fact_holder

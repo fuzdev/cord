@@ -673,14 +673,6 @@ describe('CordForumThreadsState holding the order', () => {
 		assert.strictEqual(state.threads[1]!.reply_count, 2);
 	});
 
-	test('a purge’s null author stays over a push written before it', async () => {
-		const { state } = await open_live([thread(3), thread(2)], false);
-		push(state, bumped(2, 4, 1, { author_id: null }));
-		push(state, bumped(2, 5, 2));
-		assert.isNull(state.threads[1]!.author_id);
-		assert.strictEqual(state.threads[1]!.reply_count, 2);
-	});
-
 	test('another’s new thread waits in either order; a reply in the new order doesn’t', async () => {
 		for (const order of ['activity', 'new'] as const) {
 			const { state } = await open_live([thread(3), thread(2)], false, order);

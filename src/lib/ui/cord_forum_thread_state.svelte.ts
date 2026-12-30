@@ -224,8 +224,8 @@ export class CordForumThreadState {
 	editing: Uuid | null = $state.raw(null);
 
 	/**
-	 * Who wrote the posts held, the waiting ones included, `null` for a purged
-	 * account, and whom they mention: everyone the page names.
+	 * Who wrote the posts held, the waiting ones included, `null` for no
+	 * one, and whom they mention: everyone the page names.
 	 */
 	readonly named_actor_ids: ReadonlySet<Uuid | null> = $derived(
 		new Set(

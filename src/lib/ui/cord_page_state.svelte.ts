@@ -128,7 +128,7 @@ export class CordPageState {
 	 * member by their name, and a stand-in for anyone else: a deleted account
 	 * for `null`, "someone" before the member list loads, or until a load has
 	 * answered for an actor given to `ensure_actors`, and otherwise a former
-	 * member.
+	 * member, which someone whose account is purged reads as too.
 	 */
 	actor_name(actor_id: Uuid | null): CordActorName {
 		if (actor_id === null) return to_cord_placeholder_name('deleted');
@@ -145,8 +145,8 @@ export class CordPageState {
 	 * runs at a time, after any already running, which may have been read too
 	 * early: everyone asked for while it runs shares the next. An actor a load
 	 * doesn't find isn't asked for again. After a load that fails, the next
-	 * call asks again. A `null` id, a purged account's, names no one. Reads nothing trackably,
-	 * so an `$effect` may call it with the ids it read.
+	 * call asks again. A `null` id names no one. Reads nothing trackably, so an
+	 * `$effect` may call it with the ids it read.
 	 */
 	ensure_actors(cord_id: Uuid, actor_ids: Iterable<Uuid | null>): void {
 		untrack(() => {

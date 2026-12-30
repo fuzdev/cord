@@ -329,7 +329,7 @@ describe('CordChatReadState pushes', () => {
 		assert.deepEqual([read.get(HEARTH)?.last_seq, read.unread(HEARTH)], [7, 0]);
 		assert.ok(!read.cord_has_unread(PORCH));
 		push(read, message(8, HEARTH, null));
-		assert.strictEqual(read.unread(HEARTH), 1, "a purged author's message is someone else's");
+		assert.strictEqual(read.unread(HEARTH), 1, "no one's message is someone else's");
 	});
 
 	test('the count stops at the cap', async () => {

@@ -45,8 +45,8 @@
 //! more uses than it has. Before it, the minter's account row is taken under
 //! a share lock (the link read unlocked to find the minter, then re-checked
 //! under its lock), so a purge of the minter, which holds that row and then
-//! sets the link's `created_by` null, either commits first or waits for the
-//! redemption. Accept key-shares the same row, after the cord's lock
+//! deletes their grants and unclaimed invites, either commits first or waits
+//! for the redemption. Accept key-shares the same row, after the cord's lock
 //! ([`crate::invite::queries`] has why the two differ): redeem needs the
 //! account's share lock for the issuer rule `query_create_invite` enforces,
 //! and takes no cord lock, so the member verbs' cord-then-account order
@@ -396,14 +396,14 @@ pub async fn query_cord_invite_redeem<C: GenericClient + ?Sized>(
 ///
 /// Taken before the link's lock, under the share lock `query_create_invite`
 /// takes on its issuer's account. A removal of the minter takes that row
-/// first: a purge then sets the link's `created_by` null through its
-/// cascade, so the link's lock taken first would hold what the cascade waits
-/// on while waiting on the account the purge holds. Every removal also takes
-/// the row before the minter's `admin` grant (the last-admin guard's order),
-/// which [`require_minting_minter`] reads after it. A removal committed first is
-/// waited for and closes the link to new reservations; one arriving later
-/// waits for the redemption, and a delete or purge then deletes its signup
-/// invite with the minter's other unclaimed ones.
+/// first, and Cord's member verbs then lock the minter's links to end them,
+/// so the link's lock taken first would hold what they wait on while waiting
+/// on the account they hold. Every removal also takes the row before the
+/// minter's `admin` grant (the last-admin guard's order), which
+/// [`require_minting_minter`] reads after it. A removal committed first is
+/// waited for and closes the link to new reservations; one arriving later waits
+/// for the redemption, and a delete or purge then deletes its signup invite
+/// with the minter's other unclaimed ones.
 async fn query_lock_live_minter<C: GenericClient + ?Sized>(
     client: &C,
     minter: Uuid,
@@ -420,10 +420,9 @@ async fn query_lock_live_minter<C: GenericClient + ?Sized>(
 /// grant share-locked); a null `created_by` fails closed. A link whose minter
 /// can't mint it has ended, so it is refused as revoked.
 ///
-/// `created_by` is re-read under the link's lock: a purge of the minter
-/// committed between the unlocked read and the account lock has nulled it,
-/// and any other change leaves the account locked for an actor that is no
-/// longer the minter, so both refuse.
+/// `created_by` is re-read under the link's lock, and no writer changes a
+/// link's minter to another: one that did would leave the account locked for
+/// an actor that is no longer the minter, so it refuses.
 async fn require_minting_minter<C: GenericClient + ?Sized>(
     client: &C,
     invite: &CordInviteRow,

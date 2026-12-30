@@ -688,7 +688,7 @@ export const CordBanJson = object({
 	/** The actor's name, or `null` when it's blank. */
 	display_name: nullable(string),
 	created_at: Timestamp,
-	/** The owner or steward who banned, `null` once their actor is gone. */
+	/** The owner or steward who banned, kept once their account is purged. `null` names no one. */
 	created_by: nullable(Uuid),
 	/** The banner's role when they banned; lifting the ban takes at least it. */
 	banned_as: CordRole
@@ -893,16 +893,15 @@ const CordChatReactionRevision = pipe(number, safe_integer, min_value(0));
 /**
  * A chat message as the space's readers see it.
  *
- * Of two copies, the higher `revision` is the newer, and between equal ones a
- * `null` `author_id` wins, since a purge moves no number. The reactions are
- * merged apart, by `reaction_revision`.
+ * Of two copies, the higher `revision` is the newer. The reactions are merged
+ * apart, by `reaction_revision`.
  */
 export const CordChatMessageJson = object({
 	id: Uuid,
 	space_id: Uuid,
 	/** Its place in the space, from 1, in the order messages committed. */
 	seq: pipe(number, safe_integer, min_value(1)),
-	/** The actor who wrote it, `null` once their account is purged. */
+	/** The actor who wrote it, kept once their account is purged. `null` names no one. */
 	author_id: nullable(Uuid),
 	/** Empty once it's deleted, and possibly on a message with a file. */
 	body: string,
@@ -1656,8 +1655,7 @@ export type CordChatReactionEventParams = Infer<typeof CordChatReactionEventPara
 /**
  * A forum thread as the space's readers see it.
  *
- * Of two copies, the higher `changed_seq` is the newer, but a `null`
- * `author_id` in either wins, since a purge moves no number.
+ * Of two copies, the higher `changed_seq` is the newer.
  */
 export const CordForumThreadJson = object({
 	id: Uuid,
@@ -1666,7 +1664,7 @@ export const CordForumThreadJson = object({
 	seq: pipe(number, safe_integer, min_value(1)),
 	/** Empty once its opening post is deleted. */
 	title: string,
-	/** Its opening post's author, `null` once their account is purged. */
+	/** Its opening post's author, kept once their account is purged. `null` names no one. */
 	author_id: nullable(Uuid),
 	created_at: Timestamp,
 	/** Its newest post's `seq`, its own until a reply. */
@@ -1693,8 +1691,7 @@ export type CordForumThreadJson = Infer<typeof CordForumThreadJson>;
  * A forum post as the space's readers see it: a thread's opening post, or a
  * reply.
  *
- * Of two copies, the higher `changed_seq` is the newer, but a `null`
- * `author_id` in either wins, since a purge moves no number.
+ * Of two copies, the higher `changed_seq` is the newer.
  */
 export const CordForumPostJson = object({
 	id: Uuid,
@@ -1706,7 +1703,7 @@ export const CordForumPostJson = object({
 	depth: pipe(number, safe_integer, min_value(0)),
 	/** Its number in the space, from 1, so in `seq` order a post comes before its replies. */
 	seq: pipe(number, safe_integer, min_value(1)),
-	/** The actor who wrote it, `null` once their account is purged. */
+	/** The actor who wrote it, kept once their account is purged. `null` names no one. */
 	author_id: nullable(Uuid),
 	/** Empty once it's deleted. */
 	body: string,
@@ -2370,7 +2367,7 @@ export type CordHoldReplacesJson = Infer<typeof CordHoldReplacesJson>;
  */
 export const CordHoldAnswersJson = object({
 	post_id: Uuid,
-	/** `null` once their account is purged. */
+	/** The actor who wrote it, kept once their account is purged. `null` names no one. */
 	author_id: nullable(Uuid),
 	/** Empty when it's deleted. */
 	body: string,

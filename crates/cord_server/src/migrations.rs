@@ -32,8 +32,8 @@
 //! - a kind's namespace creates only its own tables and never alters the
 //!   base chain's, so the kind's expected-schema fragment is exactly its
 //!   tables (`tests/schema_ready.rs` holds it); its foreign keys into the
-//!   base chain's tables cascade or set null on delete, as `cord`'s do, so
-//!   an unmounted kind's leftovers never block what the base code deletes;
+//!   base chain's tables cascade on delete, as `cord`'s do, so an unmounted
+//!   kind's leftovers never block what the base code deletes;
 //! - a table several kinds share (read state) goes in the base `cord`
 //!   namespace, while one that references a kind's own tables (chat's
 //!   reactions, on its messages) stays in the kind's;
@@ -62,7 +62,7 @@
 //!
 //! ## The restricting foreign key
 //!
-//! Two foreign keys neither cascade nor set null:
+//! Two foreign keys refuse a delete of what they name:
 //! `cord_chat_attachment.hash` and `cord_hold_attachment.hash` reference the
 //! spine's `fact(hash)` `ON DELETE RESTRICT` (`CORD_CHAT_ATTACHMENT_SCHEMA`,
 //! `CORD_HOLD_SCHEMA`). The fact chain's orphan
@@ -111,9 +111,9 @@ pub const CORD_MIGRATIONS_NAMESPACE: &str = "cord";
 /// - `admits_newcomers` marks a link that may bring someone who has no
 ///   account yet onto the instance, through a redemption
 ///   ([`CORD_INVITE_REDEMPTION_SCHEMA`]). Only an instance admin sets it.
-/// - `created_by` keeps the minter for the record, and goes null if their
-///   actor is purged, as the spine's own `created_by` columns do; the link
-///   belongs to the cord, not to its minter.
+/// - `created_by` keeps the minter for the record, with no foreign key, as
+///   the spine's own `created_by` columns do, so once their actor is purged
+///   it names nobody; the link belongs to the cord, not to its minter.
 /// - `max_uses` is null for unlimited; the table refuses a `use_count` past
 ///   it, so an overshoot can't commit even if a caller forgot the row lock.
 const CORD_INVITE_SCHEMA: &str = r"
@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS cord_invite (
     token_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'cord_member',
     admits_newcomers BOOLEAN NOT NULL DEFAULT false,
-    created_by UUID REFERENCES actor(id) ON DELETE SET NULL,
+    created_by UUID,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ,
     max_uses INTEGER,
@@ -179,27 +179,24 @@ CREATE INDEX IF NOT EXISTS cord_invite_redemption_invite_idx
 ///   person. The row goes with the cord's cell and with a purged account.
 /// - `actor_id` is the actor the ban named, for the record, with no foreign
 ///   key, as a redemption's `accepted_by` keeps naming a purged actor.
-/// - `created_by` is the manager who banned, null once their actor is
-///   purged.
+/// - `created_by` is the manager who banned, with no foreign key either.
 /// - `banned_as` is that manager's cord role when they banned (`cord_owner`
 ///   or, since [`CORD_STEWARD_RENAME`], `cord_steward`); lifting the ban
 ///   takes at least that role, so a steward can't lift an owner's ban.
 /// - `account_id` is indexed for the account-side reads (accept's check by
-///   actor, a purge's cascade), and `created_by` for the cascade that nulls
-///   it when the banning manager's actor is purged.
+///   actor, a purge's cascade).
 const CORD_BAN_SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS cord_ban (
     cord_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
     account_id UUID NOT NULL REFERENCES account(id) ON DELETE CASCADE,
     actor_id UUID NOT NULL,
-    created_by UUID REFERENCES actor(id) ON DELETE SET NULL,
+    created_by UUID,
     banned_as TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (cord_id, account_id),
     CONSTRAINT cord_ban_banned_as_manager CHECK (banned_as IN ('cord_owner', 'cord_admin'))
 );
 CREATE INDEX IF NOT EXISTS cord_ban_account_idx ON cord_ban (account_id);
-CREATE INDEX IF NOT EXISTS cord_ban_created_by_idx ON cord_ban (created_by);
 ";
 
 /// The rename of the cord's second tier from `cord_admin` to `cord_steward`.
@@ -257,9 +254,8 @@ CREATE INDEX IF NOT EXISTS cord_read_marker_space_idx ON cord_read_marker (space
 ///   the actor (a purge) and with the space's cell. Remove, leave, and ban
 ///   drop the actor's rows in their transaction; a space delete, a soft
 ///   delete, keeps them.
-/// - No `added_by`: a purge of the manager who listed someone would write
-///   the row, a new edge for the purge to meet. The audit events are the
-///   record, as for the space itself.
+/// - No `added_by`: the audit events are the record of who listed someone,
+///   as for the space itself.
 /// - `actor_id` is indexed for the purge's cascade and the removals' drop;
 ///   the primary key serves a space's reads.
 ///
@@ -521,33 +517,29 @@ CREATE TABLE IF NOT EXISTS cord_chat_space (
 ///   ([`CORD_CHAT_SPACE_SCHEMA`]'s counter), unique per space; reads page by
 ///   it, never by `created_at`, which is the transaction's start and so can
 ///   sort a later-committing message earlier.
-/// - `author_id` is the actor who wrote it, null once their actor is purged:
-///   a purge keeps the message.
+/// - `author_id` is the actor who wrote it, a record with no foreign key: a
+///   purge keeps the message, and the id, which then names nobody.
 /// - `body` is the text as written, trimmed (`crate::cord_text`).
 /// - `edited_at` is the latest edit's time; `deleted_at` and `deleted_by`
 ///   say when and by whom a message was deleted. A deleted message keeps its
-///   row with its body emptied, and `deleted_by` goes null once that actor
-///   is purged ([`CORD_CHAT_MESSAGE_REVISION`] adds the rest of the edit
-///   and delete state).
-/// - `author_id` and `deleted_by` are indexed for the purge's cascade that
-///   nulls them.
+///   row with its body emptied, and `deleted_by` is a record as `author_id`
+///   is ([`CORD_CHAT_MESSAGE_REVISION`] adds the rest of the edit and delete
+///   state).
 const CORD_CHAT_MESSAGE_SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS cord_chat_message (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     space_id UUID NOT NULL REFERENCES cell(id) ON DELETE CASCADE,
     seq BIGINT NOT NULL,
-    author_id UUID REFERENCES actor(id) ON DELETE SET NULL,
+    author_id UUID,
     body TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     edited_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
-    deleted_by UUID REFERENCES actor(id) ON DELETE SET NULL,
+    deleted_by UUID,
     CONSTRAINT cord_chat_message_space_seq_unique UNIQUE (space_id, seq),
     CONSTRAINT cord_chat_message_seq_positive CHECK (seq > 0),
     CONSTRAINT cord_chat_message_deleted_body_empty CHECK (deleted_at IS NULL OR body = '')
 );
-CREATE INDEX IF NOT EXISTS cord_chat_message_author_idx ON cord_chat_message (author_id);
-CREATE INDEX IF NOT EXISTS cord_chat_message_deleted_by_idx ON cord_chat_message (deleted_by);
 ";
 
 /// `cord_chat_message.nonce`: the author's client's key for each message,
@@ -557,9 +549,8 @@ CREATE INDEX IF NOT EXISTS cord_chat_message_deleted_by_idx ON cord_chat_message
 /// - Required: a message written before it gets a random one (a UUID's
 ///   text), so the wire always carries one; the default goes once the
 ///   backfill is done, so a create must name its own.
-/// - The unique index is `(space_id, author_id, nonce)`: a purge nulls
-///   `author_id`, and null authors never collide, while the live author's
-///   repeats do. It also serves the create's lookup.
+/// - The unique index is `(space_id, author_id, nonce)`: an author's repeats
+///   collide, and two authors' never do. It also serves the create's lookup.
 const CORD_CHAT_MESSAGE_NONCE: &str = r"
 ALTER TABLE cord_chat_message
     ADD COLUMN IF NOT EXISTS nonce TEXT NOT NULL DEFAULT gen_random_uuid()::text;
@@ -577,9 +568,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS cord_chat_message_space_author_nonce_unique
 ///   two copies of a message keeps the higher.
 /// - `cord_chat_message.deleted_by_author` is set with `deleted_at`, `true`
 ///   when the author deleted their own message and `false` when an owner or
-///   steward did; it stays when a purge nulls `author_id` or `deleted_by`,
-///   so a tombstone keeps saying which it was. A message deleted before it
-///   (none, while no verb deleted) is backfilled from the two ids.
+///   steward did, so a tombstone says which it was without naming who. A
+///   message deleted before it (none, while no verb deleted) is backfilled
+///   from the two ids.
 /// - `cord_chat_revision` keeps each body an edit replaced, as revision `N`
 ///   when the edit makes the message `N + 1`; `created_at` is the edit's
 ///   time, when that body stopped showing. A delete drops the message's
@@ -782,8 +773,7 @@ CREATE TABLE IF NOT EXISTS cord_forum_space (
 ///   which a space delete drops while the threads stay.
 /// - `seq` is the thread's number from the space's counter, the number its
 ///   opening post shares ([`CORD_FORUM_POST_SCHEMA`]); unique per space.
-/// - No author: the opening post holds it, so a purge of the author nulls it
-///   there and never writes a thread's row.
+/// - No author: the opening post holds it.
 /// - `title` is as written, under the cord name rules. It's the opening
 ///   post's now (`CORD_FORUM_CHANGE_SCHEMA`).
 /// - `activity_seq` and `activity_at` are the thread's newest post's number
@@ -831,15 +821,14 @@ CREATE INDEX IF NOT EXISTS cord_forum_thread_activity_idx
 /// - `seq` is the post's number from the space's counter, unique per space;
 ///   an opening post shares its thread's. Reads page by it, a parent always
 ///   before its replies.
-/// - `author_id` is the actor who wrote it, null once their actor is purged:
-///   a purge keeps the post, and the tree under it.
+/// - `author_id` is the actor who wrote it, a record with no foreign key: a
+///   purge keeps the post, the id, and the tree under it.
 /// - `nonce` is the author's client's key for it, unique per author and
-///   space across threads and replies (`(space_id, author_id, nonce)`; null
-///   authors never collide), so a retried send finds what it wrote.
+///   space across threads and replies (`(space_id, author_id, nonce)`), so a
+///   retried send finds what it wrote.
 /// - The edit and delete state is chat's (`edited_at`, `deleted_at`,
 ///   `deleted_by`, `revision`, `deleted_by_author`, with its CHECKs).
-/// - `author_id` and `deleted_by` are indexed for the purge's cascade that
-///   nulls them; `(thread_id, seq)` serves a thread's pages.
+/// - `(thread_id, seq)` serves a thread's pages.
 /// - The tables hold `depth` at `0` exactly when `parent_id` is null; the
 ///   rest of the tree's shape is the create's rules
 ///   ([`crate::cord_forum_queries`]), not the tables': a reply's depth is
@@ -853,13 +842,13 @@ CREATE TABLE IF NOT EXISTS cord_forum_post (
     parent_id UUID,
     depth INTEGER NOT NULL,
     seq BIGINT NOT NULL,
-    author_id UUID REFERENCES actor(id) ON DELETE SET NULL,
+    author_id UUID,
     body TEXT NOT NULL,
     nonce TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     edited_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
-    deleted_by UUID REFERENCES actor(id) ON DELETE SET NULL,
+    deleted_by UUID,
     revision INTEGER NOT NULL DEFAULT 0,
     deleted_by_author BOOLEAN,
     CONSTRAINT cord_forum_post_thread_fk FOREIGN KEY (space_id, thread_id)
@@ -881,8 +870,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS cord_forum_post_opening_unique
 CREATE UNIQUE INDEX IF NOT EXISTS cord_forum_post_space_author_nonce_unique
     ON cord_forum_post (space_id, author_id, nonce);
 CREATE INDEX IF NOT EXISTS cord_forum_post_thread_seq_idx ON cord_forum_post (thread_id, seq);
-CREATE INDEX IF NOT EXISTS cord_forum_post_author_idx ON cord_forum_post (author_id);
-CREATE INDEX IF NOT EXISTS cord_forum_post_deleted_by_idx ON cord_forum_post (deleted_by);
 ";
 
 /// What each actor has read of a forum past their place in its space

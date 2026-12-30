@@ -39,7 +39,7 @@ pub struct CordBan {
     pub account_id: Uuid,
     /// The actor the ban was made against.
     pub actor_id: Uuid,
-    /// The manager who banned, `None` once their actor is purged.
+    /// The manager who banned, purged since or not; `None` names nobody.
     pub created_by: Option<Uuid>,
     /// The banning manager's cord role when they banned; lifting the ban
     /// takes at least it.

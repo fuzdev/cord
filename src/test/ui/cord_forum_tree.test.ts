@@ -149,24 +149,6 @@ describe('cord_forum_tree_take', () => {
 		assert.deepEqual(insertable(held), []);
 	});
 
-	test('a null author wins whichever copy is newer, shown or waiting', () => {
-		const null_author = { author_id: null };
-		let t = cord_forum_tree_take(tree, [post(2, 1, 1, null_author), post(4, 1, 1, null_author)]);
-		t = cord_forum_tree_take(t, [
-			post(2, 1, 1, { revision: 2, body: 'newer' }),
-			post(4, 1, 1, { revision: 2, body: 'newer' })
-		]);
-		for (const p of [t.posts.get(id(2))!, t.waiting.get(id(4))!]) {
-			assert.strictEqual(p.body, 'newer');
-			assert.isNull(p.author_id);
-		}
-		// and an older copy without one takes the author from the newer held
-		t = cord_forum_tree_take(tree, [post(3, 1, 1, { revision: 2, body: 'newer' })]);
-		t = cord_forum_tree_take(t, [post(3, 1, 1, null_author)]);
-		assert.strictEqual(t.posts.get(id(3))!.body, 'newer');
-		assert.isNull(t.posts.get(id(3))!.author_id);
-	});
-
 	test('a chain waiting out of order goes in together, in reading order', () => {
 		const held = cord_forum_tree_take(tree, [post(8, 7, 3), post(7, 3, 2), post(6, 2, 2)]);
 		assert.deepEqual(insertable(held), [6, 7, 8]);

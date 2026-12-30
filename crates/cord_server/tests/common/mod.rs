@@ -684,8 +684,8 @@ impl Remover {
     /// The purge's second phase in `tx`, after [`Self::lock`]: the account's
     /// offers ended, its actors' unclaimed invites voided, its credentials
     /// revoked, and its row deleted, whose cascade deletes its actors and
-    /// grants and nulls every `ON DELETE SET NULL` column naming them (a
-    /// link's `created_by`).
+    /// grants. A byline or stamp naming them (a link's `created_by`) keeps
+    /// the id.
     pub async fn cascade(
         &self,
         tx: &deadpool_postgres::Transaction<'_>,

@@ -460,7 +460,7 @@ async fn scenario_what_is_never_unread(world: &World) {
     assert_eq!(world.unread(&board, reader, &thread).await, [last]);
 }
 
-/// A purge nulls an author and leaves their posts as unread as they were.
+/// A purge of an author leaves their posts as unread as they were.
 async fn scenario_a_purged_authors_post_stays_unread(world: &World) {
     let board = world.board("purged").await;
     let guest = seed_actor(&world.pool, "purged_guest").await;

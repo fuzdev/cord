@@ -235,7 +235,7 @@ export class CordForumThreadsState {
 		)
 	);
 
-	/** Who started the threads known, the waiting ones included, `null` for a purged account. */
+	/** Who started the threads known, the waiting ones included, `null` for no one. */
 	readonly author_ids: ReadonlySet<Uuid | null> = $derived(
 		new Set([...this.#known.values()].map((t) => t.author_id))
 	);

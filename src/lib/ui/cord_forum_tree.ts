@@ -48,19 +48,12 @@ export const CORD_FORUM_TREE_EMPTY: CordForumTree = {
 
 /**
  * The copy of a post to keep, of the one held and one that came in: the
- * higher `changed_seq`, the incoming at an equal one, with no author when either
- * has none. A purge nulls the author without moving the number, so a copy made
- * before it can arrive after.
+ * higher `changed_seq`, the incoming at an equal one.
  */
 export const to_newer_cord_forum_post = (
 	held: CordForumPostJson | undefined,
 	incoming: CordForumPostJson
-): CordForumPostJson => {
-	if (!held) return incoming;
-	const newer = incoming.changed_seq >= held.changed_seq ? incoming : held;
-	const purged = held.author_id === null || incoming.author_id === null;
-	return purged && newer.author_id !== null ? { ...newer, author_id: null } : newer;
-};
+): CordForumPostJson => (!held || incoming.changed_seq >= held.changed_seq ? incoming : held);
 
 export interface CordForumTreeTakeOptions {
 	/** Whether they're a list page, which alone moves `loaded_through_seq`. */

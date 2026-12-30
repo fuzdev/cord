@@ -23,19 +23,12 @@ import type { CordForumThreadJson, CordForumThreadOrder } from '../cord_action_s
 
 /**
  * The copy of a thread to keep, of the one held and one that came in: the
- * higher `changed_seq`, the incoming at an equal one, with no author when
- * either has none. A purge nulls the author without moving the number, so a
- * copy made before it can arrive after.
+ * higher `changed_seq`, the incoming at an equal one.
  */
 export const to_newer_cord_forum_thread = (
 	held: CordForumThreadJson | null | undefined,
 	incoming: CordForumThreadJson
-): CordForumThreadJson => {
-	if (!held) return incoming;
-	const newer = incoming.changed_seq >= held.changed_seq ? incoming : held;
-	const purged = held.author_id === null || incoming.author_id === null;
-	return purged && newer.author_id !== null ? { ...newer, author_id: null } : newer;
-};
+): CordForumThreadJson => (!held || incoming.changed_seq >= held.changed_seq ? incoming : held);
 
 /** What stands in for the title of a thread whose opening post was deleted, its title with it. */
 export const CORD_FORUM_THREAD_DELETED = 'deleted thread';

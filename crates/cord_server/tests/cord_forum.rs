@@ -15,7 +15,7 @@
 //! `cord_space_not_found`, and a thread or post the space doesn't hold gets
 //! its own not-found, by membership as the database has it; a restricted
 //! space is its viewers' alone; a purge of an author keeps their thread and
-//! posts with the author nulled. An edit keeps what it replaced, title
+//! posts, and who wrote and deleted them. An edit keeps what it replaced, title
 //! included, and a delete erases it all and leaves a tombstone with the replies
 //! below it; who may do either follows chat's tiers, and only what a manager
 //! does to another's words, or to a thread, is audited, with ids alone. A
@@ -40,8 +40,8 @@
 //! judges the thread by what that left; a page read beside an uncommitted
 //! write neither shows it nor counts its number; and a write and a purge of
 //! its author wait each other out at the author's account, a delete and a
-//! purge of the post's author there too, and a reply and a purge of its
-//! parent's author at the parent's row; a post mentioning a member and a purge
+//! purge of the post's author there too, and a purge of a parent's author waits
+//! on no reply to it; a post mentioning a member and a purge
 //! of that member wait each other out at their account, and so do a delete of
 //! the post and the purge, and an edit dropping a name that mentions two actors
 //! of one account, never at a mention row; and a write mentioning a
@@ -2307,8 +2307,8 @@ async fn scenario_a_restricted_space_is_its_viewers(
     assert_eq!(titles(&listed), ["inside"]);
 }
 
-/// A purge of an author keeps their thread and posts, the author nulled on
-/// the posts and so on the thread, and the tree under them.
+/// A purge of an author keeps their thread and posts as they were, the ids of
+/// who wrote and who deleted them included, and the tree under them.
 async fn scenario_a_purge_keeps_the_posts(world: &World, cord: Uuid, owner: Uuid) {
     let pool = &world.pool;
     let board = world.space(owner, cord, "forum", "the guestbook").await;
@@ -2317,6 +2317,9 @@ async fn scenario_a_purge_keeps_the_posts(world: &World, cord: Uuid, owner: Uuid
     let thread = world.thread(guest, cord, board, "thanks").await;
     let reply = world.reply(owner, cord, board, &thread["post"]).await;
     let theirs = world.reply(guest, cord, board, &reply).await;
+    let regretted = world.reply(guest, cord, board, &reply).await;
+    let tombstone =
+        assert_rpc_ok(world.delete(guest, cord, board, &regretted).await)["post"].clone();
     let account = account_of(pool, guest).await;
     Remover::seed(pool)
         .await
@@ -2326,17 +2329,24 @@ async fn scenario_a_purge_keeps_the_posts(world: &World, cord: Uuid, owner: Uuid
     let listed = world
         .posts(owner, cord, board, &thread["thread"], json!({}))
         .await;
-    assert_eq!(listed["thread"]["author_id"], Value::Null);
-    let mut opening = thread["post"].clone();
-    opening["author_id"] = Value::Null;
-    let mut kept = theirs;
-    kept["author_id"] = Value::Null;
-    assert_eq!(listed["posts"], json!([opening, reply, kept]));
+    assert_eq!(listed["thread"]["author_id"], json!(guest));
+    assert_eq!(theirs["author_id"], json!(guest));
+    assert_eq!(
+        listed["posts"],
+        json!([thread["post"], reply, theirs, tombstone])
+    );
+    let deleted_by: Option<Uuid> = query_scalar(
+        pool,
+        "SELECT deleted_by FROM cord_forum_post WHERE id = $1",
+        &[&uuid_of(&regretted)],
+    )
+    .await;
+    assert_eq!(deleted_by, Some(guest));
     let (threads, _) = world
         .threads(owner, cord, board, json!({ "order": "new" }))
         .await;
-    assert_eq!(threads[0]["author_id"], Value::Null);
-    assert_eq!(threads[0]["reply_count"], 2);
+    assert_eq!(threads[0]["author_id"], json!(guest));
+    assert_eq!(threads[0]["reply_count"], 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3432,7 +3442,7 @@ async fn a_forum_write_and_a_purge_of_its_author_wait_each_other_out() {
     let world = World::new(db.pool().clone());
     scenario_a_forum_write_waits_out_a_purge_of_its_author(&world).await;
     scenario_a_purge_waits_out_a_forum_write_of_its_author(&world).await;
-    scenario_a_purge_of_the_parents_author_waits_out_a_reply(&world).await;
+    scenario_a_purge_of_the_parents_author_passes_a_reply(&world).await;
 }
 
 /// A member of a fresh board with an account of their own, and their
@@ -3478,7 +3488,7 @@ async fn scenario_a_forum_write_waits_out_a_purge_of_its_author(world: &World) {
 }
 
 /// The write holds the author's account first: the purge waits on it, then
-/// commits after it, nulling the new thread's author.
+/// commits after it, the new thread keeping its author's id.
 async fn scenario_a_purge_waits_out_a_forum_write_of_its_author(world: &World) {
     let pool = &world.pool;
     let (owner, cord, board, account, author) = member_of_board(world, "forum_write_first").await;
@@ -3491,15 +3501,15 @@ async fn scenario_a_purge_waits_out_a_forum_write_of_its_author(world: &World) {
         .threads(owner, cord, board, json!({ "order": "new" }))
         .await;
     assert_eq!(threads[0]["id"], json!(written.thread.id));
-    assert_eq!(threads[0]["author_id"], Value::Null);
+    assert_eq!(threads[0]["author_id"], json!(author.actor_id));
     assert_eq!(threads[0]["title"], "just in time");
 }
 
-/// A reply holds its parent's row `KEY SHARE` through its foreign key, and
-/// the parent's author is in the nonce's unique index, so a purge of that
-/// author, whose null is a key update, waits for the reply to commit, then
-/// nulls the parent's author under it.
-async fn scenario_a_purge_of_the_parents_author_waits_out_a_reply(world: &World) {
+/// A reply holds its parent's row `KEY SHARE` through its foreign key, which a
+/// purge of the parent's author never writes: the purge commits while the
+/// reply is held, and the reply commits after it, below a post that keeps its
+/// author's id.
+async fn scenario_a_purge_of_the_parents_author_passes_a_reply(world: &World) {
     let pool = &world.pool;
     let (owner, cord, board, account, author) = member_of_board(world, "forum_parent_purge").await;
     let opened =
@@ -3513,7 +3523,15 @@ async fn scenario_a_purge_of_the_parents_author_waits_out_a_reply(world: &World)
     let replied = write_reply(&reply, owner_author, opened.post.id, "below")
         .await
         .expect("the reply");
-    purge_second(pool, reply, account, "the purge waits at the parent's row").await;
+    let remover = Remover::seed(pool).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        remover.purge(pool, account),
+    )
+    .await
+    .expect("the purge waits on nothing")
+    .expect("the purge commits");
+    reply.commit().await.expect("the reply commits");
     let posts = world
         .posts(
             owner,
@@ -3523,7 +3541,7 @@ async fn scenario_a_purge_of_the_parents_author_waits_out_a_reply(world: &World)
             json!({}),
         )
         .await;
-    assert_eq!(posts["posts"][0]["author_id"], Value::Null);
+    assert_eq!(posts["posts"][0]["author_id"], json!(author.actor_id));
     assert_eq!(posts["posts"][1]["id"], json!(replied.post.id));
     assert_eq!(posts["posts"][1]["author_id"], json!(owner));
 }
@@ -4180,11 +4198,15 @@ async fn scenario_a_change_waits_out_a_purge_of_who_makes_it(world: &World) {
             matches!(changed, Err(CordForumError::CordNotFound)),
             "{method}: {changed:?}"
         );
-        // the post stands, no one's
+        // the post stands as it was
         let listed = world
             .posts(owner, cord, board, &started["thread"], json!({}))
             .await;
-        assert_eq!(listed["posts"][0]["author_id"], Value::Null, "{method}");
+        assert_eq!(
+            listed["posts"][0]["author_id"],
+            json!(writer.actor_id),
+            "{method}"
+        );
         assert_eq!(listed["posts"][0]["body"], "about mine", "{method}");
         assert_eq!(listed["last_change"], 1, "{method}");
     }
@@ -4223,7 +4245,7 @@ async fn scenario_a_purge_waits_out_a_change(world: &World) {
             .posts(owner, cord, board, &started["thread"], json!({}))
             .await;
         let post = &listed["posts"][0];
-        assert_eq!(post["author_id"], Value::Null, "{prefix}");
+        assert_eq!(post["author_id"], json!(member.actor_id), "{prefix}");
         assert_eq!(post["body"], if edits { "in time" } else { "" }, "{prefix}");
         // whose delete it was outlives who it was
         let by_author = if edits {
@@ -4236,8 +4258,8 @@ async fn scenario_a_purge_waits_out_a_change(world: &World) {
 }
 
 /// The purge of the post's author holds their account first: an owner's delete
-/// waits there holding no counter, so others write on, then deletes a post no
-/// one wrote.
+/// waits there holding no counter, so others write on, then deletes a post
+/// whose author names nobody.
 async fn scenario_a_delete_waits_out_a_purge_of_the_author(world: &World) {
     let pool = &world.pool;
     let (owner, cord, board, account, member) = member_of_board(world, "removal_waits").await;
@@ -4262,13 +4284,13 @@ async fn scenario_a_delete_waits_out_a_purge_of_the_author(world: &World) {
         .expect("the purge's cascade");
     purge.commit().await.expect("the purge commits");
     let deleted = assert_rpc_ok(deleting.await.expect("the delete"));
-    assert_eq!(deleted["post"]["author_id"], Value::Null);
+    assert_eq!(deleted["post"]["author_id"], json!(member.actor_id));
     assert_eq!(deleted["post"]["deleted_by_author"], false);
     assert_eq!(change_of(&deleted["post"]), 3);
 }
 
-/// The thread's author is mid-purge, their post already nulled: a lock reads
-/// their post and waits on nothing, and both commit.
+/// The thread's author is mid-purge: a lock reads their post and waits on
+/// nothing, and both commit.
 async fn scenario_a_lock_passes_a_purge_of_the_threads_author(world: &World) {
     let pool = &world.pool;
     let (owner, cord, board, account, member) = member_of_board(world, "lock_passes").await;
@@ -4301,5 +4323,5 @@ async fn scenario_a_lock_passes_a_purge_of_the_threads_author(world: &World) {
         .posts(owner, cord, board, &started["thread"], json!({}))
         .await;
     assert_eq!(listed["thread"]["locked"], true);
-    assert_eq!(listed["thread"]["author_id"], Value::Null);
+    assert_eq!(listed["thread"]["author_id"], json!(member.actor_id));
 }

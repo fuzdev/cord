@@ -28,9 +28,8 @@
  * Each is pushed like a new message, and pushes and pages race, so a copy of a
  * message replaces the one held only when its `revision` is at least as high:
  * a late page or an out-of-order push never brings back text an edit or a
- * delete took away. An equal one replaces it, since a purge nulls a message's
- * author without a new revision, except that a null author held stays (a page
- * read before the purge).
+ * delete took away. An equal one replaces it, since a purge of someone it
+ * mentions takes them from `mentions` without a new revision.
  *
  * A push for a message older than the earliest loaded, while earlier ones are
  * still to load, is dropped: the page that loads it brings its current copy.
@@ -1202,12 +1201,8 @@ export class CordChatState {
 			if (existing) {
 				const held = existing.message;
 				// a late page or an out-of-order push never undoes an edit or a
-				// delete, nor, at the same revision, a purge's null author (a page
-				// read before it)
-				const body_newer =
-					message.revision > held.revision ||
-					(message.revision === held.revision &&
-						!(held.author_id === null && message.author_id !== null));
+				// delete
+				const body_newer = message.revision >= held.revision;
 				// the reactions go by their own revision, apart from the body's
 				const reactions_newer = message.reaction_revision > held.reaction_revision;
 				if (!body_newer && !reactions_newer) continue;

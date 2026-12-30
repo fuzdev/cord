@@ -28,7 +28,8 @@ export type CordNamePlaceholder = 'someone' | 'former' | 'deleted';
  * The words that stand in for someone the app can't name, one and several:
  * `someone` before the member list loads, or until it's been loaded again for
  * someone it lacks (`CordPageState.ensure_actors`), `former` for an actor no
- * longer in it, `deleted` for a purged account.
+ * longer in it, one whose account is purged among them, `deleted` for a `null`
+ * id.
  */
 export const CORD_NAME_PLACEHOLDERS: Record<CordNamePlaceholder, { one: string; many: string }> = {
 	someone: { one: 'someone', many: 'people' },

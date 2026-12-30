@@ -176,11 +176,10 @@
 //! restricted space's only to the viewers read under the space's counter lock
 //! ([`crate::cord_sets`] §Restricted spaces). Two writes' pushes may arrive out
 //! of order, so a reader keeps, of two copies of a thread or of a post, the one
-//! with the higher `changed_seq`, which every write to it raises. A purge that
-//! nulls an author raises none: a push written before it names them still, as a
-//! page read before it does. A purge only ever nulls an author, so of two
-//! copies of one thread or post a null `author_id` wins, whichever is newer. A
-//! thread whose `live_count` is `0` is gone, and a reader lets it go.
+//! with the higher `changed_seq`, which every write to it raises. A purge
+//! raises none: an author's id stays, naming nobody, and only a mention of the
+//! purged actor goes, which a reader sees at its next read. A thread whose
+//! `live_count` is `0` is gone, and a reader lets it go.
 //!
 //! **Audit.** What an owner or steward does to what isn't theirs is audited, in
 //! the write's transaction: a delete of someone else's post, and a pin or a

@@ -194,13 +194,13 @@ The rules someone editing elsewhere would break.
 - **Pushes arrive in any order, so a reader merges copies.** In chat the
   higher `revision` wins, and for reactions the higher `reaction_revision`;
   in a forum the higher `changed_seq`, for a thread and a post alike, never
-  a thread's `activity_seq`, which only a reply moves. A purge nulls an
-  author and moves no number, so a null author wins too: in a forum whichever
-  copy is newer, in chat between equal ones (`cord_forum_actions.rs`
-  § Pushes, `ui/cord_chat_state.svelte.ts`, `ui/cord_forum_tree.ts`). A
-  held post's higher `revision` wins, alone, since every change to it moves
-  that number; an approved one gives way once its kind's written copy
-  arrives, or a read no longer lists it (`ui/cord_holds.ts`). Whether an
+  a thread's `activity_seq`, which only a reply moves. A purge moves no
+  number and changes no author: the id stays, and names nobody
+  (`cord_forum_actions.rs` § Pushes, `ui/cord_chat_state.svelte.ts`,
+  `ui/cord_forum_tree.ts`). A held post's higher `revision` wins, alone,
+  since every change to it moves that number; an approved one gives way once
+  its kind's written copy arrives, or a read no longer lists it
+  (`ui/cord_holds.ts`). Whether an
   unread forum post mentions the reader goes by change number too, the later
   of two equal ones winning, and the unread list, which answers none, counts
   as the newest heard before it was asked (`ui/cord_forum_unread.svelte.ts`).

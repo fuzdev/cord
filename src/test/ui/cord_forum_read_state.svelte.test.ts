@@ -193,7 +193,7 @@ describe('CordForumReadState, what is pushed', () => {
 		push(read, 8, T1);
 		push(read, 9, T2, { author_id: null });
 		assert.strictEqual(read.thread_unread(BOARD, T1), '1');
-		assert.strictEqual(read.thread_unread(BOARD, T2), '1', "a purged author's is another's");
+		assert.strictEqual(read.thread_unread(BOARD, T2), '1', "no one's is another's");
 		push(read, 6, T1, DELETED);
 		assert.isNull(read.thread_unread(BOARD, T1));
 	});

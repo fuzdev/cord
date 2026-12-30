@@ -14,9 +14,9 @@
 //! opening post at its root. A reply names only its parent; its thread is the
 //! parent's. Each post carries its `depth`, its distance from the opening post,
 //! so a reader indents without walking the tree. The thread holds no author or
-//! title: its opening post's are the thread's, so a purge of the author nulls
-//! it there (the post and the tree under it stay) and never writes the thread's
-//! row, and a title is edited and deleted as any of the post's words.
+//! title: its opening post's are the thread's, so a title is edited and deleted
+//! as any of the post's words. A purge of the author writes neither: the post,
+//! its author's id and the tree under it stay.
 //!
 //! **Numbering.** The space's counter numbers its threads and posts alike,
 //! each a `seq` taken with an `UPDATE … RETURNING`, strictly increasing in
@@ -42,9 +42,9 @@
 //! ([`query_cord_forum_thread_change_find`],
 //! [`query_cord_forum_post_change_find`]), so a reader who goes on from the
 //! first page's misses nothing; a later page's is past changes to the pages
-//! before it. A purge stamps nothing: it nulls an author, which no list of
-//! changes tells. `last_change` and `last_seq` stay apart so that `seq` numbers
-//! posts alone, with no gap.
+//! before it. A purge stamps nothing: of what a post answers it takes only the
+//! purged actor's mention. `last_change` and `last_seq` stay apart so that `seq`
+//! numbers posts alone, with no gap.
 //!
 //! **Edits and deletes.** A post's author edits its body, and its title when
 //! it's an opening post's; what it replaced is kept in `cord_forum_revision`,
@@ -128,9 +128,9 @@
 //! nothing, and a reply naming one used for a reply answers that reply,
 //! whatever else either names and whatever has become of the thread since
 //! (locked, or every post deleted). A nonce used for the other shape is a client
-//! fault, refused [`CordForumError::NonceTaken`]. A purge nulls the author,
-//! after which no one can repeat their nonce; rows with a null author never
-//! collide. Held posts share the space (§Approval): under the counter a create
+//! fault, refused [`CordForumError::NonceTaken`]. A purged author's posts keep
+//! their id, which no other actor ever has, so no one can repeat their nonces.
+//! Held posts share the space (§Approval): under the counter a create
 //! looks for its nonce among the written posts first, then the holds, a
 //! held thread and a held reply each the shape it would be written as.
 //!
@@ -190,23 +190,16 @@
 //! thread's. A hold's row comes before both (lib.rs §Lock order): a write that
 //! waits inserts or changes its hold and writes no post; an approval takes its
 //! hold before it writes; a delete and an edit written rather than held drop
-//! the post's held edit before they write the post. A thread's row is written
-//! by no one else: a purge never writes it, and a read mark's foreign key only
-//! key-shares it, which an update of no key column doesn't conflict with. A
-//! post's is written by a purge too, which nulls the author of its accounts'
-//! posts and who deleted one:
-//!
-//! - an edit writes a live post of its own writer's, and a delete a live post
-//!   whose author's account it holds, so a purge that would write either is
-//!   waited out, or waits, at the account, before the counter;
-//! - a reply's insert key-shares its parent's row, which a purge of the
-//!   parent's author updates `FOR UPDATE` (`author_id` is a column of the
-//!   nonce's unique index, part of the row's key to PostgreSQL). Whichever
-//!   comes first the other waits out, the reply holding nothing else a purge
-//!   takes;
-//! - a write that only reads a thread's opening post, for its author and its
-//!   title, takes no lock on it, and may name an author a purge nulls as it
-//!   commits. A null author wins every merge, so a reader settles on it.
+//! the post's held edit before they write the post. A thread's row and a post's
+//! are written by no one else: a purge writes neither, since who wrote a post
+//! and who deleted it have no foreign key, and a read mark's foreign key and a
+//! reply's to its parent only key-share a row, which an update of no key column
+//! doesn't conflict with. So a purge of the parent's author and a reply never
+//! wait on each other, nor do one of a thread's author and a write that only
+//! reads its opening post. What a purge does delete is its actors' held edits,
+//! which an edit and a delete drop too: an edit's writer is the post's author,
+//! and a delete holds the author's account, so the purge is waited out, or
+//! waits, at the account, before the counter.
 //!
 //! A post's mention rows are written by the writes that hold the counter,
 //! and deleted by a purge's cascade too, for its actors' rows. A create's and
@@ -380,8 +373,8 @@ pub struct CordForumThreadRow {
     /// Its posts not deleted; at `0` it's gone (module doc §A thread with no
     /// post left).
     pub live_count: i32,
-    /// Its opening post's author; `None` once that actor is purged. Not a
-    /// column: every thread read joins its opening post.
+    /// Its opening post's author, purged since or not. Not a column: every
+    /// thread read joins its opening post.
     pub author_id: Option<Uuid>,
 }
 
@@ -397,7 +390,7 @@ pub struct CordForumPostRow {
     pub depth: i32,
     /// Its number in the space, from `1`.
     pub seq: i64,
-    /// The actor who wrote it; `None` once that actor is purged.
+    /// The actor who wrote it, purged since or not; `None` names nobody.
     pub author_id: Option<Uuid>,
     pub body: String,
     /// The author's client's key for it, unique per author and space.
@@ -592,7 +585,7 @@ fn has_thread(row: &Row) -> bool {
 }
 
 /// Decode a row that starts with [`opened_thread_columns`]. A read without the
-/// opening post's panics, never answering a thread as a purged author's.
+/// opening post's panics, never answering a thread as no one's.
 fn decode_opened_thread_row(row: &Row) -> CordForumThreadRow {
     let base = CORD_FORUM_THREAD_COLUMNS.len();
     decode_thread_row(
@@ -603,8 +596,7 @@ fn decode_opened_thread_row(row: &Row) -> CordForumThreadRow {
 }
 
 /// Decode a [`thread_columns`] row of a thread whose opening post is
-/// `author_id`'s, `None` once that actor is purged, under `title`: named by
-/// the caller, since the row holds neither.
+/// `author_id`'s, under `title`: named by the caller, since the row holds neither.
 fn decode_thread_row(row: &Row, author_id: Option<Uuid>, title: String) -> CordForumThreadRow {
     CordForumThreadRow {
         id: row.get(col!(CORD_FORUM_THREAD_COLUMNS, "id")),

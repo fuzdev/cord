@@ -1043,7 +1043,7 @@ async fn a_restricted_space_pushes_to_its_viewers_alone() {
 /// A thread started and a reply each reach every subscriber once, the
 /// author's own included: the post as the verb answered it, with its thread
 /// as the write left it. A repeated nonce and a refused write reach no one; a
-/// purged author is nulled in the next push's thread; and a removed member
+/// purged author's id stays in the next push's thread; and a removed member
 /// hears nothing after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn forum_writes_reach_every_subscriber() {
@@ -1204,7 +1204,7 @@ async fn forum_writes_reach_every_subscriber() {
         assert!(frames.is_empty(), "{frames:?}");
     }
 
-    // the opening post's author purged, the next push's thread names no one
+    // the opening post's author purged, the next push's thread keeps their id
     let account = account_of(pool, guest).await;
     Remover::seed(pool)
         .await
@@ -1215,7 +1215,7 @@ async fn forum_writes_reach_every_subscriber() {
     let heard = frames(&mut members);
     let heard = forum_events(&heard);
     assert_eq!(heard.len(), 1);
-    assert_eq!(heard[0]["thread"]["author_id"], Value::Null);
+    assert_eq!(heard[0]["thread"]["author_id"], json!(guest));
     assert_eq!(
         *heard[0],
         event(

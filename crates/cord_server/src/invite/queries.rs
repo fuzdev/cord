@@ -25,13 +25,14 @@
 //! read unlocked to find the minter and re-checked under its lock, and so do
 //! a revoke ([`query_cord_invite_revoke`], `FOR SHARE`) and the sweep's
 //! passes (`FOR SHARE` with `SKIP LOCKED`). A purge of the minter takes that
-//! row `FOR UPDATE` and then writes rows an accept, redeem, or revoke goes
-//! on to: it deletes the minter's unclaimed invites (one may
-//! be a redemption's), and its cascade deletes the minter's actor and sets
-//! the link's `created_by` null. A link lock taken first would hold what the
-//! purge waits on while waiting on the purge. They lock the account in
-//! different modes. Redeem takes `FOR SHARE`, the lock the spine's invite
-//! create takes on its issuer, and no cord lock. Accept takes
+//! row `FOR UPDATE` and then deletes rows an accept, redeem, or revoke goes
+//! on to: the minter's unclaimed invites (one may be a redemption's), and
+//! the minter's actor and grants. It never writes the link, whose
+//! `created_by` has no foreign key and goes on naming the minter. The member
+//! verbs that end a minter's links hold the minter's account when they lock
+//! them, so a link lock taken first would close a cycle with those. The two
+//! lock the account in different modes. Redeem takes `FOR SHARE`, the lock the
+//! spine's invite create takes on its issuer, and no cord lock. Accept takes
 //! `FOR KEY SHARE` ([`query_cord_invite_lock_with_minter_account`]), the
 //! weakest lock that conflicts with the purge's `FOR UPDATE`, so a login, a
 //! revoke, or a member verb of another cord doesn't wait behind an accept.
@@ -43,11 +44,12 @@
 //! purge never writing it: a cord cell names no actor
 //! ([`crate::cord_queries`]).
 //!
-//! A newcomer's accept claims their signup invite, which waits on their
-//! account, before its grant names their actor in `actor_id`, a foreign key
-//! (the redemption's `accepted_by` is a record with none): a purge of the
-//! newcomer holds that account, then its cascade deletes the actor, so the
-//! accept waits the purge out and then fails on the removed account.
+//! A purge of a caller who isn't the link's minter meets their accept only at
+//! their actor, which the accept's grant names in `actor_id`, a foreign key (a
+//! signup invite's `claimed_by` and the redemption's `accepted_by` are records
+//! with none). An accept that gets there first commits, and the purge takes
+//! the grant; one that finds the actor being deleted waits the purge out and
+//! then fails on it.
 //!
 //! A link is live only while its minter can still mint it
 //! ([`query_cord_invite_minter_can_mint`]): the minter still manages the cord
@@ -431,11 +433,11 @@ pub struct CordInviteRevoked {
 ///
 /// Share-locks the link's minter's account before the link, as redeem and
 /// the sweep do: a soft-delete or purge of the minter holds that account
-/// while it voids the minter's unclaimed spine invites (the purge then
-/// writes the link), and the release here deletes some of the same
-/// invites, so taking the link first could close a cycle with it. The
-/// minter is read unlocked; no writer changes it but a purge, which nulls it
-/// and holds the account until it commits.
+/// while it voids the minter's unclaimed spine invites, and the release here
+/// deletes some of the same ones, each in an order of its own, so without
+/// the account the two could deadlock. The minter is read unlocked; no writer
+/// changes a link's minter to another. A purged minter has no account to
+/// lock, and nothing left to race.
 ///
 /// # Errors
 ///
@@ -575,10 +577,11 @@ pub enum MinterAdminRead {
 
 /// Whether the link's minter can still mint it.
 ///
-/// That is: the link names a minter (a purge nulls `created_by`), the minter
-/// holds a live owner or steward grant on the link's cord, and, for a link that
-/// admits newcomers, a live global `admin`. "Live" is `live_role_grant_sql`'s:
-/// a deleted account or a tombstoned actor holds nothing.
+/// That is: the link names a minter, who holds a live owner or steward grant
+/// on the link's cord, and, for a link that admits newcomers, a live global
+/// `admin`. "Live" is `live_role_grant_sql`'s: a deleted account or a
+/// tombstoned actor holds nothing, and neither does a purged one, whose grants
+/// went with it.
 ///
 /// A link whose minter can't is ended: accept and redeem refuse it as
 /// revoked, and preview shows it revoked. The cord role read
@@ -682,11 +685,11 @@ pub async fn query_cord_invite_minter_lost_authority<C: GenericClient + ?Sized>(
 ///
 /// The order accept and redeem take (the minter's account, then the link).
 /// The account lock is `FOR SHARE`, redeem's, so it skips every writer that
-/// holds the account row: a purge (`FOR UPDATE`, then a write of the link),
-/// and a soft-delete or a member verb's grant revoke (`FOR NO KEY UPDATE`).
-/// Interleaving with those instead would let them meet over the minter's
-/// unclaimed invites, which a soft-delete voids while this releases them.
-/// A link with no minter takes no account lock: it has been purged.
+/// holds the account row: a purge (`FOR UPDATE`), and a soft-delete or a
+/// member verb's grant revoke (`FOR NO KEY UPDATE`). Interleaving with those
+/// instead would let them meet over the minter's unclaimed invites, which a
+/// purge or a soft-delete voids while this releases them. A purged minter has
+/// no account to lock, and their link is locked alone.
 ///
 /// # Errors
 ///
@@ -714,9 +717,14 @@ pub async fn query_cord_invite_try_lock_unrevoked<C: GenericClient + ?Sized>(
 
 /// Share-lock the account of the link `invite_id`'s minter with
 /// `SKIP LOCKED`, the sweep's first lock on a link: `Some(minter)` once it
-/// holds it (`Some(None)` for a link with no minter, which takes no lock: it
-/// has been purged), `None` when the link is gone or another transaction
-/// holds the account in a mode `FOR SHARE` conflicts with.
+/// holds it, `None` when the link is gone or another transaction holds the
+/// account in a mode `FOR SHARE` conflicts with.
+///
+/// A purged minter has no account to be busy, so their link answers
+/// `Some(minter)` with no lock, as one with no minter answers `Some(None)`.
+/// The two are told apart from a busy account by the first read, unlocked: a
+/// purge that commits between it and the lock reads as busy, and the next
+/// pass has the link.
 ///
 /// The minter is read unlocked; the caller locks the link next and checks
 /// its `created_by` is still `minter`.
@@ -726,7 +734,9 @@ async fn try_lock_minter_account<C: GenericClient + ?Sized>(
 ) -> Result<Option<Option<Uuid>>, CellError> {
     let Some(row) = client
         .query_opt(
-            "SELECT created_by FROM cord_invite WHERE id = $1",
+            "SELECT i.created_by, ac.id FROM cord_invite i
+             LEFT JOIN actor ac ON ac.id = i.created_by
+             WHERE i.id = $1",
             &[&invite_id],
         )
         .await?
@@ -734,13 +744,14 @@ async fn try_lock_minter_account<C: GenericClient + ?Sized>(
         return Ok(None);
     };
     let minter: Option<Uuid> = row.get(0);
-    if let Some(minter) = minter
+    let present: Option<Uuid> = row.get(1);
+    if let Some(present) = present
         && client
             .query_opt(
                 "SELECT a.id FROM account a JOIN actor ac ON ac.account_id = a.id
                  WHERE ac.id = $1
                  FOR SHARE OF a SKIP LOCKED",
-                &[&minter],
+                &[&present],
             )
             .await?
             .is_none()
@@ -870,20 +881,19 @@ pub async fn query_cord_invite_lock_by_token_hash<C: GenericClient + ?Sized>(
 ///
 /// `FOR KEY SHARE` conflicts only with a delete of the row (or an update of
 /// a key column, which no writer of an account makes). A purge of the minter
-/// takes the row `FOR UPDATE` before any write that reaches the link (the
-/// unclaimed invites it deletes, one of which a fallback accept locks; the
-/// actor its cascade deletes (a grant's `granted_by` keeps the purged id);
-/// the link's `created_by` that cascade nulls), so it either commits first or
-/// waits for the accept. It doesn't conflict with the member verbs' or a
-/// login's `FOR NO KEY UPDATE`, nor with redeem's `FOR SHARE`.
+/// takes the row `FOR UPDATE` before it deletes anything an accept reaches
+/// (the unclaimed invites, one of which a fallback accept locks, and the
+/// minter's grants, which accept's minter check reads), so it either commits
+/// first or waits for the accept. It doesn't conflict with the member verbs'
+/// or a login's `FOR NO KEY UPDATE`, nor with redeem's `FOR SHARE`.
 ///
-/// `created_by` is re-checked under the link's lock. Null passes here: a
-/// purge committed after the unlocked read nulled it, and the link is then
-/// dead, which accept's minter check refuses
-/// ([`query_cord_invite_minter_can_mint`]). Any other change would leave the
-/// accept writing a `granted_by` it holds no lock on; no writer changes a
-/// link's minter, so that refuses as a broken invariant rather than going
-/// on.
+/// A minter with no account row is purged: nothing is locked, `created_by`
+/// still names them, and accept's minter check refuses the link
+/// ([`query_cord_invite_minter_can_mint`]). `created_by` is compared, under
+/// the link's lock, with `minter`; no writer changes a link's minter to
+/// another, so one that did refuses as a broken invariant rather than write
+/// a `granted_by` whose account isn't locked. Null passes, for a database
+/// whose column still has the foreign key that a purge sets null.
 ///
 /// # Errors
 ///
@@ -894,23 +904,22 @@ pub async fn query_cord_invite_lock_with_minter_account<C: GenericClient + ?Size
     token_hash: &str,
     minter: Option<Uuid>,
 ) -> Result<Option<CordInviteRow>, CellError> {
-    let locked_minter = match minter {
-        Some(minter) => client
+    if let Some(minter) = minter {
+        // no row for a purged minter, whose link is refused below the lock
+        client
             .query_opt(
                 "SELECT ac.id FROM account a JOIN actor ac ON ac.account_id = a.id
                  WHERE ac.id = $1
                  FOR KEY SHARE OF a",
                 &[&minter],
             )
-            .await?
-            .map(|row| row.get::<_, Uuid>(0)),
-        None => None,
-    };
+            .await?;
+    }
     let Some(invite) = query_cord_invite_lock_by_token_hash(client, token_hash).await? else {
         return Ok(None);
     };
-    if let Some(minter) = invite.created_by
-        && locked_minter != Some(minter)
+    if let Some(created_by) = invite.created_by
+        && minter != Some(created_by)
     {
         return Err(CellError::Decode(format!(
             "the minter of cord invite {} changed under its lock",
@@ -1110,11 +1119,7 @@ pub async fn query_cord_invite_accept<C: GenericClient + ?Sized>(
     let role = CordRole::from_role(&invite.role)
         .ok_or_else(|| CellError::Decode(format!("not a cord role: {}", invite.role)))?;
     if let Some(pending) = &pending {
-        // the use was spent when the link was redeemed; completed before the
-        // grant, so its claim of the signup invite, which names the caller's
-        // account, waits out a purge of that account holding no lock on the
-        // caller's actor, which the purge's cascade deletes once it holds the
-        // account
+        // the use was spent when the link was redeemed
         query_cord_invite_redemption_complete(client, pending, actor_id).await?;
     } else {
         query_cord_invite_spend_use(client, invite.id).await?;

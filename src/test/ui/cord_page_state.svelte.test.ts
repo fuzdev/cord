@@ -283,7 +283,7 @@ describe('CordPageState.ensure_actors', () => {
 		assert.strictEqual(finds.length, 3);
 	});
 
-	test('a purged account, the viewer, and members held ask for nothing', async () => {
+	test('no one, the viewer, and members held ask for nothing', async () => {
 		const { cord_page, finds } = await open_porch([BEA]);
 		cord_page.ensure_actors(PORCH_ID, [null, ALICE, BEA]);
 		await wait();

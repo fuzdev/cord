@@ -305,7 +305,7 @@ pub struct CordHoldReplaces {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CordHoldAnswers {
     pub post_id: Uuid,
-    /// `None` once its author is purged.
+    /// Its author, purged since or not; `None` names nobody.
     pub author_id: Option<Uuid>,
     /// Empty once it's deleted.
     pub body: String,

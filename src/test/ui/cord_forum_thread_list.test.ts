@@ -44,16 +44,6 @@ describe('to_newer_cord_forum_thread', () => {
 		assert.strictEqual(to_newer_cord_forum_thread(pinned, held), pinned);
 		assert.strictEqual(to_newer_cord_forum_thread(null, held), held);
 	});
-
-	test('a null author wins whichever copy is newer', () => {
-		const purged = thread('a', 1, 5, { author_id: null });
-		const late = to_newer_cord_forum_thread(purged, thread('a', 1, 6, { reply_count: 3 }));
-		assert.isNull(late.author_id);
-		assert.strictEqual(late.reply_count, 3);
-		const kept = to_newer_cord_forum_thread(thread('a', 1, 6, { reply_count: 3 }), purged);
-		assert.isNull(kept.author_id);
-		assert.strictEqual(kept.reply_count, 3);
-	});
 });
 
 describe('to_cord_forum_threads_in_order', () => {
