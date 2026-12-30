@@ -732,6 +732,7 @@ impl Remover {
             .map_err(|e| format!("{e:?}"))?;
         fuz_auth::role_grant_revoke_apply(&ctx, tx, &check, &locked, None)
             .await
+            .map(|_| ())
             .map_err(|e| format!("{e:?}"))
     }
 
