@@ -41,7 +41,7 @@ use cord_server::invite::redemption_queries::{
     CORD_INVITE_REDEMPTION_COLUMNS, CordInviteRedeemed, CordInviteRedemptionRow,
     query_cord_invite_redeem,
 };
-use cord_server::roles::CORD_SCOPE_KIND;
+use cord_server::roles::{CORD_SCOPE_KIND, cord_role_registry};
 use cord_server::router::{
     BuiltRouter, build_router, cord_backend_spec, cord_base_migration_namespaces,
     cord_migration_namespaces, cord_server_action_specs,
@@ -382,6 +382,7 @@ pub async fn cell_find_shows(pool: &Pool, actor_id: Uuid, cell_id: Uuid) -> bool
         caller: CellCaller::for_actor(
             actor_id,
             grants.iter().map(|g| (g.role.as_str(), g.scope_id)),
+            cord_role_registry(),
         ),
         ..CellFindParams::new(10, 0)
     };

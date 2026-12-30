@@ -336,9 +336,9 @@ constraint cell_field.cell_field_source_id_fkey type=f validated=t deferrable=f 
 constraint cell_field.cell_field_target_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (target_id) REFERENCES cell(id) ON DELETE CASCADE
 constraint cell_grant.cell_grant_actor_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (actor_id) REFERENCES actor(id) ON DELETE CASCADE
 constraint cell_grant.cell_grant_cell_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (cell_id) REFERENCES cell(id) ON DELETE CASCADE
-constraint cell_grant.cell_grant_check type=c validated=t deferrable=f deferred=f CHECK ((((actor_id IS NOT NULL) AND (role IS NULL) AND (scope_id IS NULL)) OR ((actor_id IS NULL) AND (role IS NOT NULL))))
 constraint cell_grant.cell_grant_level_known type=c validated=t deferrable=f deferred=f CHECK ((level = ANY (ARRAY['view'::text, 'edit'::text])))
 constraint cell_grant.cell_grant_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (id)
+constraint cell_grant.cell_grant_recipient_shape type=c validated=t deferrable=f deferred=f CHECK ((((actor_id IS NOT NULL) AND (role IS NULL) AND (scope_id IS NULL)) OR ((actor_id IS NULL) AND ((role IS NOT NULL) OR (scope_id IS NOT NULL)))))
 constraint cell_item.cell_item_item_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (item_id) REFERENCES cell(id) ON DELETE CASCADE
 constraint cell_item.cell_item_list_id_fkey type=f validated=t deferrable=f deferred=f FOREIGN KEY (list_id) REFERENCES cell(id) ON DELETE CASCADE
 constraint cell_item.cell_item_pkey type=p validated=t deferrable=f deferred=f PRIMARY KEY (list_id, "position")
@@ -698,6 +698,7 @@ index cell_grant.idx_cell_grant_cell valid=t ready=t CREATE INDEX idx_cell_grant
 index cell_grant.idx_cell_grant_role_scope valid=t ready=t CREATE INDEX idx_cell_grant_role_scope ON public.cell_grant USING btree (role, scope_id) WHERE (role IS NOT NULL)
 index cell_grant.idx_cell_grant_unique_actor valid=t ready=t CREATE UNIQUE INDEX idx_cell_grant_unique_actor ON public.cell_grant USING btree (cell_id, actor_id) WHERE (actor_id IS NOT NULL)
 index cell_grant.idx_cell_grant_unique_role_scope valid=t ready=t CREATE UNIQUE INDEX idx_cell_grant_unique_role_scope ON public.cell_grant USING btree (cell_id, role, scope_id) NULLS NOT DISTINCT WHERE (role IS NOT NULL)
+index cell_grant.idx_cell_grant_unique_scope valid=t ready=t CREATE UNIQUE INDEX idx_cell_grant_unique_scope ON public.cell_grant USING btree (cell_id, scope_id) WHERE ((role IS NULL) AND (scope_id IS NOT NULL))
 index cell_item.cell_item_pkey valid=t ready=t CREATE UNIQUE INDEX cell_item_pkey ON public.cell_item USING btree (list_id, "position")
 index cell_item.idx_cell_item_item valid=t ready=t CREATE INDEX idx_cell_item_item ON public.cell_item USING btree (item_id)
 index cord_ban.cord_ban_account_idx valid=t ready=t CREATE INDEX cord_ban_account_idx ON public.cord_ban USING btree (account_id)
