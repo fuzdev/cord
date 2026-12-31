@@ -9,6 +9,7 @@
  */
 
 import { ROLE_ADMIN } from '@fuzdev/fuz_app/auth/role_schema.ts';
+import type { AccountStatusOutput } from '@fuzdev/fuz_app/auth/account_route_schema.ts';
 import type { RoleGrantOfferJson } from '@fuzdev/fuz_app/auth/role_grant_offer_schema.ts';
 import type { Uuid } from '@fuzdev/fuz_app/primitive_schemas.ts';
 
@@ -207,7 +208,7 @@ export const create_space = (
 const ADA_ACCOUNT = '55555555-5555-4555-8555-555555555555' as Uuid;
 
 /** What the account status route answers for Ada, signed in, with the global `admin` grant or none. */
-export const to_account_status = (options: { admin: boolean }) => ({
+export const to_account_status = (options: { admin: boolean }): AccountStatusOutput => ({
 	account: {
 		id: ADA_ACCOUNT,
 		username: 'ada',
