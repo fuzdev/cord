@@ -71,7 +71,6 @@ export default defineConfig(({ mode }) => {
 			sveltekit({
 				preprocess: [svelte_preprocess_mdz(), svelte_preprocess_fuz_code(), vitePreprocess()],
 				compilerOptions: { runes: true },
-				inspector: true,
 				// an instance's `spa.html` serves the routes that opt out of prerendering (`/c/[cord_id]`
 				// and its tabs); the web server falls back to it for any path with no prerendered file
 				adapter: site
