@@ -61,116 +61,176 @@ database.
 
 ## What's here today
 
-- a SvelteKit static frontend (`src/routes/`) with the account pages:
-  logging in and out, invite-gated signup, claiming a fresh instance, your
-  account and its sessions, and an admin area for minting signup invites
-  and managing accounts and sessions
-- cords: the instance's admins create cords and become their owners; the
-  home page lists your cords (or, for an instance admin with none, offers
-  to create the first), each cord has a page with its name, your role, and its
-  members, its owners and stewards can rename it, and the admin area lists
-  every cord with its member count
-- invites and members: owners and stewards share invite links, and the
-  instance admins among them can make ones that welcome someone new to the
-  instance; the cord's members can be given roles, removed, banned and
-  unbanned, or leave, as long as the cord keeps an owner
-- spaces: a cord's owners and stewards add spaces to it (lines, chats, and forums),
-  rename them, and delete them; its members see them in the rail and open
-  them as tabs on the cord's page, a preview tab and the ones they keep
-  (remembered in the browser)
-- who sees a space: a space is open to everyone in the cord, or only to
-  the members its owners and stewards choose, along with the owners and
-  stewards themselves, who always see it. They choose when they add a
-  space and can change it later from its settings; each space's page
-  says who sees it, and in the rail a small figure of two people marks
-  each space that isn't open to everyone
-- voice and video on a line: a line's page shows who's on it; joining turns
-  nothing on, and your mic, camera, and screen stay off until you turn them
-  on; whoever has their camera on shows in a tile above the list, and a
-  screen someone shares shows large above those, with its sound and a volume
-  for it (the newest share, or the one you pick); the sound and video go
-  from browser to browser, so everyone on a line can see each other's IP
-  address, and the server only relays how each can reach the others; the rail
-  shows how many are on each line of the cord you're on, and a call bar keeps
-  the call going as you move around. A call can cross networks through the STUN
-  and TURN servers the operator configures; with none, it connects only where
-  browsers can reach each other directly, as on one network. A camera's picture
-  gets smaller as a line fills, and a screen sends a few frames a second; at
-  most `CORD_LINE_VIDEO_MAX` cameras and screens are on at once. Sharing needs
-  a browser that can share a screen; most phone browsers can't
-- text on a line: whoever's on a line can write to the others there; it
-  passes through the instance's server, which can read it but doesn't save
-  it; each person's copy is gone when they leave, and nobody who joins
-  later sees it; the call bar counts messages that came while the line's page
-  wasn't open; anyone on the line can react to a message from a small set of
-  emoji, and those reactions go when the text does
-- chat: a cord's members write in a chat space and read its whole
-  history, loading earlier messages as they scroll up; the messages are
-  saved on the instance, where its operator can read them too, and new
-  ones arrive live; each member can edit and delete their own (the
-  operator can still see what an edited message said before; a delete
-  removes the text), and owners and stewards can remove others' by the
-  same rules as removing a member, a note taking the message's place; the
-  instance saves each member's place in each chat space, so a space opens
-  at their first unread message, and the rail counts what's unread; an
-  `@username` mentions a member, typing an `@` offers the members who see
-  the space to pick from, and a message mentioning you is marked, as is its
-  count in the rail; members react to messages from a small set of emoji, each
-  reaction showing who it's from
-- forums: a cord's members start threads in a forum space, each with a title
-  and an opening post, and reply to any post, the replies nesting under it;
-  the threads list by recent activity or newest first, and each opens on a
-  page of its own; they're saved on the instance, where its operator can
-  read them too. New replies and threads arrive live without moving what
-  you're reading: reply counts change in place, and a button at the bottom
-  says what's new, then puts it where it belongs, marked until you've seen
-  it. Each member can edit and delete their own posts, an opening post's
-  edit taking the thread's title with it, and owners and stewards can remove
-  others' by the same rules as in chat, a note taking the post's place; a
-  thread whose opening post is gone lists as a deleted thread while its
-  replies stand. Owners and stewards pin a thread to the top of the list by
-  recent activity, and lock one so only they can reply or edit there, while
-  everyone can still delete what they wrote. A post is unread until it's
-  been on your screen: the rail counts the threads with something unread,
-  each thread says how many of its posts are, and a button in it goes to the
-  next one; a forum or a thread can also be marked all read. An `@username`
-  in a post mentions a member as it does in chat, typing an `@` offers the
-  members who see the forum, and a post mentioning you is marked. While one
-  is unread, so are the forum's count in the rail and the thread's in the
-  list, and a second button in the thread goes to it
-- approval: posts and edits in a cord's chats and forums can wait until an
-  owner or a steward approves them. It starts on in a new cord; its owners can
-  turn it off, or have a single space always wait. Owners' and stewards' own
-  posts never wait. The author sees their waiting post, and can edit or
-  withdraw it; owners and stewards decide on a page that shows what each post
-  is about. A post that isn't approved stays readable to its author and the
-  cord's owners and stewards for 30 days, unless its author dismisses it
-- who's online: each member chooses whether the members of their cords
-  can see when they have Cord open, off until they turn it on, and can
-  choose differently for any cord; the rail lists who's online in the cord
-  you're on and the members tab marks them. It shows only that someone is
-  here, never which space they're in or what they're doing; the instance itself knows when
-  you're connected either way
-- files in chat: up to 10 per message, 25 MB each; pictures show in the
-  message, other files download, and only the space's members can open them
-- an a/v check page, for anyone: your camera, mic, screen share, and
-  output, a recording, and a WebRTC call to itself, all local to the
-  browser
-- the server, `crates/cord_server` (the `cordd` binary): accounts and
-  sessions, invite-gated signup, first-account bootstrap, the cord, invite,
-  member, and space actions, the chat actions (writing, paging, editing,
-  deleting, reacting, and read state), the upload and serving of chat
-  messages' files, the forum actions (starting threads, replying, editing
-  and deleting posts, pinning and locking threads, listing threads and their
-  posts, and read state), the approval actions, the subscriptions that push
-  what changes in a cord's chats and forums to its members' open tabs, the
-  online roster and its setting, the
-  room actions a line's call runs on, a JSON-RPC endpoint, a WebSocket
-  endpoint, and health and readiness checks
-
 Lines came first, since hanging out is the point, then chat and forums.
 Feeds are planned; the order the rest comes in is
 [ROADMAP.md](./ROADMAP.md).
+
+### Accounts
+
+The frontend is a static SvelteKit app, in `src/routes/`. Its account pages
+are for:
+
+- logging in and out
+- signing up with an invite
+- claiming a fresh instance
+- your account and its sessions
+- the admin area, where admins mint signup invites and manage accounts and
+  sessions
+
+### Cords
+
+- The instance's admins create cords, and become the owners of the ones they
+  create.
+- The home page lists your cords. An instance admin can create one there.
+- Each cord has a page with its name, your role, and its members. Its owners
+  and stewards can rename it.
+- The admin area lists every cord with its member count.
+
+### Invites and members
+
+- Owners and stewards share invite links. The instance admins among them can
+  also make links that welcome someone new to the instance.
+- Members can be given roles, removed, banned, and unbanned, and they can
+  leave. A cord always keeps at least one owner.
+
+### Spaces
+
+- A cord's owners and stewards add lines, chats, and forums to it, and can
+  rename and delete them.
+- Members see the cord's spaces in the rail, the list at the side, and open
+  them as tabs on the cord's page. Opening a space reuses one preview tab.
+  Tabs you keep stay until you close them, and the browser remembers them.
+- A space is open to everyone in the cord, or only to the members its owners
+  and stewards choose. Owners and stewards always see every space.
+- They choose who sees a space when they add it, and can change that later in
+  the space's settings.
+- Each space's page says who sees it. In the rail, a small figure of two
+  people marks each space that isn't open to everyone.
+
+### Lines: voice, video, and screenshare
+
+- A line's page shows who's on it, and the rail shows how many are on each
+  line of the cord you're on.
+- Joining turns nothing on. Your mic, camera, and screen stay off until you
+  turn them on.
+- Whoever has their camera on shows in a tile above the list of people.
+- A shared screen shows large above the tiles, with its sound and a volume
+  for it. When several are shared, the large one is the newest, or the one you
+  pick.
+- A call bar keeps the call going as you move around the app.
+- Sound and video go from browser to browser, so everyone on a line can see
+  each other's IP address. The server only relays how each browser can reach
+  the others.
+- A call can cross networks through the STUN and TURN servers the operator
+  configures. With none, it connects only where browsers can reach each other
+  directly, as on one network.
+- At most `CORD_LINE_VIDEO_MAX` cameras and screens are on at once. A camera's
+  picture gets smaller as a line fills, and a screen sends a few frames a
+  second.
+- Sharing needs a browser that can share a screen. Most phone browsers can't.
+
+### Lines: text
+
+- Whoever's on a line can write to the others there, and react to a message
+  from a small set of emoji.
+- The text passes through the instance's server, which can read it but doesn't
+  save it. Each person's copy, reactions included, is gone when they leave, and
+  nobody who joins later sees it.
+- The call bar counts the messages that came while the line's page wasn't
+  open.
+
+### Chat
+
+- A chat's messages are saved on the instance, where its operator can read
+  them too. New ones arrive live.
+- Members can read the whole history. Earlier messages load as they scroll up.
+- Members can edit and delete their own messages. The operator can still see
+  what an edited message said before, but deleting a message removes its text.
+- Owners and stewards can remove others' messages, by the same rules as
+  removing a member. A note takes the message's place.
+- The instance saves each member's place in each chat, so a chat opens at
+  their first unread message. The rail counts what's unread.
+- An `@username` mentions a member. Typing an `@` offers the members who see
+  the space. A message that mentions you is marked, and so is the chat's count
+  in the rail.
+- Members react to messages from a small set of emoji, and each reaction shows
+  who it's from.
+- A message can carry up to 10 files, 25 MB each. Pictures show in the
+  message, and other files download. Only the space's members can open them.
+
+### Forums
+
+- Members start threads, each with a title and an opening post. They can reply
+  to any post, and the replies nest under it.
+- Posts are saved on the instance, where its operator can read them too.
+- The threads list by recent activity or newest first, and each opens on a page
+  of its own.
+- New replies and threads arrive live without moving what you're reading. Reply
+  counts change in place. A button at the bottom says what's new, and pressing
+  it puts the new posts where they belong, marked until you've seen them.
+- Members can edit and delete their own posts. Editing an opening post can
+  change the thread's title too.
+- Owners and stewards can remove others' posts, by the same rules as in chat. A
+  note takes the post's place. A thread whose opening post is gone lists as a
+  deleted thread while it still has replies.
+- Owners and stewards can pin a thread to the top of the list by recent
+  activity.
+- They can also lock a thread, and then only they can reply or edit there.
+  Everyone can still delete what they wrote.
+- A post is unread until it's been on your screen. The rail counts the threads
+    with something unread, and each thread says how many of its posts are unread.
+  A button in the thread goes to the next unread one. You can also mark a whole
+  thread or forum read.
+- An `@username` in a post mentions a member, as in chat, and a post that
+  mentions you is marked. While one is unread, the forum's count in the rail
+  and the thread's in the list are marked too, and a second button in the
+  thread goes to it.
+
+### Approval
+
+Posts and edits in a cord's chats and forums can wait until an owner or a
+steward approves them.
+
+- Approval starts on in a new cord. Its owners can turn it off, or have a
+  single space always wait.
+- Owners' and stewards' own posts never wait.
+- The author sees their waiting post, and can edit or withdraw it.
+- Owners and stewards decide on a page that shows what each post is about.
+- A post they turn down stays readable to its author and the cord's owners and
+  stewards for 30 days, unless its author dismisses it.
+
+### Who's online
+
+- Each member chooses whether the members of their cords can see when they have
+  Cord open. It's off until they turn it on, and they can choose differently
+  for any cord.
+- The rail lists who's online in the cord you're on, and the members tab marks
+  them.
+- The list shows only that someone is here, never which space they're in or
+  what they're doing.
+- The instance itself knows when you're connected, whatever you choose.
+
+### The a/v check page
+
+Anyone can check their camera, mic, screen share, and sound output, make a
+recording, and place a WebRTC call to themselves. It all stays in the browser.
+
+### The `cordd` server
+
+The server is `crates/cord_server`, and `cordd` is its binary. It has:
+
+- accounts and sessions, invite-gated signup, and first-account bootstrap
+- the actions for cords, invites, members, spaces, and approval
+- the chat actions: writing, paging, editing, deleting, reacting, and read
+  state
+- the upload and serving of chat messages' files
+- the forum actions: starting threads, replying, editing and deleting posts,
+  pinning and locking threads, listing threads and their posts, and read state
+- the subscriptions that push what changes in a cord's chats and forums to its
+  members' open tabs
+- the online roster and its setting
+- the room actions a line's call runs on
+- a JSON-RPC endpoint, a WebSocket endpoint, and health and readiness checks
 
 ## Planned shape
 
