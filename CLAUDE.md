@@ -128,6 +128,10 @@ The rules someone editing elsewhere would break.
 - **`cord_space_visible_sql` is the one visibility predicate**
   (`cord_space_queries.rs`). Every read of a space for a member goes through
   it, never through a flag read of its own.
+- **No API tokens in production.** `main.rs` boots with `ApiTokens::Off`: the
+  server reads no bearer, mounts no `account_token_*` verb, and deletes any
+  token it finds. `testing_cord_server` takes every token, and the gates below
+  hold there and in a server that lists methods for one.
 - **Session only.** A verb takes a cookie session only, so a leaked API token
   can't reach it, when it confers or strips access, mints a credential, bans
   or lists whom a ban reaches, destroys, renames, pins, or locks something for
