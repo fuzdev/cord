@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { svelte_preprocess_mdz } from '@fuzdev/mdz/svelte_preprocess_mdz.ts';
 import { svelte_preprocess_fuz_code } from '@fuzdev/fuz_code/svelte_preprocess_fuz_code.ts';
 import { vite_plugin_fuz_css } from '@fuzdev/fuz_css/vite_plugin_fuz_css.ts';
+import svelte_docinfo from 'svelte-docinfo/vite.js';
 import { vite_plugin_pkg_json } from '@fuzdev/fuz_ui/vite_plugin_pkg_json.ts';
 import {
 	cross_backend_enabled,
@@ -99,6 +100,8 @@ export default defineConfig(({ mode }) => {
 				// 	}),
 				// },
 			}),
+			// kept for its duplicate-export gate (the flat namespace); nothing imports its virtual module
+			svelte_docinfo({ onDuplicates: 'throw' }),
 			vite_plugin_fuz_css(),
 			vite_plugin_pkg_json()
 		],

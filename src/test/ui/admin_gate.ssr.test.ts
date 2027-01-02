@@ -14,12 +14,8 @@ import { createRawSnippet } from 'svelte';
 import { render } from 'svelte/server';
 import { create_stub_api } from '@fuzdev/fuz_app/testing/stub_api.ts';
 import type { ThrowingApi } from '@fuzdev/fuz_app/actions/rpc_client.ts';
-import type { RoleGrantOfferJson } from '@fuzdev/fuz_app/auth/role_grant_offer_schema.ts';
 import { BackendProbe } from '@fuzdev/fuz_app/ui/backend_probe.svelte.ts';
-import {
-	RoleGrantOffersState,
-	role_grant_offers_state_context
-} from '@fuzdev/fuz_app/ui/role_grant_offers_state.svelte.ts';
+import type { RoleGrantOffersState } from '@fuzdev/fuz_app/ui/role_grant_offers_state.svelte.ts';
 
 import AdminLayout from '#routes/admin/+layout.svelte';
 import type { FrontendActionsApi } from '#lib/action_metatypes.ts';
@@ -27,6 +23,11 @@ import { CordAuthState, cord_auth_state_context } from '#lib/ui/cord_auth_state.
 import { cord_rpc_context, type CordRpc } from '#lib/ui/rpc.ts';
 
 import { create_role_grant_offer, to_account_status } from './cord_fixtures.ts';
+import {
+	create_fetched_offers,
+	stand_in_offers,
+	to_text
+} from './role_grant_offers_test_helpers.ts';
 
 // the layout probes the backend only in a browser (`esm-env`'s `BROWSER`, no seam)
 vi.mock('esm-env', () => ({ BROWSER: true, DEV: true, NODE: true }));
@@ -73,45 +74,11 @@ const render_admin = (auth_state: CordAuthState, offers?: RoleGrantOffersState):
 		this.reachable = true;
 		return true;
 	});
-	if (offers) {
-		const set = role_grant_offers_state_context.set;
-		vi.spyOn(role_grant_offers_state_context, 'set').mockImplementation(() => set(offers));
-		// the caller has run it
-		vi.spyOn(offers, 'fetch').mockResolvedValue();
-	}
+	if (offers) stand_in_offers(offers);
 	return render(AdminLayout, {
 		props: { children: createRawSnippet(() => ({ render: () => `<p>${ADMIN_CONTENT}</p>` })) }
 	}).body;
 };
-
-/** An offer state whose fetch has settled on what `find` answers. */
-const create_fetched_offers = async (
-	auth_state: CordAuthState,
-	find: () => Promise<{ offers: Array<RoleGrantOfferJson> }>
-): Promise<RoleGrantOffersState> => {
-	const unused = (): Promise<never> => Promise.reject(new Error('unexpected call'));
-	const offers = new RoleGrantOffersState({
-		rpc: {
-			find,
-			history: unused,
-			create: unused,
-			accept: unused,
-			decline: unused,
-			retract: unused
-		},
-		account_id: () => auth_state.account?.id ?? null,
-		actor_id: () => auth_state.actor?.id ?? null
-	});
-	await offers.fetch();
-	return offers;
-};
-
-/** The text a reader sees, with the markup and its whitespace collapsed. */
-const to_text = (html: string): string =>
-	html
-		.replace(/<!--[\s\S]*?-->/g, '')
-		.replace(/<[^>]*>/g, '')
-		.replace(/\s+/g, ' ');
 
 describe('/admin', () => {
 	test('an admin sees the page and no offers', async () => {

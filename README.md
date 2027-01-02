@@ -73,7 +73,7 @@ are for:
 - logging in and out
 - signing up with an invite
 - claiming a fresh instance
-- your account and its sessions
+- your account, any role offered to it, and its sessions
 - the admin area, where admins mint signup invites and manage accounts and
   sessions
 

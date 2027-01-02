@@ -65,13 +65,49 @@ pub fn read_env(
     Ok((BaseServerEnv::from_vars(get)?, IceEnv::from_vars(get)?))
 }
 
-/// The hint printed under a start failure: for a configuration error, where
-/// cord's env vars are listed; otherwise the spine's.
-#[must_use]
-pub fn startup_hint(error: &StartupError) -> Option<&'static str> {
-    match error {
-        StartupError::Config(_) => Some("see .env.development.example for the server's env vars"),
-        _ => error.hint(),
+/// Why `cordd` couldn't start, or its shutdown gave up.
+#[derive(Debug, thiserror::Error)]
+pub enum CordStartupError {
+    /// The spine's own failure: the env, the database, the bind, the serve.
+    #[error(transparent)]
+    Spine(#[from] StartupError),
+
+    /// The home directory [`CordFactsDir::UnderHome`] is under can't be found.
+    #[error("invalid configuration: the facts directory")]
+    FactsHome(#[source] fuz_sys::HomeDirError),
+
+    /// The facts directory can't be made or written.
+    #[error("invalid configuration: the facts directory {}", dir.display())]
+    FactsDir {
+        dir: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+impl CordStartupError {
+    /// The process exit code: `2` for a facts directory, which the operator
+    /// fixes at its path, and otherwise the spine's.
+    #[must_use]
+    pub const fn exit_code(&self) -> u8 {
+        match self {
+            Self::Spine(error) => error.exit_code(),
+            Self::FactsHome(_) | Self::FactsDir { .. } => 2,
+        }
+    }
+
+    /// The hint printed under the failure: for the spine's configuration
+    /// error, where cord's env vars are listed, and for its others its own.
+    /// A facts directory has none, since no env var moves it.
+    #[must_use]
+    pub fn hint(&self) -> Option<&'static str> {
+        match self {
+            Self::Spine(StartupError::Config(_)) => {
+                Some("see .env.development.example for the server's env vars")
+            }
+            Self::Spine(error) => error.hint(),
+            Self::FactsHome(_) | Self::FactsDir { .. } => None,
+        }
     }
 }
 
@@ -100,20 +136,20 @@ impl CordFactsDir {
     ///
     /// # Errors
     ///
-    /// [`StartupError::Config`] (exit `2`) when the home directory can't be
-    /// found, or when the directory can't be made or written: the operator
-    /// fixes the home directory, or what is at the path.
-    pub async fn resolve(&self) -> Result<PathBuf, StartupError> {
+    /// [`CordStartupError::FactsHome`] when the home directory can't be found,
+    /// and [`CordStartupError::FactsDir`] when the directory can't be made or
+    /// written.
+    pub async fn resolve(&self) -> Result<PathBuf, CordStartupError> {
         let dir = match self {
             Self::UnderHome => fuz_sys::home_dir()
-                .map_err(|e| StartupError::Config(format!("the facts directory: {e}")))?
+                .map_err(CordStartupError::FactsHome)?
                 .join(CORD_FACTS_HOME_SUBDIR),
             Self::At(dir) => dir.clone(),
         };
-        fuz_fact::create_facts_dir(&dir, 0o700).await.map_err(|e| {
-            StartupError::Config(format!("the facts directory {}: {e}", dir.display()))
-        })?;
-        Ok(dir)
+        match fuz_fact::create_facts_dir(&dir, 0o700).await {
+            Ok(()) => Ok(dir),
+            Err(source) => Err(CordStartupError::FactsDir { dir, source }),
+        }
     }
 }
 
@@ -210,12 +246,12 @@ pub fn extra_upkeep(
 ///
 /// # Errors
 ///
-/// [`StartupError`] for env or config failures (a malformed ICE var
+/// [`CordStartupError`] for env or config failures (a malformed ICE var
 /// included, boot-only too), database connectivity or
 /// migration failures, a `default_transaction_isolation` other than
 /// `read committed`, a facts directory that can't be made or written, and bind or serve
 /// failures.
-pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
+pub async fn run_app(options: RunAppOptions) -> Result<(), CordStartupError> {
     let RunAppOptions {
         spine:
             SpineRunOptions {
@@ -231,8 +267,8 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         facts_dir,
     } = options;
 
-    let (env, ice) = EnvLookup::read_process(|get| read_env(&get))?;
-    let addr = env.bind_addr(default_addr)?;
+    let (env, ice) = EnvLookup::read_process(|get| read_env(&get)).map_err(StartupError::from)?;
+    let addr = env.bind_addr(default_addr).map_err(StartupError::from)?;
     let shutdown = fuz_http::shutdown_token();
 
     let built = build_router(
@@ -272,6 +308,7 @@ pub async fn run_app(options: RunAppOptions) -> Result<(), StartupError> {
         },
     )
     .await
+    .map_err(CordStartupError::from)
 }
 
 #[cfg(test)]
@@ -312,21 +349,41 @@ mod tests {
     #[test]
     fn a_config_error_exits_two_with_the_env_hint() {
         let error = StartupError::from(read(&[]).expect_err("no allowlist"));
+        let error = CordStartupError::from(error);
         assert_eq!(error.exit_code(), 2);
         assert!(
-            startup_hint(&error).is_some_and(|h| h.contains(".env.development.example")),
+            error
+                .hint()
+                .is_some_and(|h| h.contains(".env.development.example")),
             "{error}"
         );
-        let bind = StartupError::Bind {
+        let bind = || StartupError::Bind {
             addr: DEFAULT_ADDR,
             source: std::io::Error::other("in use"),
         };
-        assert_eq!(startup_hint(&bind), bind.hint());
+        let error = CordStartupError::from(bind());
+        assert_eq!(error.exit_code(), 1);
+        assert_eq!(error.hint(), bind().hint());
+        assert!(error.hint().is_some());
+    }
+
+    /// A home that can't be found is exit `2`, with no hint, as a facts
+    /// directory that can't be used is.
+    #[test]
+    fn a_missing_home_prints_no_hint() {
+        let error = CordStartupError::FactsHome(fuz_sys::HomeDirError::Empty);
+        assert_eq!(error.exit_code(), 2);
+        assert_eq!(error.hint(), None);
+        assert_eq!(
+            fuz_sys::cli::format_error_chain(&error),
+            "invalid configuration: the facts directory: the home directory (HOME) is empty"
+        );
     }
 
     /// What is at the facts directory's path decides the boot: a directory or
     /// a link to one is used as it is when it can be written, a missing one is
-    /// made, and anything else is a config failure, exit `2`, naming the path.
+    /// made, and anything else is a config failure, exit `2`, naming the path
+    /// and with no hint, since no env var moves it.
     #[tokio::test]
     async fn a_facts_directory_that_cannot_be_used_is_a_config_failure() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -352,7 +409,8 @@ mod tests {
                 .await
                 .expect_err("no directory the store can use");
             assert_eq!(error.exit_code(), 2, "{name}: {error}");
-            let message = error.to_string();
+            assert_eq!(error.hint(), None, "{name}: {error}");
+            let message = fuz_sys::cli::format_error_chain(&error);
             let expected = format!(
                 "invalid configuration: the facts directory {}: ",
                 at(name).display()

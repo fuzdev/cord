@@ -7,9 +7,9 @@
 //! `fuz_db::status::run_db_status_cli`, never mutating; `--help` / `-h`
 //! prints usage. Anything else exits `2` with usage on stderr.
 //!
-//! A failed start prints its error chain and a hint, and exits `2` when the
-//! caller must fix something local (env, the database's isolation setting,
-//! the facts directory), `1` otherwise.
+//! A failed start prints its error chain, with a hint where there is one, and
+//! exits `2` when the caller must fix something local (env, the database's
+//! isolation setting, the facts directory), `1` otherwise.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ use cord_server::cord_chat_attachment_sweep::{
 use cord_server::cord_space_queries::CordKindMounts;
 use cord_server::invite::sweep::{CORD_INVITE_SWEEP_INTERVAL, CordInviteSweepSchedule};
 use cord_server::router::cord_migration_namespaces;
-use cord_server::runtime::{CordFactsDir, DEFAULT_ADDR, RunAppOptions, run_app, startup_hint};
+use cord_server::runtime::{CordFactsDir, DEFAULT_ADDR, RunAppOptions, run_app};
 
 /// The space kinds this binary mounts, so its `db-status` reports the chain
 /// `run_app` migrates.
@@ -69,6 +69,6 @@ async fn main() -> ExitCode {
     .await
     {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => fuz_sys::cli::report_failure(&e, startup_hint(&e), e.exit_code()),
+        Err(e) => fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code()),
     }
 }

@@ -74,7 +74,7 @@ use crate::cord_kinds::CordKinds;
 use crate::cord_sets::CordSets;
 use crate::cord_space_queries::CordKindMounts;
 use crate::migrations::CordKindSchema;
-use crate::runtime::{CordFactsDir, ExtraActionSpecsFactory, SERVER_NAME};
+use crate::runtime::{CordFactsDir, CordStartupError, ExtraActionSpecsFactory, SERVER_NAME};
 
 /// Session cookie name for cord.
 ///
@@ -198,7 +198,7 @@ pub enum BuiltRouter {
 ///
 /// # Errors
 ///
-/// [`StartupError`] when the spine core can't boot (pool, cookie keys,
+/// [`CordStartupError`] when the spine core can't boot (pool, cookie keys,
 /// isolation, migrations), the facts directory can't be made or written
 /// ([`CordFactsDir::resolve`]), or the action registry doesn't compile.
 pub async fn build_router(
@@ -209,7 +209,7 @@ pub async fn build_router(
     backend: SpineBackendOptions,
     extra_action_specs_factory: Option<ExtraActionSpecsFactory>,
     final_action_specs_factory: Option<FinalActionSpecsFactory>,
-) -> Result<BuiltRouter, StartupError> {
+) -> Result<BuiltRouter, CordStartupError> {
     let spec = cord_backend_spec(&kinds.schemas())?;
     if env.database_url.is_none() {
         return Ok(BuiltRouter::BootOnly(boot_only(env, &spec, SERVER_NAME)?));
@@ -704,7 +704,7 @@ mod tests {
         )
         .await
         {
-            Err(StartupError::Config(message)) => message,
+            Err(CordStartupError::Spine(StartupError::Config(message))) => message,
             Err(other) => other.to_string(),
             Ok(_) => String::new(),
         };

@@ -9,6 +9,7 @@
 //! there.
 
 use cord_server::cord_space_queries::CordKindMounts;
+use cord_server::runtime::CordStartupError;
 use fuz_actions::server::StartupError;
 use fuz_auth::RateLimiterMode;
 use fuz_testing::{TestDir, execute_sql, query_scalar};
@@ -46,7 +47,7 @@ async fn the_boot_refuses_anything_but_read_committed_before_migrating() {
 
     let err = refused.expect_err("repeatable read is refused");
     assert!(
-        matches!(&err, StartupError::TransactionIsolation { found } if found == "repeatable read"),
+        matches!(&err, CordStartupError::Spine(StartupError::TransactionIsolation { found }) if found == "repeatable read"),
         "{err}"
     );
     assert_eq!(err.exit_code(), 2);

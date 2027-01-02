@@ -10,6 +10,7 @@
 	import { cord_rpc_context } from '#lib/ui/rpc.ts';
 	import { cord_auth_state_context } from '#lib/ui/cord_auth_state.svelte.ts';
 	import CordPresenceSetting from '#lib/ui/CordPresenceSetting.svelte';
+	import RoleGrantOffers from '#lib/ui/RoleGrantOffers.svelte';
 
 	const auth_state = cord_auth_state_context.get();
 	const { api } = cord_rpc_context.get();
@@ -29,6 +30,10 @@
 	{:else if auth_state.signed_in}
 		<p>Signed in as <strong>{auth_state.account?.username}</strong>.</p>
 		<LogoutButton />
+		<!-- keyed, since a session recheck can move the tab to another account in place -->
+		{#key auth_state.account?.id}
+			<RoleGrantOffers />
+		{/key}
 		<CordPresenceSetting />
 		<AccountSessions />
 	{:else}

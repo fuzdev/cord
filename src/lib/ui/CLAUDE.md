@@ -124,8 +124,9 @@ words, and a form's line where posts wait), `cord_forum_sends.ts`,
   and forums)
 - **The a/v check** — `MediaCheck` and its `Media*` parts, over fuz_ui's
   browser media
-- **The admin gate** — `RoleGrantOffers`, the roles offered to the account
-  it refuses (`role_grant_offers.ts`)
+- **Offered roles** — `RoleGrantOffers`, the roles offered to the signed-in
+  account, on `/account` and where `/admin` refuses it
+  (`role_grant_offers.ts`)
 - `ChoiceButtons` — one of a few, picked from buttons in view
 
 ## Rules that cross modules
@@ -207,8 +208,8 @@ In `src/routes/`, prerendered signed out and filled in by the browser:
 - `/` — the intro; signed in, your cords, and a create form for instance
   admins
 - `/about`, `/av` — the project; the a/v check, all local, for anyone
-- `/login`, `/signup`, `/account` — fuz_app's forms, your sessions, and your
-  roster setting
+- `/login`, `/signup`, `/account` — fuz_app's forms, and on `/account` any
+  role offered to you, your roster setting, and your sessions
 - `/join` — where an invite link lands (`/join#<token>`; the fragment never
   reaches a server)
 - `/admin` — the gate (health, bootstrap, login, and for an account that

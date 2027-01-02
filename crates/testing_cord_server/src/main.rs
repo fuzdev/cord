@@ -57,9 +57,7 @@ use cord_server::migrations::{
     CORD_CHAT_COLUMN_PROJECTIONS, CORD_COLUMN_PROJECTIONS, CORD_FORUM_COLUMN_PROJECTIONS,
 };
 use cord_server::router::cord_migration_namespaces;
-use cord_server::runtime::{
-    CordFactsDir, ExtraActionSpecsFactory, RunAppOptions, run_app, startup_hint,
-};
+use cord_server::runtime::{CordFactsDir, ExtraActionSpecsFactory, RunAppOptions, run_app};
 use fuz_actions::server::{StartCommand, server_invocation};
 use fuz_testing::{
     ResetStateFn, projection_tables, testing_action_manifest_factory, testing_server_start,
@@ -238,7 +236,7 @@ async fn main() -> ExitCode {
     .await
     {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => fuz_sys::cli::report_failure(&e, startup_hint(&e), e.exit_code()),
+        Err(e) => fuz_sys::cli::report_failure(&e, e.hint(), e.exit_code()),
     }
 }
 

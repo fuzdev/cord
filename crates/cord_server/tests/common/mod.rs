@@ -46,11 +46,11 @@ use cord_server::router::{
     BuiltRouter, build_router, cord_backend_spec, cord_base_migration_namespaces,
     cord_migration_namespaces, cord_server_action_specs,
 };
-use cord_server::runtime::CordFactsDir;
+use cord_server::runtime::{CordFactsDir, CordStartupError};
 use fuz_actions::ActionSpec;
 use fuz_actions::perform_action::PerformActionOptions;
 use fuz_actions::room::IceEnv;
-use fuz_actions::server::{AppBackend, StartupError};
+use fuz_actions::server::AppBackend;
 use fuz_auth::actor_queries::query_role_grant_find_active_for_actor;
 use fuz_auth::{CredentialType, RateLimiterMode};
 use fuz_cell::cell_access_sql::CellCaller;
@@ -111,7 +111,7 @@ pub async fn boot_cord(
     mounts: CordKindMounts,
     facts_dir: &TestDir,
     rate_limiters: RateLimiterMode,
-) -> Result<(GatedRouter, CordApp), StartupError> {
+) -> Result<(GatedRouter, CordApp), CordStartupError> {
     let env =
         BaseServerEnv::from_vars(&testing_server_vars(Some(db.url()))).expect("the env reads");
     let built = build_router(
