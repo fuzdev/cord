@@ -9,8 +9,7 @@
 //! - `cord_create`: instance admins only. Creates the cord cell, grants the
 //!   caller `cord_owner`, and stamps the cord's role-shaped `cell_grant`
 //!   rows, in the action's one transaction, then audits `cord_create`. It
-//!   takes any credential: the instance `admin` grant gates it, as it gates
-//!   the spine's own `role_grant_assign`.
+//!   takes any credential: the instance `admin` grant gates it.
 //! - `cord_find`: the caller's cords with their role in each, derived from
 //!   the caller's cord-scoped role grants.
 //! - `cord_get`: one cord, for its members only.
@@ -502,8 +501,7 @@ fn cord_domain_action_specs() -> Vec<ActionSpec> {
         ActionSpec::with_side_effects(
             "cord_create",
             // any credential: it confers owner only on the caller, behind the
-            // instance `admin` gate, as the spine's admin-gated
-            // `role_grant_assign` stays open to tokens
+            // instance `admin` gate
             AuthSpec::authenticated_gated(CredentialGate::Any, INSTANCE_ADMIN_ROLES),
             InputShape::Object,
             action_handler(|params, ctx| {
