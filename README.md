@@ -420,6 +420,7 @@ no server behind it.
 The fuz stack: TypeScript,
 [Svelte](https://github.com/sveltejs/svelte),
 [SvelteKit](https://github.com/sveltejs/kit),
+[Vite](https://github.com/vitejs/vite),
 [fuz_css](https://github.com/fuzdev/fuz_css),
 [fuz_ui](https://github.com/fuzdev/fuz_ui),
 [fuz_app](https://github.com/fuzdev/fuz_app),
